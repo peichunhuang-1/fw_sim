@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S3。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S5。
 
 ## 契約
 
@@ -196,3 +196,26 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
   - [ ] IMU 和 odometry 的雜訊、bias、漂移：robot.yaml 可以加世界自己的欄位（例如 `noise:`）。
   - [ ] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。
+
+## S3 結果（2026-11-27）
+
+- **做法**（`actuators.py`）：每個致動器訂閱 `/<ns>/<名稱>/cmd`（reliable、keep_last 10）。收到的命令在下一個 physics step 前套用，之後維持不變。名單外的 joint 只警告一次，之後忽略。用的是 sensors.py 建好的那個 articulation view。
+  - `joint_velocity`：PhysX 的 joint drive，stiffness 0、damping 1000，力量上限是 URDF 的 effort limit。
+  - `joint_position`：stiffness 1000、damping 100。
+  - `joint_effort`：stiffness 和 damping 都設成 0，每步施加一次力。
+  - 增益可以在 robot.yaml 的項目裡用 `stiffness:`、`damping:` 改（世界自己的欄位，fw 會忽略）。
+  - `base_twist`：用運動學處理（決定 4）。每步把 root body 的速度設成命令的 twist（twist 是 base frame 的，換算到世界座標）。
+  - **零 twist 只停一次，之後就放開**：如果一直維持零速度，base 會被釘住，之後輪子的命令就推不動它。
+  - 重新載入 physics 之後，drive 會回到 USD 的設定，所以每次 bind 都會重新設 drive，並套回目前維持中的命令。
+  - 每個命令 topic 收到的筆數都有記下來（`received`），留給 lockstep 用。
+- **驗證**：
+  - `tests/check_actuators.py`（從世界外面）：
+    - wheels 5 rad/s：joints 讀回 5.000 ± 0.002，truth 在 2 秒內前進 0.59 m；改送 0 之後就停下。
+    - 名單外的 joint 只有一則警告。
+    - base 0.3 m/s、0.5 rad/s：2 秒內移動 0.56 m、轉了 0.95 rad；送 0 之後停下。
+  - fw-00 的 `isaac_smoke.sh s3`：通過，輪速跟著 wave（-0.38 到 +0.34 rad/s）。smoke 只綁了 wheels；base 由我們自己的檢查涵蓋。
+- **S3 新增的待辦**：
+  - [ ] **base_twist 每步要多花約 2 ms**：每步呼叫一次 tensor API 的 `set_root_velocities` 就要約 2 ms（step 從 0.42 ms 變成 2.4 ms，RTF 0.55）。只有 twist 不是零的時候才會這樣，而且資料都照世界的時間，所以結果正確，只是比 wall time 慢。可以試的方向：
+    - 用 SimulationManager 的 warp view，或 omni.physx 的 rigid body 介面，看看是不是比較便宜；
+    - 只在收到命令時設定，加上每 N 步補一次（摩擦會讓速度在兩次設定之間掉一點）；
+    - 改成在 root 上加一個 velocity drive 或 D6 joint，讓 PhysX 自己追 twist。

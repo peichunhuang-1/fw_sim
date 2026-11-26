@@ -56,6 +56,7 @@ class WorldServer:
         from .instances import Instances
         from .participants import Participants
         from .ros_io import RosIO
+        from .actuators import InstanceActuators
         from .sensors import InstanceSensors, sensor_qos
 
         self.args, self.app, self.protocol = args, app, protocol
@@ -76,6 +77,8 @@ class WorldServer:
         self.sensors = {}  # ns -> sensors.InstanceSensors
         self.make_sensors = lambda inst: InstanceSensors(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log,
                                                          lambda name: self.instances.link_path(inst.ns, name))
+        self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log)
+        self.actuators = {}  # ns -> actuators.InstanceActuators
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
         self.gravity = (0.0, 0.0, -9.81)
 
@@ -180,8 +183,11 @@ class WorldServer:
             else:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
         for ns in sorted(self.sensors):
+            s = self.sensors[ns]
+            self.actuators[ns].bind(s.view, s.dof_names if s.view is not None else [])
             inst = self.instances.by_ns[ns]
-            self.log(f"{ns}: built sensors {inst.sensors or 'none'}, truth {inst.truth or 'none'}")
+            self.log(f"{ns}: built sensors {inst.sensors or 'none'}, actuators {inst.actuators or 'none'}, "
+                     f"truth {inst.truth or 'none'}")
 
     # -- control channel -----------------------------------------------------------------
     def status(self):
@@ -206,13 +212,15 @@ class WorldServer:
         if cmd == "add_instance":
             inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"))
             self.sensors[inst.ns] = self.make_sensors(inst)
+            self.actuators[inst.ns] = self.make_actuators(inst)
             self.instances_changed()
             return {"instance": inst.summary()}
         if cmd == "remove_instance":
             self.instances.remove(req["ns"])
-            gone = self.sensors.pop(req["ns"], None)
-            if gone:
-                gone.close()
+            for table in (self.sensors, self.actuators):
+                gone = table.pop(req["ns"], None)
+                if gone:
+                    gone.close()
             self.instances_changed()
             return {}
         if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
@@ -261,6 +269,8 @@ class WorldServer:
 
     # -- stepping ------------------------------------------------------------------------
     def physics_step(self):
+        for a in self.actuators.values():  # commands that arrived since the last step apply now
+            a.apply(self.dt)
         t0 = time.perf_counter()
         self.sim.step()  # exactly one physics_dt
         t1 = time.perf_counter()
