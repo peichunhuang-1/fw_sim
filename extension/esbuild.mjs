@@ -5,5 +5,7 @@ import { cpSync, rmSync } from "node:fs";
 const node = { bundle: true, platform: "node", format: "cjs", target: "node18", external: ["vscode"], sourcemap: true };
 await esbuild.build({ ...node, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" });
 await esbuild.build({ ...node, entryPoints: ["test/unit.test.ts", "test/robot_yaml.test.ts"], outdir: "dist/test" });
+// the end-to-end run of the controller without VS Code: "vscode" is a stand-in (npm run e2e)
+await esbuild.build({ ...node, external: [], alias: { vscode: "./test/vscode_stub.ts" }, entryPoints: ["test/e2e.ts"], outfile: "dist/test/e2e.js" });
 rmSync("dist/world", { recursive: true, force: true });
 cpSync("../world", "dist/world", { recursive: true, filter: (p) => !p.includes("__pycache__") });

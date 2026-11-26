@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5、S4 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步：P2 reset、P3 lockstep。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5、S4 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。P2 reset、P3 lockstep 的世界端也完成了（待 fw 端的檢查）。
 
 ## 契約
 
@@ -280,3 +280,43 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [ ] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。
   - [ ] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
   - [ ] 相機的雜訊、曝光，以及 lidar 的多層（`channels`）都還沒做。
+
+## P2 reset、P3 lockstep 結果（2026-11-27）
+
+- **reset**（`coordination.ResetWait`）：
+  - 觸發方式：控制通道的 `reset`，或 extension 的 ↺ Reset 按鈕。
+  - 世界停止推進，發布 `op reset`（epoch + 1），然後等每個參與的框送來 ready，最多等 `--reset-timeout`（10 秒）。lockstep 時還要等 ready.cmds 裡的命令都到達（第 9 點）。
+  - 等到之後，從 USD 重新載入 physics。timeline stop 會回到 play 時的狀態，所以每個機器人都回到放進來的位置，而且是靜止的。
+  - 清掉維持中的命令和各項計數，odometry 重新起算，`/clock` 從 0 開始，更新 `/fw_sim/world` 的 epoch，最後發布 `op start`。
+  - **注意**：USD 的 pose 在執行中會被寫回（render 時），所以「USD 裡存的就是放進來的位置」這個假設是錯的。reset 回去的是 timeline 開始 play 時的狀態。
+- **lockstep**（`coordination.LockstepGate`，`--mode lockstep` / `fwSim.mode`）：
+  - 第 0 步不帶資料。
+  - 每一步依序發布：這一步的資料、`/clock`、`op step`（含這個 epoch 的 `sent`）。
+  - 要推進下一步，必須所有參與的框都回了這一步的 done、每條連線 received + offset >= sent、每個命令 topic 世界收到的筆數 >= cmds。
+  - 逾時：所有框都回了 done，只是連線或命令不足，超過 `--step-timeout`（2 秒）就照樣推進，記一次遺失，並把不足的筆數當成已到達（第 8 點；連線的 offset 在 reset 後保留，命令的 offset 在 reset 時清掉）。
+  - 感測器與命令一律 reliable。
+  - 沒有框時停在第 0 步。
+  - truth 和 joints 每步都要發，所以不會跳步。
+- **驗證**：
+  - 單元測試：`tests/test_coordination.py` 11 個。
+  - `tests/check_reset.py`（假裝成一個框）：
+    - reset 後 rover 回到原點，速度為 0；
+    - 維持中的命令被清掉；
+    - `/clock` 從 0 開始；
+    - 沒有送 ready 的框，在 10 秒逾時後照樣 start；
+    - 連續兩次 reset，位置一樣。
+  - `tests/check_lockstep.py`（假裝成一個框）：
+    - 第 0 步 sent 為空；
+    - 1000 步逐一推進，每個 `sent` 都到達；
+    - 框不回 done，世界就等；
+    - 命令遺失時，2 秒後推進並記錄一次；
+    - reset 後新的 epoch 從第 0 步開始。
+    - 用 Python 寫的框，約 170 步／秒。
+  - fw 端的 reset、lockstep smoke：已請 fw-00 加上，還沒有結果。
+- **extension 的生命週期 e2e**（`npm run e2e`，不需要 VS Code）：
+  - 做法：用一個代替 `vscode` 的 stub，跑 extension 自己的 WorldController 和 Robots，對一個專用的世界（`fw_sim_e2e`、port 47813、domain 79）。
+  - 流程：Start → 匯入 rover 成為 r1（sensors 都建好、清單記住）→ Stop → Start（清單用同一個名字放回 r1，沒有多出 r2）→ Reset（epoch + 1）→ Remove。全部通過。
+  - 測不到、需要使用者手動確認的：選資料夾和輸入名稱的對話框、三個 view 與右鍵選單、狀態列、改設定後的重啟提示、Pull 的進度。
+- **新增的待辦**：
+  - [ ] 主迴圈的 `spin_once` 每次只處理一個 callback。lockstep 時，多個框的 done 和命令要好幾圈才處理完，可以改成一次處理完所有待處理的 callback。
+  - [ ] 兩個 Isaac 世界不能同時跑：16 GB 的 RAM 不夠，第二個會在開機時被擋下。測試要一個一個來。

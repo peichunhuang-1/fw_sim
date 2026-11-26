@@ -356,7 +356,8 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "typecheck": "tsc -p .",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js"
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js",
+    "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"rosDomainId\":79,\"worldName\":\"fw_sim_e2e\"}' node dist/test/e2e.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -41,6 +41,7 @@ export interface WorldStatus extends Participants {
   k: number;
   t_ns: number;
   epoch: number;
+  resetting?: boolean;
   physics_dt: number;
   render_dt: number;
   rtf_target: number;
