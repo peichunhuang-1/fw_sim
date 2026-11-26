@@ -95,10 +95,11 @@ def main():
     epoch = rc[0]["epoch"] if rc else None
     if epoch != epoch0 + 1:
         problems.append(f"reset epoch {epoch}, want {epoch0 + 1}")
-    n = st["clock_n"]
+    s1 = request(a.port, "status")
     spin(lambda: False, 1.0)
-    if st["clock_n"] - n > 1:
-        problems.append(f"/clock moved during the reset ({st['clock_n'] - n} messages) before the box was ready")
+    s2 = request(a.port, "status")  # the world's own clock: messages already on the way do not count
+    if not s2.get("resetting") or s2["t_ns"] != s1["t_ns"]:
+        problems.append(f"the world's time moved during the reset ({s1['t_ns']} -> {s2['t_ns']} ns) before the box was ready")
     status_pub.publish(String(data=json.dumps({"proto": 1, "op": "ready", "launch": launch, "box": "ctl", "epoch": epoch})))
     if not spin(lambda: any(c.get("op") == "start" and c.get("epoch") == epoch for c in st["control"]), 5):
         problems.append("no op start after ready")
