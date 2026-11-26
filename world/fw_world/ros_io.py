@@ -6,6 +6,8 @@ protocol exactly (time, control messages, QoS) goes through this node.
 
 from . import protocol
 
+CALLS = [0]  # ROS callbacks run so far (every subscription of the world's node bumps it): spin_once drains by it
+
 
 class RosIO:
     def __init__(self, node_name="fw_sim_world"):
@@ -35,14 +37,17 @@ class RosIO:
         n.create_subscription(String, "/fw_sim/status", self._status, qos(100))
 
     def _hello(self, msg):
+        CALLS[0] += 1
         if self.on_hello:
             self.on_hello(msg.data)
 
     def _status(self, msg):
+        CALLS[0] += 1
         if self.on_status:
             self.on_status(msg.data)
 
     def _done(self, msg):
+        CALLS[0] += 1
         if self.on_done:
             self.on_done(msg.data)
 
@@ -64,8 +69,13 @@ class RosIO:
 
         self.clock_pub.publish(self.Clock(clock=Time(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000)))
 
-    def spin_once(self):
-        self.rclpy.spin_once(self.node, timeout_sec=0)
+    def spin_once(self, most=64):
+        """Run the callbacks waiting now (rclpy's spin_once runs at most one): until a call runs none."""
+        for _ in range(most):
+            before = CALLS[0]
+            self.rclpy.spin_once(self.node, timeout_sec=0)
+            if CALLS[0] == before:
+                break
 
     def node_names(self):
         """Full names of the nodes now in the ROS graph."""

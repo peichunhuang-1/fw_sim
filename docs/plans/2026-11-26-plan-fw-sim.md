@@ -318,5 +318,5 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 流程：Start → 匯入 rover 成為 r1（sensors 都建好、清單記住）→ Stop → Start（清單用同一個名字放回 r1，沒有多出 r2）→ Reset（epoch + 1）→ Remove。全部通過。
   - 測不到、需要使用者手動確認的：選資料夾和輸入名稱的對話框、三個 view 與右鍵選單、狀態列、改設定後的重啟提示、Pull 的進度。
 - **新增的待辦**：
-  - [ ] 主迴圈的 `spin_once` 每次只處理一個 callback。lockstep 時，多個框的 done 和命令要好幾圈才處理完，可以改成一次處理完所有待處理的 callback。
+  - [x] 主迴圈的 `spin_once` 原本每次只處理一個 callback，現在會一直處理到沒有待處理的為止（最多 64 個）。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。

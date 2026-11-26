@@ -50,6 +50,9 @@ class InstanceActuators:
             self.log(text, "warn")
 
     def on_cmd(self, name, topic, m):
+        from .ros_io import CALLS
+
+        CALLS[0] += 1
         self.received[topic] = self.received.get(topic, 0) + 1
         self.pending[name] = m
 
