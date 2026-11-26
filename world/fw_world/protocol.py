@@ -113,10 +113,12 @@ def actuator_type(e):
 
 def describe_instance(ns, robot, sensors, actuators, truth):
     """One entry of /fw_sim/world `instances`. `sensors`, `actuators` and `truth` are the names
-    the world actually built: the protocol says fw goes by this list, not by robot.yaml."""
+    the world actually built: the protocol says fw goes by this list, not by robot.yaml.
+    `robot_yaml` (an extra field, which readers that do not know it ignore) is the file the instance
+    was built from, as the world sees it, so a tool can tell where an instance came from."""
     s, a = robot["sensors"], robot["actuators"]
     return {
-        "ns": ns, "robot": robot["name"], "fw_robot": FW_ROBOT,
+        "ns": ns, "robot": robot["name"], "fw_robot": FW_ROBOT, "robot_yaml": robot["path"],
         "sensors": {n: {"kind": s[n]["kind"], "topic": f"/{ns}/{n}", "type": sensor_type(s[n]),
                         **({"rate": s[n]["rate"]} if s[n].get("rate") else {})} for n in sensors},
         "actuators": {n: {"kind": a[n]["kind"], "topic": f"/{ns}/{n}/cmd", "type": actuator_type(a[n])} for n in actuators},

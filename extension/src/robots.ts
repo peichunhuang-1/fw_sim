@@ -52,6 +52,30 @@ export class Robots {
     return ns;
   }
 
+  /** An instance placed by someone else (not in the list): remember it, from its robot's folder on
+   *  this machine, so it is placed again when the world starts. It stays where it is now. */
+  async keep(ns: string, folder: string): Promise<void> {
+    const inst = this.ctl.state.instances.find((i) => i.ns === ns);
+    if (!inst) throw new Error(`${ns} is not in the world`);
+    const robot = loadRobotFolder(folder);
+    if (robot.name !== inst.robot) throw new Error(`${folder} is robot ${robot.name}, but ${ns} is a ${inst.robot}`);
+    if (this.saved.some((s) => s.ns === ns)) return;
+    await this.save([...this.saved, { folder, ns }]);
+    this.ctl.log(`remembering ${ns} (${robot.name} from ${folder})`);
+  }
+
+  /** The other instances of the robot kind `name` (in the world or remembered): with more than one,
+   *  a graph that names only the robot is refused, it must name the instance. */
+  sameKind(name: string): string[] {
+    const out = new Set(this.ctl.state.instances.filter((i) => i.robot === name).map((i) => i.ns));
+    for (const s of this.saved) {
+      try {
+        if (loadRobotFolder(s.folder).name === name) out.add(s.ns);
+      } catch { /* a folder that moved: not counted */ }
+    }
+    return [...out].sort();
+  }
+
   async remove(ns: string): Promise<void> {
     if (this.ctl.running && this.ctl.state.instances.some((i) => i.ns === ns)) await this.ctl.request("remove_instance", { ns });
     await this.save(this.saved.filter((s) => s.ns !== ns));

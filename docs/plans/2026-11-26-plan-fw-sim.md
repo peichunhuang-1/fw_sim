@@ -159,3 +159,13 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [ ] 建立 PhysX 的讀取 view（`RigidPrim` 等）之前，要確認 payload 已經載完。有一次太早讀，讀到 base_link 在 z = -0.03（車身坐在地上），晚一點讀就正常了。
   - [ ] Robots view 會顯示不是在這個視窗匯入的實例（標成 foreign），但它們沒辦法 Reload。
   - [ ] 加入很大的 URDF 時，主迴圈會停住直到匯入完成，`/clock` 也會跟著停。之後可以考慮在匯入期間暫停，或改成非同步。
+
+## 測試規則（2026-11-26，使用者回報後訂下）
+
+測試 S1 時，我直接透過 world server 放了 r1，沒有經過 extension，也沒有移除，結果留在使用者的世界裡。使用者匯入的 rover 變成 r2，而圖沒有指定實例，fw 就依設計拒絕連線（「有好幾台 rover：r1、r2，請指定一台」）。
+
+- **測試不能動使用者的世界**：一律用自己的容器名稱、control port 和 ROS_DOMAIN_ID（例如 `fw_sim_test`、47812、78）。即使用的是自己的世界，結束時也要 `remove_instance` 掉自己加的實例。
+- 改了的地方：
+  - extension 會把不在記住清單裡的實例標成「placed by someone else, not remembered」，提供 Keep（選它的資料夾，把它記住）和 Remove。
+  - 匯入同一種機器人的第二台時會先警告。
+  - `/fw_sim/world` 的實例描述帶上 `robot_yaml`（世界裡的路徑；這是額外欄位，讀的一方會忽略不認識的欄位）。

@@ -70,6 +70,7 @@ class Messages(unittest.TestCase):
         self.assertEqual(d["sensors"]["scan"]["type"], "sensor_msgs/msg/LaserScan")
         self.assertEqual(d["actuators"]["wheels"]["topic"], "/r1/wheels/cmd")
         self.assertEqual(d["truth"], {"base_link": "/r1/truth/base_link"})
+        self.assertTrue(d["robot_yaml"].endswith("robot.yaml"))  # where the instance came from
         self.assertEqual(p.describe_instance("r1", r, ["imu"], [], [])["sensors"].keys(), {"imu"})
 
     def test_world_message(self):

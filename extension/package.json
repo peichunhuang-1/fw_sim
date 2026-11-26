@@ -134,6 +134,12 @@
         "title": "Reload from its folder",
         "category": "fw sim",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "fwSim.keepInstance",
+        "title": "Keep (remember it from its folder)",
+        "category": "fw sim",
+        "icon": "$(pin)"
       }
     ],
     "menus": {
@@ -201,9 +207,18 @@
         {
           "command": "fwSim.reloadInstance",
           "when": "fwSim.phase == running"
+        },
+        {
+          "command": "fwSim.keepInstance",
+          "when": "false"
         }
       ],
       "view/item/context": [
+        {
+          "command": "fwSim.keepInstance",
+          "when": "view == fwSim.instances && viewItem == fwSim.instance.foreign",
+          "group": "inline"
+        },
         {
           "command": "fwSim.reloadInstance",
           "when": "view == fwSim.instances && viewItem == fwSim.instance.placed",
@@ -211,7 +226,7 @@
         },
         {
           "command": "fwSim.removeInstance",
-          "when": "view == fwSim.instances && viewItem =~ /^fwSim.instance.(placed|saved)$/",
+          "when": "view == fwSim.instances && viewItem =~ /^fwSim.instance.(placed|saved|foreign)$/",
           "group": "inline"
         }
       ]

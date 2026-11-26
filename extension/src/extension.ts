@@ -88,6 +88,14 @@ export function activate(ctx: vscode.ExtensionContext) {
       validateInput: (v) => !NAME.test(v) ? "use only [a-z0-9_]" : used.has(v) ? `${v} already exists` : undefined,
     });
     if (!ns) return;
+    const others = robots.sameKind(robot.name);
+    if (others.length) {
+      const go = await vscode.window.showWarningMessage(
+        `There is already a ${robot.name} in the world (${others.join(", ")}). With two, a graph that names only ` +
+        `the robot is refused: it must name the instance, with sim: { instance: ${ns} } or fw launch --instance ${ns}.`,
+        { modal: true }, "Import anyway");
+      if (go !== "Import anyway") return;
+    }
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Placing ${robot.name} as ${ns}` },
       () => robots.add(folder, ns));
   });
@@ -95,6 +103,17 @@ export function activate(ctx: vscode.ExtensionContext) {
   cmd("fwSim.removeInstance", "remove robot", async (item?: InstanceItem) => {
     const ns = await nsOf(item);
     if (ns) await robots.remove(ns);
+  });
+  cmd("fwSim.keepInstance", "keep robot", async (item?: InstanceItem) => {
+    const ns = item?.ns;
+    if (!ns) return;
+    const inst = ctl.state.instances.find((i) => i.ns === ns);
+    const pick = await vscode.window.showOpenDialog({
+      canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Keep",
+      title: `The folder of ${inst?.robot ?? "the robot"} (${ns}) on this machine, to place it again on every start`,
+      defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+    });
+    if (pick?.[0]) await robots.keep(ns, pick[0].fsPath);
   });
   cmd("fwSim.reloadInstance", "reload robot", async (item?: InstanceItem) => {
     const ns = await nsOf(item);
