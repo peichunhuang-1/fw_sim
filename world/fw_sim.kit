@@ -33,6 +33,7 @@ keywords = ["experience", "app", "isaacsim"]
 "omni.physics.physx" = {}
 "omni.physics.stageupdate" = {}
 "omni.physx.tensors" = {}
+"omni.physx.fabric" = {}    # physics results go to Fabric, where RTX renders from (see physics.updateToUsd)
 # robots: import and articulations
 "isaacsim.asset.importer.urdf" = {}
 "isaacsim.robot.schema" = {}
@@ -60,6 +61,11 @@ exts."omni.usd".locking.onClose = false
 foundation.verifyOsVersion.enabled = false
 omni.replicator.asyncRendering = false
 physics.autoPopupSimulationOutputWindow = false
+# Writing every moving body's pose and every joint's state back to USD costs ~0.7 ms a step while a
+# robot moves (USD notices). The world reads the physics through tensor views and cameras render from
+# Fabric (omni.physx.fabric), so USD keeps the poses things were placed at (which a reset returns to).
+physics.updateToUsd = false
+physics.updateVelocitiesToUsd = false
 renderer.asyncInit = true
 renderer.gpuEnumeration.glInterop.enabled = false
 rtx-transient.dlssg.enabled = false

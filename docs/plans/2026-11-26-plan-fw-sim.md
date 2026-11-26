@@ -359,3 +359,27 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - view 的畫面與圖示，以及標題列和右鍵選單在各種狀態下是否出現（`when` 子句）；
   - 改設定後的重啟提示；
   - Pull 的進度通知（映像已經在本機，沒辦法測）。
+
+## 機器人在動時每步的成本（2026-11-27）
+
+- **原因**：s7 時 lockstep 每步要 2.5 ms，S3 時 base_twist 每步要 2 ms，其實是同一件事：**articulation 醒著**（機器人在動）時，PhysX 每步的成本約 2.1 ms。靜止時 PhysX 會讓它睡著，只要 0.42 ms。這跟 lockstep 無關，也不是 `set_root_velocities` 造成的。
+- **拆開量**（rover 輪子 5 rad/s，每步的 `sim.step()`）：
+
+  | 情況 | ms |
+  |---|---|
+  | 預設（32 次 position iteration，PhysX 把結果寫回 USD） | 2.1 |
+  | 懸空空轉（沒有接觸地面） | 1.9：接觸只佔約 0.2 |
+  | broadphase GPU / MBP / SAP | 2.4 / 2.3 / 2.1：差不多 |
+  | 關掉 self-collision | 2.1：沒差 |
+  | 不寫回 USD | 1.4（省 0.7） |
+  | 32 → 8 次 iteration | 1.4（省 0.7） |
+  | 兩個都做 | 0.7 |
+
+- **已經改的**：在 `fw_sim.kit` 啟用 `omni.physx.fabric`，並設 `physics.updateToUsd = false`、`physics.updateVelocitiesToUsd = false`。
+  - 相機改從 Fabric render。不寫回 USD、也沒有 Fabric 時，相機看不到機器人在動（畫面停在原處）。有 Fabric 時，相機會跟著動（實測過）。
+  - USD 會一直保留放進來的位置，reset 回去的就是那裡。
+  - 結果：輪子驅動時 1.76 ms，base_twist 時 1.78 ms，靜止時 0.5 ms。check_world、check_actuators、check_reset 都通過。
+- **還沒改，要使用者決定**：articulation 的 solver position iteration 從 PhysX 預設的 32 降到 8，每步還能再省約 0.7 ms，但會影響物理的精度（輪子的 drive、接觸）。
+  - 可以做成 robot.yaml 裡世界自己的欄位（例如 `solver_iterations: 8`），讓機器人的作者自己決定；
+  - 或改成世界的預設值。
+- S3 的待辦「base_twist 每步要多花約 2 ms」的原因，以這一段為準：不是 `set_root_velocities`，而是 articulation 醒著。
