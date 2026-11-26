@@ -3,6 +3,8 @@
 // here imports vscode, so the argument building is unit-tested (test/unit.ts).
 
 import { ChildProcess, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import * as path from "node:path";
 
 export interface WorldConfig {
   image: string;
@@ -24,9 +26,16 @@ export interface WorldConfig {
 /** Where things live inside the container. */
 export const IN_CONTAINER = {
   world: "/fw_sim/world",
-  robots: "/fw_sim/robots",
+  robots: "/tmp/fw_sim/robots", // writable by the image user (/fw_sim is root's); a new container starts empty
   isaac: "/isaac-sim",
 };
+
+/** Where a robot folder lands in the container: by name plus a hash of the host path, so two
+ *  checkouts of one robot do not overwrite each other. */
+export function containerDir(folder: string, robotName: string): string {
+  const h = createHash("sha1").update(path.resolve(folder)).digest("hex").slice(0, 8);
+  return `${IN_CONTAINER.robots}/${robotName}-${h}`;
+}
 
 /** Docker volumes that keep Isaac's shader and asset caches between runs (a cold start is minutes). */
 export const CACHE_VOLUMES: Record<string, string> = {

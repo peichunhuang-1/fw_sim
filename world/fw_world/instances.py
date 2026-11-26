@@ -1,0 +1,113 @@
+"""Robots placed in the world: import a robot.yaml's model, put it at /World/<ns>, describe it.
+
+S1 places the robot only: what the world builds from robot.yaml (sensors S2/S4, actuators S3,
+truth S2) is added stage by stage, and /fw_sim/world lists only what was built, as the protocol
+requires (fw goes by that list).
+"""
+
+import os
+
+from . import protocol
+
+USD_OUT = "/tmp/fw_sim/usd"  # writable by the image's user; /fw_sim itself is root's
+
+
+class Instance:
+    def __init__(self, ns, robot, prim, usd):
+        self.ns, self.robot, self.prim, self.usd = ns, robot, prim, usd
+        self.sensors, self.actuators, self.truth = [], [], []  # names actually built
+
+    def describe(self):
+        return protocol.describe_instance(self.ns, self.robot, self.sensors, self.actuators, self.truth)
+
+    def summary(self):
+        r = self.robot
+        return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim,
+                "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
+                "declared": {"sensors": sorted(r["sensors"]), "actuators": sorted(r["actuators"]), "truth": r["truth"]}}
+
+
+class Instances:
+    def __init__(self, log):
+        self.log = log
+        self.by_ns = {}
+
+    def namespaces(self):
+        return set(self.by_ns)
+
+    def describe(self):
+        return [self.by_ns[ns].describe() for ns in sorted(self.by_ns)]
+
+    def add(self, robot_yaml, ns=None, position=None):
+        robot = protocol.load_robot(robot_yaml)
+        ns = ns or protocol.next_ns(self.namespaces())
+        if not protocol.NAME.match(ns):
+            raise ValueError(f"instance name {ns!r}: use only [a-z0-9_]")
+        if ns in self.by_ns:
+            raise ValueError(f"instance {ns!r} is already in the world")
+        if not os.path.isfile(robot["model"]):
+            raise ValueError(f"{robot['path']}: model {robot['doc']['model']!r} not found")
+        usd = self.model_usd(robot, ns)
+        prim = f"/World/{ns}"
+        if position is None:
+            position = [0.0, 1.0 * len(self.by_ns), 0.0]  # side by side, 1 m apart
+        self.place(usd, prim, position)
+        inst = Instance(ns, robot, prim, usd)
+        self.by_ns[ns] = inst
+        self.log(f"placed {robot['name']} as {ns} at {prim} ({position[0]:g}, {position[1]:g}, {position[2]:g})")
+        return inst
+
+    def model_usd(self, robot, ns):
+        model = robot["model"]
+        if not model.lower().endswith(".urdf"):
+            return model
+        from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig
+
+        out = os.path.join(USD_OUT, ns)
+        os.makedirs(out, exist_ok=True)
+        config = URDFImporterConfig(urdf_path=model, usd_path=out, fix_base=False)
+        usd = URDFImporter(config).import_urdf()
+        self.log(f"{robot['name']}: imported {os.path.basename(model)} to {usd}")
+        return usd
+
+    def place(self, usd, prim, position):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Gf, UsdGeom
+
+        p = stage_utils.add_reference_to_stage(usd_path=usd, path=prim)
+        # The URDF importer puts rigid bodies, joints and the articulation root behind a "Physics"
+        # variant set (mujoco / none / physics / physx) with nothing selected: without "physx" the
+        # robot is not in PhysX at all. A user's .usd with that set gets the same choice.
+        vsets = p.GetVariantSets()
+        if "Physics" in vsets.GetNames() and "physx" in vsets.GetVariantSet("Physics").GetVariantNames():
+            vsets.GetVariantSet("Physics").SetVariantSelection("physx")
+        UsdGeom.XformCommonAPI(p).SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
+
+    def get(self, ns):
+        inst = self.by_ns.get(ns)
+        if inst is None:
+            raise ValueError(f"no instance {ns!r} (there are: {', '.join(sorted(self.by_ns)) or 'none'})")
+        return inst
+
+    def link_path(self, ns, link):
+        """The prim of the link named `link` in instance `ns`: robot.yaml's `frame`. The URDF importer
+        nests links (/World/r1/Geometry/base_link/fl_wheel), so it is found by name in the subtree."""
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Usd
+
+        inst = self.get(ns)
+        root = stage_utils.get_current_stage().GetPrimAtPath(inst.prim)
+        for prim in Usd.PrimRange(root):
+            if prim.GetName() == link and prim.IsA(__import__("pxr").UsdGeom.Xformable):
+                return str(prim.GetPath())
+        raise ValueError(f"{ns}: no link {link!r} under {inst.prim}")
+
+    def remove(self, ns):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+
+        inst = self.by_ns.pop(ns, None)
+        if inst is None:
+            raise ValueError(f"no instance {ns!r} (there are: {', '.join(sorted(self.by_ns)) or 'none'})")
+        stage_utils.delete_prim(inst.prim)
+        self.log(f"removed {ns}")
+        return inst

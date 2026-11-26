@@ -1,0 +1,72 @@
+"""Unit tests for world/fw_world/participants.py (no Isaac, no ROS)."""
+
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
+
+from fw_world.participants import Participants  # noqa: E402
+
+
+def hello(box, launch="L1", ns="r1", op="hello", boxes=("sense", "ctl"), **over):
+    m = {"proto": 1, "op": op, "launch": launch, "box": box, "boxes": list(boxes), "node": f"/{ns}/{box}",
+         "ns": ns, "mode": "realtime", "ros_distro": "humble"}
+    m.update(over)
+    return m
+
+
+class Hello(unittest.TestCase):
+    def test_joins_and_reports_missing_boxes(self):
+        p = Participants()
+        self.assertIn("1/2 of its launch", p.hello(hello("sense"), "realtime", {"r1"}, 0))
+        snap = p.snapshot()["launches"][0]
+        self.assertEqual((snap["joined"], snap["missing"]), (["sense"], ["ctl"]))
+        p.hello(hello("ctl"), "realtime", {"r1"}, 0)
+        self.assertEqual(p.snapshot()["launches"][0]["missing"], [])
+
+    def test_refused_with_reasons_then_accepted(self):
+        p = Participants()
+        line = p.hello(hello("sense", ns="r9", mode="lockstep"), "realtime", {"r1"}, 0)
+        self.assertIn("refused", line)
+        r = p.snapshot()["refused"][0]
+        self.assertEqual(len(r["problems"]), 2)
+        self.assertEqual(p.snapshot()["launches"], [])
+        p.hello(hello("sense", ns="r1"), "realtime", {"r1"}, 0)  # relaunched right
+        self.assertEqual(p.snapshot()["refused"], [])
+
+    def test_bye_drops_the_box_and_an_empty_launch(self):
+        p = Participants()
+        p.hello(hello("sense"), "realtime", {"r1"}, 0)
+        self.assertEqual(p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 0), "bye from L1/sense")
+        self.assertEqual(p.snapshot()["launches"], [])
+        self.assertIsNone(p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 0))  # already gone
+
+
+class Prune(unittest.TestCase):
+    def test_gone_node_dropped_after_3s(self):
+        p = Participants()
+        p.hello(hello("sense"), "realtime", {"r1"}, 0)
+        self.assertEqual(p.prune({"/r1/sense"}, 1), [])
+        self.assertEqual(p.prune(set(), 3.5), [])        # absent 2.5 s since last seen at 1
+        self.assertEqual(len(p.prune(set(), 4.5)), 1)    # absent 3.5 s
+        self.assertEqual(p.snapshot()["launches"], [])
+
+    def test_stale_latched_hello_from_an_ended_box(self):
+        p = Participants()
+        p.hello(hello("sense"), "realtime", {"r1"}, 10)  # node never in the graph
+        self.assertEqual(len(p.prune(set(), 13.1)), 1)
+
+
+class Recheck(unittest.TestCase):
+    def test_instance_removed_refuses_its_boxes(self):
+        p = Participants()
+        p.hello(hello("sense"), "realtime", {"r1"}, 0)
+        lines = p.recheck("realtime", set())
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(p.snapshot()["launches"], [])
+        self.assertIn("does not exist", p.snapshot()["refused"][0]["problems"][0])
+
+
+if __name__ == "__main__":
+    unittest.main()

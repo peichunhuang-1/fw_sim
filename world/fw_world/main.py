@@ -51,6 +51,8 @@ class WorldServer:
 
         from . import protocol
         from .control import ControlServer
+        from .instances import Instances
+        from .participants import Participants
         from .ros_io import RosIO
 
         self.args, self.app, self.protocol = args, app, protocol
@@ -65,7 +67,9 @@ class WorldServer:
         self.t_ns = 0
         self.paused = args.paused
         self.quit = False
-        self.instances = []  # S1
+        self.instances = Instances(self.log)
+        self.participants = Participants()
+        self.next_prune = 0.0
 
         # Isaac Sim 6.x experimental API: physics and rendering are stepped separately
         self.sim, self.rendering, self.app_utils = SimulationManager, RenderingManager, app_utils
@@ -76,6 +80,7 @@ class WorldServer:
 
         self.ros = RosIO()
         self.ros.on_hello = self.on_hello
+        self.control = None  # log() needs it; set below
         self.control = ControlServer(args.host, args.port)
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
         self.rtf = 0.0
@@ -85,20 +90,51 @@ class WorldServer:
     def log(self, text, level="info"):
         line = f"[fw_sim t={self.t_ns / 1e9:.3f}s k={self.k} epoch={self.epoch}] {text}"
         print(line, flush=True)
-        self.control.broadcast({"event": "log", "level": level, "text": line})
+        if getattr(self, "control", None):
+            self.control.broadcast({"event": "log", "level": level, "text": line})
 
     # -- protocol ------------------------------------------------------------------------
     def publish_world(self):
-        msg = self.protocol.world_message(self.args.name, self.mode, self.dt, self.epoch, self.instances)
+        """Published when the world opens and whenever it changes (an instance placed or removed)."""
+        msg = self.protocol.world_message(self.args.name, self.mode, self.dt, self.epoch, self.instances.describe())
         self.ros.publish_world(msg)
-        self.control.broadcast({"event": "world", "world": msg})
+        self.control.broadcast({"event": "world", "world": msg, "instances": self.instance_summaries()})
+
+    def instance_summaries(self):
+        return [self.instances.by_ns[ns].summary() for ns in sorted(self.instances.by_ns)]
 
     def on_hello(self, text):
         m, why = self.protocol.parse(text)
         if m is None:
             self.log(f"hello: {why}", "warn")
             return
-        self.log(f"{m.get('op')} from {m.get('launch')}/{m.get('box')} ({m.get('node')})")
+        line = self.participants.hello(m, self.mode, self.instances.namespaces(), time.monotonic())
+        if line:
+            self.log(line, "warn" if "refused" in line else "info")
+            self.broadcast_participants()
+
+    def broadcast_participants(self):
+        self.control.broadcast({"event": "participants", **self.participants.snapshot()})
+
+    def prune(self, now):
+        if now < self.next_prune:
+            return
+        self.next_prune = now + 1.0
+        lines = self.participants.prune(self.ros.node_names(), now)
+        for line in lines:
+            self.log(line)
+        if lines:
+            self.broadcast_participants()
+
+    def instances_changed(self):
+        # PhysX picks up USD changes (a robot added or removed) in Kit's stage update, which runs in
+        # app.update(); the loop never calls it, so do one frame now. RenderingManager.render() is an
+        # app.update() that does not advance the physics.
+        self.rendering.render()
+        for line in self.participants.recheck(self.mode, self.instances.namespaces()):
+            self.log(line, "warn")
+        self.publish_world()
+        self.broadcast_participants()
 
     # -- control channel -----------------------------------------------------------------
     def status(self):
@@ -106,7 +142,7 @@ class WorldServer:
                 "t_ns": self.t_ns, "epoch": self.epoch, "physics_dt": self.dt,
                 "render_dt": (self.render_every or 0) * self.dt, "rtf_target": self.args.rtf, "rtf": round(self.rtf, 3),
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
-                "instances": self.instances}
+                "instances": self.instance_summaries(), **self.participants.snapshot()}
 
     def handle(self, req):
         cmd = req.get("cmd")
@@ -120,10 +156,57 @@ class WorldServer:
             self.paused = False
             self.log("resumed")
             return self.status()
+        if cmd == "add_instance":
+            inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"))
+            self.instances_changed()
+            return {"instance": inst.summary()}
+        if cmd == "remove_instance":
+            self.instances.remove(req["ns"])
+            self.instances_changed()
+            return {}
+        if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
+            path = req.get("path") or self.instances.link_path(req["ns"], req["link"])
+            return self.pose(path)
+        if cmd == "inspect":  # debugging: is the instance in the physics?
+            return self.inspect(req["ns"])
         if cmd == "quit":
             self.quit = True
             return {}
         raise ValueError(f"unknown command {cmd!r}")
+
+    def pose(self, path):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Usd, UsdGeom
+
+        prim = stage_utils.get_current_stage().GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            raise ValueError(f"no prim at {path}")
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        t = m.ExtractTranslation()
+        return {"path": path, "position": [round(t[0], 4), round(t[1], 4), round(t[2], 4)]}
+
+    def inspect(self, ns):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Usd, UsdPhysics
+
+        stage = stage_utils.get_current_stage()
+        scenes = [str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdPhysics.Scene)]
+        inst = self.instances.get(ns)
+        root = stage.GetPrimAtPath(inst.prim)
+        art = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
+        bodies = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+        out = {"scenes": scenes, "articulation_roots": art, "rigid_bodies": len(bodies), "first_bodies": bodies[:3],
+               "physics_sim_view": str(type(self.sim.get_physics_sim_view())) if hasattr(self.sim, "get_physics_sim_view") else None}
+        from isaacsim.core.experimental.prims import RigidPrim
+
+        out["physics"] = {}
+        for path in bodies:  # where PhysX has each body (USD is not written back)
+            try:
+                pos, _ = RigidPrim(path).get_world_poses()
+                out["physics"][path.rsplit("/", 1)[-1]] = [round(float(x), 4) for x in (pos.numpy() if hasattr(pos, "numpy") else pos)[0]]
+            except Exception as e:
+                out["physics"][path.rsplit("/", 1)[-1]] = f"{type(e).__name__}: {e}"
+        return out
 
     # -- stepping ------------------------------------------------------------------------
     def physics_step(self):
@@ -166,6 +249,7 @@ class WorldServer:
             self.control.poll(self.handle)
             now = time.monotonic()
             self.measure(now)
+            self.prune(now)
             if self.paused:
                 next_wall = now
                 # no app.update(): it is a whole Kit frame (slow), and with the timeline playing Kit

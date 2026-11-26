@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0 完成（見下方「S0 結果」），下一步是 S1。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1 完成（見下方「S0 結果」與「S1 結果」）；優化暫停，待查項目在「待查與待辦」。下一步是 S2。
 
 ## 契約
 
@@ -131,3 +131,31 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - [ ] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。
 - [ ] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。
 - [ ] **感測器 topic 的 QoS**：realtime 下用 reliable，或讓它可以設定（S2）。
+
+## S1 結果（2026-11-26）
+
+- **world 端**：
+  - `instances.py`：匯入 URDF 或 USD，放在 `/World/<ns>`。
+  - `participants.py`：處理 hello 和 bye、記下拒絕的原因、移除從 ROS graph 消失超過 3 秒的 node；實例被移除時重新檢查。
+  - 控制通道的指令：`add_instance`、`remove_instance`，以及除錯用的 `pose`、`inspect`。
+  - 實例有變動時重新發布 `/fw_sim/world`。
+- **extension**：
+  - Import a robot：選資料夾後，先用 `robot_yaml.ts` 檢查（規則和 protocol.py 相同），再用 docker cp 送進 `/tmp/fw_sim/robots/<name>-<hash>`，然後送 `add_instance`。
+  - 匯入過的機器人記在 globalState，每次 Start 後自動重新放回去。
+  - Remove 和 Reload 指令。
+  - Robots 與 fw launches 兩個 view。
+  - 按 F5 可以開一個載入 extension 的開發視窗。
+- **驗證**：
+  - 單元測試：Python 15 個、extension 10 個。
+  - 端到端（用 extension 的 docker 和 client 程式碼）：加入、自動命名、拒絕重複、拒絕不存在的檔案、移除。從 0.5 m 放下的 rover 會掉下來，最後用輪子站在地上：base_link 在 z = 0，輪子在 0.06。
+  - fw-d5 的 `isaac_smoke.sh s1`：通過（fw check、fw sim world、box 的 20 ms PERIOD 照 world 的時間跑出每秒 50 次、正常結束），world 的 log 也有 hello 和 bye。
+  - **VS Code 的介面流程還沒實際操作過**：選資料夾的對話框、兩個 view、右鍵選單。
+- **查到的事**：
+  - URDF importer（6.1）把 rigid body、joint 和 articulation root 放在 `Physics` 這個 variant set 後面，而且預設沒有選。不選 `physx`，機器人就完全不在 PhysX 裡，而且不會報錯。
+  - importer 會把 link 做成巢狀（`/World/r1/Geometry/base_link/fl_wheel`），所以 robot.yaml 的 `frame` 要在子樹裡用名字去找（`Instances.link_path`）。
+  - 加入或移除實例後，要做一次 `RenderingManager.render()`（不推進 physics 的 `app.update()`），PhysX 才會讀進 USD 的變更。
+  - PhysX 不會把位置寫回 USD，所以 S2 的 truth 和感測器要從 physics 端讀（`RigidPrim` 或 articulation 的 view），不能讀 USD。
+- **S1 新增的待辦**：
+  - [ ] 建立 PhysX 的讀取 view（`RigidPrim` 等）之前，要確認 payload 已經載完。有一次太早讀，讀到 base_link 在 z = -0.03（車身坐在地上），晚一點讀就正常了。
+  - [ ] Robots view 會顯示不是在這個視窗匯入的實例（標成 foreign），但它們沒辦法 Reload。
+  - [ ] 加入很大的 URDF 時，主迴圈會停住直到匯入完成，`/clock` 也會跟著停。之後可以考慮在匯入期間暫停，或改成非同步。

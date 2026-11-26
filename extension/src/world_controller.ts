@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
 import { configProblems, readConfig } from "./config";
 import { ContainerState, Docker, rosEnv, WorldConfig } from "./docker";
-import { WorldClient, WorldEvent, WorldStatus } from "./world_client";
+import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
 export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed";
 
@@ -18,6 +18,8 @@ export interface ControllerState {
   container: ContainerState;
   status?: WorldStatus;
   world?: Record<string, unknown>;
+  instances: InstanceSummary[];
+  participants: Participants;
   config: WorldConfig;
 }
 
@@ -33,7 +35,8 @@ export class WorldController extends EventEmitter {
   constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel) {
     super();
     const config = readConfig();
-    this.state = { phase: "unknown", image: config.image, imagePresent: false, container: "none", config };
+    this.state = { phase: "unknown", image: config.image, imagePresent: false, container: "none", config,
+      instances: [], participants: { launches: [], refused: [] } };
   }
 
   private set(patch: Partial<ControllerState>) {
@@ -60,6 +63,7 @@ export class WorldController extends EventEmitter {
       this.docker.state(config.containerName),
     ]);
     this.set({ imagePresent, container });
+    if (container !== "running") this.set({ instances: [], participants: { launches: [], refused: [] } });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
     if (container === "running") {
       if (!this.client?.connected) await this.attach(30_000);
@@ -148,12 +152,15 @@ export class WorldController extends EventEmitter {
       }
     });
     const status = await client.status();
-    this.set({ phase: "running", detail: undefined, status });
+    this.set({ phase: "running", detail: undefined, status, instances: status.instances,
+      participants: { launches: status.launches, refused: status.refused } });
+    this.emit("attached", status);
   }
 
   private onEvent(e: WorldEvent) {
     if (e.event === "log") return; // the container log carries the same line
-    if (e.event === "world") this.set({ world: e.world });
+    if (e.event === "world") this.set({ world: e.world, instances: e.instances });
+    if (e.event === "participants") this.set({ participants: { launches: e.launches, refused: e.refused } });
     if (e.event === "tick" && this.state.status) {
       this.set({ status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused } });
     }
@@ -178,14 +185,18 @@ export class WorldController extends EventEmitter {
     } finally {
       this.stopping = false;
       this.logProc?.kill();
-      this.set({ phase: "unknown", status: undefined, world: undefined });
+      this.set({ phase: "unknown", status: undefined, world: undefined, instances: [], participants: { launches: [], refused: [] } });
       await this.refresh();
     }
   }
 
-  async request(cmd: string, fields: Record<string, unknown> = {}) {
+  get running(): boolean {
+    return this.state.phase === "running" && !!this.client?.connected;
+  }
+
+  async request(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000) {
     if (!this.client?.connected) throw new Error("the world is not running");
-    const r = await this.client.request<WorldStatus>(cmd, fields);
+    const r = await this.client.request<WorldStatus>(cmd, fields, timeoutMs);
     if ((r as any).mode) this.set({ status: r });
     return r;
   }

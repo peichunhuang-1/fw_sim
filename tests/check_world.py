@@ -20,6 +20,9 @@ def main():
     p.add_argument("--seconds", type=float, default=5.0, help="how long to watch /clock (wall seconds)")
     p.add_argument("--timeout", type=float, default=10.0, help="how long to wait for /fw_sim/world")
     p.add_argument("--min-rtf", type=float, default=0.0, help="fail when the world runs slower than this")
+    p.add_argument("--show", action="store_true", help="print the /fw_sim/world message")
+    p.add_argument("--instance", action="append", default=[], metavar="NS",
+                   help="fail unless the world lists this instance (repeatable)")
     args = p.parse_args()
 
     import rclpy
@@ -48,6 +51,16 @@ def main():
     for key in ("name", "mode", "physics_dt", "epoch", "instances"):
         if key not in w:
             problems.append(f"/fw_sim/world: no {key}")
+    if args.show:
+        print(json.dumps(w, indent=1))
+    listed = {i.get("ns") for i in w.get("instances", [])}
+    for ns in args.instance:
+        if ns not in listed:
+            problems.append(f"/fw_sim/world: no instance {ns!r} (there are: {', '.join(sorted(listed)) or 'none'})")
+    for i in w.get("instances", []):
+        for key in ("ns", "robot", "fw_robot", "sensors", "actuators", "truth"):
+            if key not in i:
+                problems.append(f"/fw_sim/world: instance {i.get('ns')!r} has no {key}")
     dt_ns = round(w.get("physics_dt", 0) * 1e9)
     print(f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "
           f"{len(w.get('instances', []))} instance(s)")

@@ -4,7 +4,37 @@
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
 
-export interface WorldStatus {
+export interface InstanceSummary {
+  ns: string;
+  robot: string;
+  path: string; // robot.yaml inside the container
+  prim: string;
+  built: { sensors: string[]; actuators: string[]; truth: string[] };
+  declared: { sensors: string[]; actuators: string[]; truth: string[] };
+}
+
+export interface LaunchInfo {
+  launch: string;
+  ns: string;
+  boxes: string[];
+  joined: string[];
+  missing: string[];
+}
+
+export interface RefusedHello {
+  launch: string;
+  box: string;
+  node: string | null;
+  ns: string | null;
+  problems: string[];
+}
+
+export interface Participants {
+  launches: LaunchInfo[];
+  refused: RefusedHello[];
+}
+
+export interface WorldStatus extends Participants {
   mode: string;
   name: string;
   paused: boolean;
@@ -15,12 +45,15 @@ export interface WorldStatus {
   render_dt: number;
   rtf_target: number;
   rtf: number;
-  instances: unknown[];
+  step_ms?: number;
+  render_ms?: number;
+  instances: InstanceSummary[];
 }
 
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
-  | { event: "world"; world: Record<string, unknown> }
+  | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
+  | ({ event: "participants" } & Participants)
   | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean };
 
 export class WorldClient extends EventEmitter {
