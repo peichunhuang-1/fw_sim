@@ -332,3 +332,4 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [x] 主迴圈的 `spin_once` 原本每次只處理一個 callback，現在會一直處理到沒有待處理的為止（最多 64 個）。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。
   - [ ] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。
+  - [ ] 跑 s7（lockstep）時，status 顯示每步 physics 2.5 ms，realtime 時是 0.45 ms。原因還沒查，可能和 lockstep 迴路一直在等（`spin(0.0005)`）、Kit 的 worker 搶 CPU 有關。結果是正確的，只是比較慢（RTF 0.39）。
