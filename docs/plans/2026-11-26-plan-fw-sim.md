@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5、S4 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。P2 reset、P3 lockstep 的世界端也完成了（待 fw 端的檢查）。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5、S4 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。P2 reset、P3 lockstep 也完成了，fw 的 s6、s7 都通過。
 
 ## 契約
 
@@ -312,7 +312,18 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - 命令遺失時，2 秒後推進並記錄一次；
     - reset 後新的 epoch 從第 0 步開始。
     - 用 Python 寫的框，約 170 步／秒。
-  - fw 端的 reset、lockstep smoke：已請 fw-00 加上，還沒有結果。
+  - fw-00 的 `isaac_smoke.sh s6`（reset，fw 4ad7738 / 7175063）：通過。
+    - fw 執行 1.5 秒時，rover 正在行駛，此時送出 reset。
+    - 停止值 0 在新 epoch 的命令之前到達 `/r1/wheels/cmd`。
+    - 新的 epoch 從 t=0 起算；rover 從原點再走到 0.981 m，停在那裡。
+    - fw 端因此修了兩個 bug：stamp 0 被當成「沒有 stamp」；reset 前的資料在 start 之後才到。
+  - fw-00 的 `isaac_smoke.sh s7`（lockstep，fw 2bbb872）：通過。
+    - 兩個 epoch 各 12 秒，中間 reset 一次。
+    - 每個 truth 的 step 都剛好對應一筆命令，而且每筆都等於 GoAhead 對那一步 truth 的回答。
+    - 停止值在 epoch 0 的最後一步到達（第 9 點）。
+    - **兩個 epoch 的 truth 逐步完全相同（6001 步），fw 的命令也完全相同**：PhysX 在 CPU、4 條執行緒、沒開 enhanced determinism 的情況下，reset 後是決定性的（至少這個場景是）。
+    - fw 端因此修了一個 bug：lockstep 下停在第 0 步的 `/clock` 被當成「暫停」。
+  - `tests/check_fw_sim.sh <fw> s6|s7` 可以一個指令跑；s7 會自動以 lockstep 開世界。
 - **extension 的生命週期 e2e**（`npm run e2e`，不需要 VS Code）：
   - 做法：用一個代替 `vscode` 的 stub，跑 extension 自己的 WorldController 和 Robots，對一個專用的世界（`fw_sim_e2e`、port 47813、domain 79）。
   - 流程：Start → 匯入 rover 成為 r1（sensors 都建好、清單記住）→ Stop → Start（清單用同一個名字放回 r1，沒有多出 r2）→ Reset（epoch + 1）→ Remove。全部通過。
@@ -320,3 +331,4 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - **新增的待辦**：
   - [x] 主迴圈的 `spin_once` 原本每次只處理一個 callback，現在會一直處理到沒有待處理的為止（最多 64 個）。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。
+  - [ ] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。
