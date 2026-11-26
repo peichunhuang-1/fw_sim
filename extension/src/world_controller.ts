@@ -161,6 +161,9 @@ export class WorldController extends EventEmitter {
     if (e.event === "log") return; // the container log carries the same line
     if (e.event === "world") this.set({ world: e.world, instances: e.instances });
     if (e.event === "participants") this.set({ participants: { launches: e.launches, refused: e.refused } });
+    if ((e.event === "reset" || e.event === "start") && this.state.status) {
+      this.set({ status: { ...this.state.status, epoch: e.epoch, ...(e.event === "start" ? { k: 0, t_ns: 0 } : {}) } });
+    }
     if (e.event === "tick" && this.state.status) {
       this.set({ status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused } });
     }

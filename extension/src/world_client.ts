@@ -54,7 +54,8 @@ export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
   | ({ event: "participants" } & Participants)
-  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean };
+  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean }
+  | { event: "reset" | "start"; epoch: number };
 
 export class WorldClient extends EventEmitter {
   private sock: net.Socket | undefined;

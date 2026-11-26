@@ -177,6 +177,11 @@ class InstanceSensors:
                 self.truth_pubs[link] = self.node.create_publisher(Odometry, f"/{ns}/truth/{link}", self.qos)
         self.inst.sensors, self.inst.truth = built, truth
 
+    def reset(self):
+        """A new epoch: odometry starts again where the robot is, counts start from 0."""
+        self.odom_origin.clear()
+        self.sent.clear()
+
     def close(self):
         for c in self.cameras.values():
             c.destroy()

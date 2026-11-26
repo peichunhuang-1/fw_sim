@@ -81,6 +81,10 @@ class Participants:
                     out.append(f"{launch}/{box}: " + "; ".join(problems))
         return out
 
+    def keys(self):
+        """The (launch, box) taking part now: those reset and lockstep wait for."""
+        return {(l, b) for l, info in self.launches.items() for b in info["joined"]}
+
     def snapshot(self):
         """For the extension: every launch with its boxes, and the refused hellos."""
         return {

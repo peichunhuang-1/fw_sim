@@ -137,7 +137,10 @@ class InstanceActuators:
             vel = np.concatenate([km.rotate(q, v), km.rotate(q, w)]).astype(np.float32)[None, :]
             self.view.set_root_velocities(vel, ONE)
 
-    def reset_counts(self):
+    def reset(self):
+        """A new epoch: nothing held, nothing pending, counts from 0 (the drives come back at bind)."""
+        self.held.clear()
+        self.pending.clear()
         self.received.clear()
 
     def close(self):

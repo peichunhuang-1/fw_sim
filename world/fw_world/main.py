@@ -26,6 +26,8 @@ def parse_args(argv):
                    help="seconds between rendered frames; 0 (default): render only when a camera or lidar needs a frame")
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
     p.add_argument("--paused", action="store_true", help="open paused")
+    p.add_argument("--reset-timeout", type=float, default=10.0,
+                   help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
     p.add_argument("--sensor-qos", choices=["reliable", "best_effort"], default="reliable",
                    help="reliability of the sensor and truth publishers (keep_last 10; default reliable)")
     p.add_argument("--cpu-threads", type=int, default=4,
@@ -57,6 +59,7 @@ class WorldServer:
         from .participants import Participants
         from .ros_io import RosIO
         from .actuators import InstanceActuators
+        from .coordination import ResetWait
         from .sensors import InstanceSensors, sensor_qos
 
         self.args, self.app, self.protocol = args, app, protocol
@@ -73,6 +76,7 @@ class WorldServer:
         self.quit = False
         self.instances = Instances(self.log)
         self.participants = Participants()
+        self.reset_wait = ResetWait(args.reset_timeout)
         self.next_prune = 0.0
         self.sensors = {}  # ns -> sensors.InstanceSensors
         self.make_sensors = lambda inst: InstanceSensors(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log,
@@ -98,6 +102,7 @@ class WorldServer:
 
         self.ros = RosIO()
         self.ros.on_hello = self.on_hello
+        self.ros.on_status = self.on_status
         self.control = None  # log() needs it; set below
         self.control = ControlServer(args.host, args.port)
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
@@ -130,6 +135,60 @@ class WorldServer:
         if line:
             self.log(line, "warn" if "refused" in line else "info")
             self.broadcast_participants()
+
+    def on_status(self, text):
+        m, why = self.protocol.parse(text)
+        if m is None:
+            self.log(f"status: {why}", "warn")
+            return
+        if self.reset_wait.on_ready(m):
+            self.log(f"ready from {m.get('launch')}/{m.get('box')}")
+
+    # -- reset ---------------------------------------------------------------------------
+    def begin_reset(self):
+        """Stop stepping, tell fw (op reset, the new epoch); finish_reset starts when every box is ready."""
+        if self.reset_wait.pending:
+            return
+        self.epoch += 1
+        self.reset_wait.begin(self.epoch, time.monotonic())
+        n = len(self.participants.keys())
+        self.log(f"reset: epoch {self.epoch}, waiting for {n} box(es) to be ready")
+        self.ros.publish_control({"proto": self.protocol.PROTO, "op": "reset", "epoch": self.epoch})
+        self.control.broadcast({"event": "reset", "epoch": self.epoch})
+
+    def poll_reset(self):
+        received = {}
+        for a in self.actuators.values():
+            received.update(a.received)
+        finished, lines = self.reset_wait.check(self.participants.keys(), received, time.monotonic())
+        for line in lines:
+            self.log(line, "warn")
+        if finished:
+            self.finish_reset()
+
+    def finish_reset(self):
+        """The scene back to USD (every body where it was placed, at rest), the clock to 0, then start."""
+        self.reload_physics()
+        for s in self.sensors.values():
+            s.reset()
+        for a in self.actuators.values():
+            a.reset()
+        self.bind_sensors()
+        self.k, self.t_ns = 0, 0
+        self.rate_window = (time.monotonic(), 0)
+        self.publish_world()
+        self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
+        self.ros.publish_clock(self.t_ns)
+        self.log("start")
+        self.control.broadcast({"event": "start", "epoch": self.epoch})
+
+    def reload_physics(self):
+        """Load the physics again from USD (timeline stop and play): every body back to its USD pose."""
+        self.app_utils.stop()
+        self.rendering.render()
+        self.app_utils.play()
+        self.rendering.render()
+        self.sim.step()  # the first step after play creates the PhysX scene
 
     def broadcast_participants(self):
         self.control.broadcast({"event": "participants", **self.participants.snapshot()})
@@ -182,11 +241,7 @@ class WorldServer:
                 break
             if attempt == 1:
                 self.log(f"{'; '.join(problems)}: loading the physics again", "warn")
-                self.app_utils.stop()
-                self.rendering.render()
-                self.app_utils.play()
-                self.rendering.render()
-                self.sim.step()  # the first step after play creates the PhysX scene
+                self.reload_physics()
             else:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
         for ns in sorted(self.sensors):
@@ -199,7 +254,7 @@ class WorldServer:
     # -- control channel -----------------------------------------------------------------
     def status(self):
         return {"mode": self.mode, "name": self.args.name, "paused": self.paused, "k": self.k,
-                "t_ns": self.t_ns, "epoch": self.epoch, "physics_dt": self.dt,
+                "t_ns": self.t_ns, "epoch": self.epoch, "resetting": self.reset_wait.pending, "physics_dt": self.dt,
                 "render_dt": (self.render_every or 0) * self.dt, "rtf_target": self.args.rtf, "rtf": round(self.rtf, 3),
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
                 "instances": self.instance_summaries(), **self.participants.snapshot()}
@@ -207,6 +262,9 @@ class WorldServer:
     def handle(self, req):
         cmd = req.get("cmd")
         if cmd == "status":
+            return self.status()
+        if cmd == "reset":
+            self.begin_reset()
             return self.status()
         if cmd == "pause":
             self.paused = True
@@ -345,6 +403,12 @@ class WorldServer:
             now = time.monotonic()
             self.measure(now)
             self.prune(now)
+            if self.reset_wait.pending:  # no steps (no sensors, no /clock) until every box is ready
+                self.poll_reset()
+                next_wall = time.monotonic()
+                if self.reset_wait.pending:
+                    time.sleep(0.002)
+                continue
             if self.paused:
                 next_wall = now
                 # no app.update(): it is a whole Kit frame (slow), and with the timeline playing Kit

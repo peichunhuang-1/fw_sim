@@ -100,6 +100,12 @@
         "icon": "$(debug-continue)"
       },
       {
+        "command": "fwSim.reset",
+        "title": "Reset the world (robots back where they were placed, time from 0; fw boxes restart)",
+        "category": "fw sim",
+        "icon": "$(discard)"
+      },
+      {
         "command": "fwSim.refresh",
         "title": "Refresh",
         "category": "fw sim",
@@ -160,6 +166,11 @@
           "group": "navigation@2"
         },
         {
+          "command": "fwSim.reset",
+          "when": "view == fwSim.world && fwSim.phase == running",
+          "group": "navigation@2"
+        },
+        {
           "command": "fwSim.restart",
           "when": "view == fwSim.world && fwSim.phase == running",
           "group": "navigation@3"
@@ -202,6 +213,10 @@
         },
         {
           "command": "fwSim.resume",
+          "when": "fwSim.phase == running"
+        },
+        {
+          "command": "fwSim.reset",
           "when": "fwSim.phase == running"
         },
         {

@@ -70,6 +70,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   cmd("fwSim.restart", "restart", async () => { await ctl.stop(); await ctl.start(); });
   cmd("fwSim.pause", "pause", () => ctl.request("pause"));
   cmd("fwSim.resume", "resume", () => ctl.request("resume"));
+  cmd("fwSim.reset", "reset", () => ctl.request("reset"));
   cmd("fwSim.refresh", "refresh", () => ctl.refresh());
   cmd("fwSim.showLog", "log", async () => out.show());
   cmd("fwSim.addRobot", "import robot", async () => {
