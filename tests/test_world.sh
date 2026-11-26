@@ -1,0 +1,49 @@
+#!/bin/bash
+# A world of its own for tests, never the user's: container fw_sim_test, control port 47812,
+# ROS_DOMAIN_ID 78 (override with FW_SIM_TEST_DOMAIN). Same image, caches and arguments as the
+# extension's world (extension/src/docker.ts runArgs).
+#
+#   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
+#   tests/test_world.sh rover [ns]            copy examples/rover in and place it (default ns r1)
+#   tests/test_world.sh stop                  remove the container
+#   tests/test_world.sh logs                  follow its log
+set -eo pipefail
+NAME=fw_sim_test
+PORT=47812
+DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
+IMAGE=nvcr.io/nvidia/isaac-sim:6.1.0
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+VOLS=(fw_sim_cache_main:/isaac-sim/.cache fw_sim_cache_compute:/isaac-sim/.nv/ComputeCache
+      fw_sim_cache_logs:/isaac-sim/.nvidia-omniverse/logs fw_sim_cache_config:/isaac-sim/.nvidia-omniverse/config
+      fw_sim_cache_data:/isaac-sim/.local/share/ov/data fw_sim_cache_pkg:/isaac-sim/.local/share/ov/pkg
+      fw_sim_cache_kit:/isaac-sim/kit/cache)
+
+ctl() { python3 "$HERE/tests/world_ctl.py" --port $PORT "$@"; }
+
+case "$1" in
+start)
+    shift
+    docker rm -f $NAME >/dev/null 2>&1 || true
+    v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
+    docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
+    docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
+        -v "$HERE/world:/fw_sim/world:ro" "${v[@]}" \
+        -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
+        -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
+        -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
+        -e FASTRTPS_DEFAULT_PROFILES_FILE=/fw_sim/world/fastdds_udp.xml \
+        --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --name fw_sim_test "$@" >/dev/null
+    for _ in $(seq 300); do
+        ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
+        [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || { docker logs --tail 50 $NAME; exit 1; }
+        sleep 1
+    done
+    echo "$NAME did not answer in 300 s"; exit 1 ;;
+rover)
+    docker exec $NAME mkdir -p /tmp/fw_sim/robots
+    docker cp "$HERE/examples/rover" $NAME:/tmp/fw_sim/robots/rover-test
+    ctl add_instance robot_yaml=/tmp/fw_sim/robots/rover-test/robot.yaml ns="${2:-r1}" ;;
+stop) docker rm -f $NAME >/dev/null 2>&1 || true; echo "$NAME removed" ;;
+logs) docker logs -f $NAME ;;
+*) echo "usage: $0 start|rover [ns]|stop|logs"; exit 2 ;;
+esac

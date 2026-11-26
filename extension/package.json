@@ -279,6 +279,12 @@
           "minimum": 2,
           "description": "Isaac Sim's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU for nothing; PhysX runs on the stepping thread. The very first start (empty shader cache) compiles shaders on these threads for several minutes; raise it to shorten that."
         },
+        "fwSim.sensorQos": {
+          "type": "string",
+          "enum": ["reliable", "best_effort"],
+          "default": "reliable",
+          "description": "Reliability of the sensor and ground-truth topics (keep_last 10). reliable: no message is dropped on the way, which fw's subscriptions accept either way; best_effort: lighter for large data on a slow link."
+        },
         "fwSim.startPaused": {
           "type": "boolean",
           "default": false,

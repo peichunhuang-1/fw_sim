@@ -7,6 +7,7 @@ events {"event": "...", ...} to every client (log lines, the world's state).
 """
 
 import json
+import traceback
 import selectors
 import socket
 
@@ -58,6 +59,8 @@ class ControlServer:
             reply = handle(req) or {}
             return {"id": rid, "ok": True, **reply}
         except Exception as e:  # report to the extension, keep the world running
+            if not isinstance(e, ValueError):  # ValueError: a refusal with its reason; anything else is a bug here
+                traceback.print_exc()
             return {"id": rid, "ok": False, "error": str(e)}
 
     def send(self, conn, msg):

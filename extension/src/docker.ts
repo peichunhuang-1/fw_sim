@@ -16,6 +16,7 @@ export interface WorldConfig {
   rtf: number;
   startPaused: boolean;
   cpuThreads: number; // Kit's worker threads (carb.tasking, TBB)
+  sensorQos: "reliable" | "best_effort"; // the sensor and truth publishers
   rosDomainId: number | null; // null: the extension host's ROS_DOMAIN_ID, else 0
   rmw: string;
   discoveryServer: string;
@@ -85,7 +86,8 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--dt", String(c.physicsDt),
     "--render-dt", String(c.renderDt),
     "--rtf", String(c.rtf),
-    "--cpu-threads", String(c.cpuThreads));
+    "--cpu-threads", String(c.cpuThreads),
+    "--sensor-qos", c.sensorQos);
   if (c.startPaused) args.push("--paused");
   return args;
 }

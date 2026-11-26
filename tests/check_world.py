@@ -5,7 +5,10 @@
 
 S0 checks: /fw_sim/world arrives (latched) and is well formed; /clock moves at every physics
 step: each message advances by physics_dt, never goes back, and arrives at about 1/physics_dt
-per simulated second. Run it against fw's tools/fw_sim_mock.py first: that proves the checker.
+per simulated second.
+S2 checks, for every sensor and truth topic /fw_sim/world lists (imu, joint_state, odometry,
+truth): it arrives at its rate per simulated second (none: every step), stamped on the step grid
+and never going back, with the protocol's frames; an IMU at rest reads about +9.81 up. Run it against fw's tools/fw_sim_mock.py first: that proves the checker.
 Exit status 0 when everything holds.
 """
 
@@ -23,6 +26,7 @@ def main():
     p.add_argument("--show", action="store_true", help="print the /fw_sim/world message")
     p.add_argument("--instance", action="append", default=[], metavar="NS",
                    help="fail unless the world lists this instance (repeatable)")
+    p.add_argument("--at-rest", action="store_true", help="the robots stand still: check what the IMU reads")
     args = p.parse_args()
 
     import rclpy
@@ -65,10 +69,12 @@ def main():
     print(f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "
           f"{len(w.get('instances', []))} instance(s)")
 
+    topics = watch_sensors(node, w)
     clocks.clear()
     end = time.monotonic() + args.seconds
     while time.monotonic() < end:
         rclpy.spin_once(node, timeout_sec=0.01)
+    problems += check_sensors(topics, dt_ns, args.at_rest)
     node.destroy_node()
     rclpy.shutdown()
 
@@ -95,6 +101,65 @@ def main():
         print("FAIL:", pr)
     print("OK" if not problems else f"{len(problems)} problem(s)")
     return 1 if problems else 0
+
+
+TYPES = {"sensor_msgs/msg/Imu": ("sensor_msgs.msg", "Imu"), "sensor_msgs/msg/JointState": ("sensor_msgs.msg", "JointState"),
+         "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry")}
+
+
+def watch_sensors(node, w):
+    """Subscribe to every imu / joint_state / odometry / truth topic the world lists."""
+    from rclpy.qos import QoSProfile, ReliabilityPolicy
+
+    topics = {}
+    for i in w.get("instances", []):
+        entries = [(n, e["topic"], e["type"], e["kind"], e.get("rate")) for n, e in i.get("sensors", {}).items()]
+        entries += [(l, t, "nav_msgs/msg/Odometry", "truth", None) for l, t in i.get("truth", {}).items()]
+        for name, topic, type_name, kind, rate in entries:
+            if type_name not in TYPES:
+                continue
+            mod, cls = TYPES[type_name]
+            got = []
+            topics[topic] = {"kind": kind, "name": name, "rate": rate, "got": got}
+            node.create_subscription(getattr(__import__(mod, fromlist=[cls]), cls), topic, got.append,
+                                     QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE))
+    return topics
+
+
+def check_sensors(topics, dt_ns, at_rest):
+    problems = []
+    for topic, t in sorted(topics.items()):
+        got = t["got"]
+        if len(got) < 3:
+            problems.append(f"{topic}: {len(got)} message(s)")
+            continue
+        stamps = [m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec for m in got]
+        sim = (stamps[-1] - stamps[0]) / 1e9
+        want = t["rate"] or 1e9 / dt_ns
+        per_s = (len(got) - 1) / sim if sim > 0 else 0
+        print(f"{topic}: {len(got)} messages, {per_s:.1f} per sim s (want {want:g})")
+        if abs(per_s - want) > 0.05 * want:
+            problems.append(f"{topic}: {per_s:.1f} per sim s, want {want:g}")
+        if any(b <= a for a, b in zip(stamps, stamps[1:])):
+            problems.append(f"{topic}: stamps do not always go forward")
+        if any(s % dt_ns for s in stamps):
+            problems.append(f"{topic}: stamps off the physics step grid")
+        m = got[-1]
+        kind = t["kind"]
+        if kind == "truth" and (m.header.frame_id != "world" or m.child_frame_id != t["name"]):
+            problems.append(f"{topic}: frames {m.header.frame_id!r} -> {m.child_frame_id!r}, want 'world' -> {t['name']!r}")
+        if kind == "odometry" and m.header.frame_id != "odom":
+            problems.append(f"{topic}: frame {m.header.frame_id!r}, want 'odom'")
+        if kind == "joint_state" and (not m.name or len(m.position) != len(m.name) or len(m.velocity) != len(m.name)):
+            problems.append(f"{topic}: names {list(m.name)}, {len(m.position)} positions, {len(m.velocity)} velocities")
+        if kind == "imu" and at_rest:
+            a = m.linear_acceleration
+            if abs(a.z - 9.81) > 0.5 or abs(a.x) > 0.5 or abs(a.y) > 0.5:
+                problems.append(f"{topic}: at rest reads ({a.x:.2f}, {a.y:.2f}, {a.z:.2f}), want about (0, 0, 9.81)")
+        if kind == "truth":
+            p = m.pose.pose.position
+            print(f"  {t['name']} at ({p.x:.3f}, {p.y:.3f}, {p.z:.3f})")
+    return problems
 
 
 if __name__ == "__main__":

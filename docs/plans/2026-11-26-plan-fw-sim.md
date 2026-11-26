@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1 完成（見下方「S0 結果」與「S1 結果」）；優化暫停，待查項目在「待查與待辦」。下一步是 S2。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S3。
 
 ## 契約
 
@@ -38,10 +38,10 @@ tests/       test_protocol.py（unittest）；之後加 conformance.py
 |---|---|---|
 | `/clock` | rclpy，每個 physics step 發一次 | 協定要求每個 step 都發；OG 的 tick 是跟 render frame 走的 |
 | `/fw_sim/*` | rclpy | JSON String、特定 QoS、查 ROS graph |
-| imu / odometry / camera / depth / lidar | OmniGraph，on-demand，在 `due(k)` 時才 evaluate | 由我們控制 rate，也能算出 lockstep 要的 `sent` |
-| joint_state | rclpy，讀 articulation | 只發 `joints:` 列出的 joint |
+| imu / odometry / joint_state | rclpy，讀 PhysX 的 tensor view（S2 改的，見「S2 結果」） | 一步只讀一次 physics；rate 和 `sent` 都在同一個地方算 |
+| camera / depth / lidar | OmniGraph，on-demand，在 `due(k)` 時才 evaluate（S4） | 由我們控制 rate，也能算出 lockstep 要的 `sent` |
 | 致動器 | rclpy 訂閱，再呼叫 Articulation API | 下一個 step 生效並持續；名單外的 joint 只警告一次；計算收到的命令數 |
-| truth | rclpy，讀 prim 的 world pose 和 velocity | frame 是 `world`，covariance 為 0 |
+| truth | rclpy，讀 PhysX 的 link pose 和 velocity | frame 是 `world`，covariance 為 0 |
 
 physics 每次只前進一個 physics_dt（`world.step(render=False)`）。每 `round(render_dt/dt)` 步呼叫一次 `world.render()`。camera 和 lidar 只在 render 的 step 產生資料。
 
@@ -130,7 +130,8 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - [ ] **OmniHub**：一直重連失敗，每 0.3 秒一則警告（`/var/cache/hub` 不能寫，或沒有 hub 程序）。這會讓 log 變大，也浪費 CPU。關掉它，或給它一個可以寫的目錄。
 - [ ] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。
 - [ ] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。
-- [ ] **感測器 topic 的 QoS**：realtime 下用 reliable，或讓它可以設定（S2）。
+- [x] **感測器 topic 的 QoS**：預設 reliable、keep_last 10，可設成 best_effort（`--sensor-qos`、`fwSim.sensorQos`）。S2 完成。
+- [ ] **best_effort 只給 realtime**：lockstep 依協定一律 reliable。做 P3 時，lockstep 下忽略這個設定（或拒絕啟動並說明）。
 
 ## S1 結果（2026-11-26）
 
@@ -156,7 +157,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 加入或移除實例後，要做一次 `RenderingManager.render()`（不推進 physics 的 `app.update()`），PhysX 才會讀進 USD 的變更。
   - PhysX 不會把位置寫回 USD，所以 S2 的 truth 和感測器要從 physics 端讀（`RigidPrim` 或 articulation 的 view），不能讀 USD。
 - **S1 新增的待辦**：
-  - [ ] 建立 PhysX 的讀取 view（`RigidPrim` 等）之前，要確認 payload 已經載完。有一次太早讀，讀到 base_link 在 z = -0.03（車身坐在地上），晚一點讀就正常了。
+  - [x] 建立 PhysX 的讀取 view 之前，要確認 payload 已經載完。S2 查清楚了：見「S2 結果」的「新世界的第一台機器人」。
   - [ ] Robots view 會顯示不是在這個視窗匯入的實例（標成 foreign），但它們沒辦法 Reload。
   - [ ] 加入很大的 URDF 時，主迴圈會停住直到匯入完成，`/clock` 也會跟著停。之後可以考慮在匯入期間暫停，或改成非同步。
 
@@ -169,3 +170,29 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - extension 會把不在記住清單裡的實例標成「placed by someone else, not remembered」，提供 Keep（選它的資料夾，把它記住）和 Remove。
   - 匯入同一種機器人的第二台時會先警告。
   - `/fw_sim/world` 的實例描述帶上 `robot_yaml`（世界裡的路徑；這是額外欄位，讀的一方會忽略不認識的欄位）。
+
+## S2 結果（2026-11-27）
+
+- **做法**（取代原本 imu / odometry 用 OmniGraph 的打算）：
+  - `sensors.py`：每個實例一個 PhysX tensor API 的 articulation view（`omni.physics.tensors`，numpy backend，世界自己建，不用 `SimulationManager` 的）。每一步只讀一次 link 的 pose、速度（需要時加上加速度與 joint），算出 imu、joint_state、odometry、truth，用世界的 rclpy node 發布。順序是：這一步的感測器資料，然後這一步的 `/clock`（lockstep 要的順序）。
+  - `kinematics.py`（只用 numpy，有單元測試）：robot.yaml 的 `frame` 可以是 link，也可以是固定在 link 下的 prim。偏移只在 bind 時從 USD 讀一次。PhysX 給的速度和加速度是質心的，這裡換算到 frame 的原點。
+  - IMU：理想的 IMU，沒有雜訊和 bias。orientation 是世界座標；angular_velocity 在 IMU 自己的座標；linear_acceleration 是比力（加速度減重力），靜止時讀 (0, 0, +9.81)。
+  - odometry：完美的 odometry，`odom` 的原點是第一次看到這台機器人時的 pose。twist 在 `child_frame_id`（nav_msgs 的慣例，fw 也是這樣假設）。
+  - truth：`world` 到該 link，每步一次，twist 同樣在 child frame。
+  - QoS 預設 reliable、keep_last 10；`--sensor-qos best_effort` 可以改。
+  - camera、depth、lidar 還沒建（S4），custom 也還沒，所以都不列在 `/fw_sim/world`，log 會說明。
+- **新世界的第一台機器人**：在 physics 執行中加入時，PhysX 只會讀進它的一部分（根 body，或什麼都沒有：「pattern did not match any articulations」）。第二台以後就正常。
+  - 處理方式：每次實例有變動，就重建 view，並把 link 數和 dof 數拿來跟 USD 的 body 數、可動 joint 數比對。不足的話，就從 USD 重新載入一次 physics（timeline stop 再 play），然後再建一次。
+  - 代價：stop/play 會讓所有機器人回到 USD 的位置。目前只有單台機器人，影響不大；多台時見待辦。
+- **效能**：`np.cross` 用在 3 維向量上一次要約 20 µs，原本每步發布要 1.2 ms，RTF 掉到 0.8。改成手寫的 cross 之後，rover 每步發布（joints 與 truth 每步、imu 200 Hz、odom 50 Hz）約 0.3 ms，每步 physics 加發布約 0.45 ms，RTF 1.00。
+- **驗證**：
+  - 單元測試：Python 21 個（新加 `tests/test_kinematics.py`）、extension 10 個。
+  - `tests/check_world.py`（從世界外面，`--at-rest`）：imu 200.0、joints 500.0、odom 50.0、truth 500.0 則／模擬秒，stamp 都在 step 的格點上，frame 正確，靜止時 IMU 讀 (0, 0, 9.81)，RTF 1.0。
+  - fw-00 的 `isaac_smoke.sh s2`（fw 50a9c7e，測試世界，domain 78）：通過。imu 200/s、joints 500/s、truth 500/s、wave 50/s，box 正常結束。smoke 的圖沒有綁 odom，只列出、沒有實際用到。
+- **測試工具**：`tests/test_world.sh start|rover|stop|logs`（自己的容器 `fw_sim_test`、port 47812、domain 78）、`tests/world_ctl.py`（控制通道的一個請求）。控制通道遇到非 ValueError 的例外時，會把 traceback 印進 log。
+- **重新連線要靠的名字**（導師確認過）：fw 的 `sim: { robot: rover }` 比對的是 `/fw_sim/world` 的 `instances[].robot`，也就是 robot.yaml 的 `name`。`instance:` 比對的是 ns。extension 記住 `{folder, ns}`，每次 Start 用同一個 ns 放回去（`Robots.sync`），不會重新編號。entry 名稱照 robot.yaml 原樣發布。
+- **S2 新增的待辦**：
+  - [ ] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
+  - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
+  - [ ] IMU 和 odometry 的雜訊、bias、漂移：robot.yaml 可以加世界自己的欄位（例如 `noise:`）。
+  - [ ] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。

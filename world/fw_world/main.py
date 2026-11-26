@@ -26,6 +26,8 @@ def parse_args(argv):
                    help="seconds between rendered frames; 0 (default): render only when a camera or lidar needs a frame")
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
     p.add_argument("--paused", action="store_true", help="open paused")
+    p.add_argument("--sensor-qos", choices=["reliable", "best_effort"], default="reliable",
+                   help="reliability of the sensor and truth publishers (keep_last 10; default reliable)")
     p.add_argument("--cpu-threads", type=int, default=4,
                    help="Kit's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU "
                         "for nothing; PhysX runs on the stepping thread (fw_sim.kit), so few are needed. With a "
@@ -54,6 +56,7 @@ class WorldServer:
         from .instances import Instances
         from .participants import Participants
         from .ros_io import RosIO
+        from .sensors import InstanceSensors, sensor_qos
 
         self.args, self.app, self.protocol = args, app, protocol
         self.dt = args.dt
@@ -70,6 +73,11 @@ class WorldServer:
         self.instances = Instances(self.log)
         self.participants = Participants()
         self.next_prune = 0.0
+        self.sensors = {}  # ns -> sensors.InstanceSensors
+        self.make_sensors = lambda inst: InstanceSensors(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log,
+                                                         lambda name: self.instances.link_path(inst.ns, name))
+        self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
+        self.gravity = (0.0, 0.0, -9.81)
 
         # Isaac Sim 6.x experimental API: physics and rendering are stepped separately
         self.sim, self.rendering, self.app_utils = SimulationManager, RenderingManager, app_utils
@@ -131,10 +139,49 @@ class WorldServer:
         # app.update(); the loop never calls it, so do one frame now. RenderingManager.render() is an
         # app.update() that does not advance the physics.
         self.rendering.render()
+        self.bind_sensors()
         for line in self.participants.recheck(self.mode, self.instances.namespaces()):
             self.log(line, "warn")
         self.publish_world()
         self.broadcast_participants()
+
+    def make_sim_view(self):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        import omni.physics.tensors as tensors
+
+        if self.sim_view is not None:
+            self.sim_view.invalidate()
+        stage = stage_utils.get_current_stage(backend="usd")
+        self.sim_view = tensors.create_simulation_view("numpy", stage_id=stage_utils.get_stage_id(stage))
+        self.sim_view.set_subspace_roots("/")
+        g = self.sim_view.get_gravity()
+        self.gravity = tuple(float(x) for x in (g if not hasattr(g, "x") else (g.x, g.y, g.z)))
+        return stage
+
+    def bind_sensors(self):
+        """Bind every instance's sensors to a new physics view. A robot added while the physics runs
+        sometimes reaches PhysX incomplete (only its root body, no joints: seen with the first robot
+        of a new world); then the physics is loaded again from USD once (timeline stop and play,
+        which puts every robot back where USD has it)."""
+        if not self.sensors:
+            return
+        for attempt in (1, 2):
+            stage = self.make_sim_view()
+            problems = [why for why in (s.bind(self.sim_view, stage) for s in self.sensors.values()) if why]
+            if not problems:
+                break
+            if attempt == 1:
+                self.log(f"{'; '.join(problems)}: loading the physics again", "warn")
+                self.app_utils.stop()
+                self.rendering.render()
+                self.app_utils.play()
+                self.rendering.render()
+                self.sim.step()  # the first step after play creates the PhysX scene
+            else:
+                self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
+        for ns in sorted(self.sensors):
+            inst = self.instances.by_ns[ns]
+            self.log(f"{ns}: built sensors {inst.sensors or 'none'}, truth {inst.truth or 'none'}")
 
     # -- control channel -----------------------------------------------------------------
     def status(self):
@@ -158,10 +205,14 @@ class WorldServer:
             return self.status()
         if cmd == "add_instance":
             inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"))
+            self.sensors[inst.ns] = self.make_sensors(inst)
             self.instances_changed()
             return {"instance": inst.summary()}
         if cmd == "remove_instance":
             self.instances.remove(req["ns"])
+            gone = self.sensors.pop(req["ns"], None)
+            if gone:
+                gone.close()
             self.instances_changed()
             return {}
         if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
@@ -215,6 +266,8 @@ class WorldServer:
         t1 = time.perf_counter()
         self.k += 1
         self.t_ns += self.dt_ns
+        for s in self.sensors.values():  # this step's data, then its /clock
+            s.publish(self.k, self.dt, self.t_ns, self.gravity)
         self.ros.publish_clock(self.t_ns)
         self.cost["step"] += t1 - t0
         self.cost["steps"] += 1

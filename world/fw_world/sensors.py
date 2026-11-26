@@ -1,0 +1,266 @@
+"""S2: what an instance publishes from the physics: imu, joint_state, odometry and truth.
+
+Everything is read from PhysX through one tensor-API articulation view per instance (PhysX does
+not write poses back to USD, so USD is read only once, for each frame's fixed offset on its link).
+Messages go out through the world's own rclpy node, at `protocol.due` steps, stamped with the
+step's simulated time, before that step's /clock (the order lockstep needs).
+
+camera, depth and lidar need rendering (S4); custom entries have no source yet. Neither is built,
+so neither is listed in /fw_sim/world (fw goes by that list).
+"""
+
+import numpy as np
+
+from . import kinematics as km
+from . import protocol
+
+BUILT_HERE = ("imu", "joint_state", "odometry")
+
+
+def sensor_qos(name, depth=10):
+    """The QoS of sensor and truth publishers: 'reliable' (default) or 'best_effort', keep_last `depth`."""
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
+
+    rel = {"reliable": ReliabilityPolicy.RELIABLE, "best_effort": ReliabilityPolicy.BEST_EFFORT}[name]
+    return QoSProfile(depth=depth, history=HistoryPolicy.KEEP_LAST, reliability=rel, durability=DurabilityPolicy.VOLATILE)
+
+
+def _usd_pose(cache, prim):
+    m = cache.GetLocalToWorldTransform(prim)
+    t = m.ExtractTranslation()
+    r = m.RemoveScaleShear().ExtractRotationQuat()
+    im = r.GetImaginary()
+    return np.array([t[0], t[1], t[2]]), np.array([im[0], im[1], im[2], r.GetReal()])
+
+
+class Frame:
+    """robot.yaml's `frame`: a link of the articulation, or a prim fixed below one."""
+
+    def __init__(self, name, link_index, offset_p, offset_q):
+        self.name, self.link, self.offset_p, self.offset_q = name, link_index, offset_p, offset_q
+
+
+class InstanceSensors:
+    """The S2 publishers of one instance. Publishers live as long as the instance; the physics
+    binding (`bind`) is redone whenever the physics view is rebuilt (an instance added or removed)."""
+
+    def __init__(self, inst, node, qos, log, link_path):
+        """link_path(name): the prim of the frame called `name` in this instance (Instances.link_path)."""
+        self.inst, self.node, self.qos, self.log, self.link_path = inst, node, qos, log, link_path
+        self.view = None
+        self.pubs = {}  # sensor name -> (entry, publisher)
+        self.truth_pubs = {}  # link -> publisher
+        self.frames = {}  # frame name -> Frame
+        self.dofs = {}  # sensor name -> dof indices
+        self.odom_origin = {}  # sensor name -> (p, q) of its frame when first seen
+        self.sent = {}  # topic -> messages published this epoch (lockstep's `sent`)
+        self.warned = set()
+
+    # -- building ------------------------------------------------------------------------
+    def warn_once(self, key, text):
+        if key not in self.warned:
+            self.warned.add(key)
+            self.log(text, "warn")
+
+    def articulation_root(self, stage):
+        from pxr import Usd, UsdPhysics
+
+        roots = [str(p.GetPath()) for p in Usd.PrimRange(stage.GetPrimAtPath(self.inst.prim))
+                 if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
+        return roots[0] if roots else None
+
+    def expected(self, stage):
+        """(rigid bodies, joints) under the instance in USD: what a complete articulation holds."""
+        from pxr import Usd, UsdPhysics
+
+        bodies = joints = 0
+        for p in Usd.PrimRange(stage.GetPrimAtPath(self.inst.prim)):
+            if p.HasAPI(UsdPhysics.RigidBodyAPI):
+                bodies += 1
+            elif p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint):
+                joints += 1
+        return bodies, joints
+
+    def bind(self, sim_view, stage):
+        """Make the articulation view and resolve frames and joints. Returns None when bound, or why
+        the physics does not hold this instance completely (the caller reloads the physics once)."""
+        self.view = None
+        root = self.articulation_root(stage)
+        if root is None:
+            self.warn_once("noroot", f"{self.inst.ns}: no articulation root under {self.inst.prim}; "
+                                     f"no sensors or truth (a robot that is not an articulation is not supported yet)")
+            return None
+        try:  # right after a robot is added, PhysX may not hold it yet: the view is empty (no backend)
+            view = sim_view.create_articulation_view(root)
+            meta = view.shared_metatype if view is not None and view.count == 1 else None
+        except Exception:
+            view = meta = None
+        bodies, joints = self.expected(stage)
+        if meta is None or meta.link_count < bodies or meta.dof_count < joints:
+            have = f"{meta.link_count} links, {meta.dof_count} dofs" if meta else "nothing"
+            return f"{self.inst.ns}: PhysX has {have}; USD has {bodies} bodies, {joints} moving joints"
+        self.view = view
+        self.link_paths = list(view.link_paths[0])
+        self.dof_names = list(meta.dof_names)
+        self.coms = np.asarray(view.get_coms())[0][:, :3]
+        self.build(stage)
+        return None
+
+    def frame(self, name, stage, cache):
+        """Resolve a frame by prim name (Instances.link_path) to its link and fixed offset."""
+        if name in self.frames:
+            return self.frames[name]
+        from pxr import Sdf
+
+        path = self.link_path(name)
+        p = Sdf.Path(path)
+        while p != Sdf.Path.absoluteRootPath and str(p) not in self.link_paths:
+            p = p.GetParentPath()
+        if str(p) not in self.link_paths:
+            raise ValueError(f"frame {name!r} ({path}) is not on any link of the articulation")
+        lp, lq = _usd_pose(cache, stage.GetPrimAtPath(p))
+        fp, fq = _usd_pose(cache, stage.GetPrimAtPath(path))
+        op, oq = km.relative(lp, lq, fp, fq)
+        f = Frame(name, self.link_paths.index(str(p)), op, oq)
+        self.frames[name] = f
+        return f
+
+    def build(self, stage):
+        from pxr import UsdGeom
+
+        cache = UsdGeom.XformCache()
+        robot, ns = self.inst.robot, self.inst.ns
+        built = []
+        for n, e in robot["sensors"].items():
+            kind = e["kind"]
+            if kind not in BUILT_HERE:
+                self.warn_once(("later", n), f"{ns}/{n}: {kind} is not built yet (camera, depth, lidar: S4; custom: later)")
+                continue
+            try:
+                if kind == "joint_state":
+                    missing = [j for j in e["joints"] if j not in self.dof_names]
+                    if missing:
+                        raise ValueError(f"joints {missing} are not in the model (it has {self.dof_names})")
+                    self.dofs[n] = np.array([self.dof_names.index(j) for j in e["joints"]])
+                else:
+                    self.frame(e.get("frame") or n, stage, cache)
+            except ValueError as err:
+                self.warn_once(("bad", n), f"{ns}/{n}: not built: {err}")
+                continue
+            built.append(n)
+            if n not in self.pubs:
+                self.pubs[n] = (e, self.node.create_publisher(_msg_class(protocol.sensor_type(e)), f"/{ns}/{n}", self.qos))
+        truth = []
+        for link in robot["truth"]:
+            try:
+                self.frame(link, stage, cache)
+            except ValueError as err:
+                self.warn_once(("truth", link), f"{ns}/truth/{link}: not built: {err}")
+                continue
+            truth.append(link)
+            if link not in self.truth_pubs:
+                from nav_msgs.msg import Odometry
+
+                self.truth_pubs[link] = self.node.create_publisher(Odometry, f"/{ns}/truth/{link}", self.qos)
+        self.inst.sensors, self.inst.truth = built, truth
+
+    def close(self):
+        for _, pub in self.pubs.values():
+            self.node.destroy_publisher(pub)
+        for pub in self.truth_pubs.values():
+            self.node.destroy_publisher(pub)
+        self.pubs, self.truth_pubs, self.view = {}, {}, None
+
+    # -- publishing ----------------------------------------------------------------------
+    def publish(self, k, dt, t_ns, gravity):
+        if self.view is None:
+            return
+        due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if protocol.due(e.get("rate"), k, dt)]
+        if not due and not self.truth_pubs:
+            return
+        from builtin_interfaces.msg import Time
+
+        stamp = Time(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000)
+        tf = np.asarray(self.view.get_link_transforms())[0]
+        vel = np.asarray(self.view.get_link_velocities())[0]
+        acc = None
+        if any(e["kind"] == "imu" for _, e, _ in due):
+            acc = np.asarray(self.view.get_link_accelerations())[0]
+        q = qd = None
+        if any(e["kind"] == "joint_state" for _, e, _ in due):
+            q, qd = np.asarray(self.view.get_dof_positions())[0], np.asarray(self.view.get_dof_velocities())[0]
+
+        def state(name, with_acc=False):
+            f = self.frames[name]
+            return km.frame_state(tf[f.link], vel[f.link], self.coms[f.link], f.offset_p, f.offset_q,
+                                  acc[f.link] if with_acc else None)
+
+        for n, e, pub in due:
+            kind, frame = e["kind"], e.get("frame") or n
+            if kind == "imu":
+                m = imu_msg(stamp, frame, *km.imu_reading(state(frame, True), gravity))
+            elif kind == "odometry":
+                s = state(frame)
+                if n not in self.odom_origin:
+                    self.odom_origin[n] = (s.p, s.q)
+                p, qq = km.relative(*self.odom_origin[n], s.p, s.q)
+                m = odom_msg(stamp, "odom", frame, p, qq, *km.body_twist(s))
+            else:
+                idx = self.dofs[n]
+                m = joint_msg(stamp, frame, e["joints"], q[idx], qd[idx])
+            pub.publish(m)
+            self.count(f"/{self.inst.ns}/{n}")
+        for link, pub in self.truth_pubs.items():
+            s = state(link)
+            pub.publish(odom_msg(stamp, "world", link, s.p, s.q, *km.body_twist(s)))
+            self.count(f"/{self.inst.ns}/truth/{link}")
+
+    def count(self, topic):
+        self.sent[topic] = self.sent.get(topic, 0) + 1
+
+
+def _msg_class(type_name):
+    pkg, _, name = type_name.split("/")
+    return getattr(__import__(f"{pkg}.msg", fromlist=[name]), name)
+
+
+def _header(m, stamp, frame):
+    m.header.stamp = stamp
+    m.header.frame_id = frame
+    return m
+
+
+def imu_msg(stamp, frame, q, w, a):
+    from sensor_msgs.msg import Imu
+
+    m = _header(Imu(), stamp, frame)
+    o = m.orientation
+    o.x, o.y, o.z, o.w = (float(x) for x in q)
+    av, la = m.angular_velocity, m.linear_acceleration
+    av.x, av.y, av.z = (float(x) for x in w)
+    la.x, la.y, la.z = (float(x) for x in a)
+    return m
+
+
+def odom_msg(stamp, frame, child, p, q, v, w):
+    from nav_msgs.msg import Odometry
+
+    m = _header(Odometry(), stamp, frame)
+    m.child_frame_id = child
+    pp, o = m.pose.pose.position, m.pose.pose.orientation
+    pp.x, pp.y, pp.z = (float(x) for x in p)
+    o.x, o.y, o.z, o.w = (float(x) for x in q)
+    lin, ang = m.twist.twist.linear, m.twist.twist.angular
+    lin.x, lin.y, lin.z = (float(x) for x in v)
+    ang.x, ang.y, ang.z = (float(x) for x in w)
+    return m
+
+
+def joint_msg(stamp, frame, names, q, qd):
+    from sensor_msgs.msg import JointState
+
+    m = _header(JointState(), stamp, frame)
+    m.name = list(names)
+    m.position = [float(x) for x in q]
+    m.velocity = [float(x) for x in qd]
+    return m
