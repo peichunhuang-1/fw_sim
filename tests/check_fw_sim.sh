@@ -1,0 +1,24 @@
+#!/bin/bash
+# End to end with fw (plan S5): a test world of its own (tests/test_world.sh: fw_sim_test, port
+# 47812, ROS_DOMAIN_ID 78), the rover at the origin, then fw's own stage check against it
+# (fw/docker/isaac_smoke.sh, from fw's checkout), then the world is removed.
+#
+#   tests/check_fw_sim.sh <fw checkout: the folder with docker/isaac_smoke.sh> [s1|s2|s3|s5] [--keep]
+#
+# s5 is the closed loop: fw reads the rover's truth, a controller in the graph drives the wheels
+# 1 m ahead, and the world's truth must end there and stay. Default stage: s5. --keep leaves the
+# world running afterwards.
+set -eo pipefail
+FW=${1:?usage: $0 <fw checkout> [stage] [--keep]}
+STAGE=${2:-s5}
+KEEP=${3:-}
+HERE=$(cd "$(dirname "$0")" && pwd)
+DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
+[ -f "$FW/docker/isaac_smoke.sh" ] || { echo "$FW has no docker/isaac_smoke.sh"; exit 2; }
+
+cleanup() { [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
+trap cleanup EXIT
+"$HERE/test_world.sh" start
+"$HERE/test_world.sh" rover r1 > /dev/null
+docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v fw-sim-cache:/cache -v "$(cd "$FW" && pwd)":/src:ro \
+    fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"

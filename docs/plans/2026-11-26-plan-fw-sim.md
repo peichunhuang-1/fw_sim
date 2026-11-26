@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S5。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S4。
 
 ## 契約
 
@@ -219,3 +219,17 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - 用 SimulationManager 的 warp view，或 omni.physx 的 rigid body 介面，看看是不是比較便宜；
     - 只在收到命令時設定，加上每 N 步補一次（摩擦會讓速度在兩次設定之間掉一點）；
     - 改成在 root 上加一個 velocity drive 或 D6 joint，讓 PhysX 自己追 twist。
+
+## S5 結果（2026-11-27）
+
+- **閉環**：fw-00 在 fw 的 `check_fw_isaac.py` 加了 `s5`（fw 0b7dd23）：
+  - 迴路：truth/base_link（只有 sim 才有的 block）→ GoAhead（fw 範例套件裡的 P 控制器，往起始方向前進 1 m）→ WheelJs → wheels（joint_velocity）。
+  - 判定：在世界時間 12 秒內，世界的 truth 停在目標 ±0.1 m 內、最後一秒移動不到 1 cm，而且 box 正常結束。
+  - 所有 port 都是 .msg 型別，所以不需要 TypeAdapter。
+- **我們這邊的一個指令**：`tests/check_fw_sim.sh <fw checkout> [s1|s2|s3|s5] [--keep]`。它會開一個自己的測試世界、把 rover 放在原點、跑 fw 的 `isaac_smoke.sh`，最後移除世界。plan 裡原本的 `tests/check_fw_sim.py` 就是它，因為 graph 和 block 都在 fw 那邊，我們不另外寫一份。
+- **結果**：fw-00 跑的和 `tests/check_fw_sim.sh` 跑的都通過。
+  - rover 停在前方 0.981 m，世界時間 3.4 秒時第一次進入目標範圍。
+  - 最後一秒只移動了 0.0001 m，truth 的 twist 為 0。
+  - RTF 約 0.97（有相機的 render）。
+- **查過的事**：第一次跑時，fw 看到 rover 靜止時 truth twist 有 0.25 m/s。原因是 fw 舊版的控制器在目標附近來回切換輪子方向，車身在原地抖動，所以不是世界的問題。靜止時，以及開動再停下之後，twist 都是 0。
+- **使用者還不能用自己的驅動迴路**（fw 端的缺口 #1，導師早上會跟使用者確認）：ekf_nav 的 WheelBus / SpeedPid / WheelMotors 用的是自訂型別（WheelSpeeds、MotorCommand），要先有轉成 JointState 的 TypeAdapter，才能綁到世界的 wheels。世界端不需要改。
