@@ -55,6 +55,7 @@ class InstanceSensors:
         self.odom_origin = {}  # sensor name -> (p, q) of its frame when first seen
         self.sent = {}  # topic -> messages published this epoch (lockstep's `sent`)
         self.warned = set()
+        self.reuse = {}  # topic -> the message last published there: filled in again rather than made anew
         self.cameras = {}  # sensor name -> perception.Camera (made once: USD prims and render products)
         self.lidars = {}  # sensor name -> perception.Lidar
         self.info_pubs = {}  # camera name -> CameraInfo publisher
@@ -225,14 +226,15 @@ class InstanceSensors:
 
         for n, e, pub in due:
             kind, frame = e["kind"], e.get("frame") or n
+            topic = f"/{self.inst.ns}/{n}"
             if kind == "imu":
-                m = imu_msg(stamp, frame, *km.imu_reading(state(frame, True), gravity))
+                m = imu_msg(stamp, frame, *km.imu_reading(state(frame, True), gravity), m=self.reuse.get(topic))
             elif kind == "odometry":
                 s = state(frame)
                 if n not in self.odom_origin:
                     self.odom_origin[n] = (s.p, s.q)
                 p, qq = km.relative(*self.odom_origin[n], s.p, s.q)
-                m = odom_msg(stamp, "odom", frame, p, qq, *km.body_twist(s))
+                m = odom_msg(stamp, "odom", frame, p, qq, *km.body_twist(s), m=self.reuse.get(topic))
             elif kind in ("camera", "depth"):
                 c = self.cameras[n]
                 frame_data = c.read()
@@ -247,13 +249,18 @@ class InstanceSensors:
                 m = laser_msg(stamp, frame, L, ranges) if e.get("scan") else cloud_msg(stamp, frame, L, ranges)
             else:
                 idx = self.dofs[n]
-                m = joint_msg(stamp, frame, e["joints"], q[idx], qd[idx])
-            pub.publish(m)
-            self.count(f"/{self.inst.ns}/{n}")
+                m = joint_msg(stamp, frame, e["joints"], q[idx], qd[idx], m=self.reuse.get(topic))
+            pub.publish(m)  # serialized here, so the message can be filled in again next time
+            if kind in ("imu", "odometry", "joint_state"):
+                self.reuse[topic] = m
+            self.count(topic)
         for link, pub in self.truth_pubs.items():
             s = state(link)
-            pub.publish(odom_msg(stamp, "world", link, s.p, s.q, *km.body_twist(s)))
-            self.count(f"/{self.inst.ns}/truth/{link}")
+            topic = f"/{self.inst.ns}/truth/{link}"
+            m = odom_msg(stamp, "world", link, s.p, s.q, *km.body_twist(s), m=self.reuse.get(topic))
+            pub.publish(m)
+            self.reuse[topic] = m
+            self.count(topic)
 
     def count(self, topic):
         self.sent[topic] = self.sent.get(topic, 0) + 1
@@ -270,10 +277,13 @@ def _header(m, stamp, frame):
     return m
 
 
-def imu_msg(stamp, frame, q, w, a):
-    from sensor_msgs.msg import Imu
+def imu_msg(stamp, frame, q, w, a, m=None):
+    """m: a message to fill in again (building a new one costs more than setting its fields)."""
+    if m is None:
+        from sensor_msgs.msg import Imu
 
-    m = _header(Imu(), stamp, frame)
+        m = Imu()
+    _header(m, stamp, frame)
     o = m.orientation
     o.x, o.y, o.z, o.w = (float(x) for x in q)
     av, la = m.angular_velocity, m.linear_acceleration
@@ -282,11 +292,13 @@ def imu_msg(stamp, frame, q, w, a):
     return m
 
 
-def odom_msg(stamp, frame, child, p, q, v, w):
-    from nav_msgs.msg import Odometry
+def odom_msg(stamp, frame, child, p, q, v, w, m=None):
+    if m is None:
+        from nav_msgs.msg import Odometry
 
-    m = _header(Odometry(), stamp, frame)
-    m.child_frame_id = child
+        m = Odometry()
+        m.child_frame_id = child
+    _header(m, stamp, frame)
     pp, o = m.pose.pose.position, m.pose.pose.orientation
     pp.x, pp.y, pp.z = (float(x) for x in p)
     o.x, o.y, o.z, o.w = (float(x) for x in q)
@@ -296,11 +308,13 @@ def odom_msg(stamp, frame, child, p, q, v, w):
     return m
 
 
-def joint_msg(stamp, frame, names, q, qd):
-    from sensor_msgs.msg import JointState
+def joint_msg(stamp, frame, names, q, qd, m=None):
+    if m is None:
+        from sensor_msgs.msg import JointState
 
-    m = _header(JointState(), stamp, frame)
-    m.name = list(names)
+        m = JointState()
+        m.name = list(names)
+    _header(m, stamp, frame)
     m.position = [float(x) for x in q]
     m.velocity = [float(x) for x in qd]
     return m

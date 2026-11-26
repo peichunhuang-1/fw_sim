@@ -383,3 +383,17 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 可以做成 robot.yaml 裡世界自己的欄位（例如 `solver_iterations: 8`），讓機器人的作者自己決定；
   - 或改成世界的預設值。
 - S3 的待辦「base_twist 每步要多花約 2 ms」的原因，以這一段為準：不是 `set_root_velocities`，而是 articulation 醒著。
+
+## S4 的 RTF：便宜的那幾項（2026-11-27）
+
+- **lidar 快了 4.4 倍**：一次 360 條光線的掃描從 7.69 ms 降到 1.76 ms，結果逐點相同。
+  - 做法：整圈光線一次用一個旋轉矩陣轉到世界座標，每條光線只剩 raycast 本身。
+  - 一次 `raycast_closest` 約 6.3 µs，所以在 Python 裡已經接近極限。要再快，就要用批次（C++ 的 PhysX lidar 或 warp）。
+- **訊息重用**：每個 topic 留著上一則 Imu、Odometry、JointState，下次只填欄位，不重新建構（`publish()` 當下就序列化完，所以可以安全重用）。
+- **結果**：
+  - 兩台機器人、camera、depth、lidar 全開：RTF 0.58 → 0.62。
+  - 一台 rover：RTF 0.96。
+- **剩下的大項**：
+  - 兩台的相機時間沒有對齊（10 Hz 與 15 Hz，每秒約 25 次 render × 7.5 ms ≈ 190 ms）。對齊會改變影像的時間點，所以沒有改，要使用者決定。
+  - Python 發布，每台每步約 0.5 ms。
+  - 機器人在動時，PhysX 每步 1.8 ms（solver iteration，見上一段）。
