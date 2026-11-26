@@ -5,8 +5,8 @@ not write poses back to USD, so USD is read only once, for each frame's fixed of
 Messages go out through the world's own rclpy node, at `protocol.due` steps, stamped with the
 step's simulated time, before that step's /clock (the order lockstep needs).
 
-camera, depth and lidar need rendering (S4); custom entries have no source yet. Neither is built,
-so neither is listed in /fw_sim/world (fw goes by that list).
+camera, depth and lidar (S4) are made in perception.py and published from here; custom entries
+have no source yet, so they are not built and not listed in /fw_sim/world (fw goes by that list).
 """
 
 import numpy as np
@@ -14,7 +14,7 @@ import numpy as np
 from . import kinematics as km
 from . import protocol
 
-BUILT_HERE = ("imu", "joint_state", "odometry")
+BUILT_HERE = ("imu", "joint_state", "odometry", "camera", "depth", "lidar")
 
 
 def sensor_qos(name, depth=10):
@@ -55,6 +55,9 @@ class InstanceSensors:
         self.odom_origin = {}  # sensor name -> (p, q) of its frame when first seen
         self.sent = {}  # topic -> messages published this epoch (lockstep's `sent`)
         self.warned = set()
+        self.cameras = {}  # sensor name -> perception.Camera (made once: USD prims and render products)
+        self.lidars = {}  # sensor name -> perception.Lidar
+        self.info_pubs = {}  # camera name -> CameraInfo publisher
 
     # -- building ------------------------------------------------------------------------
     def warn_once(self, key, text):
@@ -134,7 +137,7 @@ class InstanceSensors:
         for n, e in robot["sensors"].items():
             kind = e["kind"]
             if kind not in BUILT_HERE:
-                self.warn_once(("later", n), f"{ns}/{n}: {kind} is not built yet (camera, depth, lidar: S4; custom: later)")
+                self.warn_once(("later", n), f"{ns}/{n}: {kind} is not built yet (custom: later)")
                 continue
             try:
                 if kind == "joint_state":
@@ -144,6 +147,16 @@ class InstanceSensors:
                     self.dofs[n] = np.array([self.dof_names.index(j) for j in e["joints"]])
                 else:
                     self.frame(e.get("frame") or n, stage, cache)
+                if kind in ("camera", "depth") and n not in self.cameras:
+                    from .perception import Camera
+                    from sensor_msgs.msg import CameraInfo
+
+                    self.cameras[n] = Camera(n, e, self.link_path(e.get("frame") or n), stage)
+                    self.info_pubs[n] = self.node.create_publisher(CameraInfo, f"/{ns}/{n}/camera_info", self.qos)
+                if kind == "lidar" and n not in self.lidars:
+                    from .perception import Lidar
+
+                    self.lidars[n] = Lidar(n, e, self.inst.prim)
             except ValueError as err:
                 self.warn_once(("bad", n), f"{ns}/{n}: not built: {err}")
                 continue
@@ -165,6 +178,11 @@ class InstanceSensors:
         self.inst.sensors, self.inst.truth = built, truth
 
     def close(self):
+        for c in self.cameras.values():
+            c.destroy()
+        for pub in self.info_pubs.values():
+            self.node.destroy_publisher(pub)
+        self.cameras, self.lidars, self.info_pubs = {}, {}, {}
         for _, pub in self.pubs.values():
             self.node.destroy_publisher(pub)
         for pub in self.truth_pubs.values():
@@ -172,6 +190,11 @@ class InstanceSensors:
         self.pubs, self.truth_pubs, self.view = {}, {}, None
 
     # -- publishing ----------------------------------------------------------------------
+    def needs_render(self, k, dt):
+        """Whether a camera of this instance is due at step k (the world renders once for all)."""
+        return self.view is not None and any(
+            protocol.due(self.pubs[n][0].get("rate"), k, dt) for n in self.cameras if n in self.pubs)
+
     def publish(self, k, dt, t_ns, gravity):
         if self.view is None:
             return
@@ -205,6 +228,18 @@ class InstanceSensors:
                     self.odom_origin[n] = (s.p, s.q)
                 p, qq = km.relative(*self.odom_origin[n], s.p, s.q)
                 m = odom_msg(stamp, "odom", frame, p, qq, *km.body_twist(s))
+            elif kind in ("camera", "depth"):
+                c = self.cameras[n]
+                frame_data = c.read()
+                if frame_data is None:
+                    continue  # nothing rendered yet (the first frames)
+                m = image_msg(stamp, frame, c.w, c.h, *frame_data)
+                self.info_pubs[n].publish(camera_info_msg(stamp, frame, c.w, c.h, c.k))
+            elif kind == "lidar":
+                s = state(frame)
+                L = self.lidars[n]
+                ranges = L.scan(s.p, s.q)
+                m = laser_msg(stamp, frame, L, ranges) if e.get("scan") else cloud_msg(stamp, frame, L, ranges)
             else:
                 idx = self.dofs[n]
                 m = joint_msg(stamp, frame, e["joints"], q[idx], qd[idx])
@@ -263,4 +298,51 @@ def joint_msg(stamp, frame, names, q, qd):
     m.name = list(names)
     m.position = [float(x) for x in q]
     m.velocity = [float(x) for x in qd]
+    return m
+
+
+def image_msg(stamp, frame, w, h, encoding, step, data):
+    from sensor_msgs.msg import Image
+
+    m = _header(Image(), stamp, frame)
+    m.width, m.height, m.encoding, m.step = w, h, encoding, step
+    m.data = data
+    return m
+
+
+def camera_info_msg(stamp, frame, w, h, k):
+    from sensor_msgs.msg import CameraInfo
+
+    m = _header(CameraInfo(), stamp, frame)
+    m.width, m.height = w, h
+    m.distortion_model = "plumb_bob"
+    m.d = [0.0] * 5
+    m.k = k
+    m.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+    m.p = [k[0], 0.0, k[2], 0.0, 0.0, k[4], k[5], 0.0, 0.0, 0.0, 1.0, 0.0]
+    return m
+
+
+def laser_msg(stamp, frame, lidar, ranges):
+    from sensor_msgs.msg import LaserScan
+
+    m = _header(LaserScan(), stamp, frame)
+    m.angle_min = lidar.angle_min
+    m.angle_increment = lidar.angle_inc
+    m.angle_max = lidar.angle_min + lidar.angle_inc * (lidar.n - 1)
+    m.range_min, m.range_max = lidar.rmin, lidar.rmax
+    m.ranges = ranges.tolist()
+    return m
+
+
+def cloud_msg(stamp, frame, lidar, ranges):
+    from sensor_msgs.msg import PointCloud2, PointField
+
+    hit = np.isfinite(ranges)
+    pts = (lidar.dirs[hit] * ranges[hit, None]).astype(np.float32)
+    m = _header(PointCloud2(), stamp, frame)
+    m.height, m.width = 1, len(pts)
+    m.fields = [PointField(name=c, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, c in enumerate("xyz")]
+    m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 12, 12 * len(pts), True
+    m.data = pts.tobytes()
     return m

@@ -1,6 +1,6 @@
 # 計畫：fw_sim（套件 A，fw 模擬器協定的世界端）
 
-> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步是 S4。
+> 狀態：2026-11-26 使用者確認架構與分期。S0、S1、S2、S3、S5、S4 完成（見下方各期的「結果」）；優化暫停，待查項目在「待查與待辦」。2026-11-27 導師（fw-sim-80）把順序改成 S2 → S3 → S5 → S4：先讓資料進出、閉環能跑，影像與 lidar 之後再做。下一步：P2 reset、P3 lockstep。
 
 ## 契約
 
@@ -39,7 +39,8 @@ tests/       test_protocol.py（unittest）；之後加 conformance.py
 | `/clock` | rclpy，每個 physics step 發一次 | 協定要求每個 step 都發；OG 的 tick 是跟 render frame 走的 |
 | `/fw_sim/*` | rclpy | JSON String、特定 QoS、查 ROS graph |
 | imu / odometry / joint_state | rclpy，讀 PhysX 的 tensor view（S2 改的，見「S2 結果」） | 一步只讀一次 physics；rate 和 `sent` 都在同一個地方算 |
-| camera / depth / lidar | OmniGraph，on-demand，在 `due(k)` 時才 evaluate（S4） | 由我們控制 rate，也能算出 lockstep 要的 `sent` |
+| camera / depth | replicator 的 render product 加 annotator，只在有相機到期的那一步 render，用 rclpy 發布（S4） | 由我們控制 rate，也能算出 lockstep 要的 `sent` |
+| lidar | PhysX 的 scene query raycast，不用 render（S4） | 便宜，和 render 無關 |
 | 致動器 | rclpy 訂閱，再呼叫 Articulation API | 下一個 step 生效並持續；名單外的 joint 只警告一次；計算收到的命令數 |
 | truth | rclpy，讀 PhysX 的 link pose 和 velocity | frame 是 `world`，covariance 為 0 |
 
@@ -233,3 +234,49 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - RTF 約 0.97（有相機的 render）。
 - **查過的事**：第一次跑時，fw 看到 rover 靜止時 truth twist 有 0.25 m/s。原因是 fw 舊版的控制器在目標附近來回切換輪子方向，車身在原地抖動，所以不是世界的問題。靜止時，以及開動再停下之後，twist 都是 0。
 - **使用者還不能用自己的驅動迴路**（fw 端的缺口 #1，導師早上會跟使用者確認）：ekf_nav 的 WheelBus / SpeedPid / WheelMotors 用的是自訂型別（WheelSpeeds、MotorCommand），要先有轉成 JointState 的 TypeAdapter，才能綁到世界的 wheels。世界端不需要改。
+
+## S4 結果（2026-11-27）
+
+- **camera / depth**（`perception.py`）：
+  - 在 entry 的 frame 底下建一個 USD camera，看向 frame 的 +x（REP-103）。
+  - 每台相機一個 replicator render product，大小是 entry 的 width × height，annotator 用 `rgb`（rgb8）或 `distance_to_image_plane`（32FC1，公尺）。
+  - 某一步有相機到期時，世界 render 一次（`RenderingManager.render()`，所有相機共用），再讀 annotator，同時發布 `camera_info`（K 依水平 FOV 算出，`fov` 是世界自己的欄位，預設 90°）。
+  - 要讓相機有畫面，需要三件事：
+    - `/omni/replicator/captureOnPlay` 必須在 play 之前打開，否則 annotator 一直是空的。
+    - 世界預設要放一盞 dome light，否則畫面全黑。
+    - `rep.orchestrator.step()` 不要用：它跟 app 的關閉有關聯，而且一次要 45 ms。
+- **lidar**：從 frame 出發、在它的 xy 平面上打一圈 PhysX raycast。
+  - 世界自己的欄位：`samples` 預設 360、`fov` 預設 360、`range_min` 0.1、`range_max` 30。
+  - 輸出 PointCloud2（只有打到的點，在 frame 座標），或寫 `scan: true` 時輸出 LaserScan（沒打到的是 inf）。
+  - 打到自己這台機器人的點不算。
+- **控制通道**：新增 `add_box`（name、size、position），放一個靜態、會碰撞的方塊，給測試用，也是場景的第一個積木。
+- **主迴圈的例外**：`app.close()` 會讓程序以 0 結束，來不及印出 traceback（看起來就像「Simulation App Shutting Down」，什麼都沒說）。現在會先把 traceback 印出來。
+- **驗證**（`tests/check_world.py`，兩台：r1 是 rover，r2 是有 depth 和 LaserScan 的變體，前方 2 m 有一面牆）：
+  - r1/front：64×48 rgb8，10 Hz，加 camera_info。
+  - r2/depth：80×60 32FC1，15 Hz。
+  - r1/lidar：PointCloud2，10 Hz，95 點（牆的寬度約 90°）。
+  - r2/lidar：LaserScan，5 Hz，87 點。
+  - 其他 topic 的 rate 都正確。
+- **資源**：
+  - 兩台機器人，camera、depth、lidar 全開時，world 程序的 RSS 峰值是 5.8 GiB（VmHWM 6.09 GB），比 S0 空世界的 6.3 GiB 還低，所以 RAM 不是問題。
+  - 頻寬（wall time，RTF 0.58 時量的）：
+
+    | topic | 頻寬 |
+    |---|---|
+    | truth | 212 KB/s |
+    | depth 80×60 | 185 KB/s |
+    | camera 64×48 | 63 KB/s |
+    | joints | 39 KB/s |
+    | imu | 38 KB/s |
+    | lidar | 6–9 KB/s |
+
+  - **CPU 才是瓶頸**：
+    - 一次 render 6–7.4 ms，一次 360 條光線的 lidar 掃描 7.5 ms（Python 每條光線呼叫一次）。
+    - 只有一台 rover（camera 10 Hz、lidar 10 Hz）時 RTF 0.95。
+    - 兩台時 RTF 0.58，因為兩台的相機時間沒有對齊，要分開 render，lidar 也加倍，每台每步還要發布約 0.7 ms。
+    - 資料都照世界的時間，所以結果正確，只是比 wall time 慢。
+- **S4 新增的待辦**：
+  - [ ] **lidar 改成一次批次 raycast**：可以用 Isaac 的 PhysX lidar（C++，`isaacsim.sensors.physx`，已經 deprecated）、RTX lidar（要 render），或自己用 warp 在 GPU 上打光線。目標是一次掃描小於 1 ms。
+  - [ ] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。
+  - [ ] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
+  - [ ] 相機的雜訊、曝光，以及 lidar 的多層（`channels`）都還沒做。

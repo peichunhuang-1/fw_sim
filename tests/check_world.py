@@ -104,7 +104,9 @@ def main():
 
 
 TYPES = {"sensor_msgs/msg/Imu": ("sensor_msgs.msg", "Imu"), "sensor_msgs/msg/JointState": ("sensor_msgs.msg", "JointState"),
-         "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry")}
+         "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry"), "sensor_msgs/msg/Image": ("sensor_msgs.msg", "Image"),
+         "sensor_msgs/msg/PointCloud2": ("sensor_msgs.msg", "PointCloud2"), "sensor_msgs/msg/LaserScan": ("sensor_msgs.msg", "LaserScan"),
+         "sensor_msgs/msg/CameraInfo": ("sensor_msgs.msg", "CameraInfo")}
 
 
 def watch_sensors(node, w):
@@ -114,6 +116,8 @@ def watch_sensors(node, w):
     topics = {}
     for i in w.get("instances", []):
         entries = [(n, e["topic"], e["type"], e["kind"], e.get("rate")) for n, e in i.get("sensors", {}).items()]
+        entries += [(n + "/camera_info", e["topic"] + "/camera_info", "sensor_msgs/msg/CameraInfo", "camera_info", e.get("rate"))
+                    for n, e in i.get("sensors", {}).items() if e["kind"] in ("camera", "depth")]
         entries += [(l, t, "nav_msgs/msg/Odometry", "truth", None) for l, t in i.get("truth", {}).items()]
         for name, topic, type_name, kind, rate in entries:
             if type_name not in TYPES:
@@ -156,6 +160,14 @@ def check_sensors(topics, dt_ns, at_rest):
             a = m.linear_acceleration
             if abs(a.z - 9.81) > 0.5 or abs(a.x) > 0.5 or abs(a.y) > 0.5:
                 problems.append(f"{topic}: at rest reads ({a.x:.2f}, {a.y:.2f}, {a.z:.2f}), want about (0, 0, 9.81)")
+        if kind in ("camera", "depth"):
+            want_enc = "rgb8" if kind == "camera" else "32FC1"
+            if m.encoding != want_enc or len(m.data) != m.step * m.height or m.width == 0:
+                problems.append(f"{topic}: {m.width}x{m.height} {m.encoding}, {len(m.data)} bytes")
+            print(f"  {m.width}x{m.height} {m.encoding}, mean byte {sum(m.data[::97]) / max(1, len(m.data[::97])):.1f}")
+        if kind == "lidar":
+            n = m.width * m.height if hasattr(m, "point_step") else sum(1 for r in m.ranges if r < float("inf"))
+            print(f"  {n} points")
         if kind == "truth":
             p = m.pose.pose.position
             print(f"  {t['name']} at ({p.x:.3f}, {p.y:.3f}, {p.z:.3f})")

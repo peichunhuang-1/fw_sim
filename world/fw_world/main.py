@@ -86,7 +86,14 @@ class WorldServer:
         self.sim, self.rendering, self.app_utils = SimulationManager, RenderingManager, app_utils
         stage_utils.create_new_stage()
         GroundPlane("/World/GroundPlane", positions=[0, 0, 0])
+        from pxr import UsdLux
+
+        UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/fw_sim_light").CreateIntensityAttr(1000.0)  # cameras see
         SimulationManager.set_physics_dt(args.dt)
+        # replicator's annotators (cameras, S4) stay empty unless it captures while the timeline plays
+        import carb
+
+        carb.settings.get_settings().set_bool("/omni/replicator/captureOnPlay", True)
         app_utils.play()  # ROS 2 bridge graphs only run while the timeline plays
 
         self.ros = RosIO()
@@ -223,6 +230,8 @@ class WorldServer:
                     gone.close()
             self.instances_changed()
             return {}
+        if cmd == "add_box":  # a static box that collides (tests, and the first piece of a scene)
+            return self.add_box(req["name"], req.get("size", [1, 1, 1]), req.get("position", [0, 0, 0.5]))
         if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
             path = req.get("path") or self.instances.link_path(req["ns"], req["link"])
             return self.pose(path)
@@ -232,6 +241,24 @@ class WorldServer:
             self.quit = True
             return {}
         raise ValueError(f"unknown command {cmd!r}")
+
+    def add_box(self, name, size, position):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Gf, UsdGeom, UsdPhysics
+
+        if not self.protocol.NAME.match(name):
+            raise ValueError(f"box name {name!r}: use only [a-z0-9_]")
+        path = f"/World/fw_sim_boxes/{name}"
+        stage = stage_utils.get_current_stage()
+        cube = UsdGeom.Cube.Define(stage, path)
+        cube.CreateSizeAttr(1.0)
+        xf = UsdGeom.XformCommonAPI(cube.GetPrim())
+        xf.SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
+        xf.SetScale(Gf.Vec3f(*[float(x) for x in size]))
+        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+        self.instances_changed()
+        self.log(f"box {name} at {position}, size {size}")
+        return {"path": path}
 
     def pose(self, path):
         import isaacsim.core.experimental.utils.stage as stage_utils
@@ -276,6 +303,11 @@ class WorldServer:
         t1 = time.perf_counter()
         self.k += 1
         self.t_ns += self.dt_ns
+        if any(s.needs_render(self.k, self.dt) for s in self.sensors.values()):
+            tr = time.perf_counter()
+            self.rendering.render()  # cameras due: one frame for all of them
+            self.cost["render"] += time.perf_counter() - tr
+            self.cost["renders"] += 1
         for s in self.sensors.values():  # this step's data, then its /clock
             s.publish(self.k, self.dt, self.t_ns, self.gravity)
         self.ros.publish_clock(self.t_ns)
@@ -354,6 +386,14 @@ def main(argv=None):
         server.run()
     except KeyboardInterrupt:
         pass
+    except BaseException:
+        # app.close() below ends the process (exit 0) before Python would print this
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise
     finally:
         server.close()
         app.close()
