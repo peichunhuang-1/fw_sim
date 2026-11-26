@@ -12,6 +12,13 @@ import { LaunchesView } from "./views/launches_view";
 import { WorldView, secs } from "./views/world_view";
 import { WorldController } from "./world_controller";
 
+/** The dialogs the commands open: fields so the VS Code tests (test/vscode) can answer them. */
+export const ui = {
+  pickFolder: async (o: vscode.OpenDialogOptions): Promise<string | undefined> => (await vscode.window.showOpenDialog(o))?.[0]?.fsPath,
+  ask: (o: vscode.InputBoxOptions): Thenable<string | undefined> => vscode.window.showInputBox(o),
+  confirm: (text: string, yes: string): Thenable<string | undefined> => vscode.window.showWarningMessage(text, { modal: true }, yes),
+};
+
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel("fw sim");
   const ctl = new WorldController(path.join(ctx.extensionPath, "dist", "world"), out);
@@ -19,10 +26,11 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   // the world is one per machine, so the robots in it are remembered per machine, not per workspace
   const robots = new Robots(ctl, ctx.globalState);
+  const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl) };
   ctx.subscriptions.push(
-    vscode.window.registerTreeDataProvider("fwSim.world", new WorldView(ctl)),
-    vscode.window.registerTreeDataProvider("fwSim.instances", new InstancesView(ctl, robots)),
-    vscode.window.registerTreeDataProvider("fwSim.launches", new LaunchesView(ctl)),
+    vscode.window.registerTreeDataProvider("fwSim.world", views.world),
+    vscode.window.registerTreeDataProvider("fwSim.instances", views.instances),
+    vscode.window.registerTreeDataProvider("fwSim.launches", views.launches),
   );
   ctl.on("attached", async () => {
     const failed = await robots.sync();
@@ -74,16 +82,15 @@ export function activate(ctx: vscode.ExtensionContext) {
   cmd("fwSim.refresh", "refresh", () => ctl.refresh());
   cmd("fwSim.showLog", "log", async () => out.show());
   cmd("fwSim.addRobot", "import robot", async () => {
-    const pick = await vscode.window.showOpenDialog({
+    const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
       openLabel: "Import robot", title: "A robot repository: a folder with robot.yaml at its root",
       defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
     });
-    if (!pick?.[0]) return;
-    const folder = pick[0].fsPath;
+    if (!folder) return;
     const robot = loadRobotFolder(folder); // report a bad robot.yaml before asking anything else
     const used = new Set([...robots.saved.map((s) => s.ns), ...ctl.state.instances.map((i) => i.ns)]);
-    const ns = await vscode.window.showInputBox({
+    const ns = await ui.ask({
       title: `Instance name for ${robot.name}`, prompt: "Its ROS namespace: topics are /<name>/<sensor> and /<name>/<actuator>/cmd",
       value: nextNs(used),
       validateInput: (v) => !NAME.test(v) ? "use only [a-z0-9_]" : used.has(v) ? `${v} already exists` : undefined,
@@ -91,10 +98,10 @@ export function activate(ctx: vscode.ExtensionContext) {
     if (!ns) return;
     const others = robots.sameKind(robot.name);
     if (others.length) {
-      const go = await vscode.window.showWarningMessage(
+      const go = await ui.confirm(
         `There is already a ${robot.name} in the world (${others.join(", ")}). With two, a graph that names only ` +
         `the robot is refused: it must name the instance, with sim: { instance: ${ns} } or fw launch --instance ${ns}.`,
-        { modal: true }, "Import anyway");
+        "Import anyway");
       if (go !== "Import anyway") return;
     }
     await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Placing ${robot.name} as ${ns}` },
@@ -109,12 +116,12 @@ export function activate(ctx: vscode.ExtensionContext) {
     const ns = item?.ns;
     if (!ns) return;
     const inst = ctl.state.instances.find((i) => i.ns === ns);
-    const pick = await vscode.window.showOpenDialog({
+    const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Keep",
       title: `The folder of ${inst?.robot ?? "the robot"} (${ns}) on this machine, to place it again on every start`,
       defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
     });
-    if (pick?.[0]) await robots.keep(ns, pick[0].fsPath);
+    if (folder) await robots.keep(ns, folder);
   });
   cmd("fwSim.reloadInstance", "reload robot", async (item?: InstanceItem) => {
     const ns = await nsOf(item);
@@ -134,6 +141,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   }));
 
   void ctl.refresh();
+  // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it
+  if (ctx.extensionMode === vscode.ExtensionMode.Test) return { ctl, robots, views, bar, ui };
+  return undefined;
 }
 
 export function deactivate() {}

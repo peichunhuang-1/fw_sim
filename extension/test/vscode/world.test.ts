@@ -1,0 +1,167 @@
+// The user's flow in a real VS Code: commands (as the buttons and menus run them), the three views,
+// the status bar, against a real Isaac world of its own (run.ts). The dialogs are answered through
+// the extension's `ui` fields; what cannot be automated is listed in docs (the plan, "manual").
+import * as assert from "node:assert";
+import { ChildProcess, spawn } from "node:child_process";
+import * as path from "node:path";
+import * as vscode from "vscode";
+
+const EXT = "fw.fw-sim";
+const repo = process.env.FW_SIM_REPO!;
+const rover = path.join(repo, "examples", "rover");
+type Api = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+async function until<T>(what: string, f: () => T, ok: (v: T) => boolean, ms = 180_000): Promise<T> {
+  const end = Date.now() + ms;
+  let v = f();
+  while (!ok(v)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(v)}`);
+    await new Promise((r) => setTimeout(r, 250));
+    v = f();
+  }
+  return v;
+}
+
+const labels = (items: vscode.TreeItem[]) => items.map((i) => `${i.label}${i.description ? ` = ${i.description}` : ""}`);
+
+/** A fw box that says hello (or one the world refuses), from rclpy: the "fw launches" view shows it. */
+function box(mode: string, launch: string): ChildProcess {
+  const py = `
+import json, time, rclpy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from std_msgs.msg import String
+rclpy.init(); n = rclpy.create_node("ctl", namespace="/r1")
+p = n.create_publisher(String, "/fw_sim/hello", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+p.publish(String(data=json.dumps({"proto": 1, "op": "hello", "launch": "${launch}", "box": "ctl", "boxes": ["ctl", "est"], "node": "/r1/ctl",
+  "ns": "r1", "mode": "${mode}", "fw_version": "test", "ros_distro": "humble"})))
+end = time.time() + 600
+while time.time() < end: rclpy.spin_once(n, timeout_sec=0.1)
+`;
+  return spawn("python3", ["-c", py], { env: { ...process.env, ROS_DOMAIN_ID: "80" }, stdio: "ignore" });
+}
+
+suite("fw sim in VS Code", () => {
+  let api: Api;
+  const boxes: ChildProcess[] = [];
+
+  suiteSetup(async () => {
+    const ext = vscode.extensions.getExtension(EXT)!;
+    api = await ext.activate();
+    assert.ok(api, "activate() returns the test API in test mode");
+    assert.notStrictEqual(api.ctl.state.config.containerName, "fw_sim_world", "never the user's world");
+  });
+
+  suiteTeardown(async () => {
+    for (const b of boxes) b.kill();
+    await vscode.commands.executeCommand("fwSim.stop");
+    await api?.ctl.docker.run(["rm", "-f", api.ctl.state.config.containerName]);
+  });
+
+  test("every command the extension contributes is registered", async () => {
+    const pkg = vscode.extensions.getExtension(EXT)!.packageJSON;
+    const have = new Set(await vscode.commands.getCommands(true));
+    const missing = pkg.contributes.commands.map((c: { command: string }) => c.command).filter((c: string) => !have.has(c));
+    assert.deepStrictEqual(missing, []);
+  });
+
+  test("stopped: the World view and the status bar say so", async () => {
+    await until("the image check", () => api.ctl.state.phase, (p) => p !== "unknown", 60_000);
+    assert.strictEqual(api.ctl.state.phase, "stopped", "the image is pulled and the test world is not running");
+    assert.match(api.bar.text, /sim stopped/);
+    const top = labels(api.views.world.getChildren());
+    assert.ok(top.includes("World = stopped"), top.join(" | "));
+    const env = api.views.world.getChildren().find((i: vscode.TreeItem) => i.label === "Environment");
+    const envl = labels(api.views.world.getChildren(env));
+    assert.ok(envl.includes("Container = fw_sim_vscode (none)") || envl.some((l) => l.startsWith("Container = fw_sim_vscode")), envl.join(" | "));
+    assert.ok(envl.includes("ROS_DOMAIN_ID = 80") && envl.includes("Control port = 47814"), envl.join(" | "));
+  });
+
+  test("Start: running, the time moves in the status bar", async () => {
+    await vscode.commands.executeCommand("fwSim.start");
+    assert.strictEqual(api.ctl.state.phase, "running", api.ctl.state.detail);
+    await until("the status bar to show the speed", () => api.bar.text, (t: string) => /sim \d+\.\d\d× \d+\.\d{3} s/.test(t), 30_000);
+    const top = labels(api.views.world.getChildren());
+    assert.ok(top.includes("World = running"), top.join(" | "));
+    assert.ok(top.some((l) => l.startsWith("Mode = realtime")), top.join(" | "));
+  });
+
+  test("Import a robot: the dialogs answered, r1 in the Robots view with what was built", async () => {
+    api.ui.pickFolder = async () => rover;
+    api.ui.ask = async (o: vscode.InputBoxOptions) => { assert.strictEqual(o.value, "r1", "proposes r1"); return "r1"; };
+    await vscode.commands.executeCommand("fwSim.addRobot");
+    const [r1] = await until("r1 in the Robots view", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1);
+    assert.strictEqual(r1.label, "r1");
+    assert.strictEqual(r1.description, "rover · in the world");
+    assert.strictEqual(r1.contextValue, "fwSim.instance.placed");
+    const kids = api.views.instances.getChildren(r1);
+    const by = (n: string) => labels(api.views.instances.getChildren(kids.find((k: vscode.TreeItem) => k.label === n)));
+    assert.deepStrictEqual(by("sensors").sort(), ["front = /r1/front", "imu = /r1/imu", "joints = /r1/joints", "lidar = /r1/lidar", "odom = /r1/odom"]);
+    assert.deepStrictEqual(by("actuators").sort(), ["base = /r1/base/cmd", "wheels = /r1/wheels/cmd"]);
+    assert.deepStrictEqual(by("truth"), ["base_link = /r1/truth/base_link"]);
+  });
+
+  test("A second rover asks first; declining imports nothing", async () => {
+    api.ui.pickFolder = async () => rover;
+    api.ui.ask = async () => "r2";
+    let asked = "";
+    api.ui.confirm = async (text: string) => { asked = text; return undefined; };
+    await vscode.commands.executeCommand("fwSim.addRobot");
+    assert.match(asked, /already a rover in the world \(r1\)/);
+    assert.strictEqual(api.views.instances.getChildren().length, 1);
+  });
+
+  test("Pause and Resume: the World view and the status bar follow", async () => {
+    await vscode.commands.executeCommand("fwSim.pause");
+    await until("paused", () => api.bar.text, (t: string) => /sim paused/.test(t), 10_000);
+    assert.ok(labels(api.views.world.getChildren()).includes("World = paused"));
+    await vscode.commands.executeCommand("fwSim.resume");
+    await until("running again", () => api.bar.text, (t: string) => /×/.test(t), 10_000);
+  });
+
+  test("fw launches: a box that said hello, and one the world refused with its reason", async () => {
+    boxes.push(box("realtime", "good1"), box("lockstep", "bad1"));
+    const items = await until("two launches", () => api.views.launches.getChildren(), (v: vscode.TreeItem[]) => v.length >= 2, 60_000);
+    const l = labels(items);
+    assert.ok(l.includes("launch good1 = r1 · 1/2 boxes"), l.join(" | "));
+    assert.ok(labels(api.views.launches.getChildren(items.find((i: vscode.TreeItem) => i.label === "launch good1"))).includes("est = no hello yet"));
+    const bad = items.find((i: vscode.TreeItem) => i.label === "bad1/ctl");
+    assert.ok(bad && bad.description === "refused", l.join(" | "));
+    assert.ok(labels(api.views.launches.getChildren(bad)).some((p) => /mode 'lockstep', the world runs realtime/.test(p)));
+  });
+
+  test("Reset: a new epoch, the time from 0", async () => {
+    for (const b of boxes.splice(0)) b.kill(); // a box that never says ready would hold the reset for 10 s
+    await until("the boxes gone", () => api.ctl.state.participants.launches.length, (n: number) => n === 0, 30_000);
+    const epoch = api.ctl.state.status.epoch;
+    await vscode.commands.executeCommand("fwSim.reset");
+    await until("the new epoch", () => api.ctl.state.status.epoch, (e: number) => e === epoch + 1, 30_000);
+    const time = labels(api.views.world.getChildren()).find((x) => x.startsWith("Time"))!;
+    assert.match(time, new RegExp(`epoch ${epoch + 1}`));
+  });
+
+  test("Reload (the item's menu): r1 is placed again", async () => {
+    const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.reloadInstance", r1);
+    await until("r1 back", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1 && v[0].description === "rover · in the world");
+  });
+
+  test("Restart: the remembered r1 comes back with the same name", async () => {
+    await vscode.commands.executeCommand("fwSim.restart");
+    assert.strictEqual(api.ctl.state.phase, "running");
+    const v = await until("r1 placed again", () => api.views.instances.getChildren(),
+      (x: vscode.TreeItem[]) => x.length === 1 && x[0].description === "rover · in the world");
+    assert.strictEqual(v[0].label, "r1");
+  });
+
+  test("Remove (the item's menu): r1 leaves the world and the list", async () => {
+    const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.removeInstance", r1);
+    await until("no robots", () => api.views.instances.getChildren().length, (n: number) => n === 0, 30_000);
+  });
+
+  test("Stop: stopped again", async () => {
+    await vscode.commands.executeCommand("fwSim.stop");
+    assert.strictEqual(api.ctl.state.phase, "stopped");
+    assert.match(api.bar.text, /sim stopped/);
+  });
+});

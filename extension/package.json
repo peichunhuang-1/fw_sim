@@ -55,7 +55,7 @@
       },
       {
         "view": "fwSim.instances",
-        "contents": "No robot imported yet.\n[Import a robot\u2026](command:fwSim.addRobot)\nA robot is a folder with robot.yaml at its root."
+        "contents": "No robot imported yet.\n[Import a robot…](command:fwSim.addRobot)\nA robot is a folder with robot.yaml at its root."
       },
       {
         "view": "fwSim.launches",
@@ -125,7 +125,7 @@
       },
       {
         "command": "fwSim.addRobot",
-        "title": "Import a robot\u2026",
+        "title": "Import a robot…",
         "category": "fw sim",
         "icon": "$(add)"
       },
@@ -296,13 +296,19 @@
         },
         "fwSim.mode": {
           "type": "string",
-          "enum": ["realtime", "lockstep"],
+          "enum": [
+            "realtime",
+            "lockstep"
+          ],
           "default": "realtime",
           "description": "realtime: the world steps on wall time (fwSim.rtf) and does not wait for fw. lockstep: it steps only when every fw box has handled the last step, so a run gives the same result however fast the computer is; fw's graph must be launched with the world's mode. Takes effect at the next Start."
         },
         "fwSim.sensorQos": {
           "type": "string",
-          "enum": ["reliable", "best_effort"],
+          "enum": [
+            "reliable",
+            "best_effort"
+          ],
           "default": "reliable",
           "description": "Reliability of the sensor and ground-truth topics (keep_last 10). reliable: no message is dropped on the way, which fw's subscriptions accept either way; best_effort: lighter for large data on a slow link."
         },
@@ -360,9 +366,12 @@
     "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"rosDomainId\":79,\"worldName\":\"fw_sim_e2e\"}' node dist/test/e2e.js"
   },
   "devDependencies": {
+    "@types/mocha": "^10.0.10",
     "@types/node": "^22.10.0",
     "@types/vscode": "^1.90.0",
+    "@vscode/test-electron": "^3.1.0",
     "esbuild": "^0.24.0",
+    "mocha": "^12.0.3",
     "typescript": "^5.7.0"
   },
   "dependencies": {

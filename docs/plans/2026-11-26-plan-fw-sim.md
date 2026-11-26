@@ -333,3 +333,29 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。
   - [ ] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。
   - [ ] 跑 s7（lockstep）時，status 顯示每步 physics 2.5 ms，realtime 時是 0.45 ms。原因還沒查，可能和 lockstep 迴路一直在等（`spin(0.0005)`）、Kit 的 worker 搶 CPU 有關。結果是正確的，只是比較慢（RTF 0.39）。
+
+## 在真的 VS Code 裡測 extension（2026-11-27）
+
+- `tests/test_vscode.sh`：在 fw 的 `fw-dev-editor:humble` 映像裡用 `xvfb-run` 跑真的 VS Code（@vscode/test-electron，VS Code 1.148，快取在 `fw-editor-cache` volume，和 fw 的 editor 測試共用）。
+  - extension 透過主機的 docker CLI 和 socket，開一個專用的世界（`fw_sim_vscode`、port 47814、domain 80）。
+  - repo 要掛在和主機相同的路徑，因為 docker 是在主機上解析 `-v` 的路徑。
+  - 一定要加 `--init`：`xvfb-run` 當 PID 1 時收不到 Xvfb 的就緒訊號，會一直卡住（第一次跑就卡了 3 小時）。
+- **測試 API**：`activate()` 只在 `ExtensionMode.Test` 時回傳 `{ ctl, robots, views, bar, ui }`。對話框都改成經過 `ui.pickFolder`、`ui.ask`、`ui.confirm`，測試可以換成自己的答案（和 fw editor 的做法一樣）。
+- **12 個測試全部通過**（`extension/test/vscode/world.test.ts`）：
+  - 每個 contributes 的命令都有註冊；
+  - stopped 時，World view（含 Environment）和狀態列的內容正確；
+  - Start 之後狀態列顯示速度和時間；
+  - 匯入（回答兩個對話框）之後，Robots view 有 r1，以及 sensors、actuators、truth 各項的 topic；
+  - 再匯入第二台 rover 時會先問，回答不要就不匯入；
+  - 暫停與繼續；
+  - fw launches 顯示一個送過 hello 的框（1/2 boxes、est 還沒 hello），以及一個被拒絕的框和原因；
+  - Reset 之後 epoch + 1；
+  - 從項目選單 Reload；
+  - Restart 之後 r1 用同一個名字回來；
+  - 從項目選單 Remove；
+  - Stop。
+- **還是要使用者手動確認的**：
+  - 真的對話框長什麼樣子：選資料夾、輸入名稱、modal 警告；
+  - view 的畫面與圖示，以及標題列和右鍵選單在各種狀態下是否出現（`when` 子句）；
+  - 改設定後的重啟提示；
+  - Pull 的進度通知（映像已經在本機，沒辦法測）。
