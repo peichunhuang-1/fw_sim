@@ -22,7 +22,7 @@ code fw_sim/extension      # 開啟後按 F5，會開一個載入 fw sim 的新�
 
 1. 如果 World 顯示 *no image*，先按 **Pull the image**。
 2. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
-3. 標題列還有 ⏸ 暫停、⟳ 重啟、■ 停止，以及顯示 log。
+3. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
 
 ## 設定（Settings → fw sim）
 
@@ -33,6 +33,8 @@ code fw_sim/extension      # 開啟後按 F5，會開一個載入 fw sim 的新�
 | `fwSim.physicsDt` | 預設 0.002 秒。必須不大於 fw 圖裡最短的週期。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 4。第一次啟動嫌慢可以調高。 |
+| `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
+| `fwSim.sensorQos` | 感測器 topic 預設 reliable；`best_effort` 只在 realtime 有用，lockstep 一律 reliable。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。
 
@@ -44,11 +46,45 @@ code fw_sim/extension      # 開啟後按 F5，會開一個載入 fw sim 的新�
 2. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
 3. 匯入過的機器人會記住，下次 Start 會自動放回去。改了機器人的檔案之後按 ⟳ **Reload**；按 🗑 從世界移除。
 
-每個資源旁邊會標示「已建好」或「not built yet」。fw 只能綁定已建好的資源：目前（S1）還沒有建任何感測器或致動器，之後會分階段補上。
+每個資源旁邊會標示「已建好」或「not built yet」。fw 只能綁定已建好的資源。
+
+### 範例 rover 有什麼
+
+| 名稱 | 種類 | topic | 說明 |
+|---|---|---|---|
+| `imu` | imu | `/r1/imu` | 200 Hz，理想 IMU（沒有雜訊），靜止時加速度讀 (0, 0, 9.81) |
+| `joints` | joint_state | `/r1/joints` | 每個 physics step 一次（500 Hz），四個輪子 fl、fr、rl、rr |
+| `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
+| `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8 |
+| `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2 |
+| `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |
+| `base` | base_twist | `/r1/base/cmd` | 直接給車身速度（運動學）；送全 0 會停下並放開，輪子才推得動 |
+| `base_link` | truth | `/r1/truth/base_link` | 每步一次，真值 pose 與速度（`world` → `base_link`） |
+
+要在場景裡放障礙物（例如讓 lidar 和相機有東西可看），目前只能從控制通道送 `add_box`（見 `tests/world_ctl.py`）。
+
+## 在 fw 那邊連進來
+
+在 fw 的視窗，圖的最外層寫：
+
+```yaml
+sim: { robot: rover }    # rover 是 robot.yaml 的 name
+```
+
+然後用 Sim 執行（`fw launch --target sim`）。fw 會在世界裡找 `rover` 這種機器人；只有一台時就直接用它。有好幾台時，要再加上 `instance: r1`。綁定的名稱就是上表的名稱（例如 `sim: { imu: imu }`）。
+
+舊的圖也能重新連上：實例名稱和機器人名稱在世界重啟後都不會變，因為記住的機器人每次 Start 都會用同一個名字放回去。
 
 ## Reset
 
-**還沒做**（協定已經定義，排在後面的階段）。目前要從頭開始，就重啟世界。
+按 World 標題列的 ↺ **Reset**：
+- 世界會先通知 fw 的每個框停下，等它們回覆 ready（最多 10 秒）。
+- 接著把所有機器人放回原本的位置並靜止，清掉維持中的命令，時間從 0 重新開始。
+- 最後通知 fw 重新開始。fw 的框會自己重新 activate，不用重新 launch。
+
+## lockstep
+
+把 `fwSim.mode` 設成 `lockstep` 再重新 Start，fw 的圖也要寫 `sim: { robot: rover, mode: lockstep }`。世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關；沒有任何 fw 的框連進來時，世界就停在第 0 步。
 
 ## 常見錯誤
 
@@ -61,10 +97,17 @@ code fw_sim/extension      # 開啟後按 F5，會開一個載入 fw sim 的新�
 | 機器人匯入失敗 | 看 log。常見原因：robot.yaml 格式錯、`model` 指的檔案不在資料夾內。 |
 | 跨電腦連不上 | 要在同一個網段；跨網段請設 `fwSim.discoveryServer`，fw 端也要設同一個。 |
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |
+| lockstep 一直停在第 0 步 | 還沒有 fw 的框連進來，或圖沒有寫 `mode: lockstep`（fw launches 會顯示 refused 與原因）。 |
 
-除錯時可以從外部檢查世界：
+除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
 
 ```bash
 docker run --rm --network host -e ROS_DOMAIN_ID=<id> -v $PWD/fw_sim:/s:ro ros:humble-ros-base \
   bash -c 'source /opt/ros/humble/setup.bash; python3 /s/tests/check_world.py --show'
+```
+
+整條閉環（fw 讀 truth、驅動輪子往前 1 m）可以一個指令測完。它會開一個自己的測試世界，不會碰你的世界：
+
+```bash
+fw_sim/tests/check_fw_sim.sh <fw 的 checkout> s5
 ```
