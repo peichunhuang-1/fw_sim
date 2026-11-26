@@ -16,6 +16,7 @@ const config: WorldConfig = {
   startPaused: false,
   cpuThreads: 4,
   sensorQos: "reliable",
+  mode: "realtime",
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
   discoveryServer: "",
@@ -46,6 +47,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.equal(a[a.indexOf("--sensor-qos", img) + 1], "reliable");
+  assert.equal(a[a.indexOf("--mode", img) + 1], "realtime");
   assert.ok(!a.includes("--paused"));
 });
 

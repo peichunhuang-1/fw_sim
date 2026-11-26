@@ -28,7 +28,9 @@ class RosIO:
         self.world_pub = n.create_publisher(String, "/fw_sim/world", qos(1, True))
         self.control_pub = n.create_publisher(String, "/fw_sim/control", qos(10))
         self.clock_pub = n.create_publisher(Clock, "/clock", qos(1))
-        self.on_hello = self.on_status = None
+        self.step_pub = n.create_publisher(String, "/fw_sim/step", qos(1, True))
+        self.on_hello = self.on_status = self.on_done = None
+        n.create_subscription(String, "/fw_sim/done", self._done, qos(100))
         n.create_subscription(String, "/fw_sim/hello", self._hello, qos(100, True))
         n.create_subscription(String, "/fw_sim/status", self._status, qos(100))
 
@@ -39,6 +41,17 @@ class RosIO:
     def _status(self, msg):
         if self.on_status:
             self.on_status(msg.data)
+
+    def _done(self, msg):
+        if self.on_done:
+            self.on_done(msg.data)
+
+    def publish_step(self, msg):
+        self.step_pub.publish(self.String(data=protocol.encode(msg)))
+
+    def spin(self, timeout):
+        """Wait up to `timeout` seconds for ROS callbacks (lockstep: for the boxes' done)."""
+        self.rclpy.spin_once(self.node, timeout_sec=timeout)
 
     def publish_control(self, msg):
         self.control_pub.publish(self.String(data=protocol.encode(msg)))

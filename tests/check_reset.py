@@ -73,15 +73,19 @@ def main():
             "mode": st["world"]["mode"], "fw_version": "check", "ros_distro": "humble"}
     hello_pub.publish(String(data=json.dumps({**base, "op": "hello"})))
     spin(lambda: False, 1.0)  # the world hears the hello
-    p0 = st["truth"].pose.pose.position
-    start = (p0.x, p0.y, p0.z)
+    def pos():
+        q = st["truth"].pose.pose.position
+        return (q.x, q.y, q.z)
 
-    t0 = st["t"]
-    while st["t"] - t0 < 1.0:  # drive: a command the reset must drop
-        wheels.publish(JointState(name=["fl", "fr", "rl", "rr"], velocity=[5.0] * 4))
-        spin(lambda: False, 0.05)
-    moved = st["truth"].pose.pose.position.x - start[0]
-    print(f"drove {moved:.3f} m before the reset")
+    def drive():  # a command the reset must drop
+        t0 = st["t"]
+        while st["t"] - t0 < 1.0:
+            wheels.publish(JointState(name=["fl", "fr", "rl", "rr"], velocity=[5.0] * 4))
+            spin(lambda: False, 0.05)
+
+    before = pos()
+    drive()
+    print(f"drove {math.dist(before, pos()):.3f} m before the reset")
 
     st["control"].clear()
     request(a.port, "reset")
@@ -106,12 +110,14 @@ def main():
         problems.append(f"/clock at {st['t']:.3f} s after start, want it from 0 again")
     t0 = st["t"]
     spin(lambda: st["t"] - t0 > 1.0, 10)  # 1 s of world time with no command
-    p1 = st["truth"].pose.pose.position
+    start = pos()  # where the reset put it: where it was placed (the state when the timeline started playing)
     v = st["truth"].twist.twist.linear
-    off = math.dist(start, (p1.x, p1.y, p1.z))
-    print(f"after the reset: {off:.4f} m from the start pose, speed {math.hypot(v.x, v.y):.4f} m/s, /clock {st['t']:.3f} s")
-    if off > 0.02:
-        problems.append(f"the rover is {off:.3f} m from where it was placed (the reset did not put it back, or a command still held)")
+    print(f"after the reset: at ({start[0]:.3f}, {start[1]:.3f}, {start[2]:.3f}), speed {math.hypot(v.x, v.y):.4f} m/s "
+          f"(the held command was dropped), /clock {st['t']:.3f} s")
+    if math.hypot(v.x, v.y) > 0.01:
+        problems.append("the rover still moves after the reset: the old command is still held")
+    drive()
+    print(f"drove {math.dist(start, pos()):.3f} m again")
 
     # a reset with a box that never answers: the world starts after its timeout
     st["control"].clear()
@@ -124,6 +130,11 @@ def main():
         problems.append("a reset without a ready never started")
     elif waited < a.timeout - 1:
         problems.append(f"started after {waited:.1f} s without the box's ready (timeout {a.timeout:g} s)")
+    spin(lambda: False, 1.0)
+    off = math.dist(start, pos())
+    print(f"after the second reset: {off:.4f} m from where the first one put it")
+    if off > 0.02:
+        problems.append(f"the second reset put the rover {off:.3f} m from where the first one did (not back where it was placed)")
 
     hello_pub.publish(String(data=json.dumps({**base, "op": "bye"})))
     spin(lambda: False, 0.5)

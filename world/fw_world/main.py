@@ -26,6 +26,10 @@ def parse_args(argv):
                    help="seconds between rendered frames; 0 (default): render only when a camera or lidar needs a frame")
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
     p.add_argument("--paused", action="store_true", help="open paused")
+    p.add_argument("--mode", choices=["realtime", "lockstep"], default="realtime",
+                   help="realtime: step on wall time; lockstep: step when every fw box has handled the last step")
+    p.add_argument("--step-timeout", type=float, default=2.0,
+                   help="lockstep: how long a step waits for a short link or command topic before stepping on (s, default 2)")
     p.add_argument("--reset-timeout", type=float, default=10.0,
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
     p.add_argument("--sensor-qos", choices=["reliable", "best_effort"], default="reliable",
@@ -59,7 +63,7 @@ class WorldServer:
         from .participants import Participants
         from .ros_io import RosIO
         from .actuators import InstanceActuators
-        from .coordination import ResetWait
+        from .coordination import LockstepGate, ResetWait
         from .sensors import InstanceSensors, sensor_qos
 
         self.args, self.app, self.protocol = args, app, protocol
@@ -68,7 +72,9 @@ class WorldServer:
         # Rendering costs several physics steps (6-11 ms against 0.7 ms on an RTX 5070 Ti, empty stage):
         # headless, nobody looks, so render only on a fixed cadence when asked, else when a sensor needs it (S4)
         self.render_every = max(1, round(args.render_dt / args.dt)) if args.render_dt else None
-        self.mode = "realtime"
+        self.mode = args.mode
+        if self.mode == "lockstep" and args.sensor_qos != "reliable":
+            args.sensor_qos = "reliable"  # the protocol: lockstep sensors and commands are reliable (rule 2)
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
@@ -77,6 +83,7 @@ class WorldServer:
         self.instances = Instances(self.log)
         self.participants = Participants()
         self.reset_wait = ResetWait(args.reset_timeout)
+        self.gate = LockstepGate(args.step_timeout)
         self.next_prune = 0.0
         self.sensors = {}  # ns -> sensors.InstanceSensors
         self.make_sensors = lambda inst: InstanceSensors(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log,
@@ -103,6 +110,7 @@ class WorldServer:
         self.ros = RosIO()
         self.ros.on_hello = self.on_hello
         self.ros.on_status = self.on_status
+        self.ros.on_done = self.on_done
         self.control = None  # log() needs it; set below
         self.control = ControlServer(args.host, args.port)
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
@@ -144,6 +152,48 @@ class WorldServer:
         if self.reset_wait.on_ready(m):
             self.log(f"ready from {m.get('launch')}/{m.get('box')}")
 
+    def on_done(self, text):
+        m, why = self.protocol.parse(text)
+        if m is None:
+            self.log(f"done: {why}", "warn")
+            return
+        line = self.gate.on_done(m, self.epoch)
+        if line:
+            self.log(line, "warn")
+
+    # -- lockstep ------------------------------------------------------------------------
+    def cmd_received(self):
+        out = {}
+        for a in self.actuators.values():
+            out.update(a.received)
+        return out
+
+    def publish_step_msg(self):
+        """lockstep: after this step's data and /clock, the step itself with what was sent this epoch."""
+        sent = {}
+        for s in self.sensors.values():
+            sent.update(s.sent)
+        self.ros.publish_step({"proto": self.protocol.PROTO, "op": "step", "epoch": self.epoch, "k": self.k,
+                               "t_ns": self.t_ns, "sent": sent})
+        self.gate.stepped(time.monotonic())
+
+    def lockstep_tick(self):
+        """One pass of the lockstep loop: step when every box is done with this step (and links and
+        commands have arrived), else wait a little for their messages."""
+        ok, line = self.gate.may_step(self.participants.launches, self.k, self.cmd_received(), time.monotonic())
+        if line:
+            self.log(line, "warn")
+        if not ok:
+            now = time.monotonic()
+            if now - self.gate.waited_since > 5 and now - getattr(self, "_waiting_logged", 0) > 5:
+                self._waiting_logged = now
+                b = self.gate.blockers(self.participants.launches, self.k, self.cmd_received())
+                self.log("lockstep waiting: " + "; ".join(b[:5]) + (" ..." if len(b) > 5 else ""))
+            self.ros.spin(0.0005)
+            return
+        self.physics_step()
+        self.publish_step_msg()
+
     # -- reset ---------------------------------------------------------------------------
     def begin_reset(self):
         """Stop stepping, tell fw (op reset, the new epoch); finish_reset starts when every box is ready."""
@@ -157,9 +207,9 @@ class WorldServer:
         self.control.broadcast({"event": "reset", "epoch": self.epoch})
 
     def poll_reset(self):
-        received = {}
-        for a in self.actuators.values():
-            received.update(a.received)
+        received = {t: n + self.gate.cmd_offset.get(t, 0) for t, n in self.cmd_received().items()}
+        for t, n in self.gate.cmd_offset.items():
+            received.setdefault(t, n)
         finished, lines = self.reset_wait.check(self.participants.keys(), received, time.monotonic())
         for line in lines:
             self.log(line, "warn")
@@ -173,12 +223,15 @@ class WorldServer:
             s.reset()
         for a in self.actuators.values():
             a.reset()
+        self.gate.reset()
         self.bind_sensors()
         self.k, self.t_ns = 0, 0
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
         self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
         self.ros.publish_clock(self.t_ns)
+        if self.mode == "lockstep":
+            self.publish_step_msg()  # step 0: the start time, no data (rule 1)
         self.log("start")
         self.control.broadcast({"event": "start", "epoch": self.epoch})
 
@@ -392,6 +445,8 @@ class WorldServer:
     def run(self):
         self.publish_world()
         self.ros.publish_clock(self.t_ns)
+        if self.mode == "lockstep":
+            self.publish_step_msg()  # step 0: the start time, no data (rule 1)
         self.log(f"world '{self.args.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, "
                  f"render {f'every {self.render_every} steps' if self.render_every else 'on demand'}, rtf {self.args.rtf or 'max'}")
         next_wall = time.monotonic()
@@ -414,6 +469,9 @@ class WorldServer:
                 # no app.update(): it is a whole Kit frame (slow), and with the timeline playing Kit
                 # would advance the physics by wall-clock time, so the pause would not be one
                 time.sleep(0.005)
+                continue
+            if self.mode == "lockstep":
+                self.lockstep_tick()
                 continue
             if self.args.rtf == 0:
                 self.physics_step()

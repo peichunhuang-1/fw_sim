@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""P3 check: a world started with --mode lockstep, with this script as a fw box (rclpy, from outside).
+
+    python3 tests/check_lockstep.py [--port 47812] [--ns r1] [--steps 300]
+
+The box says hello (mode lockstep), then answers each /fw_sim/step with done once the step's `sent`
+of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10 steps
+and reporting it in `cmds`. It expects:
+  - step 0 with nothing sent (rule 1), then steps 1, 2, ... one at a time, never ahead of its done
+  - every message `sent` counts arrives (reliable), stamped with the step's time
+  - the world waits while the box holds back its done
+  - a reset with ready.cmds starts a new epoch at step 0
+Exit status 0 when everything holds.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(__file__))
+from world_ctl import request  # noqa: E402
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=47812)
+    p.add_argument("--ns", default="r1")
+    p.add_argument("--steps", type=int, default=300)
+    a = p.parse_args()
+
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from sensor_msgs.msg import Imu, JointState
+    from std_msgs.msg import String
+
+    rclpy.init()
+    node = rclpy.create_node("ctl", namespace=f"/{a.ns}")
+    rel = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+    latched1 = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    latched = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    imu_t, truth_t = f"/{a.ns}/imu", f"/{a.ns}/truth/base_link"
+    got = {imu_t: 0, truth_t: 0}
+    st = {"world": None, "step": None, "steps": [], "control": [], "bad_stamp": 0}
+
+    def on_data(topic):
+        def cb(m):
+            got[topic] += 1
+            s = st["step"]
+            if s and m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec > s["t_ns"] + 2_000_000:
+                st["bad_stamp"] += 1  # data from a step the world should not have taken yet
+        return cb
+
+    node.create_subscription(Imu, imu_t, on_data(imu_t), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    node.create_subscription(Odometry, truth_t, on_data(truth_t), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    node.create_subscription(String, "/fw_sim/world", lambda m: st.__setitem__("world", json.loads(m.data)), latched1)
+
+    def on_step(m):
+        s = json.loads(m.data)
+        st["step"] = s
+        st["steps"].append(s)
+
+    node.create_subscription(String, "/fw_sim/step", on_step, latched1)
+    node.create_subscription(String, "/fw_sim/control", lambda m: st["control"].append(json.loads(m.data)), rel)
+    hello_pub = node.create_publisher(String, "/fw_sim/hello", latched)
+    done_pub = node.create_publisher(String, "/fw_sim/done", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    status_pub = node.create_publisher(String, "/fw_sim/status", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    wheels = node.create_publisher(JointState, f"/{a.ns}/wheels/cmd", rel)
+    problems = []
+
+    def spin(cond, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not cond():
+            rclpy.spin_once(node, timeout_sec=0.005)
+        return cond()
+
+    if not spin(lambda: st["world"] is not None and st["step"] is not None, 15):
+        print("FAIL: no /fw_sim/world or /fw_sim/step (is the world in lockstep?)")
+        return 1
+    if not spin(lambda: wheels.get_subscription_count() > 0, 10):
+        print(f"FAIL: the world does not subscribe /{a.ns}/wheels/cmd")
+        return 1
+    if st["world"]["mode"] != "lockstep":
+        print(f"FAIL: the world runs {st['world']['mode']}")
+        return 1
+    first = st["step"]
+    print(f"first step seen: k {first['k']}, sent {first['sent']}")
+    if first["k"] == 0 and first["sent"]:
+        problems.append(f"step 0 carries data: {first['sent']} (rule 1)")
+
+    launch = f"check{os.getpid()}"
+    base = {"proto": 1, "launch": launch, "box": "ctl", "boxes": ["ctl"], "node": f"/{a.ns}/ctl", "ns": a.ns,
+            "mode": "lockstep", "fw_version": "check", "ros_distro": "humble"}
+    hello_pub.publish(String(data=json.dumps({**base, "op": "hello"})))
+    epoch = st["world"]["epoch"]
+    k0 = st["step"]["k"]
+    seen0 = {t: got[t] for t in got}
+    sent0 = {t: first["sent"].get(t, 0) for t in got}  # counted before this box joined: it does not wait for them
+    cmds = 0
+    t_wall = time.monotonic()
+    ahead = 0
+    for _ in range(a.steps):
+        s = st["step"]
+        if not spin(lambda: all(got[t] - seen0[t] >= s["sent"].get(t, 0) - sent0[t] for t in got), 5):
+            problems.append(f"step {s['k']}: sent {s['sent']}, arrived {got} (counted from step {k0})")
+            break
+        if s["k"] % 10 == 0:
+            wheels.publish(JointState(name=["fl", "fr", "rl", "rr"], velocity=[2.0] * 4))
+            cmds += 1
+        done_pub.publish(String(data=json.dumps({"proto": 1, "op": "done", "launch": launch, "box": "ctl", "epoch": epoch,
+                                                 "k": s["k"], "links": {}, "cmds": {f"/{a.ns}/wheels/cmd": cmds}, "next_ns": None})))
+        k = s["k"]
+        if not spin(lambda: st["step"]["k"] > k, 5):
+            problems.append(f"no step after {k} (the world did not step on after done)")
+            break
+        if st["step"]["k"] != k + 1:
+            ahead += 1
+    wall = time.monotonic() - t_wall
+    s = st["step"]
+    print(f"{s['k'] - k0} steps in {wall:.2f} s wall ({(s['k'] - k0) / wall:.0f} steps/s); sent {s['sent']}; arrived {got}")
+    if ahead:
+        problems.append(f"{ahead} time(s) the world skipped steps (allowed only when nothing is due; truth is due every step)")
+    if st["bad_stamp"]:
+        problems.append(f"{st['bad_stamp']} message(s) stamped after the step the box was handling")
+
+    k = st["step"]["k"]  # hold back the done: the world must wait
+    spin(lambda: False, 1.0)
+    if st["step"]["k"] != k:
+        problems.append(f"the world stepped from {k} to {st['step']['k']} without the box's done")
+    else:
+        print(f"held back the done for 1 s: the world waited at step {k}")
+
+    st["control"].clear()
+    request(a.port, "reset")
+    spin(lambda: any(c.get("op") == "reset" for c in st["control"]), 5)
+    ep = next((c["epoch"] for c in st["control"] if c.get("op") == "reset"), None)
+    status_pub.publish(String(data=json.dumps({"proto": 1, "op": "ready", "launch": launch, "box": "ctl", "epoch": ep,
+                                               "cmds": {f"/{a.ns}/wheels/cmd": cmds}})))
+    if not spin(lambda: any(c.get("op") == "start" for c in st["control"]) and st["step"]["epoch"] == ep, 15):
+        problems.append("no start / step of the new epoch after ready")
+    else:
+        s = st["step"]
+        print(f"after the reset: epoch {s['epoch']}, step {s['k']}, sent {s['sent']}")
+        if s["k"] != 0 or s["sent"]:
+            problems.append(f"the new epoch starts at step {s['k']} with {s['sent']}, want step 0 with nothing")
+
+    hello_pub.publish(String(data=json.dumps({**base, "op": "bye"})))
+    spin(lambda: False, 0.5)
+    node.destroy_node()
+    rclpy.shutdown()
+    for pr in problems:
+        print("FAIL:", pr)
+    print("OK" if not problems else f"{len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

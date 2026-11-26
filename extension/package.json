@@ -294,6 +294,12 @@
           "minimum": 2,
           "description": "Isaac Sim's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU for nothing; PhysX runs on the stepping thread. The very first start (empty shader cache) compiles shaders on these threads for several minutes; raise it to shorten that."
         },
+        "fwSim.mode": {
+          "type": "string",
+          "enum": ["realtime", "lockstep"],
+          "default": "realtime",
+          "description": "realtime: the world steps on wall time (fwSim.rtf) and does not wait for fw. lockstep: it steps only when every fw box has handled the last step, so a run gives the same result however fast the computer is; fw's graph must be launched with the world's mode. Takes effect at the next Start."
+        },
         "fwSim.sensorQos": {
           "type": "string",
           "enum": ["reliable", "best_effort"],

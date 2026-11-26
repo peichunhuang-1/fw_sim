@@ -49,3 +49,104 @@ class ResetWait:
             lines.append(f"reset: {n} command(s) on {topic} did not arrive; starting anyway (this run is not deterministic)")
         self.epoch = None
         return True, lines
+
+
+class LockstepGate:
+    """lockstep (sim-protocol.md "lockstep", the plan's rules 1-9; mock: lockstep_blockers, advance_lockstep).
+
+    After the world publishes step k (data, /clock, then {"op": "step", "k", "t_ns", "sent"}), it steps
+    again only when every taking-part box has answered done for k, every link between boxes has its
+    receiver's count >= its sender's (rule 3: "not less"), and every command topic has arrived at the
+    world >= the boxes' cmds. When all boxes are done but a link or command is still short after
+    `timeout` (2 s), the world steps on, reports what was lost, and from then on counts that shortfall
+    as arrived (rule 8): links keep their offset across a reset (their counts run since the box started),
+    commands drop theirs at a reset (they count per epoch).
+    """
+
+    def __init__(self, timeout=2.0):
+        self.timeout = timeout
+        self.dones = {}  # (launch, box) -> its last done for this epoch
+        self.link_offset = {}  # (launch, link) -> messages counted as arrived
+        self.cmd_offset = {}  # topic -> commands counted as arrived
+        self.short = {}
+        self.waited_since = 0.0
+        self.lost_seen = {}
+
+    def stepped(self, now):
+        """A new step was published: wait for its dones."""
+        self.dones.clear()
+        self.waited_since = now
+
+    def reset(self):
+        self.dones.clear()
+        self.cmd_offset.clear()
+        self.lost_seen.clear()
+
+    def on_done(self, m, epoch):
+        """A /fw_sim/done message (parsed). Returns a line to log when the box reports a new loss."""
+        if m.get("op") != "done" or m.get("epoch") != epoch:
+            return None
+        key = (m.get("launch"), m.get("box"))
+        self.dones[key] = m
+        lost = m.get("lost")
+        if lost and lost != self.lost_seen.get(key):
+            self.lost_seen[key] = lost
+            return f"{key[0]}/{key[1]} lost {lost} at step {m.get('k')} (this run is not deterministic)"
+        return None
+
+    def blockers(self, launches, k, cmd_received):
+        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is
+        still waiting on before step k+1; empty when it may step."""
+        if not launches:
+            return ["no fw box has said hello"]
+        out = []
+        for l, info in sorted(launches.items()):
+            missing = info["boxes"] - info["joined"]
+            if missing:
+                out.append(f"launch {l}: no hello yet from {', '.join(sorted(missing))}")
+        links, cmds = {}, {}
+        for l, info in sorted(launches.items()):
+            for b in sorted(info["joined"]):
+                d = self.dones.get((l, b))
+                if not d or d.get("k") != k:
+                    out.append(f"no done for step {k} from {l}/{b}")
+                    continue
+                for name, pair in (d.get("links") or {}).items():
+                    s, r = (list(pair) + [None, None])[:2]
+                    cur = links.setdefault((l, name), [None, None])
+                    if s is not None:
+                        cur[0] = s
+                    if r is not None:
+                        cur[1] = r
+                for topic, n in (d.get("cmds") or {}).items():
+                    cmds[topic] = cmds.get(topic, 0) + n
+        self.short = {}
+        for (l, name), (s, r) in sorted(links.items()):
+            r = (r or 0) + self.link_offset.get((l, name), 0)
+            if s is not None and r < s:
+                out.append(f"link {name}: {s} sent, {r} received")
+                self.short[("link", l, name)] = s - r
+        for topic, n in sorted(cmds.items()):
+            got = cmd_received.get(topic, 0) + self.cmd_offset.get(topic, 0)
+            if got < n:
+                out.append(f"{topic}: {n} commands sent, {got} arrived")
+                self.short[("cmd", topic)] = n - got
+        return out
+
+    def may_step(self, launches, k, cmd_received, now):
+        """(may step, log line or None). Steps on past the timeout when only links / commands are short."""
+        b = self.blockers(launches, k, cmd_received)
+        if not b:
+            return True, None
+        if now - self.waited_since > self.timeout and not any(x.startswith("no ") for x in b):
+            for key, n in self.short.items():
+                if key[0] == "link":
+                    self.link_offset[key[1:]] = self.link_offset.get(key[1:], 0) + n
+                else:
+                    self.cmd_offset[key[1]] = self.cmd_offset.get(key[1], 0) + n
+            return True, f"step {k}: lost: " + "; ".join(b) + "; stepping on (this run is not deterministic)"
+        return False, None
+
+    def next_ns(self):
+        ns = [d.get("next_ns") for d in self.dones.values() if d.get("next_ns") is not None]
+        return min(ns) if ns else None

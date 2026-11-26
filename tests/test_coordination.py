@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world.coordination import ResetWait  # noqa: E402
+from fw_world.coordination import LockstepGate, ResetWait  # noqa: E402
 
 BOXES = {("L", "sense"), ("L", "ctl")}
 
@@ -44,6 +44,69 @@ class Reset(unittest.TestCase):
         r = ResetWait()
         r.begin(1, now=0)
         self.assertEqual(r.check(set(), {}, now=0), (True, []))
+
+
+L1 = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense", "ctl"}}}
+
+
+def done(box, k, **kw):
+    return {"op": "done", "launch": "L", "box": box, "epoch": 0, "k": k, **kw}
+
+
+class Lockstep(unittest.TestCase):
+    def test_waits_for_hello_and_dones(self):
+        g = LockstepGate()
+        self.assertEqual(g.blockers({}, 0, {}), ["no fw box has said hello"])
+        half = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense"}}}
+        self.assertTrue(any("no hello yet from ctl" in b for b in g.blockers(half, 0, {})))
+        g.stepped(0)
+        g.on_done(done("sense", 0), 0)
+        self.assertEqual(g.may_step(L1, 0, {}, now=0), (False, None))
+        g.on_done(done("ctl", 0), 0)
+        self.assertEqual(g.may_step(L1, 0, {}, now=0), (True, None))
+
+    def test_old_step_or_epoch_does_not_count(self):
+        g = LockstepGate()
+        g.on_done(done("sense", 4), 0)
+        g.on_done({**done("ctl", 5), "epoch": 1}, 0)
+        self.assertEqual(len(g.blockers(L1, 5, {})), 2)
+
+    def test_links_not_less_and_commands(self):  # rules 3, 4
+        g = LockstepGate()
+        g.on_done(done("sense", 3, links={"/fw/sense/imu/out>ctl": [10, None]}), 0)
+        g.on_done(done("ctl", 3, links={"/fw/sense/imu/out>ctl": [None, 9]}, cmds={"/r1/wheels/cmd": 2}), 0)
+        b = g.blockers(L1, 3, {"/r1/wheels/cmd": 1})
+        self.assertEqual(len(b), 2)
+        g.on_done(done("ctl", 3, links={"/fw/sense/imu/out>ctl": [None, 11]}, cmds={"/r1/wheels/cmd": 2}), 0)
+        self.assertEqual(g.blockers(L1, 3, {"/r1/wheels/cmd": 3}), [])
+
+    def test_timeout_steps_on_and_counts_shortfall_as_arrived(self):  # rules 5, 6, 8
+        g = LockstepGate(timeout=2)
+        g.stepped(0)
+        g.on_done(done("sense", 1, links={"x>ctl": [5, None]}), 0)
+        g.on_done(done("ctl", 1, links={"x>ctl": [None, 4]}, cmds={"/c": 3}), 0)
+        self.assertEqual(g.may_step(L1, 1, {"/c": 1}, now=1), (False, None))
+        ok, line = g.may_step(L1, 1, {"/c": 1}, now=3)
+        self.assertTrue(ok)
+        self.assertIn("lost", line)
+        g.stepped(3)  # the next step: the same counts are now enough
+        g.on_done(done("sense", 2, links={"x>ctl": [5, None]}), 0)
+        g.on_done(done("ctl", 2, links={"x>ctl": [None, 4]}, cmds={"/c": 3}), 0)
+        self.assertEqual(g.blockers(L1, 2, {"/c": 1}), [])
+        g.reset()  # commands count per epoch: their offset goes; links keep theirs
+        self.assertEqual(g.cmd_offset, {})
+        self.assertEqual(g.link_offset, {("L", "x>ctl"): 1})
+
+    def test_no_timeout_while_a_done_is_missing(self):  # rule 6: the box has its own timeout
+        g = LockstepGate(timeout=2)
+        g.stepped(0)
+        g.on_done(done("sense", 1), 0)
+        self.assertEqual(g.may_step(L1, 1, {}, now=100), (False, None))
+
+    def test_lost_reported_once(self):
+        g = LockstepGate()
+        self.assertIn("lost", g.on_done(done("ctl", 1, lost={"/r1/imu": 1}), 0))
+        self.assertIsNone(g.on_done(done("ctl", 2, lost={"/r1/imu": 1}), 0))
 
 
 if __name__ == "__main__":

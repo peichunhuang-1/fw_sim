@@ -17,6 +17,7 @@ export function readConfig(): WorldConfig {
     startPaused: c.get("startPaused", false),
     cpuThreads: c.get("cpuThreads", 4),
     sensorQos: c.get<string>("sensorQos", "reliable") === "best_effort" ? "best_effort" : "reliable",
+    mode: c.get<string>("mode", "realtime") === "lockstep" ? "lockstep" : "realtime",
     rosDomainId: typeof domain === "number" ? domain : null,
     rmw: c.get("rmw", "rmw_fastrtps_cpp"),
     discoveryServer: c.get("discoveryServer", ""),
