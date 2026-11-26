@@ -1,0 +1,175 @@
+"""The fw simulator protocol, world side: everything that does not need Isaac Sim.
+
+The contract is fw's docs/reference/sim-protocol.md (proto: 1, fw_robot: 1). This module reads and
+checks robot.yaml, builds the /fw_sim/world message, checks a hello, and decides which steps a
+topic publishes at. It imports neither Isaac nor ROS, so it is tested on its own
+(tests/test_protocol.py). The behaviour follows fw's reference world, tools/fw_sim_mock.py.
+"""
+
+import json
+import math
+import os
+import re
+
+PROTO = 1
+FW_ROBOT = 1
+ROS_DISTRO = "humble"
+NAME = re.compile(r"^[a-z0-9_]+$")
+
+SENSOR_TYPES = {
+    "imu": "sensor_msgs/msg/Imu",
+    "camera": "sensor_msgs/msg/Image",
+    "depth": "sensor_msgs/msg/Image",
+    "lidar": "sensor_msgs/msg/PointCloud2",
+    "joint_state": "sensor_msgs/msg/JointState",
+    "odometry": "nav_msgs/msg/Odometry",
+    "custom": None,
+}
+ACTUATOR_TYPES = {
+    "joint_position": "sensor_msgs/msg/JointState",
+    "joint_velocity": "sensor_msgs/msg/JointState",
+    "joint_effort": "sensor_msgs/msg/JointState",
+    "base_twist": "geometry_msgs/msg/Twist",
+    "custom": None,
+}
+MODEL_SUFFIXES = (".urdf", ".usd", ".usda", ".usdc")
+
+
+class RobotError(Exception):
+    pass
+
+
+def load_robot(path):
+    """Read and check the robot.yaml at `path`. Raises RobotError naming the problem."""
+    import yaml
+
+    try:
+        with open(path) as f:
+            doc = yaml.safe_load(f)
+    except OSError as e:
+        raise RobotError(f"{path}: {e.strerror}")
+    except yaml.YAMLError as e:
+        raise RobotError(f"{path}: not YAML: {e}")
+    return check_robot(doc, path)
+
+
+def check_robot(doc, path="robot.yaml"):
+    """Check a parsed robot.yaml. Returns the robot as a dict; raises RobotError."""
+    if not isinstance(doc, dict):
+        raise RobotError(f"{path}: expected a map at the top")
+    if doc.get("fw_robot") != FW_ROBOT:
+        raise RobotError(f"{path}: fw_robot is {doc.get('fw_robot')!r}, this world reads fw_robot: {FW_ROBOT}")
+    name = doc.get("name")
+    if not isinstance(name, str) or not NAME.match(name):
+        raise RobotError(f"{path}: name must be [a-z0-9_]+, got {name!r}")
+    model = doc.get("model")
+    if not isinstance(model, str) or not model.lower().endswith(MODEL_SUFFIXES):
+        raise RobotError(f"{path}: model must be a .urdf or .usd file, got {model!r}")
+    seen = set()
+
+    def entries(key, kinds):
+        section = doc.get(key) or {}
+        if not isinstance(section, dict):
+            raise RobotError(f"{path}: {key} must be a map")
+        out = {}
+        for n, e in section.items():
+            where = f"{path}: {key}.{n}"
+            if not NAME.match(str(n)):
+                raise RobotError(f"{where}: a name uses only [a-z0-9_]")
+            if n in seen:
+                raise RobotError(f"{where}: the name is used twice")
+            seen.add(n)
+            if not isinstance(e, dict) or e.get("kind") not in kinds:
+                raise RobotError(f"{where}: kind must be one of {', '.join(kinds)}")
+            if e["kind"] == "custom" and not e.get("type"):
+                raise RobotError(f"{where}: a custom entry needs type:")
+            if e["kind"].startswith("joint") and not e.get("joints"):
+                raise RobotError(f"{where}: a {e['kind']} entry needs joints:")
+            rate = e.get("rate")
+            if rate is not None and (not isinstance(rate, (int, float)) or rate <= 0):
+                raise RobotError(f"{where}: rate must be a positive number of Hz")
+            out[n] = dict(e)
+        return out
+
+    sensors = entries("sensors", SENSOR_TYPES)
+    actuators = entries("actuators", ACTUATOR_TYPES)
+    truth = [str(t) for t in (doc.get("truth") or [])]
+    base = os.path.dirname(os.path.abspath(path))
+    return {"name": name, "path": os.path.abspath(path), "model": os.path.join(base, model),
+            "sensors": sensors, "actuators": actuators, "truth": truth, "doc": doc}
+
+
+def sensor_type(e):
+    if e["kind"] == "custom":
+        return e["type"]
+    if e["kind"] == "lidar" and e.get("scan"):
+        return "sensor_msgs/msg/LaserScan"
+    return SENSOR_TYPES[e["kind"]]
+
+
+def actuator_type(e):
+    return e["type"] if e["kind"] == "custom" else ACTUATOR_TYPES[e["kind"]]
+
+
+def describe_instance(ns, robot, sensors, actuators, truth):
+    """One entry of /fw_sim/world `instances`. `sensors`, `actuators` and `truth` are the names
+    the world actually built: the protocol says fw goes by this list, not by robot.yaml."""
+    s, a = robot["sensors"], robot["actuators"]
+    return {
+        "ns": ns, "robot": robot["name"], "fw_robot": FW_ROBOT,
+        "sensors": {n: {"kind": s[n]["kind"], "topic": f"/{ns}/{n}", "type": sensor_type(s[n]),
+                        **({"rate": s[n]["rate"]} if s[n].get("rate") else {})} for n in sensors},
+        "actuators": {n: {"kind": a[n]["kind"], "topic": f"/{ns}/{n}/cmd", "type": actuator_type(a[n])} for n in actuators},
+        "truth": {l: f"/{ns}/truth/{l}" for l in truth},
+    }
+
+
+def world_message(name, mode, physics_dt, epoch, instances):
+    return {"proto": PROTO, "op": "world", "ros_distro": ROS_DISTRO, "name": name, "mode": mode,
+            "physics_dt": physics_dt, "epoch": epoch, "instances": instances}
+
+
+def encode(msg):
+    return json.dumps(msg, separators=(",", ":"))
+
+
+def parse(text):
+    """Parse a control message. Returns (message, None) or (None, reason)."""
+    try:
+        m = json.loads(text)
+    except ValueError:
+        return None, f"not JSON: {text[:80]!r}"
+    if not isinstance(m, dict):
+        return None, "not a JSON object"
+    if m.get("proto") != PROTO:
+        return None, f"proto {m.get('proto')!r}, this world speaks proto {PROTO}"
+    return m, None
+
+
+def hello_problems(m, mode, namespaces):
+    """Why a hello does not fit this world; an empty list when it does."""
+    out = []
+    if m.get("ros_distro") != ROS_DISTRO:
+        out.append(f"ros_distro {m.get('ros_distro')!r}, the world uses {ROS_DISTRO}")
+    if m.get("mode") != mode:
+        out.append(f"mode {m.get('mode')!r}, the world runs {mode}")
+    if m.get("ns") not in namespaces:
+        there = ", ".join(sorted(namespaces)) or "none"
+        out.append(f"instance {m.get('ns')!r} does not exist (there are: {there})")
+    return out
+
+
+def due(rate, k, dt):
+    """Whether a topic at `rate` Hz (None: every physics step) publishes at step k: at each step
+    that crosses a multiple of its period, so a rate that does not divide the step keeps its average."""
+    if rate is None or k == 0:
+        return True
+    return math.floor(k * dt * rate + 1e-9) != math.floor((k - 1) * dt * rate + 1e-9)
+
+
+def next_ns(used):
+    """The first free instance name r1, r2, ..."""
+    k = 1
+    while f"r{k}" in used:
+        k += 1
+    return f"r{k}"

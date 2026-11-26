@@ -1,0 +1,123 @@
+// The extension's end of the control channel (world/fw_world/control.py): JSON lines over TCP.
+// Requests carry an id and get one reply; the world also pushes events (log, world, tick).
+
+import { EventEmitter } from "node:events";
+import * as net from "node:net";
+
+export interface WorldStatus {
+  mode: string;
+  name: string;
+  paused: boolean;
+  k: number;
+  t_ns: number;
+  epoch: number;
+  physics_dt: number;
+  render_dt: number;
+  rtf_target: number;
+  rtf: number;
+  instances: unknown[];
+}
+
+export type WorldEvent =
+  | { event: "log"; level: string; text: string }
+  | { event: "world"; world: Record<string, unknown> }
+  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean };
+
+export class WorldClient extends EventEmitter {
+  private sock: net.Socket | undefined;
+  private buf = "";
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+
+  constructor(private readonly host: string, private readonly port: number) {
+    super();
+  }
+
+  get connected(): boolean {
+    return !!this.sock && !this.sock.destroyed && !this.sock.connecting;
+  }
+
+  connect(timeoutMs = 2000): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const s = net.createConnection({ host: this.host, port: this.port });
+      const timer = setTimeout(() => { s.destroy(); reject(new Error("timed out")); }, timeoutMs);
+      s.setEncoding("utf8");
+      s.once("connect", () => { clearTimeout(timer); this.sock = s; resolve(); });
+      s.once("error", (e) => { clearTimeout(timer); reject(e); });
+      s.on("data", (d: string) => this.data(d));
+      s.on("close", () => {
+        if (this.sock === s) {
+          this.sock = undefined;
+          for (const p of this.pending.values()) p.reject(new Error("the world closed the connection"));
+          this.pending.clear();
+          this.emit("close");
+        }
+      });
+    });
+  }
+
+  /** Tries to connect until `deadlineMs` passes (the world takes a while to boot). */
+  async connectWithin(deadlineMs: number, cancelled: () => boolean = () => false): Promise<void> {
+    const end = Date.now() + deadlineMs;
+    let last: Error = new Error("no attempt");
+    while (Date.now() < end && !cancelled()) {
+      try {
+        await this.connect();
+        return;
+      } catch (e) {
+        last = e as Error;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+    throw new Error(`the world server did not answer on ${this.host}:${this.port}: ${last.message}`);
+  }
+
+  private data(d: string) {
+    this.buf += d;
+    let i: number;
+    while ((i = this.buf.indexOf("\n")) >= 0) {
+      const line = this.buf.slice(0, i).trim();
+      this.buf = this.buf.slice(i + 1);
+      if (!line) continue;
+      let m: any;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (m.event) {
+        this.emit("event", m as WorldEvent);
+      } else if (typeof m.id === "number" && this.pending.has(m.id)) {
+        const p = this.pending.get(m.id)!;
+        this.pending.delete(m.id);
+        if (m.ok) p.resolve(m);
+        else p.reject(new Error(m.error ?? "the world refused the request"));
+      }
+    }
+  }
+
+  request<T = Record<string, unknown>>(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
+    if (!this.sock) return Promise.reject(new Error("not connected to the world"));
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`${cmd}: no answer from the world within ${timeoutMs / 1000} s`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
+      this.sock!.write(JSON.stringify({ id, cmd, ...fields }) + "\n");
+    });
+  }
+
+  status(): Promise<WorldStatus> {
+    return this.request<WorldStatus>("status");
+  }
+
+  close() {
+    this.sock?.destroy();
+    this.sock = undefined;
+  }
+}

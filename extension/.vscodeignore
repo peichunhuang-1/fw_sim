@@ -1,0 +1,7 @@
+src/**
+test/**
+node_modules/**
+dist/test/**
+*.map
+tsconfig.json
+esbuild.mjs

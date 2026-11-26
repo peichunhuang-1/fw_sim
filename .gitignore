@@ -1,0 +1,5 @@
+node_modules/
+extension/dist/
+*.vsix
+__pycache__/
+.pytest_cache/

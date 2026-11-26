@@ -1,0 +1,13 @@
+fw_robot: 1
+name: rover
+model: urdf/rover.urdf
+sensors:
+  imu:    { kind: imu,         frame: imu_link,   rate: 200 }
+  front:  { kind: camera,      frame: cam_link,   rate: 10, width: 64, height: 48 }
+  lidar:  { kind: lidar,       frame: lidar_link, rate: 10 }
+  joints: { kind: joint_state, joints: [fl, fr, rl, rr] }
+  odom:   { kind: odometry,    frame: base_link,  rate: 50 }
+actuators:
+  wheels: { kind: joint_velocity, joints: [fl, fr, rl, rr] }
+  base:   { kind: base_twist }
+truth: [base_link]

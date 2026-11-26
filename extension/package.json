@@ -1,0 +1,86 @@
+{
+  "name": "fw-sim",
+  "displayName": "fw sim (Isaac Sim world)",
+  "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
+  "version": "0.1.0",
+  "publisher": "fw",
+  "private": true,
+  "engines": { "vscode": "^1.90.0", "node": ">=22.12" },
+  "categories": ["Other"],
+  "main": "./dist/extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onView:fwSim.world"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "fwSim", "title": "fw sim", "icon": "$(globe)" }]
+    },
+    "views": {
+      "fwSim": [{ "id": "fwSim.world", "name": "World" }]
+    },
+    "viewsWelcome": [
+      {
+        "view": "fwSim.world",
+        "contents": "The Isaac Sim image is not here yet.\n[Pull the image](command:fwSim.pullImage)\n[Settings](command:fwSim.openSettings)",
+        "when": "fwSim.phase == no-image"
+      }
+    ],
+    "commands": [
+      { "command": "fwSim.pullImage", "title": "Pull the Isaac Sim image", "category": "fw sim", "icon": "$(cloud-download)" },
+      { "command": "fwSim.start", "title": "Start the world", "category": "fw sim", "icon": "$(play)" },
+      { "command": "fwSim.stop", "title": "Stop the world", "category": "fw sim", "icon": "$(debug-stop)" },
+      { "command": "fwSim.restart", "title": "Restart the world", "category": "fw sim", "icon": "$(debug-restart)" },
+      { "command": "fwSim.pause", "title": "Pause the physics", "category": "fw sim", "icon": "$(debug-pause)" },
+      { "command": "fwSim.resume", "title": "Resume the physics", "category": "fw sim", "icon": "$(debug-continue)" },
+      { "command": "fwSim.refresh", "title": "Refresh", "category": "fw sim", "icon": "$(refresh)" },
+      { "command": "fwSim.showLog", "title": "Show the world's log", "category": "fw sim", "icon": "$(output)" },
+      { "command": "fwSim.openSettings", "title": "Settings", "category": "fw sim", "icon": "$(gear)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "fwSim.start", "when": "view == fwSim.world && fwSim.phase =~ /^(stopped|failed|no-image)$/", "group": "navigation@1" },
+        { "command": "fwSim.pause", "when": "view == fwSim.world && fwSim.phase == running && !fwSim.paused", "group": "navigation@2" },
+        { "command": "fwSim.resume", "when": "view == fwSim.world && fwSim.phase == running && fwSim.paused", "group": "navigation@2" },
+        { "command": "fwSim.restart", "when": "view == fwSim.world && fwSim.phase == running", "group": "navigation@3" },
+        { "command": "fwSim.stop", "when": "view == fwSim.world && fwSim.phase =~ /^(running|starting|failed)$/", "group": "navigation@4" },
+        { "command": "fwSim.showLog", "when": "view == fwSim.world", "group": "navigation@5" },
+        { "command": "fwSim.refresh", "when": "view == fwSim.world", "group": "1_more" },
+        { "command": "fwSim.pullImage", "when": "view == fwSim.world", "group": "1_more" },
+        { "command": "fwSim.openSettings", "when": "view == fwSim.world", "group": "1_more" }
+      ],
+      "commandPalette": [
+        { "command": "fwSim.pause", "when": "fwSim.phase == running" },
+        { "command": "fwSim.resume", "when": "fwSim.phase == running" }
+      ]
+    },
+    "configuration": {
+      "title": "fw sim",
+      "properties": {
+        "fwSim.image": { "type": "string", "default": "nvcr.io/nvidia/isaac-sim:6.1.0", "scope": "machine", "description": "The Isaac Sim image the world runs in." },
+        "fwSim.containerName": { "type": "string", "default": "fw_sim_world", "scope": "machine", "description": "The world container's name." },
+        "fwSim.worldName": { "type": "string", "default": "fw_sim", "description": "The world's name, as /fw_sim/world gives it." },
+        "fwSim.controlPort": { "type": "integer", "default": 47811, "description": "The local TCP port of the world server's control channel (the container uses the host network)." },
+        "fwSim.physicsDt": { "type": "number", "default": 0.002, "description": "Physics step in seconds. /clock is published at every step, so it must be no longer than the shortest period in your fw graphs." },
+        "fwSim.renderDt": { "type": "number", "default": 0, "minimum": 0, "description": "Seconds between rendered frames, rounded to whole physics steps. 0: render only when a camera, depth camera or lidar needs a frame (headless, rendering costs several physics steps)." },
+        "fwSim.rtf": { "type": "number", "default": 1, "minimum": 0, "description": "realtime: speed relative to wall time; 0 runs as fast as possible." },
+        "fwSim.cpuThreads": { "type": "integer", "default": 8, "minimum": 2, "description": "Isaac Sim's worker threads. Idle workers spin, so too many starve the thread that steps the physics; too few and PhysX waits for workers busy with background work. 8 keeps an empty world at realtime on an 8-core / 16-thread CPU." },
+        "fwSim.startPaused": { "type": "boolean", "default": false, "description": "Open the world paused." },
+        "fwSim.rosDomainId": { "type": ["integer", "null"], "default": null, "description": "ROS_DOMAIN_ID of the world. Empty: this machine's ROS_DOMAIN_ID, else 0. It must match the fw launches." },
+        "fwSim.rmw": { "type": "string", "enum": ["rmw_fastrtps_cpp", "rmw_cyclonedds_cpp"], "default": "rmw_fastrtps_cpp", "description": "RMW of the world. It must match the fw launches." },
+        "fwSim.discoveryServer": { "type": "string", "default": "", "description": "ROS_DISCOVERY_SERVER (Fast DDS), for fw launches on another subnet." },
+        "fwSim.env": { "type": "object", "additionalProperties": { "type": "string" }, "default": {}, "description": "More environment variables for the world container." },
+        "fwSim.extraDockerArgs": { "type": "array", "items": { "type": "string" }, "default": [], "scope": "machine", "description": "More arguments for docker run, before the image." }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "typecheck": "tsc -p .",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0"
+  }
+}

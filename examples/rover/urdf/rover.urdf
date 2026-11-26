@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<!-- A small four-wheel rover for fw_sim: skid steer, sensor links for robot.yaml. -->
+<robot name="rover">
+  <link name="base_link">
+    <visual><origin xyz="0 0 0.08"/><geometry><box size="0.40 0.26 0.10"/></geometry></visual>
+    <collision><origin xyz="0 0 0.08"/><geometry><box size="0.40 0.26 0.10"/></geometry></collision>
+    <inertial><origin xyz="0 0 0.08"/><mass value="5.0"/><inertia ixx="0.032333" iyy="0.070833" izz="0.094833" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <link name="fl_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></visual>
+    <collision><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></collision>
+    <inertial><mass value="0.3"/><inertia ixx="0.00031" iyy="0.00054" izz="0.00031" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="fl" type="continuous"><parent link="base_link"/><child link="fl_wheel"/><origin xyz="0.15 0.17 0.06"/><axis xyz="0 1 0"/><limit effort="5" velocity="30"/></joint>
+  <link name="fr_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></visual>
+    <collision><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></collision>
+    <inertial><mass value="0.3"/><inertia ixx="0.00031" iyy="0.00054" izz="0.00031" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="fr" type="continuous"><parent link="base_link"/><child link="fr_wheel"/><origin xyz="0.15 -0.17 0.06"/><axis xyz="0 1 0"/><limit effort="5" velocity="30"/></joint>
+  <link name="rl_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></visual>
+    <collision><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></collision>
+    <inertial><mass value="0.3"/><inertia ixx="0.00031" iyy="0.00054" izz="0.00031" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="rl" type="continuous"><parent link="base_link"/><child link="rl_wheel"/><origin xyz="-0.15 0.17 0.06"/><axis xyz="0 1 0"/><limit effort="5" velocity="30"/></joint>
+  <link name="rr_wheel">
+    <visual><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></visual>
+    <collision><origin rpy="1.5708 0 0"/><geometry><cylinder radius="0.06" length="0.04"/></geometry></collision>
+    <inertial><mass value="0.3"/><inertia ixx="0.00031" iyy="0.00054" izz="0.00031" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="rr" type="continuous"><parent link="base_link"/><child link="rr_wheel"/><origin xyz="-0.15 -0.17 0.06"/><axis xyz="0 1 0"/><limit effort="5" velocity="30"/></joint>
+  <link name="imu_link"><inertial><mass value="0.01"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="imu_link_joint" type="fixed"><parent link="base_link"/><child link="imu_link"/><origin xyz="0 0 0.10"/></joint>
+  <link name="cam_link"><inertial><mass value="0.01"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="cam_link_joint" type="fixed"><parent link="base_link"/><child link="cam_link"/><origin xyz="0.20 0 0.14"/></joint>
+  <link name="lidar_link"><inertial><mass value="0.01"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="lidar_link_joint" type="fixed"><parent link="base_link"/><child link="lidar_link"/><origin xyz="0.05 0 0.20"/></joint>
+</robot>

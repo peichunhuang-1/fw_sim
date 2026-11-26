@@ -1,0 +1,86 @@
+"""The channel between the VS Code extension and the world server: JSON lines over TCP.
+
+Not ROS: the extension does not need ROS. The world's main loop calls poll() between physics
+steps; it never blocks. A request is {"id": n, "cmd": "...", ...}; the reply is
+{"id": n, "ok": true, ...} or {"id": n, "ok": false, "error": "..."}. The server also pushes
+events {"event": "...", ...} to every client (log lines, the world's state).
+"""
+
+import json
+import selectors
+import socket
+
+
+class ControlServer:
+    def __init__(self, host, port):
+        self.sel = selectors.DefaultSelector()
+        self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.srv.bind((host, port))
+        self.srv.listen(4)
+        self.srv.setblocking(False)
+        self.sel.register(self.srv, selectors.EVENT_READ, None)
+        self.clients = {}  # socket -> receive buffer
+
+    def poll(self, handle):
+        """Accept clients and run `handle(request) -> reply dict` for every complete line."""
+        for key, _ in self.sel.select(timeout=0):
+            if key.data is None:
+                conn, _ = self.srv.accept()
+                conn.setblocking(False)
+                self.sel.register(conn, selectors.EVENT_READ, "client")
+                self.clients[conn] = b""
+                continue
+            conn = key.fileobj
+            try:
+                data = conn.recv(65536)
+            except (BlockingIOError, InterruptedError):
+                continue
+            except OSError:
+                data = b""
+            if not data:
+                self.drop(conn)
+                continue
+            buf = self.clients[conn] + data
+            *lines, buf = buf.split(b"\n")
+            self.clients[conn] = buf
+            for line in lines:
+                if line.strip():
+                    self.send(conn, self.answer(line, handle))
+
+    def answer(self, line, handle):
+        try:
+            req = json.loads(line)
+        except ValueError:
+            return {"ok": False, "error": "not JSON"}
+        rid = req.get("id")
+        try:
+            reply = handle(req) or {}
+            return {"id": rid, "ok": True, **reply}
+        except Exception as e:  # report to the extension, keep the world running
+            return {"id": rid, "ok": False, "error": str(e)}
+
+    def send(self, conn, msg):
+        try:
+            conn.sendall((json.dumps(msg) + "\n").encode())
+        except OSError:
+            self.drop(conn)
+
+    def broadcast(self, msg):
+        for conn in list(self.clients):
+            self.send(conn, msg)
+
+    def drop(self, conn):
+        if conn in self.clients:
+            del self.clients[conn]
+            try:
+                self.sel.unregister(conn)
+            except (KeyError, ValueError):
+                pass
+            conn.close()
+
+    def close(self):
+        for conn in list(self.clients):
+            self.drop(conn)
+        self.sel.close()
+        self.srv.close()

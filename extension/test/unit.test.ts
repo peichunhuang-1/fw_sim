@@ -1,0 +1,91 @@
+// Unit tests for the parts that do not need VS Code: docker arguments and pull progress.
+//   npm test
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { CACHE_VOLUMES, PullTracker, WorldConfig, prepareArgs, rosEnv, runArgs } from "../src/docker";
+
+const config: WorldConfig = {
+  image: "nvcr.io/nvidia/isaac-sim:6.1.0",
+  containerName: "fw_sim_world",
+  worldName: "warehouse",
+  controlPort: 47811,
+  physicsDt: 0.002,
+  renderDt: 1 / 60,
+  rtf: 1,
+  startPaused: false,
+  cpuThreads: 8,
+  rosDomainId: null,
+  rmw: "rmw_fastrtps_cpp",
+  discoveryServer: "",
+  env: {},
+  extraDockerArgs: [],
+};
+
+function envOf(args: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  args.forEach((a, i) => {
+    if (a === "-e") {
+      const [k, ...v] = args[i + 1].split("=");
+      out[k] = v.join("=");
+    }
+  });
+  return out;
+}
+
+test("runArgs: host network, GPU, world mounted read-only, the server after the image", () => {
+  const a = runArgs(config, "/ext/dist/world", {});
+  const s = a.join(" ");
+  assert.match(s, /--network host --ipc host/);
+  assert.match(s, /--gpus all/);
+  assert.match(s, /-v \/ext\/dist\/world:\/fw_sim\/world:ro/);
+  const img = a.indexOf(config.image);
+  assert.equal(a[img - 1], "/isaac-sim/python.sh");
+  assert.deepEqual(a.slice(img + 1, img + 3), ["-m", "fw_world.main"]);
+  assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
+  assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "8");
+  assert.ok(!a.includes("--paused"));
+});
+
+test("rosEnv: Humble, the domain from settings, else the host, else 0", () => {
+  assert.equal(rosEnv(config, {}).ROS_DOMAIN_ID, "0");
+  assert.equal(rosEnv(config, { ROS_DOMAIN_ID: "7" }).ROS_DOMAIN_ID, "7");
+  assert.equal(rosEnv({ ...config, rosDomainId: 3 }, { ROS_DOMAIN_ID: "7" }).ROS_DOMAIN_ID, "3");
+  assert.equal(rosEnv(config, {}).ROS_DISTRO, "humble");
+  assert.equal(rosEnv(config, {}).ROS_DISCOVERY_SERVER, undefined);
+  assert.equal(rosEnv({ ...config, discoveryServer: "10.0.0.2:11811" }, {}).ROS_DISCOVERY_SERVER, "10.0.0.2:11811");
+});
+
+test("runArgs: user env overrides, extra args go before the image, paused", () => {
+  const a = runArgs({ ...config, env: { RMW_IMPLEMENTATION: "rmw_cyclonedds_cpp", X: "a=b" }, extraDockerArgs: ["--shm-size", "2g"], startPaused: true }, "/w", {});
+  const env = envOf(a);
+  assert.equal(env.RMW_IMPLEMENTATION, "rmw_cyclonedds_cpp");
+  assert.equal(env.X, "a=b");
+  assert.equal(env.ACCEPT_EULA, "Y");
+  assert.ok(a.indexOf("--shm-size") < a.indexOf(config.image));
+  assert.equal(a[a.length - 1], "--paused");
+});
+
+test("PullTracker counts finished layers", () => {
+  const t = new PullTracker();
+  t.feed("5.1.0: Pulling from nvidia/isaac-sim");
+  t.feed("aaaaaaaaaaaa: Pulling fs layer");
+  t.feed("bbbbbbbbbbbb: Already exists");
+  let p = t.feed("cccccccccccc: Pulling fs layer");
+  assert.deepEqual([p.layers, p.done], [3, 1]);
+  p = t.feed("aaaaaaaaaaaa: Pull complete");
+  assert.deepEqual([p.layers, p.done], [3, 2]);
+});
+
+test("prepareArgs hands every cache volume to the image's user, as root, and nothing else", () => {
+  const a = prepareArgs("img");
+  assert.deepEqual(a.slice(0, 6), ["run", "--rm", "-u", "0", "--entrypoint", "chown"]);
+  const img = a.indexOf("img");
+  assert.deepEqual(a.slice(img + 1), ["1234:1234", ...Object.values(CACHE_VOLUMES)]);
+  for (const v of Object.keys(CACHE_VOLUMES)) assert.ok(a.some((x) => x.startsWith(`${v}:`)));
+});
+
+test("rosEnv: Fast DDS over UDP only (shared memory does not cross users); not for Cyclone", () => {
+  assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
+  assert.equal(rosEnv({ ...config, rmw: "rmw_cyclonedds_cpp" }, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+});
