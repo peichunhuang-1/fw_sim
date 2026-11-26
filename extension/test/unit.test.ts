@@ -14,7 +14,7 @@ const config: WorldConfig = {
   renderDt: 1 / 60,
   rtf: 1,
   startPaused: false,
-  cpuThreads: 8,
+  cpuThreads: 4,
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
   discoveryServer: "",
@@ -43,7 +43,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[img - 1], "/isaac-sim/python.sh");
   assert.deepEqual(a.slice(img + 1, img + 3), ["-m", "fw_world.main"]);
   assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
-  assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "8");
+  assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--paused"));
 });
 

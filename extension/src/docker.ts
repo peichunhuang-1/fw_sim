@@ -36,6 +36,9 @@ export const CACHE_VOLUMES: Record<string, string> = {
   fw_sim_cache_config: "/isaac-sim/.nvidia-omniverse/config",
   fw_sim_cache_data: "/isaac-sim/.local/share/ov/data",
   fw_sim_cache_pkg: "/isaac-sim/.local/share/ov/pkg",
+  // Kit's shader caches (nv_shadercache, DerivedDataCache) live here, not under $HOME: without a
+  // volume every new container compiles the RTX shaders again, at full CPU for minutes
+  fw_sim_cache_kit: "/isaac-sim/kit/cache",
 };
 
 export function rosEnv(c: WorldConfig, hostEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {

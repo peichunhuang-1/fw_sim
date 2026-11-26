@@ -1,0 +1,115 @@
+# fw_sim's Kit app: Isaac Sim 6.1 headless, only what the world needs.
+#
+# SimulationApp's default experience (isaacsim.exp.base.python.kit -> isaacsim.exp.base.kit) loads
+# the editor's windows, menus and viewport, cortex, motion generation, manipulators, domain
+# randomization and more: about 9 GiB of RAM and CPU spent updating them on every frame. This app
+# keeps physics, the ROS 2 bridge, OmniGraph, the URDF importer and the sensors (IMU, cameras, RTX
+# lidar). Settings are those of isaacsim.exp.base.kit that matter headless.
+
+[package]
+title = "fw_sim world"
+version = "0.1.0"
+keywords = ["experience", "app", "isaacsim"]
+
+[dependencies]
+# core and the experimental API the world server uses
+"isaacsim.common" = { order = -100 }
+"isaacsim.core.deprecation_manager" = { order = -100 }
+"omni.isaac.ml_archive" = { order = -100 }      # torch and friends: without it deprecation_manager exits
+"omni.isaac.core_archive" = {}
+"isaacsim.core.experimental.objects" = {}
+"isaacsim.core.experimental.prims" = {}
+"isaacsim.core.experimental.utils" = {}
+"isaacsim.core.nodes" = {}
+"isaacsim.core.rendering_manager" = {}
+"isaacsim.core.simulation_manager" = {}
+"isaacsim.core.utils" = {}
+"isaacsim.core.version" = {}
+"isaacsim.simulation_app" = {}
+"isaacsim.storage.native" = {}
+"omni.kit.loop-isaac" = {}
+"omni.warp.core" = {}
+# physics
+"omni.physics.physx" = {}
+"omni.physics.stageupdate" = {}
+"omni.physx.tensors" = {}
+# robots: import and articulations
+"isaacsim.asset.importer.urdf" = {}
+"isaacsim.robot.schema" = {}
+# sensors: IMU (physics), cameras and RTX lidar (rendered)
+"isaacsim.sensors.experimental.physics" = {}
+"isaacsim.sensors.physics.nodes" = {}
+"isaacsim.sensors.physx" = {}
+"isaacsim.sensors.camera" = {}
+"isaacsim.sensors.rtx" = {}
+"omni.replicator.core" = {}
+"omni.syntheticdata" = {}
+# OmniGraph and the ROS 2 bridge
+"omni.graph.action" = {}
+"omni.graph.core" = {}
+"omni.graph.nodes" = {}
+"isaacsim.ros2.bridge" = {}
+# rendering (no viewport: cameras bring their own render products)
+"omni.hydra.rtx" = {}
+"omni.hydra.usdrt_delegate" = {}
+"omni.rtx.spg" = {}
+
+[settings]
+exts."omni.kit.renderer.core".present.enabled = false   # nothing to present to, headless
+exts."omni.usd".locking.onClose = false
+foundation.verifyOsVersion.enabled = false
+omni.replicator.asyncRendering = false
+physics.autoPopupSimulationOutputWindow = false
+renderer.asyncInit = true
+renderer.gpuEnumeration.glInterop.enabled = false
+rtx-transient.dlssg.enabled = false
+rtx.hydra.supportMultiTickRate = true                    # each sensor renders at its own rate
+rtx.rendering.perSensorTickTlas = true
+rtx.spg.enabled = true
+isaac.startup.ros_bridge_extension = ""
+
+[settings.app]
+name = "fw_sim"
+version = "6.1.0"
+versionFile = "${exe-path}/../VERSION"
+content.emptyStageOnStart = true
+fastShutdown = true
+file.ignoreUnsavedStage = true
+hangDetector.enabled = false              # a long shader compile is not a hang
+settings.persistent = false
+settings.fabricDefaultStageFrameHistoryCount = 3
+useFabricSceneDelegate = true
+enableDeveloperWarnings = false
+runLoops.main.rateLimitEnabled = false
+runLoops.main.manualModeEnabled = true
+player.useFixedTimeStepping = false
+events.qualifiedNames = true
+vulkan = true
+asyncRendering = false
+asyncRenderingLowLatency = false
+renderer.skipWhileMinimized = false
+renderer.sleepMsOnFocus = 0
+renderer.sleepMsOutOfFocus = 0
+
+[settings.app.exts.folders]
+'++' = [
+    "${exe-path}/../apps",        # ${app} is this file's folder (/fw_sim/world); Isaac lives at ${exe-path}/..
+    "${exe-path}/../exts",
+    "${exe-path}/../extscache",
+    "${exe-path}/../extsUser",
+    "${exe-path}/../extsDeprecated",
+]
+
+[settings.telemetry]
+enableAnonymousAppName = false
+enableAnonymousData = false
+
+[settings.persistent]
+app.stage.upAxis = "Z"
+simulation.defaultMetersPerUnit = 1.0
+physics.visualizationDisplayJoints = false
+physics.visualizationSimulationOutput = false
+physics.resetOnStop = true
+physics.numThreads = 0                    # PhysX on the stepping thread: a robot or two is too small to share, and woken workers spin between steps
+renderer.startupMessageDisplayed = true
+omnihydra.parallelHydraSprimSync = true

@@ -10,6 +10,7 @@ one physics_dt at a time and publishes /clock at every step (realtime: it does n
 
 import argparse
 import faulthandler
+import os
 import signal
 import sys
 import time
@@ -25,9 +26,13 @@ def parse_args(argv):
                    help="seconds between rendered frames; 0 (default): render only when a camera or lidar needs a frame")
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
     p.add_argument("--paused", action="store_true", help="open paused")
-    p.add_argument("--cpu-threads", type=int, default=8,
-                   help="Kit's worker threads (carb.tasking, TBB); idle workers spin, so more threads starve "
-                        "the main thread that steps the physics and publishes /clock; too few and PhysX waits for them (default 8)")
+    p.add_argument("--cpu-threads", type=int, default=4,
+                   help="Kit's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU "
+                        "for nothing; PhysX runs on the stepping thread (fw_sim.kit), so few are needed. With a "
+                        "cold shader cache the first start compiles on these threads for minutes (default 4)")
+    p.add_argument("--experience", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fw_sim.kit"),
+                   help="the Kit app file (default: fw_sim.kit next to this package, only what the world needs); "
+                        "'' for Isaac's default, which loads the whole editor")
     p.add_argument("--kit-arg", action="append", default=[], metavar="--/SETTING=VALUE",
                    help="a Kit setting for SimulationApp, e.g. --kit-arg=--/plugins/carb.tasking.plugin/threadCount=4")
     args = p.parse_args(argv)
@@ -155,25 +160,27 @@ class WorldServer:
                  f"render {f'every {self.render_every} steps' if self.render_every else 'on demand'}, rtf {self.args.rtf or 'max'}")
         next_wall = time.monotonic()
         while self.app.is_running() and not self.quit:
+            # once per physics step: ROS callbacks (commands apply at the next step) and the
+            # extension's requests; between steps the thread sleeps instead of polling
             self.ros.spin_once()
             self.control.poll(self.handle)
             now = time.monotonic()
             self.measure(now)
             if self.paused:
                 next_wall = now
-                self.app.update()  # keep Kit alive without stepping the physics
+                # no app.update(): it is a whole Kit frame (slow), and with the timeline playing Kit
+                # would advance the physics by wall-clock time, so the pause would not be one
                 time.sleep(0.005)
                 continue
             if self.args.rtf == 0:
                 self.physics_step()
                 continue
-            if now >= next_wall:
-                self.physics_step()
-                next_wall += self.dt / self.args.rtf
-                if now - next_wall > 0.5:  # far behind: do not try to catch up
-                    next_wall = now
-            else:
-                time.sleep(min(next_wall - now, 0.001))
+            if now < next_wall:
+                time.sleep(next_wall - now)  # sleeps through to the step (sub-ms waits included)
+            self.physics_step()
+            next_wall += self.dt / self.args.rtf
+            if time.monotonic() - next_wall > 0.5:  # far behind: do not try to catch up
+                next_wall = time.monotonic()
 
     def close(self):
         self.app_utils.stop()
@@ -188,7 +195,8 @@ def main(argv=None):
 
     from isaacsim import SimulationApp
 
-    app = SimulationApp({"headless": True, "limit_cpu_threads": args.cpu_threads, "extra_args": args.kit_arg})
+    config = {"headless": True, "limit_cpu_threads": args.cpu_threads, "extra_args": args.kit_arg}
+    app = SimulationApp(config, experience=args.experience) if args.experience else SimulationApp(config)
     from isaacsim.core.utils.extensions import enable_extension
 
     enable_extension("isaacsim.ros2.bridge")

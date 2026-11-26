@@ -99,3 +99,35 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - **第一次啟動要編譯 shader**：一個新的快取 volume 要好幾分鐘，之後就快了。
 - **資源**：空的世界就要約 8 GB 記憶體，這台機器總共 16 GB。這會影響之後能放幾台機器人、能不能同時跑其他東西。
 - **除錯**：在容器裡對 Python 程序送 `SIGUSR1`（`kill -USR1 <pid>`；`docker kill` 會送到 PID 1 的 bash），所有執行緒的 stack 就會印到 log。
+
+## 優化（2026-11-26，CPU 和 RAM 跟不上 GPU 的這段期間）
+
+量測工具是 `tests/bench_world.py`：RAM（常駐加 swap）、CPU、RTF、每步耗時。場景是空的，realtime，dt 2 ms。
+
+| 階段 | RAM | CPU | 每步 | RTF |
+|---|---|---|---|---|
+| S0（Isaac 的預設 app，16 條執行緒） | 9.2 GiB | 500–1400% | 0.93 ms | 0.9–1.0 |
+| 精簡 `world/fw_sim.kit` | 6.8 GiB | — | 0.74 ms | 1.00 |
+| + PhysX 在推進的執行緒上算（`physics.numThreads = 0`） | — | — | 0.54 ms | 1.00 |
+| + 保留 shader 快取，4 條執行緒，主迴圈睡到下一步 | 6.3 GiB | 370% | 0.43 ms | 1.00 |
+
+改了哪些：
+- **精簡的 `fw_sim.kit`**：只載入 physics、ROS 2 bridge、OmniGraph、URDF importer 和感測器。`omni.isaac.ml_archive` 必須保留，否則 `deprecation_manager` 找不到 torch 就會讓程序直接結束（退出碼 0，沒有 traceback）。
+- **`physics.numThreads = 0`**：機器人這麼小，PhysX 不值得分工給 worker。
+- **shader 快取放進 volume**（`fw_sim_cache_kit` 對應 `/isaac-sim/kit/cache`）：
+  - 原因：`nv_shadercache` 有 112 MB、`DerivedDataCache` 有 199 MB，原本寫在容器層裡。每次 Start 都會建新容器，所以每次都要在背景重新編譯 RTX shader，CPU 滿載好幾分鐘。前面看到的「worker 空轉」，大部分其實就是這個。
+  - 查法：用 gdb sidecar 抓 stack，看到 worker 跑在 `libnvidia-gpucomp`、`glvkspirv`、`rtcore` 裡。
+- **`--cpu-threads` 預設 4**：shader 編譯完之後，4 條就夠了。全新的快取第一次啟動時會慢好幾分鐘，但只有一次。
+- **主迴圈**：每推進一步才處理一次 ROS 和控制通道，兩步之間睡到下一步，不再每 1 ms 輪詢。
+- **暫停時不呼叫 `app.update()`**：它是一整個 Kit frame。而且 timeline 一直在 play，Kit 會用 wall-clock 時間自己推進 physics，暫停就不是真的暫停。曾經在這裡卡住超過 20 秒。
+
+## 待查與待辦
+
+- [ ] **還在空轉的執行緒**：CPU 仍有約 370%，主要是一條不是主執行緒的 `python3` 執行緒（約 90%，從不主動讓出 CPU）和 3 條 TBB worker（各約 60%）。gdb 的 sidecar 抓得到 stack，但 `/proc/<pid>/maps` 讀不到（Permission denied），所以還沒對到是哪個函式庫。下一步：sidecar 也用 `--cap-add SYS_PTRACE` 加 `-u 0` 讀 maps，或在 world 容器裡裝 gdb，並加上 `set sysroot /proc/<pid>/root`。
+- [ ] **TBB worker**：`omni.tbb.globalcontrol/maxThreadCount` 會被 `SimulationApp` 用 `limit_cpu_threads` 覆蓋，沒辦法單獨設定。找出每一步是誰在用 TBB。
+- [ ] **RAM 6.3 GiB**：還可以從 `fw_sim.kit` 拿掉更多東西，例如檢查 `ml_archive`、replicator、rtx 是否真的需要，以及 S4 之前沒有相機時能不能延後載入。
+- [ ] **開機時間**：快取已熱時約 1 分 45 秒。可以看是哪些 extension 啟動最慢。
+- [ ] **OmniHub**：一直重連失敗，每 0.3 秒一則警告（`/var/cache/hub` 不能寫，或沒有 hub 程序）。這會讓 log 變大，也浪費 CPU。關掉它，或給它一個可以寫的目錄。
+- [ ] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。
+- [ ] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。
+- [ ] **感測器 topic 的 QoS**：realtime 下用 reliable，或讓它可以設定（S2）。
