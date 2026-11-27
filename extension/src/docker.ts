@@ -24,6 +24,7 @@ export interface WorldConfig {
   env: Record<string, string>;
   extraDockerArgs: string[];
   robotsRoot: string; // host folder of the robot repositories, mounted at /robots; "": none
+  geoOrigin: { lat: number; lon: number; alt: number }; // WGS84 point of the world's (0, 0, 0): gps
 }
 
 /** "~" and "~/x" are the user's home; an empty setting stays empty (no root). */
@@ -113,7 +114,8 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--rtf", String(c.rtf),
     "--cpu-threads", String(c.cpuThreads),
     "--sensor-qos", c.sensorQos,
-    "--mode", c.mode);
+    "--mode", c.mode,
+    "--geo-origin", `${c.geoOrigin.lat},${c.geoOrigin.lon},${c.geoOrigin.alt}`);
   if (c.startPaused) args.push("--paused");
   return args;
 }

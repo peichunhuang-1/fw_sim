@@ -491,3 +491,25 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - NavSatFix 在 `/<ns>/<name>`，位置用 frame 的世界位置（含 offset），換算公式採 fw-00 提的那一個。
   - 雜訊依 (instance, sensor) 與 epoch 決定 seed，所以 lockstep 仍然 deterministic。
 
+## gps 感測器（2026-11-27，使用者同意；與 fw-00 約定，D2 與協定）
+
+- **robot.yaml**：`gps: { kind: gps, frame: gps_link, rate: 5, noise: { horizontal: 0.5, vertical: 1.0 } }`。
+  - `rate` 必填；`noise` 是以 m 為單位的高斯 sigma，預設 0；`frame` 預設是 sensor 的名稱。
+  - 沒有 `origin`：寫了會被拒絕，因為地點屬於世界，不屬於機器人。
+- **世界**：
+  - `--geo-origin LAT,LON,ALT`（extension 的設定 `fwSim.geoOrigin`，預設 47.3977, 8.5456, 488.0；lat 在 [-90, 90]、lon 在 [-180, 180]）。
+  - /fw_sim/world 最上層加 `geo_origin: {lat, lon, alt}`，與 D10 同一個 proto_minor 1。
+- **訊息**：
+  - sensor_msgs/NavSatFix，topic 是 `/<ns>/<name>`，stamp 用 sim 時間，frame_id 是 `frame`。
+  - status 是 STATUS_FIX、SERVICE_GPS；covariance 是 diag(h², h², v²)，type 為 DIAGONAL_KNOWN。
+  - 位置是 frame 在世界中的位置（含相對 link 的 offset）加上雜訊，再用協定的公式換算（`kinematics.navsat`，R = 6378137，fw 可以精確反算）。
+- **雜訊的 seed**：
+  - 依 (instance, sensor) 決定，每次 reset 從頭開始，所以每個 epoch 在同一步得到的雜訊都相同。
+  - 這和當初跟 fw-00 說的「seed 包含 epoch」不同：包含 epoch 的話，用 gps 的圖在兩個 epoch 會有不同的命令，s7 的逐步比對就會失敗。
+  - 量測：兩個 epoch 在相同步的 12 個 fix 完全相同（差 0 mm）。
+- **rover**：URDF 加了 `gps_link`（base_link 的 (-0.10, 0, 0.25)），robot.yaml 加了上面那一項 gps。
+- **測試**：
+  - check_world 檢查 gps（`--at-rest`）：5.0 Hz，平均 fix 在 truth 附近（antenna 的 offset），水平散佈 0.508 m（sigma 0.5），status 與 covariance 都正確。
+  - Python 39 個、extension 14 個、`npm run e2e`、真 VS Code `--vsix` 14 個，全部通過。
+- **fw 的 smoke**：`check_fw_sim.sh` 改用自己的 cache volume（`fw-sim-cache-fwsim`，可以用 `FW_SIM_SMOKE_CACHE` 改）。之前 s5、s7 的 segfault，是兩邊同時 build 進 fw 的 `fw-sim-cache` 造成的（fw-00 查出來的），不是程式的 bug。等 fw-00 說 fw 的 tree 穩定之後再重跑 s5、s7。
+

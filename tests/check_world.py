@@ -11,11 +11,13 @@ truth): it arrives at its rate per simulated second (none: every step), stamped 
 and never going back, with the protocol's frames; an IMU at rest reads about +9.81 up. Run it against fw's tools/fw_sim_mock.py first: that proves the checker.
 D10 checks: proto_minor >= 1; an instance built from the robots root has robot_dir /robots/<robot>, any other has none;
 its hardware entries are {value, unit, doc} with a unit exactly on numbers.
+gps: NavSatFix with a fix and a diagonal covariance; at rest (--at-rest), around the truth and spread as declared.
 Exit status 0 when everything holds.
 """
 
 import argparse
 import json
+import math
 import sys
 import time
 
@@ -102,7 +104,7 @@ def main():
     end = time.monotonic() + args.seconds
     while time.monotonic() < end:
         rclpy.spin_once(node, timeout_sec=0.01)
-    problems += check_sensors(topics, dt_ns, args.at_rest)
+    problems += check_sensors(topics, dt_ns, args.at_rest, w.get("geo_origin"))
     node.destroy_node()
     rclpy.shutdown()
 
@@ -134,7 +136,41 @@ def main():
 TYPES = {"sensor_msgs/msg/Imu": ("sensor_msgs.msg", "Imu"), "sensor_msgs/msg/JointState": ("sensor_msgs.msg", "JointState"),
          "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry"), "sensor_msgs/msg/Image": ("sensor_msgs.msg", "Image"),
          "sensor_msgs/msg/PointCloud2": ("sensor_msgs.msg", "PointCloud2"), "sensor_msgs/msg/LaserScan": ("sensor_msgs.msg", "LaserScan"),
-         "sensor_msgs/msg/CameraInfo": ("sensor_msgs.msg", "CameraInfo")}
+         "sensor_msgs/msg/CameraInfo": ("sensor_msgs.msg", "CameraInfo"), "sensor_msgs/msg/NavSatFix": ("sensor_msgs.msg", "NavSatFix")}
+
+
+def from_navsat(m, origin):
+    """The protocol's gps formula inverted: (x east, y north, z up) in m from a NavSatFix."""
+    R = 6378137.0
+    lat0, lon0, alt0 = origin["lat"], origin["lon"], origin["alt"]
+    return (math.radians(m.longitude - lon0) * R * math.cos(math.radians(lat0)),
+            math.radians(m.latitude - lat0) * R, m.altitude - alt0)
+
+
+def check_gps(topic, got, origin, truth, at_rest):
+    """NavSatFix: a GPS fix, covariance diagonal and known; at rest, the fixes around the robot's
+    truth (the antenna's offset from base_link is under 0.5 m) and spread as the covariance says."""
+    out, m = [], got[-1]
+    c = list(m.position_covariance)
+    if (m.status.status, m.status.service, m.position_covariance_type) != (0, 1, 2):
+        out.append(f"{topic}: status {m.status.status}, service {m.status.service}, covariance type {m.position_covariance_type}, want 0, 1, 2")
+    if c[0] != c[4] or any(c[i] for i in (1, 2, 3, 5, 6, 7)):
+        out.append(f"{topic}: covariance {c}, want diag(h², h², v²)")
+    pts = [from_navsat(x, origin) for x in got]
+    mean = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
+    h = math.sqrt(c[0])
+    spread = math.sqrt(sum((p[0] - mean[0]) ** 2 + (p[1] - mean[1]) ** 2 for p in pts) / (2 * max(1, len(pts) - 1)))
+    print(f"  mean fix ({mean[0]:.3f}, {mean[1]:.3f}, {mean[2]:.3f}) m from geo_origin, horizontal spread {spread:.3f} m (sigma {h:g})")
+    if at_rest and truth:
+        tp = truth[-1].pose.pose.position
+        off = math.hypot(mean[0] - tp.x, mean[1] - tp.y)
+        if off > 0.5 + 3 * h / math.sqrt(len(pts)):
+            out.append(f"{topic}: the fixes average {off:.2f} m from the robot's truth ({tp.x:.2f}, {tp.y:.2f})")
+        if h and len(pts) >= 20 and not 0.6 * h < spread < 1.5 * h:
+            out.append(f"{topic}: horizontal spread {spread:.3f} m, the covariance says {h:g}")
+        if not h and spread > 1e-3:
+            out.append(f"{topic}: no noise declared, but the fixes spread {spread:.3f} m")
+    return out
 
 
 def watch_sensors(node, w):
@@ -158,7 +194,7 @@ def watch_sensors(node, w):
     return topics
 
 
-def check_sensors(topics, dt_ns, at_rest):
+def check_sensors(topics, dt_ns, at_rest, origin=None):
     problems = []
     for topic, t in sorted(topics.items()):
         got = t["got"]
@@ -193,6 +229,12 @@ def check_sensors(topics, dt_ns, at_rest):
             if m.encoding != want_enc or len(m.data) != m.step * m.height or m.width == 0:
                 problems.append(f"{topic}: {m.width}x{m.height} {m.encoding}, {len(m.data)} bytes")
             print(f"  {m.width}x{m.height} {m.encoding}, mean byte {sum(m.data[::97]) / max(1, len(m.data[::97])):.1f}")
+        if kind == "gps":
+            if not origin:
+                problems.append(f"{topic}: a gps sensor, but /fw_sim/world has no geo_origin")
+            else:
+                ns = topic.split("/")[1]
+                problems += check_gps(topic, got, origin, topics.get(f"/{ns}/truth/base_link", {}).get("got"), at_rest)
         if kind == "lidar":
             n = m.width * m.height if hasattr(m, "point_step") else sum(1 for r in m.ranges if r < float("inf"))
             print(f"  {n} points")

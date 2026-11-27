@@ -32,6 +32,8 @@ def parse_args(argv):
                    help="lockstep: how long a step waits for a short link or command topic before stepping on (s, default 2)")
     p.add_argument("--reset-timeout", type=float, default=10.0,
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
+    p.add_argument("--geo-origin", default=",".join(str(x) for x in (47.3977, 8.5456, 488.0)), metavar="LAT,LON,ALT",
+                   help="the WGS84 point of the world's (0, 0, 0): gps sensors convert from it; sent as geo_origin")
     p.add_argument("--sensor-qos", choices=["reliable", "best_effort"], default="reliable",
                    help="reliability of the sensor and truth publishers (keep_last 10; default reliable)")
     p.add_argument("--cpu-threads", type=int, default=4,
@@ -46,6 +48,12 @@ def parse_args(argv):
     args = p.parse_args(argv)
     if args.dt <= 0 or (args.render_dt and args.render_dt < args.dt) or args.render_dt < 0 or args.rtf < 0:
         p.error("need --dt > 0, --render-dt 0 or >= --dt, and --rtf >= 0")
+    try:
+        lat, lon, alt = (float(x) for x in args.geo_origin.split(","))
+        from .protocol import check_geo_origin
+        args.geo_origin = check_geo_origin(lat, lon, alt)
+    except ValueError as e:
+        p.error(f"--geo-origin {args.geo_origin}: {e}")
     return args
 
 
@@ -67,6 +75,7 @@ class WorldServer:
         from .sensors import InstanceSensors, sensor_qos
 
         self.args, self.app, self.protocol = args, app, protocol
+        self.geo_origin = args.geo_origin  # (lat, lon, alt) of the world's (0, 0, 0): gps, and geo_origin in /fw_sim/world
         self.dt = args.dt
         self.dt_ns = round(args.dt * 1e9)
         # Rendering costs several physics steps (6-11 ms against 0.7 ms on an RTX 5070 Ti, empty stage):
@@ -86,8 +95,8 @@ class WorldServer:
         self.gate = LockstepGate(args.step_timeout)
         self.next_prune = 0.0
         self.sensors = {}  # ns -> sensors.InstanceSensors
-        self.make_sensors = lambda inst: InstanceSensors(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log,
-                                                         lambda name: self.instances.link_path(inst.ns, name))
+        self.make_sensors = lambda inst: self.new_sensors(inst, InstanceSensors(
+            inst, self.ros.node, sensor_qos(args.sensor_qos), self.log, lambda name: self.instances.link_path(inst.ns, name)))
         self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
         self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
@@ -125,10 +134,14 @@ class WorldServer:
         if getattr(self, "control", None):
             self.control.broadcast({"event": "log", "level": level, "text": line})
 
+    def new_sensors(self, inst, s):
+        s.geo_origin, s.epoch = self.geo_origin, self.epoch
+        return s
+
     # -- protocol ------------------------------------------------------------------------
     def publish_world(self):
         """Published when the world opens and whenever it changes (an instance placed or removed)."""
-        msg = self.protocol.world_message(self.args.name, self.mode, self.dt, self.epoch, self.instances.describe())
+        msg = self.protocol.world_message(self.args.name, self.mode, self.dt, self.epoch, self.instances.describe(), self.geo_origin)
         self.ros.publish_world(msg)
         self.control.broadcast({"event": "world", "world": msg, "instances": self.instance_summaries()})
 
@@ -221,7 +234,7 @@ class WorldServer:
         """The scene back to USD (every body where it was placed, at rest), the clock to 0, then start."""
         self.reload_physics()
         for s in self.sensors.values():
-            s.reset()
+            s.reset(self.epoch)
         for a in self.actuators.values():
             a.reset()
         self.gate.reset()

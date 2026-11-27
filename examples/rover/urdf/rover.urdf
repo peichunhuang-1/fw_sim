@@ -36,4 +36,6 @@
   <joint name="cam_link_joint" type="fixed"><parent link="base_link"/><child link="cam_link"/><origin xyz="0.20 0 0.14"/></joint>
   <link name="lidar_link"><inertial><mass value="0.01"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
   <joint name="lidar_link_joint" type="fixed"><parent link="base_link"/><child link="lidar_link"/><origin xyz="0.05 0 0.20"/></joint>
+  <link name="gps_link"><inertial><mass value="0.01"/><inertia ixx="1e-6" iyy="1e-6" izz="1e-6" ixy="0" ixz="0" iyz="0"/></inertial></link>
+  <joint name="gps_link_joint" type="fixed"><parent link="base_link"/><child link="gps_link"/><origin xyz="-0.10 0 0.25"/></joint>
 </robot>

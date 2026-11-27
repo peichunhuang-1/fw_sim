@@ -6,6 +6,8 @@ angular). robot.yaml's `frame` may be a link or any prim below one: it rides on 
 fixed offset. Everything here turns those into the frame's own pose, velocity and IMU reading.
 """
 
+import math
+
 import numpy as np
 
 
@@ -90,3 +92,16 @@ def imu_reading(s, gravity):
 def body_twist(s):
     """Linear and angular velocity in the frame itself (nav_msgs/Odometry's twist is in child_frame_id)."""
     return unrotate(s.q, s.v), unrotate(s.q, s.w)
+
+
+EARTH_R = 6378137.0  # m: the gps conversion's radius (the protocol's formula, which fw inverts exactly)
+
+
+def navsat(p, origin):
+    """A world position (x east, y north, z up, m) as (lat, lon, alt) around `origin` (lat, lon in
+    degrees, alt in m): lat = lat0 + deg(y / R), lon = lon0 + deg(x / (R cos(lat0))), alt = alt0 + z."""
+    lat0, lon0, alt0 = origin
+    return (lat0 + math.degrees(p[1] / EARTH_R),
+            lon0 + math.degrees(p[0] / (EARTH_R * math.cos(math.radians(lat0)))),
+            alt0 + p[2])
+

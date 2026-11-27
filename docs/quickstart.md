@@ -38,6 +38,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 4。第一次啟動嫌慢可以調高。 |
 | `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
+| `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，預設 `~/robots`（見「放機器人」）。 |
 | `fwSim.sensorQos` | 感測器 topic 預設 reliable；`best_effort` 只在 realtime 有用，lockstep 一律 reliable。 |
 
@@ -68,6 +69,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `imu` | imu | `/r1/imu` | 200 Hz，理想 IMU（沒有雜訊），靜止時加速度讀 (0, 0, 9.81) |
 | `joints` | joint_state | `/r1/joints` | 每個 physics step 一次（500 Hz），四個輪子 fl、fr、rl、rr |
 | `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
+| `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用世界的 `fwSim.geoOrigin` 換算成經緯度 |
 | `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8 |
 | `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2 |
 | `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |

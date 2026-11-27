@@ -23,6 +23,7 @@ const config: WorldConfig = {
   env: {},
   extraDockerArgs: [],
   robotsRoot: "",
+  geoOrigin: { lat: 47.3977, lon: 8.5456, alt: 488 },
 };
 
 function envOf(args: string[]): Record<string, string> {
@@ -49,6 +50,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.equal(a[a.indexOf("--sensor-qos", img) + 1], "reliable");
   assert.equal(a[a.indexOf("--mode", img) + 1], "realtime");
+  assert.equal(a[a.indexOf("--geo-origin", img) + 1], "47.3977,8.5456,488");
   assert.ok(!a.includes("--paused"));
 });
 

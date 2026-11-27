@@ -15,6 +15,9 @@ STAGE=${2:-s5}
 KEEP=${3:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
+# fw's build cache for isaac_smoke.sh: a volume of this script's own, never fw-sim-cache, which fw's
+# own builds use (two builds into one /cache/b at once leave libraries that do not match)
+CACHE=${FW_SIM_SMOKE_CACHE:-fw-sim-cache-fwsim}
 [ -f "$FW/docker/isaac_smoke.sh" ] || { echo "$FW has no docker/isaac_smoke.sh"; exit 2; }
 
 cleanup() { [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
@@ -23,5 +26,5 @@ MODE=realtime
 [ "$STAGE" = s7 ] && MODE=lockstep
 "$HERE/test_world.sh" start --mode $MODE
 "$HERE/test_world.sh" rover r1 > /dev/null
-docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v fw-sim-cache:/cache -v "$(cd "$FW" && pwd)":/src:ro \
+docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro \
     fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"

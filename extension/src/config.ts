@@ -24,13 +24,20 @@ export function readConfig(): WorldConfig {
     env: c.get<Record<string, string>>("env", {}),
     extraDockerArgs: c.get<string[]>("extraDockerArgs", []),
     robotsRoot: expandHome(c.get<string>("robotsRoot", "~/robots")),
+    geoOrigin: { ...GEO_ORIGIN, ...c.get<Partial<WorldConfig["geoOrigin"]>>("geoOrigin", {}) },
   };
 }
 
 
 /** Problems with the settings, before docker is asked anything. */
+export const GEO_ORIGIN = { lat: 47.3977, lon: 8.5456, alt: 488.0 };
+
 export function configProblems(c: WorldConfig): string[] {
   const out: string[] = [];
+  const g = c.geoOrigin, num = (x: unknown) => typeof x === "number" && Number.isFinite(x);
+  if (!num(g.lat) || !num(g.lon) || !num(g.alt) || Math.abs(g.lat) > 90 || Math.abs(g.lon) > 180) {
+    out.push("fwSim.geoOrigin must be {lat in [-90, 90], lon in [-180, 180], alt in m}");
+  }
   if (!(c.physicsDt > 0)) out.push("fwSim.physicsDt must be positive");
   if (c.renderDt < 0 || (c.renderDt > 0 && c.renderDt < c.physicsDt)) out.push("fwSim.renderDt must be 0 (on demand) or at least fwSim.physicsDt");
   if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 2)) out.push("fwSim.cpuThreads must be an integer of at least 2");

@@ -255,6 +255,13 @@
           "scope": "machine",
           "description": "The Isaac Sim image the world runs in."
         },
+        "fwSim.geoOrigin": {
+          "type": "object",
+          "default": { "lat": 47.3977, "lon": 8.5456, "alt": 488.0 },
+          "properties": { "lat": { "type": "number", "minimum": -90, "maximum": 90 }, "lon": { "type": "number", "minimum": -180, "maximum": 180 }, "alt": { "type": "number" } },
+          "scope": "machine",
+          "description": "Where the world is on Earth: the WGS84 point (degrees, metres) of the world's (0, 0, 0), x east, y north, z up. gps sensors convert from it; the world sends it to fw as geo_origin. Takes effect at the next Start."
+        },
         "fwSim.robotsRoot": {
           "type": "string",
           "default": "~/robots",

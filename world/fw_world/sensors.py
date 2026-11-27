@@ -14,7 +14,7 @@ import numpy as np
 from . import kinematics as km
 from . import protocol
 
-BUILT_HERE = ("imu", "joint_state", "odometry", "camera", "depth", "lidar")
+BUILT_HERE = ("imu", "joint_state", "odometry", "camera", "depth", "lidar", "gps")
 
 
 def sensor_qos(name, depth=10):
@@ -59,6 +59,9 @@ class InstanceSensors:
         self.cameras = {}  # sensor name -> perception.Camera (made once: USD prims and render products)
         self.lidars = {}  # sensor name -> perception.Lidar
         self.info_pubs = {}  # camera name -> CameraInfo publisher
+        self.geo_origin = protocol.GEO_ORIGIN  # the world's (lat, lon, alt) of (0, 0, 0): set by the world
+        self.epoch = 0
+        self.rngs = {}  # sensor name -> numpy Generator, restarted at every reset
 
     # -- building ------------------------------------------------------------------------
     def warn_once(self, key, text):
@@ -178,10 +181,25 @@ class InstanceSensors:
                 self.truth_pubs[link] = self.node.create_publisher(Odometry, f"/{ns}/truth/{link}", self.qos)
         self.inst.sensors, self.inst.truth = built, truth
 
-    def reset(self):
-        """A new epoch: odometry starts again where the robot is, counts start from 0."""
+    def reset(self, epoch=None):
+        """A new epoch: odometry starts again where the robot is, counts start from 0, and each
+        sensor's noise starts its sequence again (so every epoch draws the same noise)."""
         self.odom_origin.clear()
         self.sent.clear()
+        self.rngs.clear()
+        if epoch is not None:
+            self.epoch = epoch
+
+    def rng(self, n):
+        """The noise source of sensor n, seeded from (ns, n) and restarted at every reset: in lockstep
+        every epoch sees the same noise at the same step, so a graph that uses the sensor still gives
+        the same result epoch after epoch (s7), and a new world run the same as the last."""
+        if n not in self.rngs:
+            import hashlib
+
+            seed = int.from_bytes(hashlib.sha256(f"{self.inst.ns}/{n}".encode()).digest()[:8], "little")
+            self.rngs[n] = np.random.default_rng(seed)
+        return self.rngs[n]
 
     def close(self):
         for c in self.cameras.values():
@@ -251,6 +269,12 @@ class InstanceSensors:
                     continue  # nothing rendered yet (the first frames)
                 m = image_msg(stamp, frame, c.w, c.h, *frame_data)
                 self.info_pubs[n].publish(camera_info_msg(stamp, frame, c.w, c.h, c.k))
+            elif kind == "gps":
+                h, v = protocol.gps_noise(e)
+                p = state(frame).p
+                if h or v:
+                    p = p + self.rng(n).normal(0.0, 1.0, 3) * np.array([h, h, v])
+                m = navsat_msg(stamp, frame, *km.navsat(p, self.geo_origin), h, v, m=self.reuse.get(topic))
             elif kind == "lidar":
                 s = state(frame)
                 L = self.lidars[n]
@@ -260,7 +284,7 @@ class InstanceSensors:
                 idx = self.dofs[n]
                 m = joint_msg(stamp, frame, e["joints"], q[idx], qd[idx], m=self.reuse.get(topic))
             pub.publish(m)  # serialized here, so the message can be filled in again next time
-            if kind in ("imu", "odometry", "joint_state"):
+            if kind in ("imu", "odometry", "joint_state", "gps"):
                 self.reuse[topic] = m
             self.count(topic)
         for link, pub in self.truth_pubs.items():
@@ -283,6 +307,20 @@ def _msg_class(type_name):
 def _header(m, stamp, frame):
     m.header.stamp = stamp
     m.header.frame_id = frame
+    return m
+
+
+def navsat_msg(stamp, frame, lat, lon, alt, h, v, m=None):
+    """NavSatFix (the protocol's gps): a fix from GPS, the covariance diagonal and known."""
+    if m is None:
+        from sensor_msgs.msg import NavSatFix, NavSatStatus
+
+        m = NavSatFix()
+        m.status.status, m.status.service = NavSatStatus.STATUS_FIX, NavSatStatus.SERVICE_GPS
+        m.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
+    _header(m, stamp, frame)
+    m.latitude, m.longitude, m.altitude = float(lat), float(lon), float(alt)
+    m.position_covariance = [h * h, 0.0, 0.0, 0.0, h * h, 0.0, 0.0, 0.0, v * v]
     return m
 
 

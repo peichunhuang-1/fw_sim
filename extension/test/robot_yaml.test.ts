@@ -86,3 +86,14 @@ test("hardware: (D10): entries forwarded as written; the same errors as the worl
     { wheel_radius: [60, "mm"], track: [0.34, "m"], max_wheel: [30, "rad/s"] });
 });
 
+test("gps: rate required, noise {horizontal, vertical} >= 0, the origin is the world's", () => {
+  const gps = (e: Record<string, unknown>) => checkRobot(robot({ sensors: { gps: { kind: "gps", frame: "gps_link", ...e } } }));
+  assert.equal(gps({ rate: 5, noise: { horizontal: 0.5, vertical: 1 } }).sensors.gps.kind, "gps");
+  assert.equal(gps({ rate: 5 }).sensors.gps.kind, "gps"); // noise defaults to 0
+  assert.throws(() => gps({}), /needs rate/);
+  assert.throws(() => gps({ rate: 5, origin: { lat: 1, lon: 2, alt: 3 } }), /no origin: the site is the world's/);
+  assert.throws(() => gps({ rate: 5, noise: { horizontal: -1 } }), /noise\.horizontal must be/);
+  assert.throws(() => gps({ rate: 5, noise: { x: 1 } }), /noise is \{horizontal, vertical\}/);
+  assert.equal(loadRobotFolder(ROVER).sensors.gps.rate, 5);
+});
+

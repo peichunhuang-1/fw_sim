@@ -77,7 +77,7 @@ async function main() {
     check(ns === "r1" && !!inst(), "imported root/rover as r1 while the world runs");
     check(robots.via.get("r1") === "mount" && inst()?.path === "/robots/rover/robot.yaml" && told.length === 0,
       `placed from the mount at once, nothing copied, no restart (${robots.via.get("r1")}, ${inst()?.path})`);
-    check(JSON.stringify(inst()?.built.sensors.sort()) === JSON.stringify(["front", "imu", "joints", "lidar", "odom"]),
+    check(JSON.stringify(inst()?.built.sensors.sort()) === JSON.stringify(["front", "gps", "imu", "joints", "lidar", "odom"]),
       `built sensors: ${inst()?.built.sensors}`);
 
     const yaml = path.join(rover, "robot.yaml");

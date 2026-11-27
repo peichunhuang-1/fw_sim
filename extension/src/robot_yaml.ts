@@ -7,7 +7,7 @@ import { parse } from "yaml";
 
 export const FW_ROBOT = 1;
 export const NAME = /^[a-z0-9_]+$/;
-const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "custom"];
+const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps", "custom"];
 const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
 const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
 // D10 hard rule 4: the units a hardware number may carry; "1" is no unit
@@ -38,6 +38,19 @@ export interface Robot {
 export class RobotError extends Error {}
 
 const isNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+/** A gps entry, as protocol.py's check_gps: rate required, noise {horizontal, vertical} >= 0, no origin. */
+function checkGps(e: Entry, where: string) {
+  if ("origin" in e) throw new RobotError(`${where}: a gps entry has no origin: the site is the world's (fwSim.geoOrigin, sent as geo_origin)`);
+  if (e.rate === undefined || e.rate === null) throw new RobotError(`${where}: a gps entry needs rate: (Hz)`);
+  const noise = e.noise ?? {};
+  if (typeof noise !== "object" || Array.isArray(noise) || Object.keys(noise).some((k) => k !== "horizontal" && k !== "vertical")) {
+    throw new RobotError(`${where}: noise is {horizontal, vertical} (sigma in m)`);
+  }
+  for (const [k, v] of Object.entries(noise)) {
+    if (!isNumber(v) || v < 0) throw new RobotError(`${where}: noise.${k} must be a number >= 0 (sigma in m)`);
+  }
+}
 
 /** robot.yaml's `hardware:` (D10), checked as world/fw_world/protocol.py's check_hardware does. */
 export function checkHardware(section: unknown, file = "robot.yaml"): Record<string, HardwareEntry> {
@@ -96,6 +109,7 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
       if (entry.kind.startsWith("joint") && !(Array.isArray(entry.joints) && entry.joints.length)) throw new RobotError(`${where}: a ${entry.kind} entry needs joints:`);
       const rate = entry.rate;
       if (rate !== undefined && rate !== null && !(typeof rate === "number" && rate > 0)) throw new RobotError(`${where}: rate must be a positive number of Hz`);
+      if (entry.kind === "gps") checkGps(entry, where);
       out[n] = entry;
     }
     return out;

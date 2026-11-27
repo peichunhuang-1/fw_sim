@@ -129,6 +129,39 @@ class Hardware(unittest.TestCase):
         self.assertNotIn("hardware", d)   # no section: absent
 
 
+class Gps(unittest.TestCase):
+    def gps(self, **e):
+        return p.check_robot(robot(sensors={"gps": {"kind": "gps", "frame": "gps_link", **e}}))["sensors"]["gps"]
+
+    def test_entry(self):
+        self.assertEqual(p.gps_noise(self.gps(rate=5, noise={"horizontal": 0.5, "vertical": 1.0})), (0.5, 1.0))
+        self.assertEqual(p.gps_noise(self.gps(rate=5)), (0.0, 0.0))
+        for why, e in {"needs rate": {}, "no origin: the site is the world's": {"rate": 5, "origin": {"lat": 1}},
+                       r"noise\.vertical must be": {"rate": 5, "noise": {"vertical": -1}},
+                       "noise is": {"rate": 5, "noise": {"up": 1}}}.items():
+            with self.subTest(why), self.assertRaisesRegex(p.RobotError, why):
+                self.gps(**e)
+        self.assertEqual(p.check_robot(robot(sensors={"g": {"kind": "gps", "rate": 1}}))["sensors"]["g"]["kind"], "gps")
+        self.assertEqual(p.sensor_type({"kind": "gps"}), "sensor_msgs/msg/NavSatFix")
+        self.assertEqual(p.load_robot(ROVER)["sensors"]["gps"]["rate"], 5)
+
+    def test_origin_and_formula(self):
+        from fw_world import kinematics as km
+        o = (47.3977, 8.5456, 488.0)
+        self.assertEqual(km.navsat((0, 0, 0), o), o)
+        lat, lon, alt = km.navsat((100.0, 200.0, 3.0), o)  # 100 m east, 200 m north, 3 m up
+        R = 6378137.0
+        self.assertAlmostEqual((lat - o[0]) * 3.141592653589793 / 180 * R, 200.0, places=6)  # fw inverts it exactly
+        self.assertAlmostEqual((lon - o[1]) * 3.141592653589793 / 180 * R * __import__("math").cos(o[0] * 3.141592653589793 / 180), 100.0, places=6)
+        self.assertAlmostEqual(alt, 491.0)
+        self.assertEqual(p.check_geo_origin(1, 2, 3), (1.0, 2.0, 3.0))
+        for bad in ((91, 0, 0), (0, -181, 0), (0, 0, float("nan"))):
+            with self.assertRaises(ValueError):
+                p.check_geo_origin(*bad)
+        m = p.world_message("w", "realtime", 0.002, 0, [], (1.0, 2.0, 3.0))
+        self.assertEqual(m["geo_origin"], {"lat": 1.0, "lon": 2.0, "alt": 3.0})
+
+
 class Messages(unittest.TestCase):
     def test_describe_lists_only_what_was_built(self):
         r = p.check_robot(robot(sensors={"imu": {"kind": "imu", "rate": 200},

@@ -12,7 +12,7 @@ import os
 import re
 
 PROTO = 1
-PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10)
+PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10), geo_origin (gps)
 FW_ROBOT = 1
 ROS_DISTRO = "humble"
 NAME = re.compile(r"^[a-z0-9_]+$")
@@ -24,6 +24,7 @@ SENSOR_TYPES = {
     "lidar": "sensor_msgs/msg/PointCloud2",
     "joint_state": "sensor_msgs/msg/JointState",
     "odometry": "nav_msgs/msg/Odometry",
+    "gps": "sensor_msgs/msg/NavSatFix",
     "custom": None,
 }
 ACTUATOR_TYPES = {
@@ -61,6 +62,36 @@ def load_robot(path):
         raise RobotError(f"{path}: a robot under the robots root is in a folder named as its name: "
                          f"rename the folder to {robot['name']}, or the robot to {os.path.basename(folder)}")
     return robot
+
+
+GEO_ORIGIN = (47.3977, 8.5456, 488.0)  # the world's default WGS84 point of its (0, 0, 0)
+
+
+def check_gps(e, where):
+    """A gps entry: rate (Hz) required; noise {horizontal, vertical}: Gaussian sigmas in m, default 0.
+    The origin is the world's (--geo-origin, sent as geo_origin), not the robot's."""
+    if "origin" in e:
+        raise RobotError(f"{where}: a gps entry has no origin: the site is the world's (fwSim.geoOrigin, sent as geo_origin)")
+    if e.get("rate") is None:
+        raise RobotError(f"{where}: a gps entry needs rate: (Hz)")
+    noise = e.get("noise", {})
+    if not isinstance(noise, dict) or set(noise) - {"horizontal", "vertical"}:
+        raise RobotError(f"{where}: noise is {{horizontal, vertical}} (sigma in m)")
+    for k, v in noise.items():
+        if not _number(v) or v < 0:
+            raise RobotError(f"{where}: noise.{k} must be a number >= 0 (sigma in m)")
+
+
+def gps_noise(e):
+    n = e.get("noise") or {}
+    return float(n.get("horizontal", 0.0)), float(n.get("vertical", 0.0))
+
+
+def check_geo_origin(lat, lon, alt):
+    """Raises ValueError unless (lat, lon, alt) is a WGS84 point: lat in [-90, 90], lon in [-180, 180]."""
+    if not all(_number(x) for x in (lat, lon, alt)) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
+        raise ValueError(f"geo origin ({lat}, {lon}, {alt}): need lat in [-90, 90], lon in [-180, 180], alt a number (m)")
+    return float(lat), float(lon), float(alt)
 
 
 def _number(x):
@@ -142,6 +173,8 @@ def check_robot(doc, path="robot.yaml"):
             rate = e.get("rate")
             if rate is not None and (not isinstance(rate, (int, float)) or rate <= 0):
                 raise RobotError(f"{where}: rate must be a positive number of Hz")
+            if e["kind"] == "gps":
+                check_gps(e, where)
             out[n] = dict(e)
         return out
 
@@ -185,9 +218,10 @@ def describe_instance(ns, robot, sensors, actuators, truth):
     }
 
 
-def world_message(name, mode, physics_dt, epoch, instances):
+def world_message(name, mode, physics_dt, epoch, instances, geo_origin=GEO_ORIGIN):
+    lat, lon, alt = geo_origin
     return {"proto": PROTO, "proto_minor": PROTO_MINOR, "op": "world", "ros_distro": ROS_DISTRO, "name": name, "mode": mode,
-            "physics_dt": physics_dt, "epoch": epoch, "instances": instances}
+            "physics_dt": physics_dt, "epoch": epoch, "geo_origin": {"lat": lat, "lon": lon, "alt": alt}, "instances": instances}
 
 
 def encode(msg):

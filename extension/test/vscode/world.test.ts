@@ -110,7 +110,7 @@ suite("fw sim in VS Code", () => {
     assert.strictEqual(r1.contextValue, "fwSim.instance.placed");
     const kids = api.views.instances.getChildren(r1);
     const by = (n: string) => labels(api.views.instances.getChildren(kids.find((k: vscode.TreeItem) => k.label === n)));
-    assert.deepStrictEqual(by("sensors").sort(), ["front = /r1/front", "imu = /r1/imu", "joints = /r1/joints", "lidar = /r1/lidar", "odom = /r1/odom"]);
+    assert.deepStrictEqual(by("sensors").sort(), ["front = /r1/front", "gps = /r1/gps", "imu = /r1/imu", "joints = /r1/joints", "lidar = /r1/lidar", "odom = /r1/odom"]);
     assert.deepStrictEqual(by("actuators").sort(), ["base = /r1/base/cmd", "wheels = /r1/wheels/cmd"]);
     assert.deepStrictEqual(by("truth"), ["base_link = /r1/truth/base_link"]);
     const folder = labels(kids).find((l) => l.startsWith("folder"));
@@ -185,7 +185,7 @@ suite("fw sim in VS Code", () => {
       const s = item && api.views.instances.getChildren(item).find((k: vscode.TreeItem) => k.label === "sensors");
       return s ? labels(api.views.instances.getChildren(s)).sort() : [];
     };
-    await until("r1 without front", sensors, (l: string[]) => l.length === 4 && !l.some((x) => x.startsWith("front")), 60_000);
+    await until("r1 without front", sensors, (l: string[]) => l.length === 5 && !l.some((x) => x.startsWith("front")), 60_000);
   });
 
   test("Remove (the item's menu): r1 leaves the world and the list", async () => {
