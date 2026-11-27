@@ -5,9 +5,12 @@ export const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E
 export const workspace = {
   getConfiguration: (_section: string) => ({
     get: <T>(key: string, def?: T): T => (key in settings ? (settings[key] as T) : (def as T)),
+    update: async (key: string, value: unknown) => { settings[key] = value; },
   }),
   workspaceFolders: undefined,
 };
+
+export enum ConfigurationTarget { Global = 1, Workspace = 2, WorkspaceFolder = 3 }
 
 export enum ProgressLocation { SourceControl = 1, Window = 10, Notification = 15 }
 

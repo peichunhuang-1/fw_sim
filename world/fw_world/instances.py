@@ -9,7 +9,7 @@ import os
 
 from . import protocol
 
-USD_OUT = "/tmp/fw_sim/usd"  # writable by the image's user; /fw_sim itself is root's
+USD_OUT = "/tmp/fw_sim/usd"  # the image's user's (made at boot); /fw_sim itself is root's
 
 
 class Instance:

@@ -67,7 +67,7 @@ class WorldServer:
 
         from . import protocol
         from .control import ControlServer
-        from .instances import Instances
+        from .instances import USD_OUT, Instances
         from .participants import Participants
         from .ros_io import RosIO
         from .actuators import InstanceActuators
@@ -89,6 +89,7 @@ class WorldServer:
         self.t_ns = 0
         self.paused = args.paused
         self.quit = False
+        os.makedirs(USD_OUT, exist_ok=True)  # before any robot is copied in as root under /tmp/fw_sim
         self.instances = Instances(self.log)
         self.participants = Participants()
         self.reset_wait = ResetWait(args.reset_timeout)

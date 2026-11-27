@@ -40,7 +40,8 @@ export function expandHome(p: string, home = os.homedir()): string {
 export const IN_CONTAINER = {
   world: "/fw_sim/world",
   robots: "/robots", // the robots root, mounted read-only: /robots/<name> (robotDir)
-  copies: "/tmp/fw_sim/robots", // robot folders outside the root, copied in (writable by the image user)
+  scratch: "/tmp/fw_sim", // the world's own files (USD from URDF, copies): the image user's
+  copies: "/tmp/fw_sim/robots", // robot folders outside the root, copied in
   isaac: "/isaac-sim",
 };
 
@@ -241,11 +242,18 @@ export class Docker {
     await this.ok(["rm", "-f", name], "docker rm");
   }
 
-  /** Copies a host folder into the container at `containerDir`, replacing what was there (docker cp:
-   *  the container need not restart). As root: a copy made before may hold files of another owner. */
+  /** Copies a host folder into the container at `containerDir` (under /tmp/fw_sim/robots), replacing
+   *  what was there (docker cp: the container need not restart). The copy is made as root (a copy
+   *  made before may hold files of another owner), then /tmp/fw_sim, its robots/ and the copy are
+   *  given to the container's user: the world runs as that user and writes /tmp/fw_sim/usd. */
   async copyInto(name: string, hostDir: string, containerDir: string): Promise<void> {
-    await this.ok(["exec", "-u", "0", name, "sh", "-c", 'rm -rf "$1" && mkdir -p "$1"', "sh", containerDir], "mkdir in the container");
+    const ids = await this.ok(["exec", name, "sh", "-c", 'echo "$(id -u):$(id -g)"'], "the container's user");
+    const owner = ids.trim();
+    if (!/^\d+:\d+$/.test(owner)) throw new Error(`the container's user: ${JSON.stringify(ids)}`);
+    await this.ok(["exec", "-u", "0", name, "sh", "-c", 'set -e; rm -rf "$1"; mkdir -p "$1"; chown "$2" "$3" "$4"',
+      "sh", containerDir, owner, IN_CONTAINER.scratch, IN_CONTAINER.copies], "mkdir in the container");
     await this.ok(["cp", `${hostDir}/.`, `${name}:${containerDir}`], "docker cp");
+    await this.ok(["exec", "-u", "0", name, "chown", "-R", owner, containerDir], "chown in the container");
   }
 
   /** Follows the container's log until it exits or `stop()` is called on the returned process. */

@@ -5,7 +5,7 @@ import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
-import { configProblems, readConfig } from "./config";
+import { configProblems, readConfig, SECTION } from "./config";
 import { ContainerState, Docker, rosEnv, WorldConfig } from "./docker";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
@@ -32,6 +32,13 @@ export class WorldController extends EventEmitter {
   private logProc: ChildProcess | undefined;
   private stopping = false;
   state: ControllerState;
+
+  /** The questions Start asks when the robots root (fwSim.robotsRoot) is not there: fields so the
+   *  extension opens its dialogs and the tests answer them. Unanswered: start without a root. */
+  ui = {
+    missingRoot: async (_root: string): Promise<"create" | "pick" | "without" | undefined> => "without",
+    pickRoot: async (): Promise<string | undefined> => undefined,
+  };
 
   constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel) {
     super();
@@ -114,17 +121,15 @@ export class WorldController extends EventEmitter {
       if (pick !== "Pull it") return;
       await this.pull();
     }
+    const root = await this.robotsRoot(config.robotsRoot);
+    if (root === undefined) return; // cancelled
+    config.robotsRoot = root;
     this.set({ phase: "starting", detail: "starting the container", config });
     const env = rosEnv(config);
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
     try {
       const since = new Date().toISOString();
-      let root = config.robotsRoot;
-      if (root && !fs.existsSync(root)) {
-        this.log(`the robots root ${root} (fwSim.robotsRoot) is not there: not mounted, every robot is copied in`);
-        root = "";
-      }
-      await this.docker.start(config, this.worldDir, root);
+      await this.docker.start(config, this.worldDir, config.robotsRoot);
       this.followLog(config.containerName, since);
       this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
       await this.attach(BOOT_TIMEOUT_MS);
@@ -133,6 +138,31 @@ export class WorldController extends EventEmitter {
       this.set({ phase: "failed", detail: (e as Error).message + (info ? ` (container exit: ${info})` : "") });
       throw e;
     }
+  }
+
+  /** The robots root to mount: the setting's folder, or, when it is not there, what the user says:
+   *  create it, pick another (saved as fwSim.robotsRoot), or none (every robot copied in; ""). */
+  private async robotsRoot(root: string): Promise<string | undefined> {
+    if (!root || fs.existsSync(root)) return root;
+    const pick = await this.ui.missingRoot(root);
+    if (pick === "create") {
+      fs.mkdirSync(root, { recursive: true });
+      fs.chmodSync(root, 0o755); // the world runs as another user in its container
+      this.log(`created the robots root ${root}: put each robot's repository in it as <root>/<robot name>`);
+      return root;
+    }
+    if (pick === "pick") {
+      const other = await this.ui.pickRoot();
+      if (!other) return undefined;
+      await vscode.workspace.getConfiguration(SECTION).update("robotsRoot", other, vscode.ConfigurationTarget.Global);
+      this.log(`the robots root is now ${other} (fwSim.robotsRoot)`);
+      return other;
+    }
+    if (pick === "without") {
+      this.log(`the robots root ${root} (fwSim.robotsRoot) is not there: not mounted, every robot is copied in`);
+      return "";
+    }
+    return undefined;
   }
 
   private async attach(timeoutMs: number): Promise<void> {

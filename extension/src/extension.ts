@@ -26,6 +26,15 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(out, { dispose: () => ctl.dispose() });
 
   // the world is one per machine, so the robots in it are remembered per machine, not per workspace
+  ctl.ui.missingRoot = async (root) => {
+    const create = `Create ${root}`, pick = "Pick a folder…", without = "Start without (copy robots in)";
+    const a = await vscode.window.showWarningMessage(
+      `fw sim: the robots root ${root} (fwSim.robotsRoot) is not there. The world mounts it at /robots, and fw ` +
+      `mounts the same folder: put each robot's repository in it, named as its robot.yaml's name. ` +
+      `Without it, every robot is copied into the world instead.`, { modal: true }, create, pick, without);
+    return a === create ? "create" : a === pick ? "pick" : a === without ? "without" : undefined;
+  };
+  ctl.ui.pickRoot = () => ui.pickFolder({ canSelectFolders: true, canSelectFiles: false, openLabel: "Use as the robots root" });
   const robots = new Robots(ctl, ctx.globalState);
   robots.notify = (text) => void vscode.window.showInformationMessage(text);
   const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl) };
