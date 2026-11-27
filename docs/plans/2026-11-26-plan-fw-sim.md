@@ -421,3 +421,13 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - fw 的 s5、s7 通過；s7 兩個 epoch 逐步相同。
   - 單元測試 33 個通過。
 - **待辦（之後）**：solver iteration 32 → 8（見上面），使用者說之後再做。
+
+## 安裝成 .vsix（2026-11-27，使用者要求）
+
+- `npm run package`（@vscode/vsce）產生 `extension/fw-sim-<version>.vsix`：18 個檔案，101 KB。
+  - 世界端的 Python（`world/` → `dist/world`）包在裡面；世界的 docker run 從 extension 安裝目錄（`ctx.extensionPath`）掛載它，不讀這個 checkout。
+  - 檢查過 vsix 內容：沒有任何指向 checkout 的路徑。
+  - .vsix 已列在 .gitignore。
+- 驗證：`tests/test_vscode.sh --vsix` 把 vsix 裝進一個用完即刪的 extensions dir，再對裝好的 extension 跑同一套真 VS Code 測試，13 個全過。
+  - 多了一個測試，確認被測的是裝好的那份，不是 checkout。
+  - 裝好的 extension 跑在 production mode，所以測試用 `FW_SIM_TEST_API=1` 拿到測試介面；平常使用時不會設這個變數。

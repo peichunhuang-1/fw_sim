@@ -9,12 +9,16 @@ fw_sim 是一個 VS Code extension：它在 docker 裡跑 Isaac Sim headless，�
 
 ## 安裝
 
-目前還沒有打包成 .vsix，請用開發模式執行：
+打包成 .vsix 安裝（世界端的 Python 已經包在裡面，裝好後不需要這個 checkout）：
 
 ```bash
-cd fw_sim/extension && npm install && npm run build
-code fw_sim/extension      # 開啟後按 F5，會開一個載入 fw sim 的新視窗
+cd fw_sim/extension && npm install && npm run package    # 產生 extension/fw-sim-<version>.vsix
+code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 ```
+
+裝好後執行 **Developer: Reload Window**（或重開 VS Code）。
+
+開發時也可以不安裝：`code fw_sim/extension`，按 F5 開一個載入 fw sim 的新視窗。
 
 在新視窗的活動列點地球圖示（fw sim），會看到 World、Robots、fw launches 三個 view。
 

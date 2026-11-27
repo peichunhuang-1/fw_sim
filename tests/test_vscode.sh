@@ -7,15 +7,29 @@
 # ready signal and hangs.
 #
 #   tests/test_vscode.sh            (FW_TEST_GREP=<pattern> runs some of the tests)
+#   tests/test_vscode.sh --vsix     the same tests against the packaged extension (npm run package),
+#                                   installed into a throwaway extensions dir, not the dev build
 set -eo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$REPO/extension" && npm run --silent build)
+VSIX_ENV=() VSIX_VOL=() EXT_DIR=
+if [ "${1:-}" = --vsix ]; then
+    (cd "$REPO/extension" && npm run --silent package >/dev/null)
+    VSIX=$(ls -t "$REPO"/extension/fw-sim-*.vsix | head -1)
+    # a host path, mounted at the same path: the world's docker run mounts dist/world from it
+    EXT_DIR=$(mktemp -d /tmp/fw-sim-vsix-XXXXXX)
+    VSIX_ENV=(-e FW_SIM_VSIX="$VSIX" -e FW_SIM_EXT_DIR="$EXT_DIR")
+    VSIX_VOL=(-v "$EXT_DIR:$EXT_DIR")
+    echo "testing $VSIX, installed into $EXT_DIR"
+fi
 docker rm -f fw_sim_vscode >/dev/null 2>&1 || true
-docker run --rm --init --shm-size=1g --network host \
+set +e
+docker run --rm --init --shm-size=1g --network host "${VSIX_ENV[@]}" "${VSIX_VOL[@]}" \
     -v fw-editor-cache:/cache -v "$REPO:$REPO:ro" \
     -v /usr/bin/docker:/usr/bin/docker:ro -v /var/run/docker.sock:/var/run/docker.sock \
     -e VSCODE_TEST_CACHE=/cache/vscode-test -e FW_TEST_GREP="${FW_TEST_GREP:-}" -e ROS_DOMAIN_ID=80 \
-    fw-dev-editor:humble bash -c "source /opt/ros/humble/setup.bash && xvfb-run -a -e /dev/stderr node '$REPO/extension/dist/test/vscode/run.js'"
+    fw-dev-editor:humble bash -c "source /opt/ros/humble/setup.bash && xvfb-run -a -e /dev/stderr node '$REPO/extension/dist/test/vscode/run.js'; s=\$?; [ -n '$EXT_DIR' ] && rm -rf '$EXT_DIR'/* '$EXT_DIR'/.[!.]*; exit \$s"
 status=$?
+[ -n "$EXT_DIR" ] && rmdir "$EXT_DIR"
 docker rm -f fw_sim_vscode >/dev/null 2>&1 || true
 exit $status

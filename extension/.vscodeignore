@@ -2,6 +2,10 @@ src/**
 test/**
 node_modules/**
 dist/test/**
-*.map
+**/*.map
 tsconfig.json
 esbuild.mjs
+.vscode/**
+.vscode-test/**
+extension/**
+*.vsix

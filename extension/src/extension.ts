@@ -141,8 +141,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   }));
 
   void ctl.refresh();
-  // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it
-  if (ctx.extensionMode === vscode.ExtensionMode.Test) return { ctl, robots, views, bar, ui };
+  // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it. An installed
+  // .vsix runs in production mode: its test run (FW_SIM_VSIX) sets FW_SIM_TEST_API in the extension host
+  if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") return { ctl, robots, views, bar, ui };
   return undefined;
 }
 

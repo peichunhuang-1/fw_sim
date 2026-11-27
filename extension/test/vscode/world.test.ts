@@ -57,6 +57,17 @@ suite("fw sim in VS Code", () => {
     await api?.ctl.docker.run(["rm", "-f", api.ctl.state.config.containerName]);
   });
 
+  test("the extension under test is the one it should be (dev build, or the installed .vsix)", () => {
+    const where = vscode.extensions.getExtension(EXT)!.extensionPath;
+    const installed = process.env.FW_SIM_EXPECT_INSTALLED;
+    if (installed) {
+      assert.ok(where.startsWith(installed + path.sep), `${where} is not under ${installed}`);
+      assert.ok(!where.startsWith(repo), `${where} is the checkout`);
+    } else {
+      assert.strictEqual(where, path.join(repo, "extension"));
+    }
+  });
+
   test("every command the extension contributes is registered", async () => {
     const pkg = vscode.extensions.getExtension(EXT)!.packageJSON;
     const have = new Set(await vscode.commands.getCommands(true));

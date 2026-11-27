@@ -1,7 +1,10 @@
 // The extension in a real VS Code (@vscode/test-electron), against a world of its own: container
 // fw_sim_vscode, control port 47814, ROS_DOMAIN_ID 80. Run by tests/test_vscode.sh in fw's
 // fw-dev-editor image (Xvfb, Electron's libraries, Node 22, ROS Humble), never against the desktop.
-import { runTests } from "@vscode/test-electron";
+// FW_SIM_VSIX=<file>: the same tests against that .vsix, installed into a fresh extensions dir
+// (FW_SIM_EXT_DIR: a host path, the world's docker mounts dist/world from it) instead of the dev build.
+import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath, runTests } from "@vscode/test-electron";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,13 +22,31 @@ async function main() {
   const user = path.join(scratch, "ud", "User");
   fs.mkdirSync(user, { recursive: true });
   fs.writeFileSync(path.join(user, "settings.json"), JSON.stringify(SETTINGS, null, 1));
+  const cachePath = process.env.VSCODE_TEST_CACHE || path.join(ext, ".vscode-test");
+  const vsix = process.env.FW_SIM_VSIX;
+  let dev = ext;
+  let extArgs = ["--disable-extensions"];
+  const env: Record<string, string> = { FW_SIM_REPO: path.resolve(ext, ".."), FW_TEST_GREP: process.env.FW_TEST_GREP ?? "" };
+  if (vsix) {
+    const extDir = process.env.FW_SIM_EXT_DIR!;
+    const code = await downloadAndUnzipVSCode({ cachePath });
+    const [cli, ...cliArgs] = resolveCliArgsFromVSCodeExecutablePath(code);
+    execFileSync(cli, [...cliArgs, "--extensions-dir", extDir, "--user-data-dir", path.join(scratch, "ud"),
+                       ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--install-extension", vsix], { stdio: "inherit" });
+    // the tests need a development extension to run from: an empty one, so fw.fw-sim is the installed one
+    dev = path.join(scratch, "host");
+    fs.mkdirSync(dev);
+    fs.writeFileSync(path.join(dev, "package.json"), JSON.stringify({ name: "fw-sim-test-host", publisher: "fw", version: "0.0.0", engines: { vscode: "^1.90.0" } }));
+    extArgs = ["--extensions-dir", extDir];
+    Object.assign(env, { FW_SIM_TEST_API: "1", FW_SIM_EXPECT_INSTALLED: extDir });
+  }
   try {
     await runTests({
-      extensionDevelopmentPath: ext,
+      extensionDevelopmentPath: dev,
       extensionTestsPath: path.join(ext, "dist/test/vscode/index.js"),
-      cachePath: process.env.VSCODE_TEST_CACHE || path.join(ext, ".vscode-test"),
-      extensionTestsEnv: { FW_SIM_REPO: path.resolve(ext, ".."), FW_TEST_GREP: process.env.FW_TEST_GREP ?? "" },
-      launchArgs: [workspace, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--disable-extensions",
+      cachePath,
+      extensionTestsEnv: env,
+      launchArgs: [workspace, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), ...extArgs,
                    "--user-data-dir", path.join(scratch, "ud"), "--disable-renderer-backgrounding",
                    "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
                    "--disable-features=CalculateNativeWinOcclusion"],
