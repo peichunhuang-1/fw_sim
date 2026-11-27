@@ -3,12 +3,14 @@
 // the extension's `ui` fields; what cannot be automated is listed in docs (the plan, "manual").
 import * as assert from "node:assert";
 import { ChildProcess, spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 
 const EXT = "fw.fw-sim";
 const repo = process.env.FW_SIM_REPO!;
-const rover = path.join(repo, "examples", "rover");
+// a scratch copy (test_vscode.sh): Reload of an edited robot.yaml; the repo's example is never edited
+const rover = process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "rover") : path.join(repo, "examples", "rover");
 type Api = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 async function until<T>(what: string, f: () => T, ok: (v: T) => boolean, ms = 180_000): Promise<T> {
@@ -109,6 +111,8 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(by("sensors").sort(), ["front = /r1/front", "imu = /r1/imu", "joints = /r1/joints", "lidar = /r1/lidar", "odom = /r1/odom"]);
     assert.deepStrictEqual(by("actuators").sort(), ["base = /r1/base/cmd", "wheels = /r1/wheels/cmd"]);
     assert.deepStrictEqual(by("truth"), ["base_link = /r1/truth/base_link"]);
+    const folder = labels(kids).find((l) => l.startsWith("folder"));
+    assert.strictEqual(folder, `folder = ${rover} · copied in (mounted from the next Start)`, "imported while running: copied");
   });
 
   test("A second rover asks first; declining imports nothing", async () => {
@@ -162,6 +166,24 @@ suite("fw sim in VS Code", () => {
     const v = await until("r1 placed again", () => api.views.instances.getChildren(),
       (x: vscode.TreeItem[]) => x.length === 1 && x[0].description === "rover · in the world");
     assert.strictEqual(v[0].label, "r1");
+    const folder = labels(api.views.instances.getChildren(v[0])).find((l) => l.startsWith("folder"));
+    assert.strictEqual(folder, `folder = ${rover} · mounted`, "after a restart: mounted");
+    const mounts = await api.ctl.docker.mounts(api.ctl.state.config.containerName);
+    assert.strictEqual(mounts.get(rover), "/robots/rover");
+  });
+
+  test("Edit robot.yaml in the robot's folder, Reload: the edit is in the world (from the mount)", async function () {
+    if (!process.env.FW_SIM_WORK) this.skip(); // needs the scratch copy
+    const yaml = path.join(rover, "robot.yaml");
+    fs.writeFileSync(yaml, fs.readFileSync(yaml, "utf8").replace(/^ *front:.*\n/m, ""));
+    const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.reloadInstance", r1);
+    const sensors = () => {
+      const [item] = api.views.instances.getChildren();
+      const s = item && api.views.instances.getChildren(item).find((k: vscode.TreeItem) => k.label === "sensors");
+      return s ? labels(api.views.instances.getChildren(s)).sort() : [];
+    };
+    await until("r1 without front", sensors, (l: string[]) => l.length === 4 && !l.some((x) => x.startsWith("front")), 60_000);
   });
 
   test("Remove (the item's menu): r1 leaves the world and the list", async () => {

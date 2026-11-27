@@ -5,7 +5,7 @@ import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
 import { configProblems, readConfig } from "./config";
-import { ContainerState, Docker, rosEnv, WorldConfig } from "./docker";
+import { ContainerState, Docker, RobotMount, rosEnv, WorldConfig } from "./docker";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
 export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -31,6 +31,8 @@ export class WorldController extends EventEmitter {
   private logProc: ChildProcess | undefined;
   private stopping = false;
   state: ControllerState;
+  /** The robot repositories to mount when the world starts (set by Robots: the remembered list). */
+  robotMounts: () => RobotMount[] = () => [];
 
   constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel) {
     super();
@@ -118,7 +120,7 @@ export class WorldController extends EventEmitter {
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
     try {
       const since = new Date().toISOString();
-      await this.docker.start(config, this.worldDir);
+      await this.docker.start(config, this.worldDir, this.robotMounts());
       this.followLog(config.containerName, since);
       this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
       await this.attach(BOOT_TIMEOUT_MS);

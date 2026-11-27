@@ -48,7 +48,14 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 
 1. 在 **Robots** 按 **+**，選那個資料夾。
 2. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
-3. 匯入過的機器人會記住，下次 Start 會自動放回去。改了機器人的檔案之後按 ⟳ **Reload**；按 🗑 從世界移除。
+3. 匯入過的機器人會記住，下次 Start 會自動放回去。按 🗑 從世界移除。
+
+機器人的資料夾不會被複製一份，而是以唯讀方式掛載進世界，路徑是 `/robots/<robot.yaml 的 name>`（fw 那邊也掛在同一個路徑）：
+- 在機器人的 repo 裡改了 robot.yaml 或 URDF 之後，按 ⟳ **Reload** 就會用新的內容重新放進去，不用重新匯入。
+- 掛載要在世界啟動時設定。所以世界正在跑的時候匯入的機器人，會先複製進去並立刻放好（Robots 的 folder 會標示 *copied in*），下次 Start 起才改成掛載（標示 *mounted*）。這段期間 Reload 會重新複製一次，所以修改一樣看得到。
+- 移除的機器人，它的掛載在下次重啟世界後才會拿掉。
+- 一個世界裡，同一個 robot 名稱只能來自一個資料夾；從另一個 checkout 匯入同名的機器人會被拒絕。同一個資料夾放好幾個實例（r1、r2）沒有問題。
+- 世界在容器裡是用另一個使用者執行的，所以資料夾和檔案要讓其他使用者讀得到（一般的 repo 預設就可以；不行的話 `chmod -R o+rX <資料夾>`）。
 
 每個資源旁邊會標示「已建好」或「not built yet」。fw 只能綁定已建好的資源。
 

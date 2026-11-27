@@ -51,13 +51,20 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
     for (const s of this.robots.saved) {
       const inst = live.get(s.ns);
       live.delete(s.ns);
+      const via = inst ? this.robots.via.get(s.ns) : undefined;
       const state = inst ? "in the world" : running ? "not placed (see the log)" : "placed when the world starts";
       const item = new InstanceItem(s.ns, {
         description: `${inst?.robot ?? ""} · ${state}`.replace(/^ · /, ""),
         tooltip: `${s.folder}\n${state}`,
         iconPath: new vscode.ThemeIcon(inst ? "robot" : "circle-slash"),
         contextValue: inst ? "fwSim.instance.placed" : "fwSim.instance.saved",
-      }, [new InstanceItem("folder", { description: s.folder, iconPath: new vscode.ThemeIcon("folder") }), ...(inst ? resources(inst) : [])], s.ns);
+      }, [new InstanceItem("folder", {
+        description: s.folder + (via === "mount" ? " · mounted" : via === "copy" ? " · copied in (mounted from the next Start)" : ""),
+        tooltip: via === "mount" ? "mounted read-only into the world: Reload places what is in the folder now"
+          : via === "copy" ? "imported while the world ran, so copied in; Reload copies it again. The next Start mounts it."
+          : undefined,
+        iconPath: new vscode.ThemeIcon("folder"),
+      }), ...(inst ? resources(inst) : [])], s.ns);
       item.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
       out.push(item);
     }

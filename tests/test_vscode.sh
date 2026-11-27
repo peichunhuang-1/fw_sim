@@ -12,24 +12,27 @@
 set -eo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$REPO/extension" && npm run --silent build)
-VSIX_ENV=() VSIX_VOL=() EXT_DIR=
+# a host folder, mounted at the same path (the world's docker run mounts from it, docker resolves -v
+# on the host): a scratch copy of examples/rover the tests edit, and with --vsix the extensions dir
+WORK=$(mktemp -d /tmp/fw-sim-vscode-XXXXXX)
+chmod 755 "$WORK"
+cp -r "$REPO/examples/rover" "$WORK/rover"
+VSIX_ENV=()
 if [ "${1:-}" = --vsix ]; then
     (cd "$REPO/extension" && npm run --silent package >/dev/null)
     VSIX=$(ls -t "$REPO"/extension/fw-sim-*.vsix | head -1)
-    # a host path, mounted at the same path: the world's docker run mounts dist/world from it
-    EXT_DIR=$(mktemp -d /tmp/fw-sim-vsix-XXXXXX)
-    VSIX_ENV=(-e FW_SIM_VSIX="$VSIX" -e FW_SIM_EXT_DIR="$EXT_DIR")
-    VSIX_VOL=(-v "$EXT_DIR:$EXT_DIR")
-    echo "testing $VSIX, installed into $EXT_DIR"
+    mkdir "$WORK/ext"
+    VSIX_ENV=(-e FW_SIM_VSIX="$VSIX" -e FW_SIM_EXT_DIR="$WORK/ext")
+    echo "testing $VSIX, installed into $WORK/ext"
 fi
 docker rm -f fw_sim_vscode >/dev/null 2>&1 || true
 set +e
-docker run --rm --init --shm-size=1g --network host "${VSIX_ENV[@]}" "${VSIX_VOL[@]}" \
+docker run --rm --init --shm-size=1g --network host "${VSIX_ENV[@]}" -e FW_SIM_WORK="$WORK" -v "$WORK:$WORK" \
     -v fw-editor-cache:/cache -v "$REPO:$REPO:ro" \
     -v /usr/bin/docker:/usr/bin/docker:ro -v /var/run/docker.sock:/var/run/docker.sock \
     -e VSCODE_TEST_CACHE=/cache/vscode-test -e FW_TEST_GREP="${FW_TEST_GREP:-}" -e ROS_DOMAIN_ID=80 \
-    fw-dev-editor:humble bash -c "source /opt/ros/humble/setup.bash && xvfb-run -a -e /dev/stderr node '$REPO/extension/dist/test/vscode/run.js'; s=\$?; [ -n '$EXT_DIR' ] && rm -rf '$EXT_DIR'/* '$EXT_DIR'/.[!.]*; exit \$s"
+    fw-dev-editor:humble bash -c "source /opt/ros/humble/setup.bash && xvfb-run -a -e /dev/stderr node '$REPO/extension/dist/test/vscode/run.js'; s=\$?; rm -rf '$WORK'/* '$WORK'/.[!.]*; exit \$s"
 status=$?
-[ -n "$EXT_DIR" ] && rmdir "$EXT_DIR"
+rm -rf "$WORK"
 docker rm -f fw_sim_vscode >/dev/null 2>&1 || true
 exit $status

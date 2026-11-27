@@ -431,3 +431,23 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - 驗證：`tests/test_vscode.sh --vsix` 把 vsix 裝進一個用完即刪的 extensions dir，再對裝好的 extension 跑同一套真 VS Code 測試，13 個全過。
   - 多了一個測試，確認被測的是裝好的那份，不是 checkout。
   - 裝好的 extension 跑在 production mode，所以測試用 `FW_SIM_TEST_API=1` 拿到測試介面；平常使用時不會設這個變數。
+
+## 機器人 repo 改用掛載（2026-11-27，使用者要求）
+
+- **做法**：
+  - Start 時，記住的每個機器人 repo 以唯讀 bind mount 掛到 `/robots/<robot.yaml 的 name>`（`docker.robotDir`、`robotMounts`）。這和 fw 端掛載的路徑相同（D10 草案，之後由世界在 `instances[].robot_dir` 回報）。
+  - 放機器人時先查容器的 mounts（`docker inspect`）：已經掛載就直接用；沒有的話，用 docker cp 複製到同一個路徑。
+  - Reload 一律重新讀 robot.yaml 與 URDF，所以 repo 裡的修改按 Reload 就看得到。
+  - 移除的機器人不在記住的清單裡，下次 Start 就不會掛載。
+- **世界正在跑時匯入**：選擇沿用 docker cp，而不是跳出重啟提示。
+  - 掛載需要新的容器，重啟要 30 秒以上，而且每個正在跑的 fw launch 都會中斷。
+  - docker cp 可以立刻放好，下次 Start 起自動改成掛載；這段期間 Reload 會重新複製，所以修改一樣看得到。
+  - Robots view 的 folder 會標示 *copied in* 或 *mounted*。
+- **限制**：
+  - 一個世界裡，同一個 robot 名稱只能來自一個資料夾（`/robots/<name>` 只有一個）；匯入另一個 checkout 會被拒絕，錯誤訊息會指出第一個資料夾。
+  - 世界在容器裡是 uid 1234，所以資料夾必須讓其他使用者讀得到；讀不到時，匯入會先擋下並給出 `chmod -R o+rX`。
+  - 掛載的來源是 host 路徑，所以 VS Code 必須和 docker 在同一台機器上。這和以前一樣，extension 本來就在 host 上執行 docker。
+- **測試**：
+  - unit 11 個；`npm run e2e` 全過：即時匯入是 copy；重啟後改成 mount，而且是唯讀；改了 robot.yaml 按 Reload 會生效；第二個 checkout 被拒絕；移除後再重啟，掛載就不在了。
+  - 真 VS Code 測試 14 個（dev 與 `--vsix` 都通過），多了「改 robot.yaml → Reload」一項。測試用的是暫存的 rover 副本，不會改到 repo 裡的範例。
+  - `tests/test_world.sh` 也改成把 examples/rover 掛到 `/robots/rover`；fw 的 s5 通過。

@@ -3,6 +3,7 @@
 // fw-dev-editor image (Xvfb, Electron's libraries, Node 22, ROS Humble), never against the desktop.
 // FW_SIM_VSIX=<file>: the same tests against that .vsix, installed into a fresh extensions dir
 // (FW_SIM_EXT_DIR: a host path, the world's docker mounts dist/world from it) instead of the dev build.
+// FW_SIM_WORK: a writable host folder with a copy of examples/rover (the tests edit its robot.yaml).
 import { downloadAndUnzipVSCode, resolveCliArgsFromVSCodeExecutablePath, runTests } from "@vscode/test-electron";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -26,7 +27,8 @@ async function main() {
   const vsix = process.env.FW_SIM_VSIX;
   let dev = ext;
   let extArgs = ["--disable-extensions"];
-  const env: Record<string, string> = { FW_SIM_REPO: path.resolve(ext, ".."), FW_TEST_GREP: process.env.FW_TEST_GREP ?? "" };
+  const env: Record<string, string> = { FW_SIM_REPO: path.resolve(ext, ".."), FW_TEST_GREP: process.env.FW_TEST_GREP ?? "",
+                                        FW_SIM_WORK: process.env.FW_SIM_WORK ?? "" };
   if (vsix) {
     const extDir = process.env.FW_SIM_EXT_DIR!;
     const code = await downloadAndUnzipVSCode({ cachePath });

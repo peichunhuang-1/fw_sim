@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { containerDir } from "../src/docker";
+import { robotDir } from "../src/docker";
 import { checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_yaml";
 
 const ROVER = path.join(__dirname, "..", "..", "..", "examples", "rover"); // from dist/test
@@ -56,11 +56,8 @@ test("loadRobotFolder: no robot.yaml, missing model, model outside the folder", 
   }
 });
 
-test("instance names and container folders", () => {
+test("instance names and the robot repository path", () => {
   assert.equal(nextNs([]), "r1");
   assert.equal(nextNs(["r1", "r3"]), "r2");
-  const a = containerDir("/home/u/rover", "rover");
-  assert.match(a, /^\/tmp\/fw_sim\/robots\/rover-[0-9a-f]{8}$/);
-  assert.equal(containerDir("/home/u/rover/", "rover"), a);  // same folder, same place
-  assert.notEqual(containerDir("/home/u/rover2", "rover"), a); // another checkout does not overwrite it
+  assert.equal(robotDir("rover"), "/robots/rover"); // the path fw mounts the same repository at (plan D10)
 });
