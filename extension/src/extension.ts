@@ -2,6 +2,7 @@
 // manages it from VS Code: pull the image, start / stop the world, its settings and its log;
 // import robots (a folder with robot.yaml at its root) into the world; see who has connected.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { SECTION } from "./config";
@@ -26,6 +27,7 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   // the world is one per machine, so the robots in it are remembered per machine, not per workspace
   const robots = new Robots(ctl, ctx.globalState);
+  robots.notify = (text) => void vscode.window.showInformationMessage(text);
   const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl) };
   ctx.subscriptions.push(
     vscode.window.registerTreeDataProvider("fwSim.world", views.world),
@@ -85,7 +87,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
       openLabel: "Import robot", title: "A robot repository: a folder with robot.yaml at its root",
-      defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+      // the robots root first: a robot there is mounted, not copied
+      defaultUri: ctl.state.config.robotsRoot && fs.existsSync(ctl.state.config.robotsRoot)
+        ? vscode.Uri.file(ctl.state.config.robotsRoot) : vscode.workspace.workspaceFolders?.[0]?.uri,
     });
     if (!folder) return;
     const robot = loadRobotFolder(folder); // report a bad robot.yaml before asking anything else
@@ -119,7 +123,9 @@ export function activate(ctx: vscode.ExtensionContext) {
     const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Keep",
       title: `The folder of ${inst?.robot ?? "the robot"} (${ns}) on this machine, to place it again on every start`,
-      defaultUri: vscode.workspace.workspaceFolders?.[0]?.uri,
+      // the robots root first: a robot there is mounted, not copied
+      defaultUri: ctl.state.config.robotsRoot && fs.existsSync(ctl.state.config.robotsRoot)
+        ? vscode.Uri.file(ctl.state.config.robotsRoot) : vscode.workspace.workspaceFolders?.[0]?.uri,
     });
     if (folder) await robots.keep(ns, folder);
   });

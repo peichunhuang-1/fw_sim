@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { WorldConfig } from "./docker";
+import { expandHome, WorldConfig } from "./docker";
 
 export const SECTION = "fwSim";
 
@@ -23,8 +23,10 @@ export function readConfig(): WorldConfig {
     discoveryServer: c.get("discoveryServer", ""),
     env: c.get<Record<string, string>>("env", {}),
     extraDockerArgs: c.get<string[]>("extraDockerArgs", []),
+    robotsRoot: expandHome(c.get<string>("robotsRoot", "~/robots")),
   };
 }
+
 
 /** Problems with the settings, before docker is asked anything. */
 export function configProblems(c: WorldConfig): string[] {

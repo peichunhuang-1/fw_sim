@@ -12,6 +12,8 @@ import * as path from "node:path";
 
 export const SETTINGS = {
   "fwSim.containerName": "fw_sim_vscode", "fwSim.controlPort": 47814, "fwSim.rosDomainId": 80, "fwSim.worldName": "fw_sim_vscode",
+  // the tests' own robots root (test_vscode.sh), never the user's ~/robots; none without FW_SIM_WORK
+  "fwSim.robotsRoot": process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "",
 };
 
 async function main() {

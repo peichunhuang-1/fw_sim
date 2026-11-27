@@ -451,3 +451,22 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - unit 11 個；`npm run e2e` 全過：即時匯入是 copy；重啟後改成 mount，而且是唯讀；改了 robot.yaml 按 Reload 會生效；第二個 checkout 被拒絕；移除後再重啟，掛載就不在了。
   - 真 VS Code 測試 14 個（dev 與 `--vsix` 都通過），多了「改 robot.yaml → Reload」一項。測試用的是暫存的 rover 副本，不會改到 repo 裡的範例。
   - `tests/test_world.sh` 也改成把 examples/rover 掛到 `/robots/rover`；fw 的 s5 通過。
+
+## 改成一個 robots root（2026-11-27，使用者回饋；與 fw-00 的 D10 一致）
+
+- 這一段取代上一段「每個 repo 各自掛載」的做法：
+  - 新設定 `fwSim.robotsRoot`（host 路徑，預設 `~/robots`）。Start 時只把它以唯讀方式掛載到 `/robots` 一次。
+  - 這個資料夾底下的機器人直接從 `/robots/<name>` 放，不用複製，世界正在跑時匯入也不用重啟。Import 的資料夾選擇器會先開在 root。
+- **名稱規則**（與 fw-00 約定，D10 f554101）：
+  - root 底下的機器人，必須是 root 的直接子資料夾，而且資料夾名稱等於 robot.yaml 的 `name`。不符合時匯入會被拒絕，訊息會說要改資料夾名稱或 name。fw 的 `fw check` 也會拒絕。
+  - 這樣兩邊的 `/robots/<name>` 都是同一個真實的資料夾，不需要 symlink、容器內的複製或路徑轉換。
+- root 以外的資料夾：用 docker cp 複製到 `/tmp/fw_sim/robots/<name>`（`/robots` 是唯讀的，放不進去），並提示使用者一次可以把它移進 root。
+  - 這種機器人在 /fw_sim/world 裡沒有 `robot_dir`；沒有設定 root（或資料夾不存在）時，所有機器人都沒有 `robot_dir`。
+  - fw 讀的是自己掛載的 `/robots/<name>`，再和世界送來的 `hardware` 逐項比對；所以複製的機器人只要內容相同也能用。
+- 仍然是一個名稱只能有一個 checkout；root 資料夾本身也要讓其他使用者能進入（o+x）。
+- 測試一律用自己的 root，不會碰使用者的 `~/robots`：
+  - `npm run e2e` 全過：root 唯讀掛載；即時匯入直接走掛載、沒有複製；改了 robot.yaml 按 Reload 會生效；名稱不符被拒；root 外的資料夾會複製，而且只提示一次；第二個 checkout 被拒；重啟後一個走掛載、一個走複製；reset；移除。
+  - unit 12 個。
+  - 真 VS Code 測試 14 個，dev 與 `--vsix` 都通過。
+  - `tests/test_world.sh` 把 `examples/` 當 root 掛到 `/robots`。
+

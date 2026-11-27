@@ -255,6 +255,12 @@
           "scope": "machine",
           "description": "The Isaac Sim image the world runs in."
         },
+        "fwSim.robotsRoot": {
+          "type": "string",
+          "default": "~/robots",
+          "scope": "machine",
+          "description": "The folder on this machine that holds your robot repositories, one folder per robot named as its robot.yaml's name (~/robots/franka/robot.yaml with name: franka). The world mounts it read-only at /robots when it starts, so a robot under it is placed without copying and an edit shows after Reload. A robot folder elsewhere is copied in. Empty: no root, every robot is copied. Takes effect at the next Start."
+        },
         "fwSim.containerName": {
           "type": "string",
           "default": "fw_sim_world",

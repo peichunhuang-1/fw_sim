@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CACHE_VOLUMES, PullTracker, WorldConfig, prepareArgs, robotMounts, rosEnv, runArgs } from "../src/docker";
+import { CACHE_VOLUMES, PullTracker, WorldConfig, expandHome, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
 
 const config: WorldConfig = {
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
@@ -22,6 +22,7 @@ const config: WorldConfig = {
   discoveryServer: "",
   env: {},
   extraDockerArgs: [],
+  robotsRoot: "",
 };
 
 function envOf(args: string[]): Record<string, string> {
@@ -70,18 +71,21 @@ test("runArgs: user env overrides, extra args go before the image, paused", () =
   assert.equal(a[a.length - 1], "--paused");
 });
 
-test("runArgs: every remembered robot repository is bind-mounted read-only at /robots/<name>, before the image", () => {
-  const a = runArgs(config, "/w", {}, [{ folder: "/home/u/rover/", name: "rover" }, { folder: "/home/u/arm", name: "arm" },
-                                       { folder: "/home/u/rover2", name: "rover" }]);
+test("runArgs: the robots root is bind-mounted read-only at /robots, once, before the image", () => {
+  const a = runArgs(config, "/w", {}, "/home/u/robots/");
   const mounts = a.filter((_, i) => a[i - 1] === "--mount");
-  assert.deepEqual(mounts, [ // one per name, the first folder wins
-    "type=bind,source=/home/u/rover,target=/robots/rover,readonly",
-    "type=bind,source=/home/u/arm,target=/robots/arm,readonly",
-  ]);
-  assert.ok(a.lastIndexOf("--mount") < a.indexOf(config.image));
-  assert.deepEqual(runArgs(config, "/w", {}).filter((x) => x === "--mount"), []);
+  assert.deepEqual(mounts, ["type=bind,source=/home/u/robots,target=/robots,readonly"]);
+  assert.ok(a.indexOf("--mount") < a.indexOf(config.image));
+  assert.deepEqual(runArgs(config, "/w", {}).filter((x) => x === "--mount"), []); // no root: nothing mounted
   // docker parses --mount as CSV: a comma or a quote in a path is quoted
-  assert.ok(robotMounts([{ folder: '/home/u/a,b"c', name: "x" }])[1].includes('"source=/home/u/a,b""c"'));
+  assert.ok(rootMount('/home/u/a,b"c')[1].includes('"source=/home/u/a,b""c"'));
+});
+
+test("expandHome: ~ is the home folder, empty stays empty (no root)", () => {
+  assert.equal(expandHome("~/robots", "/home/u"), "/home/u/robots");
+  assert.equal(expandHome("~", "/home/u"), "/home/u");
+  assert.equal(expandHome("  ", "/home/u"), "");
+  assert.equal(expandHome("/srv/robots/", "/home/u"), "/srv/robots");
 });
 
 test("PullTracker counts finished layers", () => {

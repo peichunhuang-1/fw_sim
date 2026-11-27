@@ -4,7 +4,7 @@
 # extension's world (extension/src/docker.ts runArgs).
 #
 #   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
-#   tests/test_world.sh rover [ns]            place examples/rover (mounted at /robots/rover; default ns r1)
+#   tests/test_world.sh rover [ns]            place examples/rover (examples/ is mounted at /robots; default ns r1)
 #   tests/test_world.sh stop                  remove the container
 #   tests/test_world.sh logs                  follow its log
 set -eo pipefail
@@ -27,7 +27,7 @@ start)
     v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
     docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
     docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
-        -v "$HERE/world:/fw_sim/world:ro" -v "$HERE/examples/rover:/robots/rover:ro" "${v[@]}" \
+        -v "$HERE/world:/fw_sim/world:ro" -v "$HERE/examples:/robots:ro" "${v[@]}" \
         -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
         -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
         -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
@@ -39,7 +39,7 @@ start)
         sleep 1
     done
     echo "$NAME did not answer in 300 s"; exit 1 ;;
-rover)  # examples/rover is mounted at /robots/rover, as the extension mounts a robot repository (plan D10)
+rover)  # examples/ is the test world's robots root, mounted at /robots as the extension mounts fwSim.robotsRoot (plan D10)
     ctl add_instance robot_yaml=/robots/rover/robot.yaml ns="${2:-r1}" ;;
 stop) docker rm -f $NAME >/dev/null 2>&1 || true; echo "$NAME removed" ;;
 logs) docker logs -f $NAME ;;

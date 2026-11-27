@@ -3,6 +3,7 @@
 // here imports vscode, so the argument building is unit-tested (test/unit.ts).
 
 import { ChildProcess, spawn } from "node:child_process";
+import * as os from "node:os";
 import * as path from "node:path";
 
 export interface WorldConfig {
@@ -22,41 +23,42 @@ export interface WorldConfig {
   discoveryServer: string;
   env: Record<string, string>;
   extraDockerArgs: string[];
+  robotsRoot: string; // host folder of the robot repositories, mounted at /robots; "": none
+}
+
+/** "~" and "~/x" are the user's home; an empty setting stays empty (no root). */
+export function expandHome(p: string, home = os.homedir()): string {
+  p = (p || "").trim();
+  if (!p) return "";
+  if (p === "~") return home;
+  if (p.startsWith("~/")) return path.join(home, p.slice(2));
+  return path.resolve(p);
 }
 
 /** Where things live inside the container. */
 export const IN_CONTAINER = {
   world: "/fw_sim/world",
-  robots: "/robots", // robot repositories: /robots/<name> (robotDir)
+  robots: "/robots", // the robots root, mounted read-only: /robots/<name> (robotDir)
+  copies: "/tmp/fw_sim/robots", // robot folders outside the root, copied in (writable by the image user)
   isaac: "/isaac-sim",
 };
 
-/** Where a robot repository is in the world container: /robots/<robot.yaml's name>, mounted
- *  read-only when the world starts with it, else copied there (imported while the world ran). fw
- *  mounts the same repository at the same path on its side (plan D10; the world is to report it as
- *  instances[].robot_dir). So one world holds one checkout per robot name. */
+/** The robots root (fwSim.robotsRoot, one folder per robot, named as its robot.yaml's name) is
+ *  mounted read-only at /robots, so a robot under it is at /robots/<name> in the world, the same
+ *  path fw mounts the root at (plan D10). A robot folder outside the root is copied to
+ *  /tmp/fw_sim/robots/<name> instead (a path only the world has). */
 export const robotDir = (robotName: string) => `${IN_CONTAINER.robots}/${robotName}`;
+export const copyDir = (robotName: string) => `${IN_CONTAINER.copies}/${robotName}`;
 
 /** docker --mount's value is CSV: a field with a comma or a quote is quoted, quotes doubled. */
 function csvField(f: string): string {
   return /[",\n]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f;
 }
 
-export interface RobotMount {
-  folder: string; // on this machine
-  name: string; // robot.yaml's name
-}
-
-/** The read-only bind mounts for the robot repositories: each name once (the first folder wins). */
-export function robotMounts(robots: RobotMount[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const r of robots) {
-    if (seen.has(r.name)) continue;
-    seen.add(r.name);
-    out.push("--mount", ["type=bind", `source=${path.resolve(r.folder)}`, `target=${robotDir(r.name)}`, "readonly"].map(csvField).join(","));
-  }
-  return out;
+/** The read-only bind mount of the robots root at /robots; none without a root. */
+export function rootMount(root: string): string[] {
+  if (!root) return [];
+  return ["--mount", ["type=bind", `source=${path.resolve(root)}`, `target=${IN_CONTAINER.robots}`, "readonly"].map(csvField).join(",")];
 }
 
 /** Docker volumes that keep Isaac's shader and asset caches between runs (a cold start is minutes). */
@@ -88,8 +90,8 @@ export function rosEnv(c: WorldConfig, hostEnv: NodeJS.ProcessEnv = process.env)
 }
 
 /** The `docker run` arguments for the world container. `worldDir` is the world server's source on the
- *  host; `robots` the robot repositories to mount (the remembered list). */
-export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.ProcessEnv = process.env, robots: RobotMount[] = []): string[] {
+ *  host; `root` the robots root to mount ("": none; the caller checks that it exists). */
+export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.ProcessEnv = process.env, root = ""): string[] {
   const env = { ACCEPT_EULA: "Y", PRIVACY_CONSENT: "Y", PYTHONPATH: IN_CONTAINER.world, ...rosEnv(c, hostEnv) };
   const args = [
     "run", "-d", "--name", c.containerName,
@@ -97,7 +99,7 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--network", "host", "--ipc", "host", // the protocol's advice for containers on one machine
     "--label", "fw_sim=world",
     "-v", `${worldDir}:${IN_CONTAINER.world}:ro`,
-    ...robotMounts(robots),
+    ...rootMount(root),
   ];
   for (const [vol, path] of Object.entries(CACHE_VOLUMES)) args.push("-v", `${vol}:${path}:rw`);
   for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
@@ -212,10 +214,10 @@ export class Docker {
     return r.code === 0 ? (r.stdout.trim() as ContainerState) : "none";
   }
 
-  async start(c: WorldConfig, worldDir: string, robots: RobotMount[] = []): Promise<string> {
+  async start(c: WorldConfig, worldDir: string, root = ""): Promise<string> {
     if ((await this.state(c.containerName)) !== "none") await this.remove(c.containerName);
     await this.ok(prepareArgs(c.image), "preparing the cache volumes");
-    return this.ok(runArgs(c, worldDir, process.env, robots), "docker run");
+    return this.ok(runArgs(c, worldDir, process.env, root), "docker run");
   }
 
   /** The container's bind mounts: host folder -> path in the container. */
@@ -238,7 +240,7 @@ export class Docker {
   }
 
   /** Copies a host folder into the container at `containerDir`, replacing what was there (docker cp:
-   *  the container need not restart). /robots is root's, so the folder is made as root. */
+   *  the container need not restart). As root: a copy made before may hold files of another owner. */
   async copyInto(name: string, hostDir: string, containerDir: string): Promise<void> {
     await this.ok(["exec", "-u", "0", name, "sh", "-c", 'rm -rf "$1" && mkdir -p "$1"', "sh", containerDir], "mkdir in the container");
     await this.ok(["cp", `${hostDir}/.`, `${name}:${containerDir}`], "docker cp");

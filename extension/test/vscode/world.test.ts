@@ -10,7 +10,9 @@ import * as vscode from "vscode";
 const EXT = "fw.fw-sim";
 const repo = process.env.FW_SIM_REPO!;
 // a scratch copy (test_vscode.sh): Reload of an edited robot.yaml; the repo's example is never edited
-const rover = process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "rover") : path.join(repo, "examples", "rover");
+const root = process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "";
+const rover = root ? path.join(root, "rover") : path.join(repo, "examples", "rover");
+const placedFrom = root ? "mounted" : "copied in (not under the robots root)";
 type Api = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 async function until<T>(what: string, f: () => T, ok: (v: T) => boolean, ms = 180_000): Promise<T> {
@@ -112,7 +114,7 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(by("actuators").sort(), ["base = /r1/base/cmd", "wheels = /r1/wheels/cmd"]);
     assert.deepStrictEqual(by("truth"), ["base_link = /r1/truth/base_link"]);
     const folder = labels(kids).find((l) => l.startsWith("folder"));
-    assert.strictEqual(folder, `folder = ${rover} · copied in (mounted from the next Start)`, "imported while running: copied");
+    assert.strictEqual(folder, `folder = ${rover} · ${placedFrom}`, "in the robots root: mounted at once, no restart");
   });
 
   test("A second rover asks first; declining imports nothing", async () => {
@@ -167,9 +169,9 @@ suite("fw sim in VS Code", () => {
       (x: vscode.TreeItem[]) => x.length === 1 && x[0].description === "rover · in the world");
     assert.strictEqual(v[0].label, "r1");
     const folder = labels(api.views.instances.getChildren(v[0])).find((l) => l.startsWith("folder"));
-    assert.strictEqual(folder, `folder = ${rover} · mounted`, "after a restart: mounted");
+    assert.strictEqual(folder, `folder = ${rover} · ${placedFrom}`);
     const mounts = await api.ctl.docker.mounts(api.ctl.state.config.containerName);
-    assert.strictEqual(mounts.get(rover), "/robots/rover");
+    if (root) assert.strictEqual(mounts.get(root), "/robots", "the robots root, read-only at /robots");
   });
 
   test("Edit robot.yaml in the robot's folder, Reload: the edit is in the world (from the mount)", async function () {

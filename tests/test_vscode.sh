@@ -13,10 +13,10 @@ set -eo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$REPO/extension" && npm run --silent build)
 # a host folder, mounted at the same path (the world's docker run mounts from it, docker resolves -v
-# on the host): a scratch copy of examples/rover the tests edit, and with --vsix the extensions dir
+# on the host): the tests' robots root with a copy of examples/rover they edit, and with --vsix the extensions dir
 WORK=$(mktemp -d /tmp/fw-sim-vscode-XXXXXX)
 chmod 755 "$WORK"
-cp -r "$REPO/examples/rover" "$WORK/rover"
+mkdir -m 755 "$WORK/robots" && cp -r "$REPO/examples/rover" "$WORK/robots/rover"  # the tests' robots root
 VSIX_ENV=()
 if [ "${1:-}" = --vsix ]; then
     (cd "$REPO/extension" && npm run --silent package >/dev/null)

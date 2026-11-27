@@ -1,6 +1,6 @@
 // A stand-in for the "vscode" module, so the extension's controller and robot list run in plain node
 // (test/e2e.ts). Settings come from FW_SIM_E2E_SETTINGS (JSON); dialogs answer nothing.
-const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}");
+export const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}");
 
 export const workspace = {
   getConfiguration: (_section: string) => ({

@@ -1,16 +1,16 @@
 // Robots imported into the world: a robot repository (a folder with robot.yaml at its root) placed
 // as an instance. The list is remembered by the extension (the world container starts empty every
-// time). The world container is started with every remembered repository bind-mounted read-only at
-// /robots/<name> (docker.robotDir), so an edit in the repository is what the next Reload places.
-// A robot imported while the world runs is not mounted yet (a mount needs a new container, and a
-// restart would cost every fw launch its run): it is copied to the same path (docker cp) and placed
-// at once, and mounted from the next Start; its Reload copies it again. One world holds one
-// checkout per robot name: fw mounts the same repository at the same path (plan D10).
+// time). The robot repositories live under one root on this machine (fwSim.robotsRoot, one folder
+// per robot named as its robot.yaml's name), which the world mounts read-only at /robots when it
+// starts: a robot under it is placed from /robots/<name> at once, without copying or a restart, and
+// an edit in its folder is what the next Reload places. fw mounts the same root at the same path
+// (plan D10). A robot folder outside the root is copied in (docker cp, to /tmp/fw_sim/robots/<name>);
+// its Reload copies it again. One world holds one checkout per robot name.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { RobotMount, robotDir } from "./docker";
+import { copyDir, IN_CONTAINER, robotDir } from "./docker";
 import { loadRobotFolder, NAME, nextNs, Robot } from "./robot_yaml";
 import { WorldController } from "./world_controller";
 
@@ -26,27 +26,36 @@ export class Robots {
   /** ns -> how its folder reached the world container this time: mounted, or copied in. */
   readonly via = new Map<string, "mount" | "copy">();
 
-  constructor(private readonly ctl: WorldController, private readonly memento: vscode.Memento) {
-    ctl.robotMounts = () => this.mounts();
+  /** Told once per session when a robot is copied in because its folder is outside the root. */
+  notify: (text: string) => void = () => undefined;
+  private told = false;
+
+  constructor(private readonly ctl: WorldController, private readonly memento: vscode.Memento) {}
+
+  /** The robots root's direct child that `folder` is, or undefined when it is elsewhere. */
+  private underRoot(folder: string, root = this.ctl.state.config.robotsRoot): boolean {
+    if (!root) return false;
+    const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+    return path.dirname(real(folder)) === real(root);
   }
 
-  /** The remembered repositories to mount, by robot name; a folder that is gone or whose robot.yaml
-   *  does not load is left out (its sync says why). */
-  mounts(): RobotMount[] {
-    const out: RobotMount[] = [];
-    for (const s of this.saved) {
-      try {
-        const name = loadRobotFolder(s.folder).name;
-        if (!out.some((m) => m.name === name)) out.push({ folder: s.folder, name });
-      } catch { /* reported when it is placed */ }
+  /** Under the root, a robot's folder is named as its robot.yaml's name: /robots/<name> on both sides. */
+  private checkName(robot: Robot, folder: string) {
+    if (this.underRoot(folder) && path.basename(path.resolve(folder)) !== robot.name) {
+      throw new Error(`${folder} is under the robots root, so its name must be its robot.yaml's name ` +
+        `(${robot.name}): rename the folder to ${robot.name}, or the robot to ${path.basename(path.resolve(folder))}`);
     }
-    return out;
   }
 
-  /** The world runs as another user in its container (the image's 1234), so it reads a mounted
-   *  repository only when others may: the folder (searchable) and robot.yaml (readable). */
+  /** The world runs as another user in its container (the image's 1234), so it reads a robot's
+   *  folder only when others may: the folder (searchable) and robot.yaml (readable). */
   private checkReadable(robot: Robot, folder: string) {
     const dir = fs.statSync(folder).mode, file = fs.statSync(robot.file).mode;
+    const root = this.underRoot(folder) ? fs.statSync(this.ctl.state.config.robotsRoot).mode : 0o005;
+    if (!(root & 0o001)) {
+      throw new Error(`the world cannot enter the robots root ${this.ctl.state.config.robotsRoot}: it runs as another user ` +
+        `in its container (chmod o+rx ${this.ctl.state.config.robotsRoot})`);
+    }
     if (!(dir & 0o005) || !(file & 0o004)) {
       throw new Error(`the world cannot read ${folder}: it runs as another user in its container, so the robot's ` +
         `folder and files must be readable by others (chmod -R o+rX ${folder})`);
@@ -74,22 +83,31 @@ export class Robots {
     this.ctl.emit("change", this.ctl.state);
   }
 
-  /** Places the folder's robot from its mount, or copies the folder in first when the container was
-   *  started without it; returns the instance name. */
+  /** Places the folder's robot: from the mounted root when the folder is under it, else copied in
+   *  first; returns the instance name. */
   private async place(robot: Robot, folder: string, ns: string, position?: [number, number, number]): Promise<string> {
     this.checkReadable(robot, folder);
+    this.checkName(robot, folder);
     const name = this.ctl.state.config.containerName;
-    const mounts = await this.ctl.docker.mounts(name);
-    let dir = mounts.get(path.resolve(folder)) ?? mounts.get(fs.realpathSync(folder)); // docker reports a symlink resolved
-    if (dir) {
+    const root = [...(await this.ctl.docker.mounts(name))].find(([, d]) => d === IN_CONTAINER.robots)?.[0];
+    let dir: string;
+    if (root && this.underRoot(folder, root)) {
+      dir = robotDir(robot.name);
       this.via.set(ns, "mount");
     } else {
-      dir = robotDir(robot.name);
-      const other = [...mounts].find(([, d]) => d === dir);
-      if (other) throw new Error(`${dir} is ${other[0]}, mounted when the world started: restart the world to use ${folder}`);
+      dir = copyDir(robot.name);
       await this.ctl.docker.copyInto(name, folder, dir);
       this.via.set(ns, "copy");
-      this.ctl.log(`${ns}: ${folder} is copied into the running world; it is mounted from the next Start`);
+      const configured = this.ctl.state.config.robotsRoot;
+      const why = !configured ? "no robots root is set (fwSim.robotsRoot)"
+        : this.underRoot(folder) ? `the world was started before ${configured} was there; it is mounted from the next Start`
+        : `it is not under the robots root ${configured}`;
+      this.ctl.log(`${ns}: ${folder} is copied into the world: ${why}`);
+      if (!this.told && configured && !this.underRoot(folder)) {
+        this.told = true;
+        this.notify(`fw sim copied ${robot.name} into the world because ${folder} is not under the robots root ${configured}. ` +
+          `Put it there as ${path.join(configured, robot.name)} and it is mounted instead: no copy, and fw reads the same files.`);
+      }
     }
     const yaml = `${dir}/${path.relative(folder, robot.file)}`;
     await this.ctl.request("add_instance", { robot_yaml: yaml, ns, position }, 300_000); // a big URDF takes a while
@@ -105,6 +123,7 @@ export class Robots {
     if (used.has(ns)) throw new Error(`instance ${ns} already exists`);
     this.checkOneCheckout(robot, folder);
     this.checkReadable(robot, folder);
+    this.checkName(robot, folder);
     if (this.ctl.running) await this.place(robot, folder, ns);
     await this.save([...this.saved, { folder, ns }]);
     this.ctl.log(`imported ${robot.name} from ${folder} as ${ns}${this.ctl.running ? "" : " (placed when the world starts)"}`);
@@ -140,7 +159,7 @@ export class Robots {
     if (this.ctl.running && this.ctl.state.instances.some((i) => i.ns === ns)) await this.ctl.request("remove_instance", { ns });
     this.via.delete(ns);
     await this.save(this.saved.filter((s) => s.ns !== ns));
-    this.ctl.log(`removed ${ns}${this.ctl.running ? " (its folder stays mounted until the world restarts)" : ""}`);
+    this.ctl.log(`removed ${ns}`);
   }
 
   /** Places the robot again after it was edited: from its mount, or copied in again. */

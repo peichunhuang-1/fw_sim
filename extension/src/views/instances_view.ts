@@ -59,9 +59,9 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
         iconPath: new vscode.ThemeIcon(inst ? "robot" : "circle-slash"),
         contextValue: inst ? "fwSim.instance.placed" : "fwSim.instance.saved",
       }, [new InstanceItem("folder", {
-        description: s.folder + (via === "mount" ? " · mounted" : via === "copy" ? " · copied in (mounted from the next Start)" : ""),
-        tooltip: via === "mount" ? "mounted read-only into the world: Reload places what is in the folder now"
-          : via === "copy" ? "imported while the world ran, so copied in; Reload copies it again. The next Start mounts it."
+        description: s.folder + (via === "mount" ? " · mounted" : via === "copy" ? " · copied in (not under the robots root)" : ""),
+        tooltip: via === "mount" ? "in the robots root, mounted read-only at /robots: Reload places what is in the folder now"
+          : via === "copy" ? "outside the robots root (fwSim.robotsRoot), so copied in; Reload copies it again. Move it under the root to have it mounted."
           : undefined,
         iconPath: new vscode.ThemeIcon("folder"),
       }), ...(inst ? resources(inst) : [])], s.ns);
