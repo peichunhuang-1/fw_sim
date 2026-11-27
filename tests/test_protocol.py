@@ -61,6 +61,74 @@ class RobotYaml(unittest.TestCase):
             os.unlink(f.name)
 
 
+HW = {"wheel_radius": {"value": 60, "unit": "mm", "doc": "wheel radius, to the tread"},
+      "track": {"value": 0.34, "unit": "m"},
+      "gains": {"value": [1, 2.5], "unit": "1"},
+      "flipped": {"value": True},
+      "motor": {"value": "maxon EC 45", "doc": "the part"}}
+
+
+class Hardware(unittest.TestCase):
+    """D10: robot.yaml's hardware: and the robot's folder under the robots root."""
+
+    def test_entries_are_forwarded_as_written(self):
+        r = p.check_robot(robot(hardware=HW))
+        self.assertEqual(r["hardware"], HW)
+        self.assertIsInstance(r["hardware"]["wheel_radius"]["value"], int)  # as YAML parsed it
+        self.assertNotIn("doc", r["hardware"]["track"])
+        self.assertIsNone(p.check_robot(robot())["hardware"])  # no section
+        self.assertEqual(p.check_robot(robot(hardware={}))["hardware"], {})
+        self.assertEqual(p.check_robot(robot(hardware={"k": {"value": 3, "unit": 1}}))["hardware"]["k"]["unit"], "1")
+
+    def test_errors(self):
+        bad = {
+            "a number needs a unit": {"value": 1},
+            "unit 'furlong' is not one of": {"value": 1, "unit": "furlong"},
+            "a bool has no unit": {"value": True, "unit": "m"},
+            "a string has no unit": {"value": "x", "unit": "m"},
+            "a list holds numbers only": {"value": [1, "x"], "unit": "m"},
+            "value must be": {"value": {"a": 1}},
+            "an entry is": {"unit": "m"},
+            "unknown key 'default'": {"value": 1, "unit": "m", "default": 2},
+            "doc is text": {"value": 1, "unit": "m", "doc": 3},
+        }
+        for why, e in bad.items():
+            with self.subTest(why), self.assertRaisesRegex(p.RobotError, "hardware.x: " + why):
+                p.check_robot(robot(hardware={"x": e}))
+        with self.assertRaisesRegex(p.RobotError, "a list holds numbers only"):
+            p.check_robot(robot(hardware={"x": {"value": [], "unit": "m"}}))
+        with self.assertRaisesRegex(p.RobotError, "hardware must be a map"):
+            p.check_robot(robot(hardware=[1]))
+        with self.assertRaisesRegex(p.RobotError, "hardware.2x: a name"):
+            p.check_robot(robot(hardware={"2x": {"value": 1, "unit": "m"}}))
+
+    def test_example_rover_has_its_hardware(self):
+        hw = p.load_robot(ROVER)["hardware"]
+        self.assertEqual({n: (e["value"], e["unit"]) for n, e in hw.items()},
+                         {"wheel_radius": (60, "mm"), "track": (0.34, "m"), "max_wheel": (30, "rad/s")})
+
+    def test_robots_root(self):
+        import yaml
+        old = p.ROBOTS_ROOT
+        with tempfile.TemporaryDirectory() as root:
+            p.ROBOTS_ROOT = root
+            try:
+                for folder in ("rover", "other"):
+                    os.makedirs(os.path.join(root, folder))
+                    with open(os.path.join(root, folder, "robot.yaml"), "w") as f:
+                        yaml.safe_dump(robot(hardware=HW), f)
+                r = p.load_robot(os.path.join(root, "rover", "robot.yaml"))
+                d = p.describe_instance("r1", r, [], [], [])
+                self.assertEqual((d["robot_dir"], d["hardware"]), (os.path.join(root, "rover"), HW))
+                with self.assertRaisesRegex(p.RobotError, "rename the folder to rover, or the robot to other"):
+                    p.load_robot(os.path.join(root, "other", "robot.yaml"))
+            finally:
+                p.ROBOTS_ROOT = old
+        d = p.describe_instance("r1", p.check_robot(robot(), "/tmp/fw_sim/robots/rover/robot.yaml"), [], [], [])
+        self.assertNotIn("robot_dir", d)  # copied in: no path shared with fw
+        self.assertNotIn("hardware", d)   # no section: absent
+
+
 class Messages(unittest.TestCase):
     def test_describe_lists_only_what_was_built(self):
         r = p.check_robot(robot(sensors={"imu": {"kind": "imu", "rate": 200},
@@ -76,6 +144,7 @@ class Messages(unittest.TestCase):
     def test_world_message(self):
         m = p.world_message("w", "realtime", 0.002, 0, [])
         self.assertEqual((m["proto"], m["op"], m["ros_distro"]), (1, "world", "humble"))
+        self.assertEqual(m["proto_minor"], 1)  # D10's hardware and robot_dir
 
     def test_parse_and_hello(self):
         self.assertIsNone(p.parse("nope")[0])

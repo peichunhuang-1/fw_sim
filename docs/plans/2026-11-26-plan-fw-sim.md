@@ -470,3 +470,24 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 真 VS Code 測試 14 個，dev 與 `--vsix` 都通過。
   - `tests/test_world.sh` 把 `examples/` 當 root 掛到 `/robots`。
 
+## D10 第 1a 階段，世界端：`hardware:` 與 `robot_dir`（2026-11-27，使用者同意 D10）
+
+- **robot.yaml 的 `hardware:`**（`protocol.check_hardware`，extension 的 `robot_yaml.checkHardware` 規則相同，所以選資料夾時就會報錯）：
+  - 名稱 → `{value, unit, doc}`。值是數字、bool、字串，或數字的 list。
+  - 數字（與整串 list）一定要有單位表裡的單位：m cm mm rad deg s ms kg m/s rad/s rpm N N*m A V Hz 1。bool 與字串不能有單位。`doc` 選填，而且必須是文字。
+  - 多出別的鍵、空的 list、混了別的型別的 list，都是錯誤。YAML 的 `unit: 1` 會被解析成數字 1，所以視為 "1"。
+- **資料夾名稱**：robot.yaml 在 `/robots/<資料夾>/` 下時，資料夾名稱必須等於 `name`。世界端也會檢查（`load_robot`），不只 extension。
+- **/fw_sim/world**：
+  - 加 `"proto_minor": 1`，沒有這個欄位表示 0。
+  - 每個 instance 加 `hardware`：照 robot.yaml 原樣，數值照 YAML 解析，不換算；沒有 `doc` 時不帶；沒有這一段時欄位不存在。
+  - 每個 instance 加 `robot_dir`：只有從 robots root 建的機器人才有，值是 `/robots/<name>`；複製進來的沒有。
+- **examples/rover** 加了 `hardware:`：wheel_radius 60 mm、track 0.34 m、max_wheel 30 rad/s，和 URDF 相符，也和 D10 的例子相同。
+- **測試**：
+  - Python 37 個、extension 13 個；`check_world` 多了 D10 的檢查，在測試世界通過：r1 從 `/robots/rover` 建，有 robot_dir 與 hardware；r2 是複製進來的，兩者都沒有。
+  - 真 VS Code 測試（`--vsix`）14 個通過。
+  - fw 的 s5 與 s7 目前會失敗：box ctl 在 fw 端 segfault。把我的修改 stash 起來之後一樣會失敗，所以原因是 fw 尚未 commit 的 1a 工作；4717e3a 時 s5 是通過的。
+- **gps**（下一步，已與 fw-00 約定）：
+  - 原點是世界的設定 `fwSim.geoOrigin`，放在 /fw_sim/world 最上層的 `geo_origin`；robot.yaml 的 gps 項目沒有 origin。
+  - NavSatFix 在 `/<ns>/<name>`，位置用 frame 的世界位置（含 offset），換算公式採 fw-00 提的那一個。
+  - 雜訊依 (instance, sensor) 與 epoch 決定 seed，所以 lockstep 仍然 deterministic。
+

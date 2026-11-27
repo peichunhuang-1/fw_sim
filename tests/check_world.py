@@ -9,6 +9,8 @@ per simulated second.
 S2 checks, for every sensor and truth topic /fw_sim/world lists (imu, joint_state, odometry,
 truth): it arrives at its rate per simulated second (none: every step), stamped on the step grid
 and never going back, with the protocol's frames; an IMU at rest reads about +9.81 up. Run it against fw's tools/fw_sim_mock.py first: that proves the checker.
+D10 checks: proto_minor >= 1; an instance built from the robots root has robot_dir /robots/<robot>, any other has none;
+its hardware entries are {value, unit, doc} with a unit exactly on numbers.
 Exit status 0 when everything holds.
 """
 
@@ -16,6 +18,31 @@ import argparse
 import json
 import sys
 import time
+
+
+UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
+
+
+def check_d10(i, minor):
+    """D10 (proto_minor 1): instances[].hardware is name -> {value, unit, doc} as robot.yaml writes it;
+    robot_dir is /robots/<robot> exactly when the instance was built from the robots root."""
+    out, ns = [], i.get("ns")
+    from_root = str(i.get("robot_yaml", "")).startswith(f"/robots/{i.get('robot')}/")
+    if minor < 1:
+        return [f"instance {ns!r}: proto_minor {minor}, want >= 1 (hardware, robot_dir)"] if from_root else []
+    if from_root and i.get("robot_dir") != f"/robots/{i.get('robot')}":
+        out.append(f"instance {ns!r}: built from {i.get('robot_yaml')}, robot_dir {i.get('robot_dir')!r}, want '/robots/{i.get('robot')}'")
+    if not from_root and "robot_dir" in i:
+        out.append(f"instance {ns!r}: robot_dir {i['robot_dir']!r} for a robot not in the robots root")
+    for n, e in (i.get("hardware") or {}).items():
+        if not isinstance(e, dict) or "value" not in e or set(e) - {"value", "unit", "doc"}:
+            out.append(f"instance {ns!r}: hardware.{n} is {e!r}, want {{value, unit, doc}}")
+        elif isinstance(e["value"], (bool, str)) == ("unit" in e) or ("unit" in e and e["unit"] not in UNITS):
+            out.append(f"instance {ns!r}: hardware.{n}: value {e['value']!r} with unit {e.get('unit')!r}")
+    hw = i.get("hardware")
+    print(f"{ns}: robot_dir {i.get('robot_dir', '(none)')}, hardware "
+          + (", ".join(f"{n} {e.get('value')} {e.get('unit', '')}".strip() for n, e in hw.items()) if hw else "(none)"))
+    return out
 
 
 def main():
@@ -65,6 +92,7 @@ def main():
         for key in ("ns", "robot", "fw_robot", "sensors", "actuators", "truth"):
             if key not in i:
                 problems.append(f"/fw_sim/world: instance {i.get('ns')!r} has no {key}")
+        problems += check_d10(i, w.get("proto_minor", 0))
     dt_ns = round(w.get("physics_dt", 0) * 1e9)
     print(f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "
           f"{len(w.get('instances', []))} instance(s)")

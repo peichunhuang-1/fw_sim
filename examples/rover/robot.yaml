@@ -11,3 +11,7 @@ actuators:
   wheels: { kind: joint_velocity, joints: [fl, fr, rl, rr] }
   base:   { kind: base_twist }
 truth: [base_link]
+hardware:
+  wheel_radius: { value: 60,   unit: mm,    doc: "wheel radius, to the tread" }
+  track:        { value: 0.34, unit: m,     doc: "between the wheels' contact points" }
+  max_wheel:    { value: 30,   unit: rad/s, doc: "the motors' top speed" }

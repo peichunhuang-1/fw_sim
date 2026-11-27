@@ -10,6 +10,15 @@ export const NAME = /^[a-z0-9_]+$/;
 const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "custom"];
 const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
 const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
+// D10 hard rule 4: the units a hardware number may carry; "1" is no unit
+export const UNITS = ["m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1"];
+const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export interface HardwareEntry {
+  value: number | boolean | string | number[];
+  unit?: string;
+  doc?: string;
+}
 
 export interface Entry {
   kind: string;
@@ -23,9 +32,45 @@ export interface Robot {
   sensors: Record<string, Entry>;
   actuators: Record<string, Entry>;
   truth: string[];
+  hardware?: Record<string, HardwareEntry>; // D10; absent: no section
 }
 
 export class RobotError extends Error {}
+
+const isNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+
+/** robot.yaml's `hardware:` (D10), checked as world/fw_world/protocol.py's check_hardware does. */
+export function checkHardware(section: unknown, file = "robot.yaml"): Record<string, HardwareEntry> {
+  if (!section || typeof section !== "object" || Array.isArray(section)) {
+    throw new RobotError(`${file}: hardware must be a map: name -> {value, unit, doc}`);
+  }
+  const out: Record<string, HardwareEntry> = {};
+  for (const [n, e] of Object.entries(section as Record<string, unknown>)) {
+    const where = `${file}: hardware.${n}`;
+    if (!HW_NAME.test(n)) throw new RobotError(`${where}: a name is a letter or _ then letters, digits or _`);
+    if (!e || typeof e !== "object" || Array.isArray(e) || !("value" in e)) throw new RobotError(`${where}: an entry is {value, unit, doc}`);
+    const entry = e as Record<string, unknown>;
+    const extra = Object.keys(entry).filter((k) => !["value", "unit", "doc"].includes(k)).sort();
+    if (extra.length) throw new RobotError(`${where}: unknown key '${extra[0]}' (an entry has value, unit, doc)`);
+    const v = entry.value;
+    let unit = entry.unit;
+    if (unit === 1) unit = "1"; // `unit: 1` is YAML's number 1: no unit
+    if ("doc" in entry && typeof entry.doc !== "string") throw new RobotError(`${where}: doc is text`);
+    if (isNumber(v) || (Array.isArray(v) && v.length && v.every(isNumber))) {
+      if (unit === undefined || unit === null) throw new RobotError(`${where}: a number needs a unit, one of ${UNITS.join(" ")} (1: no unit)`);
+      if (typeof unit !== "string" || !UNITS.includes(unit)) throw new RobotError(`${where}: unit '${String(unit)}' is not one of ${UNITS.join(" ")}`);
+    } else if (typeof v === "boolean" || typeof v === "string") {
+      if (unit !== undefined && unit !== null) throw new RobotError(`${where}: a ${typeof v === "boolean" ? "bool" : "string"} has no unit`);
+    } else if (Array.isArray(v)) {
+      throw new RobotError(`${where}: a list holds numbers only, at least one`);
+    } else {
+      throw new RobotError(`${where}: value must be a number, a bool, a string or a list of numbers`);
+    }
+    out[n] = { value: v as HardwareEntry["value"], ...(unit !== undefined && unit !== null ? { unit: unit as string } : {}),
+      ...("doc" in entry ? { doc: entry.doc as string } : {}) };
+  }
+  return out;
+}
 
 export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new RobotError(`${file}: expected a map at the top`);
@@ -58,8 +103,10 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   const sensors = entries("sensors", SENSOR_KINDS);
   const actuators = entries("actuators", ACTUATOR_KINDS);
   const truth = ((d.truth as unknown[]) ?? []).map(String);
+  const hardware = d.hardware === undefined || d.hardware === null ? undefined : checkHardware(d.hardware, file);
   const abs = path.resolve(file);
-  return { name: d.name, file: abs, model: path.resolve(path.dirname(abs), d.model as string), sensors, actuators, truth };
+  return { name: d.name, file: abs, model: path.resolve(path.dirname(abs), d.model as string), sensors, actuators, truth,
+    ...(hardware ? { hardware } : {}) };
 }
 
 /** Reads `<folder>/robot.yaml` and checks it, including that its model file is there. */

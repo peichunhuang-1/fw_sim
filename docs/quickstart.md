@@ -74,6 +74,11 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `base` | base_twist | `/r1/base/cmd` | 直接給車身速度（運動學）；送全 0 會停下並放開，輪子才推得動 |
 | `base_link` | truth | `/r1/truth/base_link` | 每步一次，真值 pose 與速度（`world` → `base_link`） |
 
+範例 rover 的 robot.yaml 也有 `hardware:`（輪半徑 60 mm、輪距 0.34 m、輪子最高 30 rad/s）。這一段是機器人的硬體參數，由機器人的作者命名，每項有 `value`、`unit`、`doc`：
+- 數字一定要有單位，單位只能是 m cm mm rad deg s ms kg m/s rad/s rpm N N*m A V Hz，或 1（無單位）；數字的 list 整串共用一個單位。
+- bool 與字串不能有單位。
+- 匯入時會檢查；世界原樣轉給 fw（`/fw_sim/world` 的 `instances[].hardware`），fw 再自己換算單位。
+
 要在場景裡放障礙物（例如讓 lidar 和相機有東西可看），目前只能從控制通道送 `add_box`（見 `tests/world_ctl.py`）。
 
 ## 在 fw 那邊連進來

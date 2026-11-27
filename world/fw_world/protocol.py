@@ -12,6 +12,7 @@ import os
 import re
 
 PROTO = 1
+PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10)
 FW_ROBOT = 1
 ROS_DISTRO = "humble"
 NAME = re.compile(r"^[a-z0-9_]+$")
@@ -33,6 +34,10 @@ ACTUATOR_TYPES = {
     "custom": None,
 }
 MODEL_SUFFIXES = (".urdf", ".usd", ".usda", ".usdc")
+ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only: /robots/<name> (D10)
+# D10 hard rule 4: the units a hardware number may carry; "1" is no unit
+UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
+HW_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class RobotError(Exception):
@@ -50,7 +55,56 @@ def load_robot(path):
         raise RobotError(f"{path}: {e.strerror}")
     except yaml.YAMLError as e:
         raise RobotError(f"{path}: not YAML: {e}")
-    return check_robot(doc, path)
+    robot = check_robot(doc, path)
+    folder = os.path.dirname(robot["path"])
+    if os.path.dirname(folder) == ROBOTS_ROOT and os.path.basename(folder) != robot["name"]:
+        raise RobotError(f"{path}: a robot under the robots root is in a folder named as its name: "
+                         f"rename the folder to {robot['name']}, or the robot to {os.path.basename(folder)}")
+    return robot
+
+
+def _number(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def check_hardware(section, path="robot.yaml"):
+    """robot.yaml's `hardware:` (D10): name -> {value, unit, doc}. A value is a number, a bool, a
+    string or a list of numbers; a number (and a list, one unit for all) has a unit from UNITS, a
+    bool or a string has none; doc is optional text. Returns the entries as written (values as YAML
+    parsed them, doc absent when the file has none); None when there is no section."""
+    if section is None:
+        return None
+    if not isinstance(section, dict):
+        raise RobotError(f"{path}: hardware must be a map: name -> {{value, unit, doc}}")
+    out = {}
+    for n, e in section.items():
+        where = f"{path}: hardware.{n}"
+        if not isinstance(n, str) or not HW_NAME.match(n):
+            raise RobotError(f"{where}: a name is a letter or _ then letters, digits or _")
+        if not isinstance(e, dict) or "value" not in e:
+            raise RobotError(f"{where}: an entry is {{value, unit, doc}}")
+        extra = sorted(set(e) - {"value", "unit", "doc"})
+        if extra:
+            raise RobotError(f"{where}: unknown key {extra[0]!r} (an entry has value, unit, doc)")
+        v, unit = e["value"], e.get("unit")
+        if unit == 1 and not isinstance(unit, bool):
+            unit = "1"  # `unit: 1` is YAML's number 1: no unit
+        if "doc" in e and not isinstance(e["doc"], str):
+            raise RobotError(f"{where}: doc is text")
+        if _number(v) or (isinstance(v, list) and v and all(_number(x) for x in v)):
+            if unit is None:
+                raise RobotError(f"{where}: a number needs a unit, one of {' '.join(UNITS)} (1: no unit)")
+            if unit not in UNITS:
+                raise RobotError(f"{where}: unit {unit!r} is not one of {' '.join(UNITS)}")
+        elif isinstance(v, (bool, str)):
+            if unit is not None:
+                raise RobotError(f"{where}: a {'bool' if isinstance(v, bool) else 'string'} has no unit")
+        elif isinstance(v, list):
+            raise RobotError(f"{where}: a list holds numbers only, at least one")
+        else:
+            raise RobotError(f"{where}: value must be a number, a bool, a string or a list of numbers")
+        out[n] = {"value": v, **({"unit": unit} if unit is not None else {}), **({"doc": e["doc"]} if "doc" in e else {})}
+    return out
 
 
 def check_robot(doc, path="robot.yaml"):
@@ -94,9 +148,10 @@ def check_robot(doc, path="robot.yaml"):
     sensors = entries("sensors", SENSOR_TYPES)
     actuators = entries("actuators", ACTUATOR_TYPES)
     truth = [str(t) for t in (doc.get("truth") or [])]
+    hardware = check_hardware(doc.get("hardware"), path) if "hardware" in doc else None
     base = os.path.dirname(os.path.abspath(path))
     return {"name": name, "path": os.path.abspath(path), "model": os.path.join(base, model),
-            "sensors": sensors, "actuators": actuators, "truth": truth, "doc": doc}
+            "sensors": sensors, "actuators": actuators, "truth": truth, "hardware": hardware, "doc": doc}
 
 
 def sensor_type(e):
@@ -123,11 +178,15 @@ def describe_instance(ns, robot, sensors, actuators, truth):
                         **({"rate": s[n]["rate"]} if s[n].get("rate") else {})} for n in sensors},
         "actuators": {n: {"kind": a[n]["kind"], "topic": f"/{ns}/{n}/cmd", "type": actuator_type(a[n])} for n in actuators},
         "truth": {l: f"/{ns}/truth/{l}" for l in truth},
+        # D10: the hardware as robot.yaml writes it (absent: no section), and where the world has the
+        # robot's folder when it is the robots root's (/robots/<name>; absent for a copied-in robot)
+        **({"hardware": robot["hardware"]} if robot.get("hardware") is not None else {}),
+        **({"robot_dir": d} if (d := os.path.dirname(robot["path"])) == f"{ROBOTS_ROOT}/{robot['name']}" else {}),
     }
 
 
 def world_message(name, mode, physics_dt, epoch, instances):
-    return {"proto": PROTO, "op": "world", "ros_distro": ROS_DISTRO, "name": name, "mode": mode,
+    return {"proto": PROTO, "proto_minor": PROTO_MINOR, "op": "world", "ros_distro": ROS_DISTRO, "name": name, "mode": mode,
             "physics_dt": physics_dt, "epoch": epoch, "instances": instances}
 
 
