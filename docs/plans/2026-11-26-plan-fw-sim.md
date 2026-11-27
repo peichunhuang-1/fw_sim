@@ -513,3 +513,13 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - Python 39 個、extension 14 個、`npm run e2e`、真 VS Code `--vsix` 14 個，全部通過。
 - **fw 的 smoke**：`check_fw_sim.sh` 改用自己的 cache volume（`fw-sim-cache-fwsim`，可以用 `FW_SIM_SMOKE_CACHE` 改）。之前 s5、s7 的 segfault，是兩邊同時 build 進 fw 的 `fw-sim-cache` 造成的（fw-00 查出來的），不是程式的 bug。等 fw-00 說 fw 的 tree 穩定之後再重跑 s5、s7。
 
+## D10 1a gate 通過（2026-11-27）
+
+- fw-00 在測試世界跑完整個 1a gate，全部通過：
+  - nav_live 用 sim target：hardware 從世界取得，並與 fw 端的 `/robots/rover` 比對；gps 綁到 r1 的 gps，EKF 收到 219 次 gps 更新。
+  - s5、s6 是 realtime 世界；s7 是 lockstep 世界，兩個 epoch 的 truth 與命令完全相同。
+- 我用自己的 cache（fw-sim-cache-fwsim），從 fw 的 5ce704c 重跑 s5、s6、s7，全部通過：
+  - s5：0.981 m。
+  - s6：reset 時輪子先收到 0，下一個 epoch 才收到新命令。
+  - s7：6001 步逐步相同，6000 個命令相同。
+
