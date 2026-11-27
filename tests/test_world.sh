@@ -4,15 +4,19 @@
 # extension's world (extension/src/docker.ts runArgs).
 #
 #   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
-#   tests/test_world.sh rover [ns]            place examples/rover (examples/ is mounted at /robots; default ns r1)
+#   tests/test_world.sh rover [ns]            place the rover from /robots/rover (default ns r1)
 #   tests/test_world.sh stop                  remove the container
 #   tests/test_world.sh logs                  follow its log
+#
+# The robots root, mounted read-only at /robots as the extension mounts fwSim.robotsRoot (plan D10):
+# FW_SIM_TEST_ROBOTS, default the repo's examples/ (which holds rover/). Never the user's own.
 set -eo pipefail
 NAME=fw_sim_test
 PORT=47812
 DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
 IMAGE=nvcr.io/nvidia/isaac-sim:6.1.0
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+ROBOTS=$(cd "${FW_SIM_TEST_ROBOTS:-$HERE/examples}" && pwd)
 VOLS=(fw_sim_cache_main:/isaac-sim/.cache fw_sim_cache_compute:/isaac-sim/.nv/ComputeCache
       fw_sim_cache_logs:/isaac-sim/.nvidia-omniverse/logs fw_sim_cache_config:/isaac-sim/.nvidia-omniverse/config
       fw_sim_cache_data:/isaac-sim/.local/share/ov/data fw_sim_cache_pkg:/isaac-sim/.local/share/ov/pkg
@@ -27,7 +31,7 @@ start)
     v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
     docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
     docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
-        -v "$HERE/world:/fw_sim/world:ro" -v "$HERE/examples:/robots:ro" "${v[@]}" \
+        -v "$HERE/world:/fw_sim/world:ro" -v "$ROBOTS:/robots:ro" "${v[@]}" \
         -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
         -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
         -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
@@ -39,7 +43,7 @@ start)
         sleep 1
     done
     echo "$NAME did not answer in 300 s"; exit 1 ;;
-rover)  # examples/ is the test world's robots root, mounted at /robots as the extension mounts fwSim.robotsRoot (plan D10)
+rover)
     ctl add_instance robot_yaml=/robots/rover/robot.yaml ns="${2:-r1}" ;;
 stop) docker rm -f $NAME >/dev/null 2>&1 || true; echo "$NAME removed" ;;
 logs) docker logs -f $NAME ;;

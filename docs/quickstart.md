@@ -25,8 +25,9 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 ## 啟動與停止
 
 1. 如果 World 顯示 *no image*，先按 **Pull the image**。
-2. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
-3. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
+2. 先設定 robots 資料夾（見「放機器人」）：命令面板執行 **fw sim: Set the robots root…**，選放機器人 repo 的資料夾。沒設定的話 Start 和匯入都會被擋下，並提示你設定。
+3. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
+4. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
 
 ## 設定（Settings → fw sim）
 
@@ -39,7 +40,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `fwSim.cpuThreads` | 預設 4。第一次啟動嫌慢可以調高。 |
 | `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
 | `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
-| `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，預設 `~/robots`（見「放機器人」）。 |
+| `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
 | `fwSim.sensorQos` | 感測器 topic 預設 reliable；`best_effort` 只在 realtime 有用，lockstep 一律 reliable。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。
@@ -52,11 +53,12 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 2. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
 3. 匯入過的機器人會記住，下次 Start 會自動放回去。按 🗑 從世界移除。
 
-機器人的 repo 請放在同一個資料夾底下，預設是 `~/robots`（設定 `fwSim.robotsRoot`），例如 `~/robots/franka`、`~/robots/amr`：
-- 世界啟動時，會把這個資料夾以唯讀方式掛載到 `/robots`，所以機器人在世界裡的路徑是 `/robots/<name>`。fw 那邊也掛在同一個路徑。
-- **資料夾名稱必須和 robot.yaml 的 `name` 相同**（`~/robots/franka/robot.yaml` 裡要寫 `name: franka`），不同的話匯入會被拒絕。
-- 放在這裡的機器人不會被複製，世界正在跑時匯入也不用重啟。在 repo 裡改了 robot.yaml 或 URDF 之後，按 ⟳ **Reload** 就會用新的內容。
-- 放在別處的機器人也能匯入，但會複製一份進世界（Robots 的 folder 會標示 *copied in*），Reload 時再重新複製；第一次發生時會提示你可以把它移到 robots 資料夾。
+機器人的 repo 一定要放在同一個資料夾底下，也就是 robots 資料夾（設定 `fwSim.robotsRoot`，用 **fw sim: Set the robots root…** 選）。例如 robots 資料夾是 `/data/robots` 的話，就放 `/data/robots/franka`、`/data/robots/amr`：
+- 世界啟動時，會把這個資料夾以唯讀方式掛載到 `/robots`，所以機器人在世界裡的路徑是 `/robots/<name>`。fw 那邊也要設定同一個資料夾，掛在同一個路徑。
+- **資料夾名稱必須和 robot.yaml 的 `name` 相同**（`franka/robot.yaml` 裡要寫 `name: franka`），不同的話匯入會被拒絕。
+- 世界正在跑時匯入也不用重啟。在 repo 裡改了 robot.yaml 或 URDF 之後，按 ⟳ **Reload** 就會用新的內容。
+- **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它移到 robots 資料夾，或把 robots 資料夾改成放它的那個資料夾。之前記住、但不在 robots 資料夾裡的機器人，Start 時也會跳出同樣的提示。
+- 世界跑著的時候改了 robots 資料夾，要重啟世界才會掛上新的資料夾（設定時會問你要不要重啟）。
 - 一個世界裡，同一個 robot 名稱只能來自一個資料夾。同一個資料夾放好幾個實例（r1、r2）沒有問題。
 - 世界在容器裡是用另一個使用者執行的，所以 robots 資料夾和機器人的檔案要讓其他使用者讀得到（一般的 repo 預設就可以；不行的話 `chmod -R o+rX <資料夾>`）。
 

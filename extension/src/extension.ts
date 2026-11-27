@@ -5,7 +5,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { SECTION } from "./config";
+import { readConfig, SECTION } from "./config";
+import { RootProblem } from "./docker";
 import { Robots } from "./robots";
 import { nextNs, loadRobotFolder, NAME } from "./robot_yaml";
 import { InstanceItem, InstancesView } from "./views/instances_view";
@@ -26,17 +27,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(out, { dispose: () => ctl.dispose() });
 
   // the world is one per machine, so the robots in it are remembered per machine, not per workspace
-  ctl.ui.missingRoot = async (root) => {
-    const create = `Create ${root}`, pick = "Pick a folder…", without = "Start without (copy robots in)";
-    const a = await vscode.window.showWarningMessage(
-      `fw sim: the robots root ${root} (fwSim.robotsRoot) is not there. The world mounts it at /robots, and fw ` +
-      `mounts the same folder: put each robot's repository in it, named as its robot.yaml's name. ` +
-      `Without it, every robot is copied into the world instead.`, { modal: true }, create, pick, without);
-    return a === create ? "create" : a === pick ? "pick" : a === without ? "without" : undefined;
-  };
-  ctl.ui.pickRoot = () => ui.pickFolder({ canSelectFolders: true, canSelectFiles: false, openLabel: "Use as the robots root" });
   const robots = new Robots(ctl, ctx.globalState);
-  robots.notify = (text) => void vscode.window.showInformationMessage(text);
   const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl) };
   ctx.subscriptions.push(
     vscode.window.registerTreeDataProvider("fwSim.world", views.world),
@@ -45,10 +36,14 @@ export function activate(ctx: vscode.ExtensionContext) {
   );
   ctl.on("attached", async () => {
     const failed = await robots.sync();
-    for (const f of failed) out.appendLine(`could not place ${f}`);
+    for (const f of failed) out.appendLine(`could not place ${f.text}`);
     if (failed.length) {
-      const pick = await vscode.window.showWarningMessage(`fw sim: ${failed.length} robot(s) could not be placed in the world.`, "Show log");
-      if (pick) out.show(true);
+      const set = "Set robots root…";
+      const root = failed.some((f) => f.root); // e.g. a remembered robot outside the robots root
+      const pick = await vscode.window.showWarningMessage(
+        `fw sim: ${failed.length} robot(s) could not be placed in the world: ${failed[0].text}`, ...(root ? [set] : []), "Show log");
+      if (pick === set) await run("robots root", setRoot)();
+      else if (pick) out.show(true);
     }
   });
 
@@ -70,14 +65,40 @@ export function activate(ctx: vscode.ExtensionContext) {
   bar.show();
   ctx.subscriptions.push(bar);
 
-  const run = (what: string, f: (...args: any[]) => Promise<unknown>) => async (...args: any[]) => {
+  /** Asks for the robots root and saves it (fwSim.robotsRoot); a running world restarts (asked
+   *  first) to mount it. False when nothing was picked. */
+  const setRoot = async (): Promise<boolean> => {
+    const now = readConfig().robotsRoot;
+    const root = await ui.pickFolder({
+      canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Use as the robots root",
+      title: "The folder that holds your robot repositories (one per robot, named as its robot.yaml's name)",
+      defaultUri: now && fs.existsSync(now) ? vscode.Uri.file(now) : undefined,
+    });
+    if (!root) return false;
+    await vscode.workspace.getConfiguration("fwSim").update("robotsRoot", root, vscode.ConfigurationTarget.Global);
+    out.appendLine(`the robots root is now ${root} (fwSim.robotsRoot); set the same folder for fw`);
+    if (ctl.running && (await ctl.mountedRoot()) !== root) await restartForRoot(root);
+    return true;
+  };
+  const restartForRoot = async (root: string) => {
+    const yes = await ui.confirm(`The world restarts to mount the robots root ${root} at /robots. fw launches lose the world until it is back.`, "Restart the world");
+    if (yes) { await ctl.stop(); await ctl.start(); }
+  };
+
+  const run = (what: string, f: (...args: any[]) => Promise<unknown>) => async (...args: any[]): Promise<void> => {
     try {
       await f(...args);
     } catch (e) {
       const msg = (e as Error).message;
       out.appendLine(`${what}: ${msg}`);
-      const pick = await vscode.window.showErrorMessage(`fw sim: ${what}: ${msg}`, "Show log");
-      if (pick) out.show(true);
+      const set = "Set robots root…", restart = "Restart the world";
+      const actions = e instanceof RootProblem ? [...(e.restart ? [restart] : []), set] : [];
+      const pick = await vscode.window.showErrorMessage(`fw sim: ${what}: ${msg}`, ...actions, "Show log");
+      if (pick === set) {
+        if (await setRoot()) await run(what, f)(...args); // again, with the root
+      } else if (pick === restart) {
+        await run("restart", async () => { await ctl.stop(); await ctl.start(); })();
+      } else if (pick) out.show(true);
     }
   };
   const cmd = (id: string, what: string, f: (...args: any[]) => Promise<unknown>) =>
@@ -92,13 +113,13 @@ export function activate(ctx: vscode.ExtensionContext) {
   cmd("fwSim.reset", "reset", () => ctl.request("reset"));
   cmd("fwSim.refresh", "refresh", () => ctl.refresh());
   cmd("fwSim.showLog", "log", async () => out.show());
+  cmd("fwSim.setRobotsRoot", "robots root", () => setRoot());
   cmd("fwSim.addRobot", "import robot", async () => {
+    const root = await robots.root(); // before the dialog: robots come only from the root
     const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false,
       openLabel: "Import robot", title: "A robot repository: a folder with robot.yaml at its root",
-      // the robots root first: a robot there is mounted, not copied
-      defaultUri: ctl.state.config.robotsRoot && fs.existsSync(ctl.state.config.robotsRoot)
-        ? vscode.Uri.file(ctl.state.config.robotsRoot) : vscode.workspace.workspaceFolders?.[0]?.uri,
+      defaultUri: vscode.Uri.file(root),
     });
     if (!folder) return;
     const robot = loadRobotFolder(folder); // report a bad robot.yaml before asking anything else
@@ -129,12 +150,11 @@ export function activate(ctx: vscode.ExtensionContext) {
     const ns = item?.ns;
     if (!ns) return;
     const inst = ctl.state.instances.find((i) => i.ns === ns);
+    const root = await robots.root();
     const folder = await ui.pickFolder({
       canSelectFolders: true, canSelectFiles: false, canSelectMany: false, openLabel: "Keep",
       title: `The folder of ${inst?.robot ?? "the robot"} (${ns}) on this machine, to place it again on every start`,
-      // the robots root first: a robot there is mounted, not copied
-      defaultUri: ctl.state.config.robotsRoot && fs.existsSync(ctl.state.config.robotsRoot)
-        ? vscode.Uri.file(ctl.state.config.robotsRoot) : vscode.workspace.workspaceFolders?.[0]?.uri,
+      defaultUri: vscode.Uri.file(root),
     });
     if (folder) await robots.keep(ns, folder);
   });

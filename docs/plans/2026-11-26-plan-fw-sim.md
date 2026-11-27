@@ -523,3 +523,18 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - s6：reset 時輪子先收到 0，下一個 epoch 才收到新命令。
   - s7：6001 步逐步相同，6000 個命令相同。
 
+
+## robots root 必填、拿掉 docker cp（2026-11-27，使用者 bug 與決定，經導師 fw-sim-57）
+
+- **bug**（7620a8c）：使用者沒有 `~/robots`，所以 rover 走了 docker cp。cp 以 root 建立 `/tmp/fw_sim`，世界（uid 1234）就建不了 `/tmp/fw_sim/usd`，匯入時出現 `Errno 13`。
+  - 修法：世界開機時就自己建立 `/tmp/fw_sim/usd`（`main.py`）。e2e 檢查 `/tmp/fw_sim` 與 `usd/` 都屬於世界的使用者。
+  - 之前的測試沒抓到，因為第一個匯入的機器人都走掛載，usd 先被世界建好了。
+- **使用者決定**：取代上面「root 以外的資料夾用 docker cp」那一段。
+  - `fwSim.robotsRoot` 沒有預設值。沒設定或資料夾不存在時，Start 與 Import 都會被擋下（`RootProblem`），提示附 **Set robots root…**（選資料夾，存成設定，再重做剛才的動作）。
+  - root 以外的資料夾一律拒絕，不再複製：訊息會說移進 root，或改 root。記住的機器人不在 root 裡時，Start 後也會用同樣的提示回報，不會複製。
+  - 世界跑著時 root 改了（或世界是沒掛 root 時啟動的）：匯入被拒，提示附 **Restart the world**。設定 root 時世界在跑，也會先問要不要重啟。
+  - 新命令 `fw sim: Set the robots root…`。`docker cp`、`/tmp/fw_sim/robots`、Robots view 的 *copied in* 都拿掉了；因為一律掛載，`robot_dir` 一定會有。
+  - 測試一律明確指定 root：`tests/test_world.sh` 用 `FW_SIM_TEST_ROBOTS`（預設 `examples/`）；`check_fw_sim.sh` 明確設定，並把同一個 root 也掛到 fw 容器的 `/robots`；e2e 與 VS Code 測試用各自的暫存 root。
+- **測試**：
+  - `npm run e2e` 20 項全過：沒 root 時 Start 與匯入都被拒；root 不存在時被拒；不可讀的資料夾被拒；root 唯讀掛載；`/tmp/fw_sim` 屬於 1234；從 `/robots/rover` 匯入；Reload 會生效；名稱不符、root 外、第二個 checkout 被拒；r2；root 改了就要重啟；重啟後兩個都回來；記住的 root 外機器人會回報、不會複製；reset；移除。
+  - unit 14 個。

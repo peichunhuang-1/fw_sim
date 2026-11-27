@@ -23,7 +23,7 @@ export function readConfig(): WorldConfig {
     discoveryServer: c.get("discoveryServer", ""),
     env: c.get<Record<string, string>>("env", {}),
     extraDockerArgs: c.get<string[]>("extraDockerArgs", []),
-    robotsRoot: expandHome(c.get<string>("robotsRoot", "~/robots")),
+    robotsRoot: expandHome(c.get<string>("robotsRoot", "")),
     geoOrigin: { ...GEO_ORIGIN, ...c.get<Partial<WorldConfig["geoOrigin"]>>("geoOrigin", {}) },
   };
 }

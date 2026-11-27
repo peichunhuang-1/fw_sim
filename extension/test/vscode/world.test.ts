@@ -9,10 +9,12 @@ import * as vscode from "vscode";
 
 const EXT = "fw.fw-sim";
 const repo = process.env.FW_SIM_REPO!;
-// a scratch copy (test_vscode.sh): Reload of an edited robot.yaml; the repo's example is never edited
-const root = process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "";
-const rover = root ? path.join(root, "rover") : path.join(repo, "examples", "rover");
-const placedFrom = root ? "mounted" : "copied in (not under the robots root)";
+// the tests' robots root with a scratch copy of the rover (test_vscode.sh): Reload of an edited
+// robot.yaml; the repo's example is never edited
+if (!process.env.FW_SIM_WORK) throw new Error("FW_SIM_WORK: run these with tests/test_vscode.sh (the tests' robots root)");
+const root = path.join(process.env.FW_SIM_WORK, "robots");
+const rover = path.join(root, "rover");
+const placedFrom = "mounted";
 type Api = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 async function until<T>(what: string, f: () => T, ok: (v: T) => boolean, ms = 180_000): Promise<T> {
@@ -89,6 +91,14 @@ suite("fw sim in VS Code", () => {
     const envl = labels(api.views.world.getChildren(env));
     assert.ok(envl.includes("Container = fw_sim_vscode (none)") || envl.some((l) => l.startsWith("Container = fw_sim_vscode")), envl.join(" | "));
     assert.ok(envl.includes("ROS_DOMAIN_ID = 80") && envl.includes("Control port = 47814"), envl.join(" | "));
+  });
+
+  test("Set the robots root…: the folder picked is fwSim.robotsRoot", async () => {
+    const c = () => vscode.workspace.getConfiguration("fwSim");
+    await c().update("robotsRoot", "", vscode.ConfigurationTarget.Global);
+    api.ui.pickFolder = async () => root;
+    await vscode.commands.executeCommand("fwSim.setRobotsRoot");
+    assert.strictEqual(c().get("robotsRoot"), root);
   });
 
   test("Start: running, the time moves in the status bar", async () => {
@@ -171,7 +181,7 @@ suite("fw sim in VS Code", () => {
     const folder = labels(api.views.instances.getChildren(v[0])).find((l) => l.startsWith("folder"));
     assert.strictEqual(folder, `folder = ${rover} · ${placedFrom}`);
     const mounts = await api.ctl.docker.mounts(api.ctl.state.config.containerName);
-    if (root) assert.strictEqual(mounts.get(root), "/robots", "the robots root, read-only at /robots");
+    assert.strictEqual(mounts.get(root), "/robots", "the robots root, read-only at /robots");
   });
 
   test("Edit robot.yaml in the robot's folder, Reload: the edit is in the world (from the mount)", async function () {

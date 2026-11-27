@@ -51,7 +51,6 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
     for (const s of this.robots.saved) {
       const inst = live.get(s.ns);
       live.delete(s.ns);
-      const via = inst ? this.robots.via.get(s.ns) : undefined;
       const state = inst ? "in the world" : running ? "not placed (see the log)" : "placed when the world starts";
       const item = new InstanceItem(s.ns, {
         description: `${inst?.robot ?? ""} · ${state}`.replace(/^ · /, ""),
@@ -59,10 +58,8 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
         iconPath: new vscode.ThemeIcon(inst ? "robot" : "circle-slash"),
         contextValue: inst ? "fwSim.instance.placed" : "fwSim.instance.saved",
       }, [new InstanceItem("folder", {
-        description: s.folder + (via === "mount" ? " · mounted" : via === "copy" ? " · copied in (not under the robots root)" : ""),
-        tooltip: via === "mount" ? "in the robots root, mounted read-only at /robots: Reload places what is in the folder now"
-          : via === "copy" ? "outside the robots root (fwSim.robotsRoot), so copied in; Reload copies it again. Move it under the root to have it mounted."
-          : undefined,
+        description: s.folder + (inst ? " · mounted" : ""),
+        tooltip: inst ? `in the robots root, mounted read-only at ${inst.path.replace(/\/[^/]*$/, "")}: Reload places what is in the folder now` : undefined,
         iconPath: new vscode.ThemeIcon("folder"),
       }), ...(inst ? resources(inst) : [])], s.ns);
       item.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;

@@ -40,17 +40,21 @@ export function expandHome(p: string, home = os.homedir()): string {
 export const IN_CONTAINER = {
   world: "/fw_sim/world",
   robots: "/robots", // the robots root, mounted read-only: /robots/<name> (robotDir)
-  scratch: "/tmp/fw_sim", // the world's own files (USD from URDF, copies): the image user's
-  copies: "/tmp/fw_sim/robots", // robot folders outside the root, copied in
   isaac: "/isaac-sim",
 };
 
 /** The robots root (fwSim.robotsRoot, one folder per robot, named as its robot.yaml's name) is
  *  mounted read-only at /robots, so a robot under it is at /robots/<name> in the world, the same
- *  path fw mounts the root at (plan D10). A robot folder outside the root is copied to
- *  /tmp/fw_sim/robots/<name> instead (a path only the world has). */
+ *  path fw mounts the root at (plan D10). A robot folder outside the root is not placed. */
 export const robotDir = (robotName: string) => `${IN_CONTAINER.robots}/${robotName}`;
-export const copyDir = (robotName: string) => `${IN_CONTAINER.copies}/${robotName}`;
+
+/** What stops a Start or an import until the robots root is set (or the world restarted to mount
+ *  it): the extension answers it with "Set robots root…" (and "Restart the world" when `restart`). */
+export class RootProblem extends Error {
+  constructor(message: string, readonly restart = false) {
+    super(message);
+  }
+}
 
 /** docker --mount's value is CSV: a field with a comma or a quote is quoted, quotes doubled. */
 function csvField(f: string): string {
@@ -240,20 +244,6 @@ export class Docker {
 
   async remove(name: string): Promise<void> {
     await this.ok(["rm", "-f", name], "docker rm");
-  }
-
-  /** Copies a host folder into the container at `containerDir` (under /tmp/fw_sim/robots), replacing
-   *  what was there (docker cp: the container need not restart). The copy is made as root (a copy
-   *  made before may hold files of another owner), then /tmp/fw_sim, its robots/ and the copy are
-   *  given to the container's user: the world runs as that user and writes /tmp/fw_sim/usd. */
-  async copyInto(name: string, hostDir: string, containerDir: string): Promise<void> {
-    const ids = await this.ok(["exec", name, "sh", "-c", 'echo "$(id -u):$(id -g)"'], "the container's user");
-    const owner = ids.trim();
-    if (!/^\d+:\d+$/.test(owner)) throw new Error(`the container's user: ${JSON.stringify(ids)}`);
-    await this.ok(["exec", "-u", "0", name, "sh", "-c", 'set -e; rm -rf "$1"; mkdir -p "$1"; chown "$2" "$3" "$4"',
-      "sh", containerDir, owner, IN_CONTAINER.scratch, IN_CONTAINER.copies], "mkdir in the container");
-    await this.ok(["cp", `${hostDir}/.`, `${name}:${containerDir}`], "docker cp");
-    await this.ok(["exec", "-u", "0", name, "chown", "-R", owner, containerDir], "chown in the container");
   }
 
   /** Follows the container's log until it exits or `stop()` is called on the returned process. */

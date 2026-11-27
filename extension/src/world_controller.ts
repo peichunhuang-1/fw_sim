@@ -5,8 +5,8 @@ import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
-import { configProblems, readConfig, SECTION } from "./config";
-import { ContainerState, Docker, rosEnv, WorldConfig } from "./docker";
+import { configProblems, readConfig } from "./config";
+import { ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, WorldConfig } from "./docker";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
 export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -26,19 +26,24 @@ export interface ControllerState {
 
 const BOOT_TIMEOUT_MS = 10 * 60 * 1000; // the first start compiles shaders: minutes
 
+/** The robots root (fwSim.robotsRoot) must be set and there: the world mounts it at /robots, fw
+ *  mounts the same folder, and robots are placed only from it. */
+export function checkRoot(root: string): void {
+  if (!root) {
+    throw new RootProblem("no robots root is set (fwSim.robotsRoot): set the folder that holds your robot repositories " +
+      "(one folder per robot, named as its robot.yaml's name). The world mounts it at /robots; set the same folder for fw.");
+  }
+  if (!fs.existsSync(root)) {
+    throw new RootProblem(`the robots root ${root} (fwSim.robotsRoot) is not there: create it, or set another folder`);
+  }
+}
+
 export class WorldController extends EventEmitter {
   readonly docker = new Docker();
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
   state: ControllerState;
-
-  /** The questions Start asks when the robots root (fwSim.robotsRoot) is not there: fields so the
-   *  extension opens its dialogs and the tests answer them. Unanswered: start without a root. */
-  ui = {
-    missingRoot: async (_root: string): Promise<"create" | "pick" | "without" | undefined> => "without",
-    pickRoot: async (): Promise<string | undefined> => undefined,
-  };
 
   constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel) {
     super();
@@ -121,9 +126,7 @@ export class WorldController extends EventEmitter {
       if (pick !== "Pull it") return;
       await this.pull();
     }
-    const root = await this.robotsRoot(config.robotsRoot);
-    if (root === undefined) return; // cancelled
-    config.robotsRoot = root;
+    checkRoot(config.robotsRoot);
     this.set({ phase: "starting", detail: "starting the container", config });
     const env = rosEnv(config);
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
@@ -140,29 +143,10 @@ export class WorldController extends EventEmitter {
     }
   }
 
-  /** The robots root to mount: the setting's folder, or, when it is not there, what the user says:
-   *  create it, pick another (saved as fwSim.robotsRoot), or none (every robot copied in; ""). */
-  private async robotsRoot(root: string): Promise<string | undefined> {
-    if (!root || fs.existsSync(root)) return root;
-    const pick = await this.ui.missingRoot(root);
-    if (pick === "create") {
-      fs.mkdirSync(root, { recursive: true });
-      fs.chmodSync(root, 0o755); // the world runs as another user in its container
-      this.log(`created the robots root ${root}: put each robot's repository in it as <root>/<robot name>`);
-      return root;
-    }
-    if (pick === "pick") {
-      const other = await this.ui.pickRoot();
-      if (!other) return undefined;
-      await vscode.workspace.getConfiguration(SECTION).update("robotsRoot", other, vscode.ConfigurationTarget.Global);
-      this.log(`the robots root is now ${other} (fwSim.robotsRoot)`);
-      return other;
-    }
-    if (pick === "without") {
-      this.log(`the robots root ${root} (fwSim.robotsRoot) is not there: not mounted, every robot is copied in`);
-      return "";
-    }
-    return undefined;
+  /** The host folder the running world has at /robots, or undefined. */
+  async mountedRoot(): Promise<string | undefined> {
+    const m = await this.docker.mounts(this.state.config.containerName);
+    return [...m].find(([, d]) => d === IN_CONTAINER.robots)?.[0];
   }
 
   private async attach(timeoutMs: number): Promise<void> {

@@ -124,6 +124,12 @@
         "icon": "$(gear)"
       },
       {
+        "command": "fwSim.setRobotsRoot",
+        "title": "Set the robots root…",
+        "category": "fw sim",
+        "icon": "$(root-folder)"
+      },
+      {
         "command": "fwSim.addRobot",
         "title": "Import a robot…",
         "category": "fw sim",
@@ -264,9 +270,9 @@
         },
         "fwSim.robotsRoot": {
           "type": "string",
-          "default": "~/robots",
+          "default": "",
           "scope": "machine",
-          "description": "The folder on this machine that holds your robot repositories, one folder per robot named as its robot.yaml's name (~/robots/franka/robot.yaml with name: franka). The world mounts it read-only at /robots when it starts, so a robot under it is placed without copying and an edit shows after Reload. A robot folder elsewhere is copied in. Empty: no root, every robot is copied. Takes effect at the next Start."
+          "description": "The folder on this machine that holds your robot repositories, one folder per robot named as its robot.yaml's name (<root>/franka/robot.yaml with name: franka). Required: the world mounts it read-only at /robots when it starts, and fw mounts the same folder, so set the same folder in both windows. Only robots under it can be imported; an edit shows after Reload. A change takes effect when the world restarts. Set it with \"fw sim: Set the robots root\"."
         },
         "fwSim.containerName": {
           "type": "string",

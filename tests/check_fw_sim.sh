@@ -1,7 +1,8 @@
 #!/bin/bash
 # End to end with fw (plan S5): a test world of its own (tests/test_world.sh: fw_sim_test, port
 # 47812, ROS_DOMAIN_ID 78), the rover at the origin, then fw's own stage check against it
-# (fw/docker/isaac_smoke.sh, from fw's checkout), then the world is removed.
+# (fw/docker/isaac_smoke.sh, from fw's checkout), then the world is removed. The robots root is set
+# explicitly: the repo's examples/ (rover/), mounted read-only at /robots in the world and in fw.
 #
 #   tests/check_fw_sim.sh <fw checkout: the folder with docker/isaac_smoke.sh> [s1|s2|s3|s5|s6|s7] [--keep]
 #
@@ -18,6 +19,8 @@ DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
 # fw's build cache for isaac_smoke.sh: a volume of this script's own, never fw-sim-cache, which fw's
 # own builds use (two builds into one /cache/b at once leave libraries that do not match)
 CACHE=${FW_SIM_SMOKE_CACHE:-fw-sim-cache-fwsim}
+export FW_SIM_TEST_ROBOTS="$HERE/../examples"
+ROBOTS=$(cd "$FW_SIM_TEST_ROBOTS" && pwd)
 [ -f "$FW/docker/isaac_smoke.sh" ] || { echo "$FW has no docker/isaac_smoke.sh"; exit 2; }
 
 cleanup() { [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
@@ -26,5 +29,5 @@ MODE=realtime
 [ "$STAGE" = s7 ] && MODE=lockstep
 "$HERE/test_world.sh" start --mode $MODE
 "$HERE/test_world.sh" rover r1 > /dev/null
-docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro \
+docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
     fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"
