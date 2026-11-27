@@ -169,6 +169,27 @@ def due(rate, k, dt):
     return math.floor(k * dt * rate + 1e-9) != math.floor((k - 1) * dt * rate + 1e-9)
 
 
+def due_on_grid(rate, k, dt, grid):
+    """Cameras: whether a camera at `rate` Hz publishes at step k when every camera of the world is
+    rendered on one shared grid of `grid` Hz (the fastest camera's rate), so one render serves all.
+    It publishes only at grid steps (`due(grid, ...)`): at the grid step that crosses each multiple
+    of its own period, counted in grid ticks. So it keeps its average rate exactly, and its image is
+    stamped with the step it was rendered at; the time between two images varies by up to one grid
+    period (10 Hz on a 15 Hz grid: 2 of every 3 grid steps). grid None: no grid, plain `due`."""
+    if rate is None or grid is None or k == 0:
+        return due(rate, k, dt)
+    if not due(grid, k, dt):
+        return False
+    g = math.floor(k * dt * grid + 1e-9)  # this grid step's index
+    return math.floor(g * rate / grid + 1e-9) != math.floor((g - 1) * rate / grid + 1e-9)
+
+
+def render_grid(rates, dt):
+    """The shared render grid (Hz) for cameras at `rates` (None: every step): the fastest of them."""
+    rates = [1 / dt if r is None else r for r in rates]
+    return max(rates) if rates else None
+
+
 def next_ns(used):
     """The first free instance name r1, r2, ..."""
     k = 1

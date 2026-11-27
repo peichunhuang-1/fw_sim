@@ -90,6 +90,7 @@ class WorldServer:
                                                          lambda name: self.instances.link_path(inst.ns, name))
         self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
+        self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
         self.gravity = (0.0, 0.0, -9.81)
 
@@ -286,6 +287,7 @@ class WorldServer:
         of a new world); then the physics is loaded again from USD once (timeline stop and play,
         which puts every robot back where USD has it)."""
         if not self.sensors:
+            self.render_grid = None
             return
         for attempt in (1, 2):
             stage = self.make_sim_view()
@@ -297,6 +299,10 @@ class WorldServer:
                 self.reload_physics()
             else:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
+        rates = [r for s in self.sensors.values() for r in s.camera_rates()]
+        self.render_grid = self.protocol.render_grid(rates, self.dt)
+        if len(set(rates)) > 1:
+            self.log(f"cameras at {sorted(set(rates), key=lambda r: r or 0)} Hz share one render grid of {self.render_grid:g} Hz")
         for ns in sorted(self.sensors):
             s = self.sensors[ns]
             self.actuators[ns].bind(s.view, s.dof_names if s.view is not None else [])
@@ -310,6 +316,7 @@ class WorldServer:
                 "t_ns": self.t_ns, "epoch": self.epoch, "resetting": self.reset_wait.pending, "physics_dt": self.dt,
                 "render_dt": (self.render_every or 0) * self.dt, "rtf_target": self.args.rtf, "rtf": round(self.rtf, 3),
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
+                "renders_per_s": round(getattr(self, "renders_per_s", 0.0), 1),
                 "instances": self.instance_summaries(), **self.participants.snapshot()}
 
     def handle(self, req):
@@ -414,17 +421,19 @@ class WorldServer:
         t1 = time.perf_counter()
         self.k += 1
         self.t_ns += self.dt_ns
-        if any(s.needs_render(self.k, self.dt) for s in self.sensors.values()):
+        grid = self.render_grid
+        rendered = any(s.needs_render(self.k, self.dt, grid) for s in self.sensors.values())
+        if rendered:
             tr = time.perf_counter()
             self.rendering.render()  # cameras due: one frame for all of them
             self.cost["render"] += time.perf_counter() - tr
             self.cost["renders"] += 1
         for s in self.sensors.values():  # this step's data, then its /clock
-            s.publish(self.k, self.dt, self.t_ns, self.gravity)
+            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid)
         self.ros.publish_clock(self.t_ns)
         self.cost["step"] += t1 - t0
         self.cost["steps"] += 1
-        if self.render_every and self.k % self.render_every == 0:
+        if self.render_every and self.k % self.render_every == 0 and not rendered:
             self.rendering.render()
             self.cost["render"] += time.perf_counter() - t1
             self.cost["renders"] += 1
@@ -437,6 +446,7 @@ class WorldServer:
             c = self.cost
             self.step_ms = 1e3 * c["step"] / c["steps"] if c["steps"] else 0.0
             self.render_ms = 1e3 * c["render"] / c["renders"] if c["renders"] else 0.0
+            self.renders_per_s = c["renders"] / (now - start)  # wall
             self.cost = {"step": 0.0, "steps": 0, "render": 0.0, "renders": 0}
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),

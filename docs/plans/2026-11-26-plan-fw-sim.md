@@ -394,6 +394,30 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 兩台機器人、camera、depth、lidar 全開：RTF 0.58 → 0.62。
   - 一台 rover：RTF 0.96。
 - **剩下的大項**：
-  - 兩台的相機時間沒有對齊（10 Hz 與 15 Hz，每秒約 25 次 render × 7.5 ms ≈ 190 ms）。對齊會改變影像的時間點，所以沒有改，要使用者決定。
+  - 兩台的相機時間沒有對齊（10 Hz 與 15 Hz）：使用者決定要對齊，見下一段。
   - Python 發布，每台每步約 0.5 ms。
   - 機器人在動時，PhysX 每步 1.8 ms（solver iteration，見上一段）。
+
+## 相機共用一個 render 時間格（2026-11-27，使用者決定）
+
+- **做法**（`protocol.due_on_grid`、`render_grid`）：
+  - 世界裡所有相機共用一個 render 時間格，頻率是最快那台相機的 rate。
+  - 相機只在格點上出圖：每跨過一個自己的週期（以格點數計），就在那個格點出一張。
+  - 所以每台的平均 rate 完全不變，影像的 stamp 就是 render 那一步的世界時間。
+  - 代價：影像之間的間隔會差到一個格點週期。例如 15 Hz 格上的 10 Hz 相機，是每 3 個格點出 2 張（間隔 0.067 或 0.133 s）。
+  - 只有一種 rate（例如只有一台 rover）時，和以前完全一樣。
+  - `--render-dt` 的固定 render 遇到同一步已經為相機 render 過時，就不再 render 第二次。
+  - status 多了 `renders_per_s`（每 wall 秒的 render 次數）。
+- **量測**（兩台機器人：r1 camera 10 Hz，r2 depth 15 Hz，各 30 秒）：
+
+  | | 每世界秒 render 次數 | 一次 render | RTF |
+  |---|---|---|---|
+  | 對齊前 | 20 | 7.7 ms | 0.645 |
+  | 對齊後 | 15 | 7.6–7.7 ms | 0.658、0.682（兩次） |
+
+  - 省下的約是 5 × 7.7 ≈ 38 ms／世界秒，約 2.5%，和量到的相符。這個場景主要的時間不在 render，在 Python 發布與 physics。
+- **驗證**：
+  - check_world（兩台）：front 10.1 Hz、depth 15.0 Hz，其他 topic 也都在 rate 上，stamp 在 step 格上。
+  - fw 的 s5、s7 通過；s7 兩個 epoch 逐步相同。
+  - 單元測試 33 個通過。
+- **待辦（之後）**：solver iteration 32 → 8（見上面），使用者說之後再做。

@@ -98,6 +98,23 @@ class Rates(unittest.TestCase):
         self.assertEqual(self.count(None, 500), 500)  # every physics step
         self.assertTrue(p.due(10, 0, 0.002))           # step 0 publishes everything
 
+    def test_cameras_on_a_shared_grid(self):
+        dt, steps = 0.002, 5000  # 10 s
+        grid = p.render_grid([10, 15], dt)
+        self.assertEqual(grid, 15)
+        on = lambda r: [k for k in range(1, steps + 1) if p.due_on_grid(r, k, dt, grid)]
+        ten, fifteen = on(10), on(15)
+        self.assertEqual(len(ten), 100)       # each keeps its stated rate
+        self.assertEqual(len(fifteen), 150)
+        self.assertTrue(set(ten) <= set(fifteen))  # only on grid steps: 150 renders, not 200
+        self.assertEqual(len(set(ten) | set(fifteen)), 150)
+        self.assertEqual(fifteen, [k for k in range(1, steps + 1) if p.due(15, k, dt)])  # the grid camera as before
+        self.assertEqual(len(on(7)), 70)
+        self.assertEqual(p.render_grid([], dt), None)
+        self.assertEqual(p.render_grid([None, 10], dt), 500)
+        self.assertEqual([k for k in range(1, 200) if p.due_on_grid(10, k, dt, None)],
+                         [k for k in range(1, 200) if p.due(10, k, dt)])  # no grid: as before
+
     def test_next_ns(self):
         self.assertEqual(p.next_ns(set()), "r1")
         self.assertEqual(p.next_ns({"r1", "r3"}), "r2")

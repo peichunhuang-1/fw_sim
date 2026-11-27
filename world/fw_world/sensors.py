@@ -196,15 +196,24 @@ class InstanceSensors:
         self.pubs, self.truth_pubs, self.view = {}, {}, None
 
     # -- publishing ----------------------------------------------------------------------
-    def needs_render(self, k, dt):
+    def camera_rates(self):
+        """The rates of this instance's built cameras (the world's render grid is the fastest of all)."""
+        return [self.pubs[n][0].get("rate") for n in self.cameras if n in self.pubs] if self.view is not None else []
+
+    def is_due(self, n, e, k, dt, grid):
+        if n in self.cameras:
+            return protocol.due_on_grid(e.get("rate"), k, dt, grid)
+        return protocol.due(e.get("rate"), k, dt)
+
+    def needs_render(self, k, dt, grid):
         """Whether a camera of this instance is due at step k (the world renders once for all)."""
         return self.view is not None and any(
-            protocol.due(self.pubs[n][0].get("rate"), k, dt) for n in self.cameras if n in self.pubs)
+            self.is_due(n, self.pubs[n][0], k, dt, grid) for n in self.cameras if n in self.pubs)
 
-    def publish(self, k, dt, t_ns, gravity):
+    def publish(self, k, dt, t_ns, gravity, grid=None):
         if self.view is None:
             return
-        due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if protocol.due(e.get("rate"), k, dt)]
+        due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if self.is_due(n, e, k, dt, grid)]
         if not due and not self.truth_pubs:
             return
         from builtin_interfaces.msg import Time
