@@ -5,9 +5,9 @@
 
 With r1 in the world (tests/test_world.sh rover), this drives r1's base 0.3 m/s for 2 s of world time, stops it,
 then adds a static box 2 m away, places a second rover (r9, 1 m to the side) and removes it again. It expects r9
-to be built in full, and r1 not to move when the box is added. A known limit (the plan, S2 to-do): PhysX taking in
-a new articulation puts the other robots back where they were placed, so r1's jump at r9 is reported as a warning;
---strict makes it a failure (for when that is fixed). Exit status 0 when everything holds.
+to be built in full (a physics step after it is placed), and r1 not to move at any of the three (it jumped back to
+where it was placed while omni.physx.fabric did not track a robot added mid-run: the plan, S2 to-do).
+Exit status 0 when everything holds.
 """
 
 import argparse
@@ -26,7 +26,6 @@ def main():
     p.add_argument("--port", type=int, default=47812)
     p.add_argument("--ns", default="r1")
     p.add_argument("--robot-yaml", default="/robots/rover/robot.yaml")
-    p.add_argument("--strict", action="store_true", help="r1 must not move when a robot is added or removed either")
     a = p.parse_args()
 
     import rclpy
@@ -72,17 +71,15 @@ def main():
     if math.hypot(*before) < 0.3:
         problems.append(f"{a.ns} did not move ({before})")
 
-    def jumped(what, known=False):
-        """r1 where it was before `what` (each step compared with the one before it); known: a known limit"""
+    def jumped(what):
+        """r1 where it was before `what` (each step compared with the one before it)"""
         nonlocal before
         t = st["t"]
         spin(lambda: st["t"] - t > 0.5, 30)
         now = st["truth"]
         d = math.hypot(now[0] - before[0], now[1] - before[1])
         print(f"after {what}: {a.ns} at ({now[0]:.3f}, {now[1]:.3f}), {d:.4f} m from before")
-        if d > 0.01 and known and not a.strict:
-            print(f"WARN: {what} moved {a.ns} by {d:.3f} m (known: a new articulation resets the others)")
-        elif d > 0.01:
+        if d > 0.01:
             problems.append(f"{what} moved {a.ns} by {d:.3f} m")
         before = now
 
@@ -95,7 +92,7 @@ def main():
         problems.append(f"add r9: {r.get('error')}")
     else:
         declared = r["instance"]["declared"]
-        jumped("adding r9", known=True)
+        jumped("adding r9")
         # built a step after it is placed (PhysX takes it in when it simulates): /fw_sim/world has it by now
         r9 = next((i for i in st["world"]["instances"] if i["ns"] == "r9"), None)
         if r9 is None or sorted(r9["sensors"]) != declared["sensors"] or list(r9["truth"]) != declared["truth"]:
@@ -103,7 +100,7 @@ def main():
         r = request(a.port, "remove_instance", ns="r9")
         if not r.get("ok"):
             problems.append(f"remove r9: {r.get('error')}")
-        jumped("removing r9", known=True)
+        jumped("removing r9")
     for line in problems:
         print(f"FAIL: {line}")
     print("OK" if not problems else "FAIL")

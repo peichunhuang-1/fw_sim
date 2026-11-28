@@ -26,6 +26,7 @@ def main():
     p.add_argument("--cam-x", type=float, default=0.20, help="the camera frame's x on base_link (m)")
     p.add_argument("--speed", type=float, default=0.3, help="m/s towards the wall")
     p.add_argument("--seconds", type=float, default=4.0, help="world time to drive")
+    p.add_argument("--show", action="store_true", help="print every image's depth against the truth's")
     a = p.parse_args()
 
     import numpy as np
@@ -85,6 +86,8 @@ def main():
             continue
         want = a.wall_x - (x + a.cam_x)
         lags.append((depth - want) / v)  # > 0: the image is older than its stamp
+        if a.show:
+            print(f"  t {stamp / 1e9:7.3f} s: depth {depth:.4f} m, the truth's {want:.4f} m (x {x:.4f}, v {v:.3f})")
     if len(lags) < 5:
         print(f"FAIL: only {len(lags)} images while moving ({len(st['images'])} in all)")
         return 1

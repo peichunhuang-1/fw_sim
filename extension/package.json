@@ -2,7 +2,7 @@
   "name": "fw-sim",
   "displayName": "fw sim (Isaac Sim world)",
   "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "fw",
   "private": true,
   "engines": {
@@ -309,9 +309,9 @@
         },
         "fwSim.cpuThreads": {
           "type": "integer",
-          "default": 4,
-          "minimum": 2,
-          "description": "Isaac Sim's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU for nothing; PhysX runs on the stepping thread. The very first start (empty shader cache) compiles shaders on these threads for several minutes; raise it to shorten that."
+          "default": 1,
+          "minimum": 1,
+          "description": "Isaac Sim's worker threads (carb.tasking, TBB). Idle workers spin between steps (about 0.6 of a core each), and the world needs none: PhysX runs on the stepping thread and a robot's step, render and sensors cost the same with 1 as with 4. The very first start (no shader cache yet) compiles shaders on these threads, so that start uses at least 8."
         },
         "fwSim.mode": {
           "type": "string",

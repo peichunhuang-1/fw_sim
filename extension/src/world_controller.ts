@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
-import { ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv } from "./docker";
+import { COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
 import { configProblems, WorldConfig } from "./settings";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
@@ -131,9 +131,15 @@ export class WorldController extends EventEmitter {
     this.set({ phase: "starting", detail: "starting the container", config });
     const env = rosEnv(config);
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
+    let run = config;
+    if (config.cpuThreads < COLD_START_THREADS && !(await this.docker.volumeExists(SHADER_CACHE_VOLUME))) {
+      run = { ...config, cpuThreads: COLD_START_THREADS }; // the shaders compile on these threads, once
+      this.log(`no shader cache yet: this first start compiles the RTX shaders (minutes) on ${COLD_START_THREADS} threads; ` +
+        `later starts use fwSim.cpuThreads (${config.cpuThreads})`);
+    }
     try {
       const since = new Date().toISOString();
-      await this.docker.start(config, this.worldDir, config.robotsRoot);
+      await this.docker.start(run, this.worldDir, config.robotsRoot);
       this.followLog(config.containerName, since);
       this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
       await this.attach(BOOT_TIMEOUT_MS);

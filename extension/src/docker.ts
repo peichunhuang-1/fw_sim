@@ -38,6 +38,11 @@ export function rootMount(root: string): string[] {
   return ["--mount", ["type=bind", `source=${path.resolve(root)}`, `target=${IN_CONTAINER.robots}`, "readonly"].map(csvField).join(",")];
 }
 
+/** A start with no shader cache yet compiles the RTX shaders on Kit's worker threads: at least this many then. */
+export const COLD_START_THREADS = 8;
+/** The volume that holds the shader cache: absent, the start is a cold one. */
+export const SHADER_CACHE_VOLUME = "fw_sim_cache_kit";
+
 /** Docker volumes that keep Isaac's shader and asset caches between runs (a cold start is minutes). */
 export const CACHE_VOLUMES: Record<string, string> = {
   fw_sim_cache_main: "/isaac-sim/.cache",
@@ -179,6 +184,10 @@ export class Docker {
   async hasGpuRuntime(): Promise<boolean> {
     const r = await this.run(["info", "--format", "{{json .Runtimes}}"]);
     return r.code === 0 && r.stdout.includes("nvidia");
+  }
+
+  async volumeExists(name: string): Promise<boolean> {
+    return (await this.run(["volume", "inspect", "--format", "{{.Name}}", name])).code === 0;
   }
 
   async imageExists(image: string): Promise<boolean> {

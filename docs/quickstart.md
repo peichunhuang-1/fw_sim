@@ -37,7 +37,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `fwSim.rmw` | 預設 `rmw_fastrtps_cpp`，也要和 fw 端相同。 |
 | `fwSim.physicsDt` | 預設 0.002 秒。必須不大於 fw 圖裡最短的週期。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
-| `fwSim.cpuThreads` | 預設 4。第一次啟動嫌慢可以調高。 |
+| `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
 | `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
 | `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |

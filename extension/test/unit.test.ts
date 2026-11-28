@@ -126,7 +126,7 @@ test("the settings' defaults are package.json's", () => {
 
 test("configProblems: the defaults pass; bad values are named", () => {
   assert.deepEqual(configProblems(DEFAULTS), []);
-  const bad = configProblems({ ...DEFAULTS, renderDt: 0.001, cpuThreads: 1, rosDomainId: 300, geoOrigin: { lat: 91, lon: 0, alt: 0 } });
+  const bad = configProblems({ ...DEFAULTS, renderDt: 0.001, cpuThreads: 0, rosDomainId: 300, geoOrigin: { lat: 91, lon: 0, alt: 0 } });
   for (const k of ["renderDt", "cpuThreads", "rosDomainId", "geoOrigin"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
   assert.ok(configProblems({ ...DEFAULTS, physicsDt: 0 }).some((p) => p.includes("fwSim.physicsDt")));
 });

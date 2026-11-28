@@ -131,8 +131,18 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 
 ## 待查與待辦
 
-- [ ] **還在空轉的執行緒**：CPU 仍有約 370%（2026-11-28 量空世界約 255%），主要是一條不是主執行緒的 `python3` 執行緒（約 90%，從不主動讓出 CPU）和 3 條 TBB worker（各約 60%）。gdb 的 sidecar 抓得到 stack，但 `/proc/<pid>/maps` 讀不到（Permission denied），所以還沒對到是哪個函式庫。下一步：sidecar 也用 `--cap-add SYS_PTRACE` 加 `-u 0` 讀 maps，或在 world 容器裡裝 gdb，並加上 `set sysroot /proc/<pid>/root`。
-- [ ] **TBB worker**：`omni.tbb.globalcontrol/maxThreadCount` 會被 `SimulationApp` 用 `limit_cpu_threads` 覆蓋，沒辦法單獨設定。找出每一步是誰在用 TBB。
+- [x] **還在空轉的執行緒**：CPU 仍有約 370%（2026-11-28 量空世界約 255%），主要是一條不是主執行緒的 `python3` 執行緒（約 90%，從不主動讓出 CPU）和 3 條 TBB worker（各約 60%）。gdb 的 sidecar 抓得到 stack，但 `/proc/<pid>/maps` 讀不到（Permission denied），所以還沒對到是哪個函式庫。下一步：sidecar 也用 `--cap-add SYS_PTRACE` 加 `-u 0` 讀 maps，或在 world 容器裡裝 gdb，並加上 `set sysroot /proc/<pid>/root`。
+  - 2026-11-28 照執行緒量（`/proc/<pid>/task/*/stat`，5 秒，一台 rover 靜止）：主執行緒 90%（世界自己的工作：step、發布、相機 render、lidar），3 條 `tbb.worker` 各約 64%（在每 2 ms 一次的短工作之間空轉），另外兩條 python3 各約 10%。
+  - 處理：Kit 的執行緒數（`--cpu-threads` / `fwSim.cpuThreads`）預設從 4 改成 1，所以沒有 TBB worker。
+    | 執行緒 | 容器 CPU | step | render | RTF | 開機（快取已熱） |
+    |---|---|---|---|---|---|
+    | 4 | 288% | 0.202 ms | 5.9 ms | 1.00 | 18.3 s |
+    | 2 | 169% | 0.202 ms | 5.8 ms | 1.00 | — |
+    | 1 | 107% | 0.192 ms | 6.0 ms | 1.00 | 20.4 s |
+  - 原本「4 條時 PhysX 的 simulate() 等不到 worker」是 PhysX 還用 worker 的時候；`physics.numThreads = 0` 之後 PhysX 在推進的執行緒上算，不需要 worker。
+  - 第一次啟動（還沒有 shader 快取的 volume `fw_sim_cache_kit`）時，extension 自動用 8 條編譯 shader，之後回到設定值。冷啟動沒有實測：要清掉和使用者共用的快取 volume，所以沒做。
+  - 剩下的 107%：主執行緒約 90%（真的工作）和兩條約 10% 的 python3 執行緒，還沒查是什麼。
+- [x] **TBB worker**：`omni.tbb.globalcontrol/maxThreadCount` 會被 `SimulationApp` 用 `limit_cpu_threads` 覆蓋，沒辦法單獨設定。找出每一步是誰在用 TBB。（2026-11-28：預設 1 條執行緒之後沒有 TBB worker，見上一項。）
 - [ ] **RAM 6.3 GiB**：還可以從 `fw_sim.kit` 拿掉更多東西，例如檢查 `ml_archive`、replicator、rtx 是否真的需要，以及 S4 之前沒有相機時能不能延後載入。
 - [x] **開機時間**：快取已熱時約 1 分 45 秒。可以看是哪些 extension 啟動最慢。
   - 2026-11-28：快取已熱時，Start 到 running 約 30 秒（真 VS Code 測試的 Start 是 29.6 秒）。1 分 45 秒是 S0 時用 Isaac 預設 app 量的。
@@ -203,12 +213,13 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - **重新連線要靠的名字**（導師確認過）：fw 的圖裡 `robots:` 那一項的 `kind`（例如 `robots: rover: { kind: rover }`）比對的是 `/fw_sim/world` 的 `instances[].robot`，也就是 robot.yaml 的 `name`；同一項的 `instance` 比對的是 ns。extension 記住 `{folder, ns}`，每次 Start 用同一個 ns 放回去（`Robots.sync`），不會重新編號。entry 名稱照 robot.yaml 原樣發布。
   - 2026-11-28 fw 的寫法改了（fw `85fe765`）：機器人只寫在 `robots:`，舊的 `sim: { robot, instance }` 是錯誤。比對的方式沒有變。見 `docs/plans/2026-11-28-plan-fw-robots.md`。
 - **S2 新增的待辦**：
-  - [ ] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
+  - [x] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
     - 2026-11-28 查過（`tests/check_add_robot.py`：r1 開動之後，加一個方塊、再加一台 r9、再移除）：
       - 不只是第一台：世界在跑時加入的**每一台**，PhysX 都要到下一次 simulate 才讀進來，所以剛加完時 view 裡什麼都沒有。原本因此每次都重新載入 physics（stop/play）。
       - 現在改成：世界自己在跑時（realtime、沒暫停、沒在 reset），等下一個 physics step 再 bind（最多 10 步），bind 好就再發布一次 `/fw_sim/world`。不再 stop/play，也不再偷偷多走一步 physics。世界不在跑時（lockstep 停在第 0 步、暫停、reset 中）照舊重新載入，因為等不到下一步。
-      - **還沒解決**：PhysX 讀進一個新的 articulation 時，其他機器人會回到放進來的位置（r1 從 0.58 m 跳回 0）。和重新載入無關（不重新載入也一樣），加方塊不會。原因應該是 PhysX 從 USD 重新讀場景，而 `physics.updateToUsd` 關掉之後 USD 一直是放進來的位置。試過但沒用：先把機器人設成 inactive 再啟用；`flush_changes()`（讓 PhysX 馬上讀進來，但在 GPU 的 pipeline 上引起 CUDA error 700）；`update_transformations(updateToUsd)` 把目前的 pose 寫進一個 USD layer（有 Fabric 時什麼都沒寫）。可能的解法：自己把每個 link 的 pose 與速度寫進一個 USD layer，reset 時清掉。目前 `check_add_robot` 把這一項報成 WARN（`--strict` 時算失敗）。
-      - 對使用者的影響：世界在跑、fw 正在驅動一台機器人時再匯入第二台，第一台會跳回原位。一般流程（先放好機器人，再接 fw）不受影響。
+      - 原本以為 PhysX 讀進新的 articulation 時，其他機器人會回到放進來的位置（r1 從 0.58 m 跳回 0；不重新載入也一樣，加方塊不會）。試過但沒用的：先設成 inactive 再啟用；`flush_changes()`（在 GPU 的 pipeline 上引起 CUDA error 700）；`update_transformations(updateToUsd)` 寫進 USD layer（有 Fabric 時什麼都沒寫）。
+      - 真正的原因是 omni.physx.fabric 沒有追蹤世界在跑時加入的機器人（見下面「901ea00 帶進來的 regression」）：Fabric 裡 r1 一直停在放進來的位置，PhysX 讀進 r9 時就照那個位置重設了 r1。bind 完成後重新 attach Fabric（`resync_fabric`）之後，r1 不再移動（0.0000 與 0.0001 m，跑了三次）。`check_add_robot` 把任何跳動都算失敗。
+      - [x] 所以這一項整個解決了：世界在跑時加入或移除機器人，其他機器人留在原處，新的機器人一步之後建好，不再 stop/play。
 - [x] **PhysX 整個場景改在 CPU 上**（2026-11-28，查上一項時發現）：Isaac 預設的場景即使 device 是 cpu（numpy 的 tensor view 需要），也開著 GPU dynamics 與 GPU broadphase。改成 `enable_gpu_dynamics(False)`、broadphase MBP 之後：
   - 機器人在動時每步 physics 從 1.78 ms 降到 0.27–0.30 ms；靜止時從約 0.45 ms 降到 0.20 ms（`status` 的 `step_ms`）。「機器人在動時每步的成本」那一段量的 1.78 ms，大部分其實是 GPU pipeline 的成本。
   - 在 GPU pipeline 上加入機器人可能引起 CUDA error 700（「Simulation cannot continue」），CPU 上沒有這個問題；CPU 也是 lockstep 要的決定性路線。
@@ -218,6 +229,11 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - `tests/test_world.sh start` 也會先等 port 空出來。
 - **驗證**（CPU 場景、延後 bind、self-connect 之後）：check_add_robot（r9 一步後建好；r1 的跳回是已知的 WARN）、check_world、check_actuators、check_reset 通過；fw 的 s5 通過（0.979 m，原本 0.981：CPU 的解算略有不同），s7 兩個 epoch 逐步相同；`npm run e2e` 通過；真 VS Code `--vsix`（0.1.3）15 個通過。
   - e2e 與 VS Code 測試原本在匯入後馬上讀「建好了哪些」，現在要等世界的事件（晚一個 physics step），兩個測試都改成等它。
+- **901ea00 帶進來的 regression，已修**：世界在跑時加入的機器人，相機看不到它在動（`check_render_latency` 的 depth 一直是 2.7000 m，truth 已經從 2.67 走到 1.50 m）。
+  - 原因：omni.physx.fabric 只把 simulation 開始時就有的 body 的 pose 寫進 Fabric（相機從 Fabric render）。之後 PhysX 讀進來的機器人，render 出來永遠停在放進來的位置。以前每台加入的機器人都會 stop/play 重新載入，剛好把這個問題蓋掉了；901ea00 改成延後 bind、不再重新載入，問題就露出來了。和 CPU 場景、執行緒數都無關（4 條、`fabricEnabled`、`updateToUsd` 都試過，一樣）。
+  - 修法：bind 完成後，把 stage 從 omni.physx.fabric detach 再 attach 一次（`WorldServer.resync_fabric`），它就會找到新的 body。不用 stop/play。修好後 0.00 ms。
+  - 901ea00 的驗證沒有包括 `check_render_latency`，所以沒抓到。之後改到 physics、render 或放機器人的流程時，都要跑它。
+- **驗證**（1 條 Kit 執行緒、`resync_fabric` 之後）：check_render_latency 0.00 ms；check_add_robot（r1 不動，跑了三次）、check_actuators、check_reset、check_world 通過，容器 CPU 114%；fw 的 s5（0.979 m）、s7（兩個 epoch 逐步相同）通過；`npm run e2e` 通過；真 VS Code `--vsix`（0.1.4）15 個通過。
   - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
   - [ ] IMU 和 odometry 的雜訊、bias、漂移：robot.yaml 可以加世界自己的欄位（例如 `noise:`）。
   - [x] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。（已做：訊息重用，見「S4 的 RTF：便宜的那幾項」。）

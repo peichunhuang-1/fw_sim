@@ -39,7 +39,7 @@ export const DEFAULTS: WorldConfig = {
   renderDt: 0,
   rtf: 1,
   startPaused: false,
-  cpuThreads: 4,
+  cpuThreads: 1,
   mode: "realtime",
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
@@ -68,7 +68,7 @@ export function configProblems(c: WorldConfig): string[] {
   }
   if (!(c.physicsDt > 0)) out.push("fwSim.physicsDt must be positive");
   if (c.renderDt < 0 || (c.renderDt > 0 && c.renderDt < c.physicsDt)) out.push("fwSim.renderDt must be 0 (on demand) or at least fwSim.physicsDt");
-  if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 2)) out.push("fwSim.cpuThreads must be an integer of at least 2");
+  if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 1)) out.push("fwSim.cpuThreads must be an integer of at least 1");
   if (c.rtf < 0) out.push("fwSim.rtf must be 0 (as fast as possible) or positive");
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(c.containerName)) out.push("fwSim.containerName is not a valid container name");
   if (c.rosDomainId !== null && !(Number.isInteger(c.rosDomainId) && c.rosDomainId >= 0 && c.rosDomainId <= 232)) {

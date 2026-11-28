@@ -36,10 +36,11 @@ def parse_args(argv):
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
     p.add_argument("--geo-origin", default=",".join(str(x) for x in GEO_ORIGIN), metavar="LAT,LON,ALT",
                    help="the WGS84 point of the world's (0, 0, 0): gps sensors convert from it; sent as geo_origin")
-    p.add_argument("--cpu-threads", type=int, default=4,
-                   help="Kit's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU "
-                        "for nothing; PhysX runs on the stepping thread (fw_sim.kit), so few are needed. With a "
-                        "cold shader cache the first start compiles on these threads for minutes (default 4)")
+    p.add_argument("--cpu-threads", type=int, default=1,
+                   help="Kit's worker threads (carb.tasking, TBB). Idle workers spin between steps (~0.6 of a core "
+                        "each) and the world needs none: PhysX runs on the stepping thread (fw_sim.kit), and a step, "
+                        "a render and the sensors cost the same with 1 as with 4. With a cold shader cache the first "
+                        "start compiles on these threads for minutes: give that start more (default 1)")
     p.add_argument("--experience", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fw_sim.kit"),
                    help="the Kit app file (default: fw_sim.kit next to this package, only what the world needs); "
                         "'' for Isaac's default, which loads the whole editor")
@@ -270,6 +271,17 @@ class WorldServer:
         self.rendering.render()
         self.last_render_ns = self.t_ns
 
+    def resync_fabric(self):
+        """omni.physx.fabric writes the physics' poses into Fabric, which the cameras render from, but only for the
+        bodies it found when the simulation started: a robot PhysX took in since would render where it was placed
+        (tests/check_render_latency.sh). Attaching the stage again makes it find them."""
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from omni.physxfabric import get_physx_fabric_interface
+
+        fabric = get_physx_fabric_interface()
+        fabric.detach_stage()
+        fabric.attach_stage(stage_utils.get_stage_id(stage_utils.get_current_stage(backend="usd")))
+
     def reload_physics(self):
         """Load the physics again from USD (timeline stop and play): every body back to its USD pose."""
         self.app_utils.stop()
@@ -346,6 +358,8 @@ class WorldServer:
             problems = [why for why in (s.bind(self.sim_view, stage) for s in self.sensors.values()) if why]
             if problems:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
+        if self.rebind_tries is None:
+            self.resync_fabric()
         rates = [r for s in self.sensors.values() for r in s.camera_rates()]
         self.render_grid = self.protocol.render_grid(rates, self.dt)
         if len(set(rates)) > 1:
