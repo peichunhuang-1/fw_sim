@@ -153,14 +153,17 @@ suite("fw sim in VS Code", () => {
   });
 
   test("fw launches: a box that said hello, and one the world refused with its reason", async () => {
-    boxes.push(box("realtime", "good1"), box("lockstep", "bad1"));
+    // the world runs in the mode of the launch that connects: good1 first (realtime), so bad1 (lockstep) is refused
+    boxes.push(box("realtime", "good1"));
+    await until("good1", () => api.views.launches.getChildren(), (v: vscode.TreeItem[]) => v.length >= 1, 60_000);
+    boxes.push(box("lockstep", "bad1"));
     const items = await until("two launches", () => api.views.launches.getChildren(), (v: vscode.TreeItem[]) => v.length >= 2, 60_000);
     const l = labels(items);
     assert.ok(l.includes("launch good1 = r1 · 1/2 boxes"), l.join(" | "));
     assert.ok(labels(api.views.launches.getChildren(items.find((i: vscode.TreeItem) => i.label === "launch good1"))).includes("est = no hello yet"));
     const bad = items.find((i: vscode.TreeItem) => i.label === "bad1/ctl");
     assert.ok(bad && bad.description === "refused", l.join(" | "));
-    assert.ok(labels(api.views.launches.getChildren(bad)).some((p) => /mode 'lockstep', the world runs realtime/.test(p)));
+    assert.ok(labels(api.views.launches.getChildren(bad)).some((p) => /mode 'lockstep', the world runs realtime for launch good1/.test(p)));
   });
 
   test("Reset: a new epoch, the time from 0", async () => {

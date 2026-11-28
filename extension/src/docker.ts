@@ -109,7 +109,6 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--render-dt", String(c.renderDt),
     "--rtf", String(c.rtf),
     "--cpu-threads", String(c.cpuThreads),
-    "--mode", c.mode,
     "--geo-origin", `${c.geoOrigin.lat},${c.geoOrigin.lon},${c.geoOrigin.alt}`);
   if (c.startPaused) args.push("--paused");
   return args;

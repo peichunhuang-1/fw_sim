@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""P3 check: a world started with --mode lockstep, with this script as a fw box (rclpy, from outside).
+"""P3 check: a world (opened in either mode: it takes lockstep from this box's hello), with this script as a fw box
+(rclpy, from outside).
 
     python3 tests/check_lockstep.py [--port 47812] [--ns r1] [--steps 300]
 
-The box says hello (mode lockstep), then answers each /fw_sim/step with done once the step's `sent`
+The box says hello (mode lockstep), waits for the world to run lockstep, then answers each /fw_sim/step with done once the step's `sent`
 of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10 steps
 and reporting it in `cmds`. It expects:
   - step 0 with nothing sent (rule 1), then steps 1, 2, ... one at a time, never ahead of its done
@@ -76,24 +77,29 @@ def main():
             rclpy.spin_once(node, timeout_sec=0.005)
         return cond()
 
-    if not spin(lambda: st["world"] is not None and st["step"] is not None, 15):
-        print("FAIL: no /fw_sim/world or /fw_sim/step (is the world in lockstep?)")
+    if not spin(lambda: st["world"] is not None, 15):
+        print("FAIL: no /fw_sim/world")
         return 1
     if not spin(lambda: wheels.get_subscription_count() > 0, 10):
         print(f"FAIL: the world does not subscribe /{a.ns}/wheels/cmd")
         return 1
-    if st["world"]["mode"] != "lockstep":
-        print(f"FAIL: the world runs {st['world']['mode']}")
-        return 1
-    first = st["step"]
-    print(f"first step seen: k {first['k']}, sent {first['sent']}")
-    if first["k"] == 0 and first["sent"]:
-        problems.append(f"step 0 carries data: {first['sent']} (rule 1)")
-
+    opened = st["world"]["mode"]
     launch = f"check{os.getpid()}"
     base = {"proto": 1, "launch": launch, "box": "ctl", "boxes": ["ctl"], "node": f"/{a.ns}/ctl", "ns": a.ns,
             "mode": "lockstep", "fw_version": "check", "ros_distro": "humble"}
     hello_pub.publish(String(data=json.dumps({**base, "op": "hello"})))
+    # the world runs in the mode of the launch that connects (sim-protocol.md, hello): after the hello, its
+    # /fw_sim/world says lockstep, and its steps are of that message's epoch (a new one when it switched)
+    if not spin(lambda: st["world"]["mode"] == "lockstep" and st["step"] is not None
+                and st["step"]["epoch"] == st["world"]["epoch"], 10):
+        print(f"FAIL: the world did not take lockstep from the hello: it runs {st['world']['mode']}")
+        return 1
+    if opened != "lockstep":
+        print(f"the world opened in {opened} and took lockstep from the hello: epoch {st['world']['epoch']}")
+    first = st["step"]
+    print(f"first step seen: k {first['k']}, sent {first['sent']}")
+    if first["k"] == 0 and first["sent"]:
+        problems.append(f"step 0 carries data: {first['sent']} (rule 1)")
     epoch = st["world"]["epoch"]
     k0 = st["step"]["k"]
     seen0 = {t: got[t] for t in got}

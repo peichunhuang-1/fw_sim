@@ -31,7 +31,8 @@ def parse_args(argv):
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
     p.add_argument("--paused", action="store_true", help="open paused")
     p.add_argument("--mode", choices=["realtime", "lockstep"], default="realtime",
-                   help="realtime: step on wall time; lockstep: step when every fw box has handled the last step")
+                   help="the mode it opens in (realtime: step on wall time; lockstep: step when every fw box has handled "
+                        "the last step); afterwards it runs in the mode of the fw launch that connects")
     p.add_argument("--step-timeout", type=float, default=2.0,
                    help="lockstep: how long a step waits for a short link or command topic before stepping on (s, default 2)")
     p.add_argument("--reset-timeout", type=float, default=10.0,
@@ -96,6 +97,7 @@ class WorldServer:
         os.makedirs(USD_OUT, exist_ok=True)  # the world's own (uid 1234), before the first URDF import
         self.instances = Instances(self.log)
         self.participants = Participants()
+        self.held, self.next_held = [], 0.0  # hellos in the other mode waiting for their node (retry_held)
         self.reset_wait = ResetWait(args.reset_timeout)
         self.gate = LockstepGate(args.step_timeout)
         self.next_prune = 0.0
@@ -175,10 +177,32 @@ class WorldServer:
         if m is None:
             self.log(f"hello: {why}", "warn")
             return
+        if not self.reset_wait.pending:
+            want = self.participants.takes_mode(m, self.mode, self.ros.node_names())
+            if want:
+                self.switch_mode(want, m.get("launch"))
+            elif self.participants.takes_mode(m, self.mode, {m.get("node")}) and text not in (h[1] for h in self.held):
+                self.held.append((time.monotonic(), text))  # its node may not be discovered yet: retry_held
         line = self.participants.hello(m, self.mode, self.instances.namespaces(), time.monotonic())
         if line:
             self.log(line, "warn" if "refused" in line else "info")
             self.broadcast_participants()
+
+    def retry_held(self, now):
+        """A hello in the other mode whose node was not in the ROS graph yet (DDS may tell of the node after its
+        message): handled again once it is, for up to GONE_AFTER_S (an old hello of a node that is gone never is)."""
+        from .participants import GONE_AFTER_S
+
+        if now < self.next_held:
+            return
+        self.next_held = now + 0.1
+        held, self.held, present = self.held, [], self.ros.node_names()
+        for t, text in held:
+            m, _ = self.protocol.parse(text)
+            if m and m.get("node") in present:
+                self.on_hello(text)
+            elif now - t < GONE_AFTER_S:
+                self.held.append((t, text))
 
     def on_status(self, text):
         m, why = self.protocol.parse(text)
@@ -252,8 +276,24 @@ class WorldServer:
         if finished:
             self.finish_reset()
 
-    def finish_reset(self):
-        """The scene back to USD (every body where it was placed, at rest), the clock to 0, then start."""
+    def switch_mode(self, mode, launch):
+        """The world runs in the mode of the fw launch that connects (sim-protocol.md, hello); no other launch takes
+        part (Participants.takes_mode). Into lockstep: a new epoch from step 0 (its counts start with an epoch), the
+        scene back where it was placed as at a reset; no box is active yet, so none is waited for or told to stop, and
+        the boxes take the epoch from /fw_sim/world. Into realtime: on from where it is."""
+        old, self.mode = self.mode, mode
+        self.log(f"mode: {old} -> {mode} (launch {launch} said hello in {mode})")
+        if mode == "lockstep":
+            self.epoch += 1
+            self.finish_reset(announce=False)
+        else:
+            self.gate.reset()
+            self.publish_world()  # the mode is in it
+        self.control.broadcast({"event": "mode", "mode": mode})
+
+    def finish_reset(self, announce=True):
+        """The scene back to USD (every body where it was placed, at rest), the clock to 0, then start. announce: the
+        boxes were told of the reset (op reset), so they are told of its start (switch_mode tells nobody)."""
         self.reload_physics()
         for s in self.sensors.values():
             s.reset(self.epoch)
@@ -265,7 +305,8 @@ class WorldServer:
         self.last_render_ns = self.image_t_ns = None  # the next image is of a render in the new epoch
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
-        self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
+        if announce:
+            self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
         self.ros.publish_clock(self.t_ns)
         if self.mode == "lockstep":
             self.publish_step_msg()  # step 0: the start time, no data (rule 1)
@@ -565,6 +606,8 @@ class WorldServer:
             now = time.monotonic()
             self.measure(now)
             self.prune(now)
+            if self.held:
+                self.retry_held(now)
             if self.reset_wait.pending:  # no steps (no sensors, no /clock) until every box is ready
                 self.poll_reset()
                 next_wall = time.monotonic()

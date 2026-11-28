@@ -32,6 +32,9 @@ class Participants:
         if m.get("op") != "hello":
             return None
         problems = protocol.hello_problems(m, mode, namespaces)
+        others = sorted(x for x in self.launches if x != launch)
+        if others and m.get("mode") != mode:  # why it did not switch the world (takes_mode)
+            problems = [p + f" for launch {', '.join(others)}" if p.startswith("mode ") else p for p in problems]
         if problems:
             self.refused[key] = {"node": m.get("node"), "ns": m.get("ns"), "problems": problems}
             self.drop(key)
@@ -43,6 +46,18 @@ class Participants:
         if m.get("node"):
             self.nodes[key] = [m["node"], now]
         return f"hello from {launch}/{box} ({len(info['joined'])}/{len(info['boxes'])} of its launch)"
+
+    def takes_mode(self, m, mode, present):
+        """The mode a hello switches the world to, or None. The world runs in the mode of the fw launch that connects
+        (sim-protocol.md, hello): a hello in the other mode switches it when no other launch takes part. Not a bye, nor
+        a mode it does not know, nor an old hello (transient_local) of a node that is no longer in the ROS graph
+        (`present`): only a box that is there now chooses the mode."""
+        want = m.get("mode")
+        if m.get("op") != "hello" or want == mode or want not in protocol.MODES:
+            return None
+        if any(launch != m.get("launch") for launch in self.launches):
+            return None  # another launch runs in this mode: the hello is refused (hello_problems says why)
+        return want if m.get("node") in present else None
 
     def drop(self, key):
         launch, box = key

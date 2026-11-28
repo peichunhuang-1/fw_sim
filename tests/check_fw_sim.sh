@@ -9,7 +9,8 @@
 # s5 is the closed loop: fw reads the rover's truth, a controller in the graph drives the wheels
 # 1 m ahead, and the world's truth must end there and stay. Default stage: s5. --keep leaves the
 # world running afterwards. s6 resets the world mid-run (realtime); s7 is s5 in lockstep, two
-# epochs with a reset between them, compared step by step (the world starts in lockstep for it).
+# epochs with a reset between them, compared step by step. The world always opens in realtime: for s7 it takes
+# lockstep from the boxes' hello (it runs in the mode of the launch that connects, sim-protocol.md).
 set -eo pipefail
 FW=${1:?usage: $0 <fw checkout> [stage] [--keep]}
 STAGE=${2:-s5}
@@ -25,9 +26,7 @@ ROBOTS=$(cd "$FW_SIM_TEST_ROBOTS" && pwd)
 
 cleanup() { [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
 trap cleanup EXIT
-MODE=realtime
-[ "$STAGE" = s7 ] && MODE=lockstep
-"$HERE/test_world.sh" start --mode $MODE
+"$HERE/test_world.sh" start
 "$HERE/test_world.sh" rover r1 > /dev/null
 docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
     fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"

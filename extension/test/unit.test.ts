@@ -18,7 +18,6 @@ const config: WorldConfig = {
   rtf: 1,
   startPaused: false,
   cpuThreads: 4,
-  mode: "realtime",
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
   discoveryServer: "",
@@ -52,7 +51,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
   assert.equal(envOf(a).OMNICLIENT_HUB_MODE, "disabled"); // no Omniverse Hub: no assets come from it
-  assert.equal(a[a.indexOf("--mode", img) + 1], "realtime");
+  assert.ok(!a.includes("--mode")); // it runs in the mode of the fw launch that connects (sim-protocol.md, hello)
   assert.equal(a[a.indexOf("--geo-origin", img) + 1], "47.3977,8.5456,488");
   assert.ok(!a.includes("--paused"));
 });

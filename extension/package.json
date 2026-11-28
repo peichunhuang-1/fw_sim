@@ -313,15 +313,6 @@
           "minimum": 1,
           "description": "Isaac Sim's worker threads (carb.tasking, TBB). Idle workers spin between steps (about 0.6 of a core each), and the world needs none: PhysX runs on the stepping thread and a robot's step, render and sensors cost the same with 1 as with 4. The very first start (no shader cache yet) compiles shaders on these threads, so that start uses at least 8."
         },
-        "fwSim.mode": {
-          "type": "string",
-          "enum": [
-            "realtime",
-            "lockstep"
-          ],
-          "default": "realtime",
-          "description": "realtime: the world steps on wall time (fwSim.rtf) and does not wait for fw. lockstep: it steps only when every fw box has handled the last step, so a run gives the same result however fast the computer is; fw's graph must be launched with the world's mode. Takes effect at the next Start."
-        },
         "fwSim.startPaused": {
           "type": "boolean",
           "default": false,

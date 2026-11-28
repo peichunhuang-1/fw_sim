@@ -15,7 +15,6 @@ export interface WorldConfig {
   rtf: number;
   startPaused: boolean;
   cpuThreads: number; // Kit's worker threads (carb.tasking, TBB)
-  mode: "realtime" | "lockstep";
   rosDomainId: number | null; // null: the extension host's ROS_DOMAIN_ID, else 0
   rmw: string;
   discoveryServer: string;
@@ -40,7 +39,6 @@ export const DEFAULTS: WorldConfig = {
   rtf: 1,
   startPaused: false,
   cpuThreads: 1,
-  mode: "realtime",
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
   discoveryServer: "",

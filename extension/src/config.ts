@@ -20,7 +20,6 @@ export function readConfig(): WorldConfig {
     rtf: get("rtf"),
     startPaused: get("startPaused"),
     cpuThreads: get("cpuThreads"),
-    mode: get("mode") === "lockstep" ? "lockstep" : "realtime",
     rosDomainId: typeof domain === "number" ? domain : null,
     rmw: get("rmw"),
     discoveryServer: get("discoveryServer"),

@@ -38,7 +38,6 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `fwSim.physicsDt` | 預設 0.002 秒。必須不大於 fw 圖裡最短的週期。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
-| `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
 | `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
 
@@ -108,7 +107,12 @@ robots:
 
 ## lockstep
 
-把 `fwSim.mode` 設成 `lockstep` 再重新 Start，fw 的圖除了上面的 `robots:`，還要寫 `sim: { mode: lockstep }`。世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關；沒有任何 fw 的框連進來時，世界就停在第 0 步。
+世界沒有 mode 的設定：它照連進來的 fw 圖的 mode 跑。fw 的圖除了上面的 `robots:`，寫上 `sim: { mode: lockstep }`，launch 連上時世界就切到 lockstep，從第 0 步重新開始（如同 Reset：機器人回到放的位置，時間從 0 開始）。之後世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關。
+
+- 沒寫 mode 的圖是 realtime。realtime 的圖連上 lockstep 的世界時，世界從目前的狀態切回 realtime。
+- 已經有一個 launch 連在世界上時，另一種 mode 的 launch 會被拒絕（fw launches 顯示 *refused* 與原因），它的框不會啟動。
+- lockstep 的框都結束後，世界留在 lockstep、停在那一步，直到下一個 launch 連上。
+- 世界開機時是 realtime。World view 的 Mode 一行顯示目前的 mode。
 
 ## 常見錯誤
 
@@ -122,7 +126,8 @@ robots:
 | 機器人匯入失敗 | 看 log。常見原因：robot.yaml 格式錯、`model` 指的檔案不在資料夾內。 |
 | 跨電腦連不上 | 要在同一個網段；跨網段請設 `fwSim.discoveryServer`，fw 端也要設同一個。 |
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |
-| lockstep 一直停在第 0 步 | 還沒有 fw 的框連進來，或圖沒有寫 `mode: lockstep`（fw launches 會顯示 refused 與原因）。 |
+| 世界停著不動（lockstep） | 上一個 lockstep 的 launch 已經結束，世界停在那一步等下一個；或 launch 的框還沒全部連上。 |
+| fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
 
 除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
 

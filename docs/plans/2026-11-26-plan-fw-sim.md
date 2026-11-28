@@ -67,6 +67,32 @@ physics 每次只前進一個 physics_dt（`world.step(render=False)`）。每 `
 
 ## 協定變更紀錄
 
+### 2026-11-28：世界照 fw 的 mode 跑（proto 仍是 1；使用者決定，fw 那邊由這個 session 直接改）
+
+- 原本世界的 mode 由設定決定（`fwSim.mode`），fw 在送 hello 之前比對，不同就不啟動。使用者決定改成反過來：fw 在 hello 裡報 mode，世界照做。詳情見 `2026-11-28-plan-viewer-and-world-folder.md` 的「mode」。
+- 規則（fw 的 sim-protocol.md 中英「hello」，fw 的 mock 也照做）：
+  - hello 的 mode 和世界不同，而且沒有別的 launch 參與時，世界切過去。
+    - 切到 lockstep 開一個新的 epoch，從第 0 步開始，如同 reset，但不發 reset 與 start。
+    - 切到 realtime 從目前的狀態繼續。
+  - 有別種 mode 的 launch 參與時拒絕。
+  - 只算 node 還在 ROS graph 上的 hello；node 晚到時世界最多等 3 s。
+  - fw 的框送出 hello 後，等 `/fw_sim/world` 的 mode 變成圖的，再從那則訊息的 epoch 開始計數；5 s 內沒有就啟動失敗。
+- 世界：`Participants.takes_mode`、`WorldServer.switch_mode`、`retry_held`；`--mode` 只剩開機的 mode；extension 拿掉 `fwSim.mode`。
+- fw（feat/sim）：
+  - `check_world` 不再比對 mode。
+  - `SimWorld::mode_taken`，由 `fw_container` 在 hello 之後呼叫。
+  - 協定文件中英、第 12 章教學的 lockstep 一節中英。
+  - mock 跟著切換（`switch_mode`、`retry_held`）。
+  - `check_fw_sim_lockstep` 的第二次執行讓 mock 以 realtime 開機，比對它和第一次逐筆相同。
+  - `check_fw_isaac` 的 s7 從世界切到 lockstep 之後才開始算。
+- 驗證：
+  - 世界的單元測試 52 個、extension 17 個、`check_contract` 通過。
+  - fw 的 `sim`、`sim_protocol`、`fw_sim`、`fw_sim_lockstep` 通過。
+  - 真的 Isaac：
+    - s7 對 realtime 開機的世界通過：切到 lockstep，兩個 epoch 逐步相同（6001 步），命令相同（6000 筆）。
+    - s5 對 lockstep 開機的世界通過：切到 realtime，0.979 m。
+    - `check_lockstep` 對 realtime 開機的世界通過。
+
 ### 2026-11-26：lockstep 修訂（proto 仍是 1；fw-d5 通知，fw 使用者已同意）
 
 以 fw 的 `sim-protocol.md`「### lockstep」與 `fw_sim_mock.py`（feat/sim 工作區）為準。做 P3 時要照這版：

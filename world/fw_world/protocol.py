@@ -30,6 +30,7 @@ TOPICS = {
 # (sim-protocol.md: realtime too, since 2026-11-28); the depth holds at least one step's messages of a topic
 DATA_DEPTH = 10
 ROS_DISTRO = "humble"
+MODES = ("realtime", "lockstep")  # the world runs in the one the connecting fw launch says in its hello
 NAME = re.compile(r"^[a-z0-9_]+$")  # robot.yaml's name, its entries' names, instance names (sim-protocol.md)
 
 SENSOR_TYPES = {
