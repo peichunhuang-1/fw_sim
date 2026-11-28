@@ -9,6 +9,8 @@ export interface InstanceSummary {
   robot: string;
   path: string; // robot.yaml inside the container
   prim: string;
+  position?: [number, number, number]; // where it was placed (world.yaml)
+  yaw?: number; // degrees
   built: { sensors: string[]; actuators: string[]; truth: string[] };
   declared: { sensors: string[]; actuators: string[]; truth: string[] };
   // the topic of every declared resource, as the world names it (protocol.instance_topics)
@@ -39,6 +41,7 @@ export interface Participants {
 export interface WorldStatus extends Participants {
   mode: string;
   name: string;
+  objects?: Record<string, { box: [number, number, number]; position: [number, number, number] }>; // world.yaml's boxes
   paused: boolean;
   k: number;
   t_ns: number;

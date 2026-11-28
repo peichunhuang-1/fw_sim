@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 export const SETTINGS = {
-  "fwSim.containerName": "fw_sim_vscode", "fwSim.controlPort": 47814, "fwSim.rosDomainId": 80, "fwSim.worldName": "fw_sim_vscode",
+  "fwSim.containerName": "fw_sim_vscode", "fwSim.controlPort": 47814, "fwSim.rosDomainId": 80,
   // the tests' own robots root (test_vscode.sh), never the user's
   "fwSim.robotsRoot": process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "",
 };
@@ -19,8 +19,10 @@ export const SETTINGS = {
 async function main() {
   const ext = path.resolve(__dirname, "../../..");
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-vscode-"));
-  const workspace = path.join(scratch, "workspace");
-  fs.mkdirSync(workspace);
+  // the window's folder is the world's, which the world's docker run mounts at /scene: a host folder (FW_SIM_WORK,
+  // mounted at its own path by test_vscode.sh; docker resolves bind paths on the host), readable by the world's user
+  const workspace = path.join(process.env.FW_SIM_WORK || scratch, "workspace");
+  fs.mkdirSync(workspace, { mode: 0o755 });
   // the world's settings are machine-scoped: they go in the (throwaway) user settings
   const user = path.join(scratch, "ud", "User");
   fs.mkdirSync(user, { recursive: true });

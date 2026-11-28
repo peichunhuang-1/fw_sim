@@ -13,8 +13,9 @@ USD_OUT = "/tmp/fw_sim/usd"  # where URDFs are imported to: the world makes it a
 
 
 class Instance:
-    def __init__(self, ns, robot, prim, usd):
+    def __init__(self, ns, robot, prim, usd, position=(0.0, 0.0, 0.0), yaw=0.0):
         self.ns, self.robot, self.prim, self.usd = ns, robot, prim, usd
+        self.position, self.yaw = [float(x) for x in position], float(yaw)  # where it was placed (world.yaml)
         self.sensors, self.actuators, self.truth = [], [], []  # names actually built
 
     def describe(self):
@@ -22,7 +23,7 @@ class Instance:
 
     def summary(self):
         r = self.robot
-        return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim,
+        return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim, "position": self.position, "yaw": self.yaw,
                 "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
                 "topics": protocol.instance_topics(self.ns, r),
                 "declared": {"sensors": sorted(r["sensors"]), "actuators": sorted(r["actuators"]), "truth": r["truth"]}}
@@ -39,7 +40,7 @@ class Instances:
     def describe(self):
         return [self.by_ns[ns].describe() for ns in sorted(self.by_ns)]
 
-    def add(self, robot_yaml, ns=None, position=None):
+    def add(self, robot_yaml, ns=None, position=None, yaw=0.0):
         robot = protocol.load_robot(robot_yaml)
         ns = ns or protocol.next_ns(self.namespaces())
         if not protocol.NAME.match(ns):
@@ -50,10 +51,10 @@ class Instances:
         prim = f"/World/{ns}"
         if position is None:
             position = [0.0, 1.0 * len(self.by_ns), 0.0]  # side by side, 1 m apart
-        self.place(usd, prim, position)
-        inst = Instance(ns, robot, prim, usd)
+        self.place(usd, prim, position, yaw)
+        inst = Instance(ns, robot, prim, usd, position, yaw)
         self.by_ns[ns] = inst
-        self.log(f"placed {robot['name']} as {ns} at {prim} ({position[0]:g}, {position[1]:g}, {position[2]:g})")
+        self.log(f"placed {robot['name']} as {ns} at {prim} ({position[0]:g}, {position[1]:g}, {position[2]:g}), yaw {yaw:g}°")
         return inst
 
     def model_usd(self, robot, ns):
@@ -69,7 +70,7 @@ class Instances:
         self.log(f"{robot['name']}: imported {os.path.basename(model)} to {usd}")
         return usd
 
-    def place(self, usd, prim, position):
+    def place(self, usd, prim, position, yaw=0.0):
         import isaacsim.core.experimental.utils.stage as stage_utils
         from pxr import Gf, UsdGeom
 
@@ -80,7 +81,9 @@ class Instances:
         vsets = p.GetVariantSets()
         if "Physics" in vsets.GetNames() and "physx" in vsets.GetVariantSet("Physics").GetVariantNames():
             vsets.GetVariantSet("Physics").SetVariantSelection("physx")
-        UsdGeom.XformCommonAPI(p).SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
+        xf = UsdGeom.XformCommonAPI(p)
+        xf.SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
+        xf.SetRotate(Gf.Vec3f(0.0, 0.0, float(yaw)))  # degrees about z
 
     def get(self, ns):
         inst = self.by_ns.get(ns)

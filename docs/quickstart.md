@@ -22,6 +22,32 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 
 在新視窗的活動列點地球圖示（fw sim），會看到 World、Robots、fw launches 三個 view。
 
+## 世界資料夾
+
+世界是一個資料夾，根目錄有 `world.yaml`，描述 fw sim 在 Isaac Sim 裡建的東西：名字、physics 的步長、世界在地球上的位置、地面、光、物件與機器人。
+
+- 用 VS Code 開這個資料夾（**File → Open Folder**），世界就屬於這個視窗。
+- 沒有 `world.yaml` 的話，World view 會顯示 **Create a default world here**，建一份預設的，每一項都寫上預設值和說明。
+- 機器人是機器人、世界是世界：機器人的 repo 放在 robots 資料夾（見「放機器人」），`world.yaml` 只用 robot.yaml 的 `name` 指它們，所以專案換一台機器也能用。
+- 世界資料夾以唯讀方式掛在容器的 `/scene`。容器裡的世界只讀它；要改，就在 VS Code 裡改這份檔案。
+- 世界只在**暫停或停止時**改變。
+  - 世界跑著時存檔，修改不會套用，World view 會顯示「applies at the next pause」，暫停時就套用。
+  - `name`、`physics_dt`、`geo_origin`、`ground`、`light` 要等下次 Start 才生效（會跳 Restart 提示）。
+- 一台機器同時只跑一個世界。另一個視窗開了別的世界資料夾時，它會顯示「another folder's world is running」，要先停掉那個世界。
+
+```yaml
+fw_world: 1
+name: yard
+physics_dt: 0.002           # s，必須不大於 fw 圖裡最短的週期
+geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488.0 }   # 世界的 (0, 0, 0) 在地球上的位置（x 朝東、y 朝北、z 朝上），gps 用它換算
+ground: true
+light: 1000
+objects:                    # 會碰撞的靜態方塊：box 是尺寸（m），position 是中心
+  wall: { box: [0.2, 4, 2], position: [3, 0, 1] }
+robots:                     # 實例名稱（ROS namespace）：robot 是 robot.yaml 的 name
+  r1: { robot: rover, position: [0, 0, 0], yaw: 0 }
+```
+
 ## 啟動與停止
 
 1. 如果 World 顯示 *no image*，先按 **Pull the image**。
@@ -35,27 +61,28 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 |---|---|
 | `fwSim.rosDomainId` | **必須和 fw 端相同**。留空時沿用本機的 `ROS_DOMAIN_ID`，沒有的話是 0。 |
 | `fwSim.rmw` | 預設 `rmw_fastrtps_cpp`，也要和 fw 端相同。 |
-| `fwSim.physicsDt` | 預設 0.002 秒。必須不大於 fw 圖裡最短的週期。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
-| `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
 
-改了設定要重啟世界才會生效（會跳出提示）。
+改了設定要重啟世界才會生效（會跳出提示）。世界本身的東西（名字、physics 的步長、`geo_origin`、地面、光、物件、機器人）在 `world.yaml`，不在設定裡。
 
 ## 放機器人
 
 機器人是一個資料夾，根目錄有 `robot.yaml`（範例：`fw_sim/examples/rover`）。
 
-1. 在 **Robots** 按 **+**，選那個資料夾。
-2. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
-3. 匯入過的機器人會記住，下次 Start 會自動放回去。按 🗑 從世界移除。
+1. 世界要停止或暫停（跑著時匯入會被擋下，提示附 **Pause the world**）。
+2. 在 **Robots** 按 **+**，選那個資料夾。
+3. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
+4. 機器人寫進 `world.yaml` 的 `robots:`，放在 y 軸上第一個空位（1 m 一格），之後每次 Start 都照它放。位置、朝向可以直接改 `world.yaml`。按 🗑 從世界和 `world.yaml` 移除。
+5. 暫停時加入的機器人，在繼續後的第一步建好它的感測器；其他機器人留在原地。
 
 機器人的 repo 一定要放在同一個資料夾底下，也就是 robots 資料夾（設定 `fwSim.robotsRoot`，用 **fw sim: Set the robots root…** 選）。例如 robots 資料夾是 `/data/robots` 的話，就放 `/data/robots/franka`、`/data/robots/amr`：
 - 世界啟動時，會把這個資料夾以唯讀方式掛載到 `/robots`，所以機器人在世界裡的路徑是 `/robots/<name>`。fw 那邊也要設定同一個資料夾，掛在同一個路徑。
 - **資料夾名稱必須和 robot.yaml 的 `name` 相同**（`franka/robot.yaml` 裡要寫 `name: franka`），不同的話匯入會被拒絕。
-- 世界正在跑時匯入也不用重啟。在 repo 裡改了 robot.yaml 或 URDF 之後，按 ⟳ **Reload** 就會用新的內容。
-- **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它移到 robots 資料夾，或把 robots 資料夾改成放它的那個資料夾。之前記住、但不在 robots 資料夾裡的機器人，Start 時也會跳出同樣的提示。
+- 在 repo 裡改了 robot.yaml 或 URDF 之後，暫停世界、按 ⟳ **Reload** 就會用新的內容，不用重啟。
+- **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它移到 robots 資料夾，或把 robots 資料夾改成放它的那個資料夾。`world.yaml` 裡的機器人在 robots 資料夾找不到時，Start 會被擋下並說是哪一台。
+- 0.1.6 以前 extension 自己記住的機器人清單，第一次開世界時會問要不要寫進 `world.yaml`。
 - 世界跑著的時候改了 robots 資料夾，要重啟世界才會掛上新的資料夾（設定時會問你要不要重啟）。
 - 一個世界裡，同一個 robot 名稱只能來自一個資料夾。同一個資料夾放好幾個實例（r1、r2）沒有問題。
 - 世界在容器裡是用另一個使用者執行的，所以 robots 資料夾和機器人的檔案要讓其他使用者讀得到（一般的 repo 預設就可以；不行的話 `chmod -R o+rX <資料夾>`）。
@@ -69,7 +96,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `imu` | imu | `/r1/imu` | 200 Hz，理想 IMU（沒有雜訊），靜止時加速度讀 (0, 0, 9.81) |
 | `joints` | joint_state | `/r1/joints` | 每個 physics step 一次（500 Hz），四個輪子 fl、fr、rl、rr |
 | `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
-| `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用世界的 `fwSim.geoOrigin` 換算成經緯度 |
+| `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用 `world.yaml` 的 `geo_origin` 換算成經緯度 |
 | `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8。stamp 是畫面那一刻的時間；影像晚一個 render（0.1 s）才送出，像真的相機有一個 frame 的延遲 |
 | `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2（只有打到東西的點，在 `lidar_link` 的座標裡）。掃描是那一步的場景，打到的是碰撞形狀（物理碰得到的東西），看不到自己這台機器人。多層：在 robot.yaml 的這一項加 `channels: 16`（層數）與 `vertical_fov: 30`（上下總角度，度）；其他可設的有 `samples`（每圈點數，預設 360）、`fov`（水平角度，預設 360）、`range_min`（0.1 m）、`range_max`（30 m）、`scan: true`（改送 LaserScan，只能一層） |
 | `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |
@@ -81,7 +108,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 - bool 與字串不能有單位。
 - 匯入時會檢查；世界原樣轉給 fw（`/fw_sim/world` 的 `instances[].hardware`），fw 再自己換算單位。
 
-要在場景裡放障礙物（例如讓 lidar 和相機有東西可看），目前只能從控制通道送 `add_box`（見 `tests/world_ctl.py`）。
+要在場景裡放障礙物（例如讓 lidar 和相機有東西可看），寫在 `world.yaml` 的 `objects:`（會碰撞的靜態方塊）。
 
 ## 在 fw 那邊連進來
 
@@ -96,7 +123,7 @@ robots:
 
 機器人只寫在 `robots:`。圖的 `sim:` 只放世界的設定（`mode`、`step_timeout`）；舊寫法 `sim: { robot: rover }` 與 `sim: { instance: r1 }` 在 fw 是錯誤，訊息會寫出 `robots:` 該怎麼寫。圖有 `sim:`，或有 block 綁定到世界時，才有 sim target。
 
-舊的圖也能重新連上：實例名稱和機器人名稱在世界重啟後都不會變，因為記住的機器人每次 Start 都會用同一個名字放回去。
+舊的圖也能重新連上：實例名稱和機器人名稱在世界重啟後都不會變，因為 `world.yaml` 的機器人每次 Start 都用同一個名字放回去。
 
 ## Reset
 

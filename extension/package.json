@@ -19,7 +19,8 @@
   "activationEvents": [
     "onView:fwSim.world",
     "onView:fwSim.instances",
-    "onView:fwSim.launches"
+    "onView:fwSim.launches",
+    "workspaceContains:world.yaml"
   ],
   "contributes": {
     "viewsContainers": {
@@ -48,6 +49,11 @@
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "fwSim.world",
+        "contents": "This window has no world yet. A world is a folder with world.yaml at its root: what fw sim builds in Isaac Sim, its objects and its robots.\n[Create a default world here](command:fwSim.createWorld)\n[Open a folder…](command:workbench.action.files.openFolder)",
+        "when": "fwSim.world == none"
+      },
       {
         "view": "fwSim.world",
         "contents": "The Isaac Sim image is not here yet.\n[Pull the image](command:fwSim.pullImage)\n[Settings](command:fwSim.openSettings)",
@@ -152,6 +158,18 @@
         "title": "Keep (remember it from its folder)",
         "category": "fw sim",
         "icon": "$(pin)"
+      },
+      {
+        "command": "fwSim.createWorld",
+        "title": "Create a default world here",
+        "category": "fw sim",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "fwSim.openWorld",
+        "title": "Open world.yaml",
+        "category": "fw sim",
+        "icon": "$(go-to-file)"
       }
     ],
     "menus": {
@@ -210,6 +228,11 @@
           "command": "fwSim.addRobot",
           "when": "view == fwSim.instances",
           "group": "navigation"
+        },
+        {
+          "command": "fwSim.openWorld",
+          "when": "view == fwSim.world && fwSim.world == found",
+          "group": "navigation@6"
         }
       ],
       "commandPalette": [
@@ -261,13 +284,6 @@
           "scope": "machine",
           "description": "The Isaac Sim image the world runs in."
         },
-        "fwSim.geoOrigin": {
-          "type": "object",
-          "default": { "lat": 47.3977, "lon": 8.5456, "alt": 488.0 },
-          "properties": { "lat": { "type": "number", "minimum": -90, "maximum": 90 }, "lon": { "type": "number", "minimum": -180, "maximum": 180 }, "alt": { "type": "number" } },
-          "scope": "machine",
-          "description": "Where the world is on Earth: the WGS84 point (degrees, metres) of the world's (0, 0, 0), x east, y north, z up. gps sensors convert from it; the world sends it to fw as geo_origin. Takes effect at the next Start."
-        },
         "fwSim.robotsRoot": {
           "type": "string",
           "default": "",
@@ -280,20 +296,10 @@
           "scope": "machine",
           "description": "The world container's name."
         },
-        "fwSim.worldName": {
-          "type": "string",
-          "default": "fw_sim",
-          "description": "The world's name, as /fw_sim/world gives it."
-        },
         "fwSim.controlPort": {
           "type": "integer",
           "default": 47811,
           "description": "The local TCP port of the world server's control channel (the container uses the host network)."
-        },
-        "fwSim.physicsDt": {
-          "type": "number",
-          "default": 0.002,
-          "description": "Physics step in seconds. /clock is published at every step, so it must be no longer than the shortest period in your fw graphs."
         },
         "fwSim.renderDt": {
           "type": "number",
@@ -363,8 +369,8 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "typecheck": "tsc -p .",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js",
-    "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"rosDomainId\":79,\"worldName\":\"fw_sim_e2e\"}' node dist/test/e2e.js",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js",
+    "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"rosDomainId\":79,\"renderDt\":0}' node dist/test/e2e.js",
     "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {

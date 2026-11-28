@@ -4,13 +4,28 @@
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
-import { bootCrash, COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
+import { bootCrash, COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, robotDir, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
+import { checkRobotFolder, checkRoot, real } from "./robot_root";
+import { loadRobotFolder } from "./robot_yaml";
 import { configProblems, WorldConfig } from "./settings";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
+import { loadWorld, locateWorld, wire, World } from "./world_file";
 
-export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed";
+export { checkRoot } from "./robot_root";
+
+/** "elsewhere": the world running on this machine is another folder's (another window's): one world at a time. */
+export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed" | "elsewhere";
+
+/** What stops a Start when this window has no world (a folder with world.yaml), or has several: the extension
+ *  answers it with "Create a default world here", "Open a folder…", or a pick of the candidates. */
+export class WorldProblem extends Error {
+  constructor(message: string, readonly candidates: string[] = []) {
+    super(message);
+  }
+}
 
 export interface ControllerState {
   phase: Phase;
@@ -23,21 +38,14 @@ export interface ControllerState {
   instances: InstanceSummary[];
   participants: Participants;
   config: WorldConfig;
+  worldFile?: string; // this window's world.yaml
+  worldProblem?: string; // why it has none
+  worldCandidates: string[]; // the world.yaml files of its folders
+  started?: World; // the world as it was when the world started (what a running world was built from)
+  worldChanged: boolean; // world.yaml changed while the world ran: applied at the next pause
 }
 
 const BOOT_TIMEOUT_MS = 10 * 60 * 1000; // the first start compiles shaders: minutes
-
-/** The robots root (fwSim.robotsRoot) must be set and there: the world mounts it at /robots, fw
- *  mounts the same folder, and robots are placed only from it. */
-export function checkRoot(root: string): void {
-  if (!root) {
-    throw new RootProblem("no robots root is set (fwSim.robotsRoot): set the folder that holds your robot repositories " +
-      "(one folder per robot, named as its robot.yaml's name). The world mounts it at /robots; set the same folder for fw.");
-  }
-  if (!fs.existsSync(root)) {
-    throw new RootProblem(`the robots root ${root} (fwSim.robotsRoot) is not there: create it, or set another folder`);
-  }
-}
 
 export class WorldController extends EventEmitter {
   readonly docker = new Docker();
@@ -46,11 +54,33 @@ export class WorldController extends EventEmitter {
   private stopping = false;
   state: ControllerState;
 
-  constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel) {
+  /** world.yaml picked when several of the window's folders have one (for this session) */
+  chosen: string | undefined;
+
+  constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel,
+              private readonly folders: () => string[] = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)) {
     super();
     const config = readConfig();
     this.state = { phase: "unknown", image: config.image, imagePresent: false, container: "none", config,
-      instances: [], participants: { launches: [], refused: [] } };
+      instances: [], participants: { launches: [], refused: [] }, worldCandidates: [], worldChanged: false };
+  }
+
+  /** Looks for this window's world (world.yaml at the root of one of its folders). */
+  locate(): string | undefined {
+    const r = locateWorld(this.folders(), this.chosen);
+    this.set({ worldFile: r.file, worldProblem: r.problem, worldCandidates: r.candidates });
+    return r.file;
+  }
+
+  /** This window's world.yaml; a WorldProblem when it has none (or several, none picked). */
+  worldFile(): string {
+    const f = this.locate();
+    if (!f) throw new WorldProblem(this.state.worldProblem ?? "no world", this.state.worldCandidates);
+    return f;
+  }
+
+  noteWorldChanged(changed: boolean) {
+    this.set({ worldChanged: changed });
   }
 
   private set(patch: Partial<ControllerState>) {
@@ -66,6 +96,7 @@ export class WorldController extends EventEmitter {
   async refresh(): Promise<void> {
     const config = readConfig();
     this.set({ config, image: config.image });
+    this.locate();
     try {
       await this.docker.version();
     } catch (e) {
@@ -80,6 +111,16 @@ export class WorldController extends EventEmitter {
     if (container !== "running") this.set({ instances: [], participants: { launches: [], refused: [] } });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
     if (container === "running") {
+      // one world at a time on this machine: a running world of another folder (another window) is not ours to drive
+      const of = await this.docker.worldOf(config.containerName);
+      const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
+      if (of && real(of) !== real(mine)) {
+        this.client?.close();
+        this.client = undefined;
+        this.set({ phase: "elsewhere", status: undefined, instances: [], participants: { launches: [], refused: [] },
+          detail: `the world of ${of} is running (another window's): stop it to start this one` });
+        return;
+      }
       if (!this.client?.connected) await this.attach(30_000);
       return;
     }
@@ -127,8 +168,20 @@ export class WorldController extends EventEmitter {
       if (pick !== "Pull it") return;
       await this.pull();
     }
+    const world = loadWorld(this.worldFile());
+    if (config.renderDt && config.renderDt < world.physicsDt) {
+      throw new Error(`fwSim.renderDt (${config.renderDt} s) must be 0 (on demand) or at least the world's physics_dt (${world.physicsDt} s)`);
+    }
     checkRoot(config.robotsRoot);
-    this.set({ phase: "starting", detail: "starting the container", config });
+    for (const [ns, r] of Object.entries(world.robots)) { // every robot of world.yaml from the robots root, before Isaac
+      const folder = path.join(config.robotsRoot, r.robot);
+      if (!fs.existsSync(path.join(folder, "robot.yaml"))) {
+        throw new Error(`${world.file}: ${ns} is a ${r.robot}, but the robots root ${config.robotsRoot} has no ${r.robot}/robot.yaml`);
+      }
+      checkRobotFolder(loadRobotFolder(folder), folder, config.robotsRoot);
+    }
+    const run_world = { folder: world.folder, json: JSON.stringify(wire(world, (name) => `${robotDir(name)}/robot.yaml`)) };
+    this.set({ phase: "starting", detail: "starting the container", config, started: world, worldChanged: false });
     const env = rosEnv(config);
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
     let run = config;
@@ -140,7 +193,7 @@ export class WorldController extends EventEmitter {
     for (let attempt = 1; ; attempt++) {
       try {
         const since = new Date().toISOString();
-        await this.docker.start(run, this.worldDir, config.robotsRoot);
+        await this.docker.start(run, this.worldDir, config.robotsRoot, run_world);
         this.followLog(config.containerName, since);
         this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
         await this.attach(BOOT_TIMEOUT_MS);
@@ -191,6 +244,9 @@ export class WorldController extends EventEmitter {
       }
     });
     const status = await client.status();
+    if (!this.state.started && this.state.worldFile) { // attached to a world started before (another session)
+      try { this.set({ started: loadWorld(this.state.worldFile) }); } catch { /* reported at Start */ }
+    }
     this.set({ phase: "running", detail: undefined, status, instances: status.instances,
       participants: { launches: status.launches, refused: status.refused } });
     this.emit("attached", status);

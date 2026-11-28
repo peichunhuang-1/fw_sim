@@ -2,7 +2,7 @@
 
 Runs inside the Isaac Sim 6.x container:
 
-    /isaac-sim/python.sh -m fw_world.main --port 47811 [--dt 0.002] [--render-dt 0] [--rtf 1]
+    FW_SIM_WORLD='<the world, JSON>' /isaac-sim/python.sh -m fw_world.main --port 47811 [--render-dt 0] [--rtf 1]
 
 The VS Code extension drives it over the control channel (control.py). It steps the physics
 one physics_dt at a time and publishes /clock at every step (realtime: it does not wait for fw).
@@ -11,12 +11,15 @@ one physics_dt at a time and publishes /clock at every step (realtime: it does n
 import argparse
 import collections
 import faulthandler
+import json
 import os
 import signal
 import sys
 import time
 
-from .protocol import GEO_ORIGIN, check_geo_origin
+from .protocol import world_spec
+
+WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON (parse_args)
 
 # a step's wall seconds, summed over the status window: commands applied, the physics, renders, messages sent
 NO_COST = {"apply": 0.0, "step": 0.0, "publish": 0.0, "steps": 0, "render": 0.0, "renders": 0}
@@ -25,8 +28,6 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description="fw_sim world server")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=47811, help="control channel port (default 47811)")
-    p.add_argument("--name", default="fw_sim", help="the world's name in /fw_sim/world")
-    p.add_argument("--dt", type=float, default=0.002, help="physics step in seconds (default 0.002)")
     p.add_argument("--render-dt", type=float, default=0.0,
                    help="seconds between rendered frames; 0 (default): render only when a camera or lidar needs a frame")
     p.add_argument("--rtf", type=float, default=1.0, help="speed relative to wall time; 0: as fast as possible")
@@ -38,8 +39,6 @@ def parse_args(argv):
                    help="lockstep: how long a step waits for a short link or command topic before stepping on (s, default 2)")
     p.add_argument("--reset-timeout", type=float, default=10.0,
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
-    p.add_argument("--geo-origin", default=",".join(str(x) for x in GEO_ORIGIN), metavar="LAT,LON,ALT",
-                   help="the WGS84 point of the world's (0, 0, 0): gps sensors convert from it; sent as geo_origin")
     p.add_argument("--physics-device", choices=["cpu", "gpu"], default="cpu",
                    help="cpu (default): the whole PhysX scene on the CPU (a robot or two step ~6x faster); gpu: Isaac's "
                         "default scene, GPU dynamics and broadphase (for many robots; tests/bench_physics.sh)")
@@ -54,13 +53,16 @@ def parse_args(argv):
     p.add_argument("--kit-arg", action="append", default=[], metavar="--/SETTING=VALUE",
                    help="a Kit setting for SimulationApp, e.g. --kit-arg=--/plugins/carb.tasking.plugin/threadCount=4")
     args = p.parse_args(argv)
-    if args.dt <= 0 or (args.render_dt and args.render_dt < args.dt) or args.render_dt < 0 or args.rtf < 0:
-        p.error("need --dt > 0, --render-dt 0 or >= --dt, and --rtf >= 0")
+    # The world to build: the extension reads world.yaml and sends it as JSON (name, physics_dt, geo_origin, ground,
+    # light, objects, robots; protocol.world_spec) in the environment. Not as an argument: Isaac's python.sh preloads
+    # libcarb, which reads the command line itself and crashed (a segfault, before any log) on the JSON there.
     try:
-        lat, lon, alt = (float(x) for x in args.geo_origin.split(","))
-        args.geo_origin = check_geo_origin(lat, lon, alt)
-    except ValueError as e:
-        p.error(f"--geo-origin {args.geo_origin}: {e}")
+        args.world = world_spec(json.loads(os.environ.get(WORLD_ENV, "")))
+    except ValueError as e:  # json's errors are ValueErrors too
+        p.error(f"{WORLD_ENV} (the world, as JSON): {e}")
+    args.name, args.dt, args.geo_origin = args.world["name"], args.world["physics_dt"], args.world["geo_origin"]
+    if (args.render_dt and args.render_dt < args.dt) or args.render_dt < 0 or args.rtf < 0:
+        p.error("need --render-dt 0 or >= the world's physics_dt, and --rtf >= 0")
     return args
 
 
@@ -122,11 +124,23 @@ class WorldServer:
 
         # Isaac Sim 6.x experimental API: physics and rendering are stepped separately
         self.sim, self.rendering, self.app_utils = SimulationManager, RenderingManager, app_utils
+        # The world (world.yaml, sent as --world): its ground, light, objects and robots are all in USD before the
+        # timeline plays, so PhysX takes them in at once (no reload: plan 2026-11-28-plan-viewer-and-world-folder.md)
+        world = args.world
+        self.objects = {}  # name -> {box, position}: the world's static boxes
         stage_utils.create_new_stage()
-        GroundPlane("/World/GroundPlane", positions=[0, 0, 0])
+        if world["ground"]:
+            GroundPlane("/World/GroundPlane", positions=[0, 0, 0])
         from pxr import UsdLux
 
-        UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/fw_sim_light").CreateIntensityAttr(1000.0)  # cameras see
+        UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/fw_sim_light").CreateIntensityAttr(world["light"])
+        for name, o in world["objects"].items():
+            self.make_box(name, o["box"], o["position"])
+        for ns, r in world["robots"].items():
+            try:
+                self.instances.add(r["robot_yaml"], ns=ns, position=r["position"], yaw=r["yaw"])
+            except Exception as e:  # the rest of the world still opens; the extension shows what is missing
+                self.log(f"world: robot {ns} ({r['robot_yaml']}) not placed: {type(e).__name__}: {e}", "error")
         SimulationManager.set_physics_dt(args.dt)
         # The whole PhysX scene on the CPU: Isaac's default scene has GPU dynamics and a GPU broadphase even with the
         # CPU device (which the numpy tensor views need). A robot added to the running GPU pipeline raised CUDA
@@ -152,6 +166,11 @@ class WorldServer:
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
         self.rtf = 0.0
         self.cost = dict(NO_COST)  # wall seconds, this window
+        if self.instances.by_ns:  # the world's robots: their sensors and actuators, bound once PhysX holds them
+            for ns, inst in self.instances.by_ns.items():
+                self.sensors[ns] = self.make_sensors(inst)
+                self.actuators[ns] = self.make_actuators(inst)
+            self.bind_sensors()
 
     # -- logging -------------------------------------------------------------------------
     def log(self, text, level="info"):
@@ -389,10 +408,11 @@ class WorldServer:
 
     REBIND_STEPS = 10  # physics steps a robot added while the physics runs may take to reach PhysX in full
 
-    def stepping(self):
-        """Whether the world steps on its own now: realtime and not paused or resetting. In lockstep a step waits for
-        fw (at step 0 for its first box), so a robot placed then cannot wait for one."""
-        return self.mode == "realtime" and not self.paused and not self.reset_wait.pending
+    def will_step(self):
+        """Whether the world steps on its own once it runs: realtime, not resetting (paused or not: a robot placed
+        while paused is bound at the first step after the resume). In lockstep a step waits for fw, which waits for
+        the robot's sensors, so the physics is loaded again instead."""
+        return self.mode == "realtime" and not self.reset_wait.pending
 
     def bind_sensors(self, tries=0):
         """Bind every instance's sensors to a new physics view. PhysX takes in a robot added while the physics runs
@@ -407,7 +427,7 @@ class WorldServer:
             return
         stage = self.make_sim_view()
         problems = [why for why in (s.bind(self.sim_view, stage) for s in self.sensors.values()) if why]
-        if problems and tries < self.REBIND_STEPS and self.stepping():
+        if problems and tries < self.REBIND_STEPS and self.will_step():
             self.rebind_tries = tries + 1  # the complete ones are bound below now, the rest after the next step
             if tries == 0:
                 self.log(f"{'; '.join(problems)}: binding again after the next physics step")
@@ -452,7 +472,7 @@ class WorldServer:
                 "renders_per_s": round(getattr(self, "renders_per_s", 0.0), 1),
                 "apply_ms": round(getattr(self, "apply_ms", 0.0), 3), "publish_ms": round(getattr(self, "publish_ms", 0.0), 3),
                 "lidar_ms": round(getattr(self, "lidar_ms", 0.0), 3),
-                "instances": self.instance_summaries(), **self.participants.snapshot()}
+                "instances": self.instance_summaries(), "objects": self.objects, **self.participants.snapshot()}
 
     def handle(self, req):
         cmd = req.get("cmd")
@@ -469,8 +489,11 @@ class WorldServer:
             self.paused = False
             self.log("resumed")
             return self.status()
+        if cmd in ("add_instance", "remove_instance", "add_box", "remove_box") and not self.paused:
+            raise ValueError("the world changes only while it is paused (or stopped): pause it first")
         if cmd == "add_instance":
-            inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"))
+            inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"),
+                                      yaw=float(req.get("yaw", 0.0)))
             self.sensors[inst.ns] = self.make_sensors(inst)
             self.actuators[inst.ns] = self.make_actuators(inst)
             self.instances_changed()
@@ -483,8 +506,14 @@ class WorldServer:
                     gone.close()
             self.instances_changed()
             return {}
-        if cmd == "add_box":  # a static box that collides (tests, and the first piece of a scene)
-            return self.add_box(req["name"], req.get("size", [1, 1, 1]), req.get("position", [0, 0, 0.5]))
+        if cmd == "add_box":  # a static box that collides (world.yaml's objects)
+            path = self.make_box(req["name"], req.get("size", [1, 1, 1]), req.get("position", [0, 0, 0.5]))
+            self.instances_changed()
+            return {"path": path}
+        if cmd == "remove_box":
+            self.remove_box(req["name"])
+            self.instances_changed()
+            return {}
         if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
             path = req.get("path") or self.instances.link_path(req["ns"], req["link"])
             return self.pose(path)
@@ -495,13 +524,19 @@ class WorldServer:
             return {}
         raise ValueError(f"unknown command {cmd!r}")
 
-    def add_box(self, name, size, position):
+    BOXES = "/World/fw_sim_boxes"
+
+    def make_box(self, name, size, position):
+        """A static box that collides, `size` its edges (m), centred at `position`: in USD only (the caller tells the
+        physics: instances_changed, or the timeline's play at boot)."""
         import isaacsim.core.experimental.utils.stage as stage_utils
         from pxr import Gf, UsdGeom, UsdPhysics
 
         if not self.protocol.NAME.match(name):
             raise ValueError(f"box name '{name}': {self.protocol.NAME_RULE}")
-        path = f"/World/fw_sim_boxes/{name}"
+        if name in self.objects:
+            raise ValueError(f"box {name!r} is already in the world")
+        path = f"{self.BOXES}/{name}"
         stage = stage_utils.get_current_stage()
         cube = UsdGeom.Cube.Define(stage, path)
         cube.CreateSizeAttr(1.0)
@@ -509,9 +544,18 @@ class WorldServer:
         xf.SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
         xf.SetScale(Gf.Vec3f(*[float(x) for x in size]))
         UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-        self.instances_changed()
+        self.objects[name] = {"box": [float(x) for x in size], "position": [float(x) for x in position]}
         self.log(f"box {name} at {position}, size {size}")
-        return {"path": path}
+        return path
+
+    def remove_box(self, name):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+
+        if name not in self.objects:
+            raise ValueError(f"no box {name!r} (there are: {', '.join(sorted(self.objects)) or 'none'})")
+        stage_utils.get_current_stage().RemovePrim(f"{self.BOXES}/{name}")
+        del self.objects[name]
+        self.log(f"box {name} removed")
 
     def pose(self, path):
         import isaacsim.core.experimental.utils.stage as stage_utils

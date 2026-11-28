@@ -28,14 +28,19 @@ YAML
 chmod -R o+rX "$ROOT"
 trap '"$HERE/test_world.sh" stop >/dev/null; rm -rf "$ROOT"' EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@"; }
+# the world it opens with: N of robot $1 side by side, 1 m apart, and the objects $3 (JSON), as the extension sends a
+# world.yaml (fw_world.main's FW_SIM_WORLD)
+world_json() {
+  python3 -c 'import json, sys
+robot, n, objects = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+print(json.dumps({"fw_world": 1, "name": "fw_sim_test", "objects": objects,
+                  "robots": {f"r{i}": {"robot_yaml": f"/robots/{robot}/robot.yaml", "position": [0, i - 1, 0]} for i in range(1, n + 1)}}))' "$1" "$2" "${3:-{\}}"
+}
 printf "%-6s %6s %8s %8s %8s %8s %6s %8s\n" device robots wall_ms step_ms apply_ms pub_ms rtf cpu
 for dev in $DEVICES; do
   for n in $COUNTS; do
-    FW_SIM_TEST_ROBOTS="$ROOT" "$HERE/test_world.sh" start --physics-device "$dev" --rtf 0 >/dev/null
-    for i in $(seq 1 "$n"); do
-      ctl add_instance robot_yaml=/robots/rover_plain/robot.yaml ns=r$i "position=[0,$((i - 1)),0]" >/dev/null
-    done
-    ctl reset >/dev/null; sleep 12  # the reset waits 10 s for boxes that are not there
+    world_json rover_plain "$n" > "$ROOT/world.json"
+    FW_SIM_TEST_ROBOTS="$ROOT" FW_SIM_TEST_WORLD="$ROOT/world.json" "$HERE/test_world.sh" start --physics-device "$dev" --rtf 0 >/dev/null
     docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" ros:humble-ros-base bash -c "
       source /opt/ros/humble/setup.bash
       python3 -c '

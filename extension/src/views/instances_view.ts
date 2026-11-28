@@ -66,9 +66,9 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
     }
     for (const inst of live.values()) { // placed by someone else (another window, a script, a test)
       out.push(new InstanceItem(inst.ns, {
-        description: `${inst.robot} · placed by someone else, not remembered`,
-        tooltip: `${inst.ns} is in the world but was not imported here, so it is gone after the world restarts.\n` +
-          `Built from ${inst.path} (inside the world).\nKeep: remember it from its folder. Remove: take it out of the world.`,
+        description: `${inst.robot} · placed by someone else, not in world.yaml`,
+        tooltip: `${inst.ns} is in the world but not in world.yaml, so it is gone after the world restarts.\n` +
+          `Built from ${inst.path} (inside the world).\nKeep: write it into world.yaml. Remove: take it out of the world.`,
         iconPath: new vscode.ThemeIcon("warning"),
         contextValue: "fwSim.instance.foreign",
       }, [new InstanceItem("robot.yaml in the world", { description: inst.path, iconPath: new vscode.ThemeIcon("file") }), ...resources(inst)], inst.ns));

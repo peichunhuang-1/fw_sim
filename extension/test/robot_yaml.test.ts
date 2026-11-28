@@ -10,7 +10,7 @@ import { parse } from "yaml";
 import { robotDir } from "../src/docker";
 import * as ry from "../src/robot_yaml";
 import { checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_yaml";
-import { GEO_ORIGIN } from "../src/settings";
+import { GEO_ORIGIN } from "../src/world_file";
 
 const ROVER = path.join(__dirname, "..", "..", "..", "examples", "rover"); // from dist/test
 const CONTRACT = parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "tests", "fixtures", "contract.yaml"), "utf8"));

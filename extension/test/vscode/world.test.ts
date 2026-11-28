@@ -49,12 +49,15 @@ while time.time() < end: rclpy.spin_once(n, timeout_sec=0.1)
 suite("fw sim in VS Code", () => {
   let api: Api;
   const boxes: ChildProcess[] = [];
+  const errors: string[] = [];
 
   suiteSetup(async () => {
     const ext = vscode.extensions.getExtension(EXT)!;
     api = await ext.activate();
     assert.ok(api, "activate() returns the test API in test mode");
     assert.notStrictEqual(api.ctl.state.config.containerName, "fw_sim_world", "never the user's world");
+    // a command that fails shows its error, which nobody answers here: recorded (a test then fails on what it sees)
+    api.ui.error = async (text: string) => { errors.push(text); console.log(`      (error shown: ${text})`); return undefined; };
   });
 
   suiteTeardown(async () => {
@@ -81,6 +84,18 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(missing, []);
   });
 
+  test("no world: the World view shows its welcome; Create a default world here writes this window's world.yaml", async () => {
+    const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    const file = path.join(ws, "world.yaml");
+    assert.ok(!fs.existsSync(file), "the test workspace starts without a world");
+    await until("no world found", () => api.ctl.state.worldProblem ?? "", (p: string) => /no world.yaml/.test(p), 30_000);
+    assert.deepStrictEqual(api.views.world.getChildren(), [], "no items: the view's welcome shows");
+    await vscode.commands.executeCommand("fwSim.createWorld");
+    assert.ok(fs.existsSync(file) && /^fw_world: 1$/m.test(fs.readFileSync(file, "utf8")), "a default world.yaml");
+    assert.strictEqual(api.ctl.state.worldFile, file);
+    assert.ok(labels(api.views.world.getChildren()).includes(`world.yaml = ${file}`));
+  });
+
   test("stopped: the World view and the status bar say so", async () => {
     await until("the image check", () => api.ctl.state.phase, (p) => p !== "unknown", 60_000);
     assert.strictEqual(api.ctl.state.phase, "stopped", "the image is pulled and the test world is not running");
@@ -103,17 +118,22 @@ suite("fw sim in VS Code", () => {
 
   test("Start: running, the time moves in the status bar", async () => {
     await vscode.commands.executeCommand("fwSim.start");
-    assert.strictEqual(api.ctl.state.phase, "running", api.ctl.state.detail);
+    assert.strictEqual(api.ctl.state.phase, "running", `${api.ctl.state.detail} ${errors.join(" | ")}`);
     await until("the status bar to show the speed", () => api.bar.text, (t: string) => /sim \d+\.\d\d× \d+\.\d{3} s/.test(t), 30_000);
     const top = labels(api.views.world.getChildren());
     assert.ok(top.includes("World = running"), top.join(" | "));
     assert.ok(top.some((l) => l.startsWith("Mode = realtime")), top.join(" | "));
   });
 
-  test("Import a robot: the dialogs answered, r1 in the Robots view with what was built", async () => {
+  test("Import a robot: refused while the world runs; paused, the dialogs answered, r1 in the Robots view with what was built", async () => {
+    await assert.rejects(api.robots.add(rover, "r1"), /the world changes only while it is paused or stopped/);
+    await vscode.commands.executeCommand("fwSim.pause");
     api.ui.pickFolder = async () => rover;
     api.ui.ask = async (o: vscode.InputBoxOptions) => { assert.strictEqual(o.value, "r1", "proposes r1"); return "r1"; };
     await vscode.commands.executeCommand("fwSim.addRobot");
+    await vscode.commands.executeCommand("fwSim.resume");
+    const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    assert.match(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /r1: \{ robot: rover, position: \[ 0, 0, 0 \], yaw: 0 \}/, "written to world.yaml");
     await until("r1 in the Robots view", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1);
     // built a physics step after it is placed (PhysX takes a robot in when it next simulates); an item's children are
     // made with it, so r1 is taken again once its sensors are built
@@ -176,13 +196,15 @@ suite("fw sim in VS Code", () => {
     assert.match(time, new RegExp(`epoch ${epoch + 1}`));
   });
 
-  test("Reload (the item's menu): r1 is placed again", async () => {
+  test("Reload (the item's menu, paused): r1 is placed again", async () => {
     const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.pause");
     await vscode.commands.executeCommand("fwSim.reloadInstance", r1);
+    await vscode.commands.executeCommand("fwSim.resume");
     await until("r1 back", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1 && v[0].description === "rover · in the world");
   });
 
-  test("Restart: the remembered r1 comes back with the same name", async () => {
+  test("Restart: world.yaml's r1 comes back with the same name", async () => {
     await vscode.commands.executeCommand("fwSim.restart");
     assert.strictEqual(api.ctl.state.phase, "running");
     const v = await until("r1 placed again", () => api.views.instances.getChildren(),
@@ -199,7 +221,9 @@ suite("fw sim in VS Code", () => {
     const yaml = path.join(rover, "robot.yaml");
     fs.writeFileSync(yaml, fs.readFileSync(yaml, "utf8").replace(/^ *front:.*\n/m, ""));
     const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.pause");
     await vscode.commands.executeCommand("fwSim.reloadInstance", r1);
+    await vscode.commands.executeCommand("fwSim.resume");
     const sensors = () => {
       const [item] = api.views.instances.getChildren();
       const s = item && api.views.instances.getChildren(item).find((k: vscode.TreeItem) => k.label === "sensors");
@@ -208,8 +232,9 @@ suite("fw sim in VS Code", () => {
     await until("r1 without front", sensors, (l: string[]) => l.length === 5 && !l.some((x) => x.startsWith("front")), 60_000);
   });
 
-  test("Remove (the item's menu): r1 leaves the world and the list", async () => {
+  test("Remove (the item's menu, paused): r1 leaves the world and world.yaml", async () => {
     const [r1] = api.views.instances.getChildren();
+    await vscode.commands.executeCommand("fwSim.pause");
     await vscode.commands.executeCommand("fwSim.removeInstance", r1);
     await until("no robots", () => api.views.instances.getChildren().length, (n: number) => n === 0, 30_000);
   });

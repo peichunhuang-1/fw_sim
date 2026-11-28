@@ -179,7 +179,36 @@
 
 ## 分期（決定後再定）
 
-- W-1：世界資料夾與世界檔（W1–W11、W9 的細節）；mode 跟著 fw（要 fw 一起改）。
+- [x] W-1：世界資料夾與世界檔（W1–W11、W9 的細節）；mode 跟著 fw（要 fw 一起改）。（2026-11-28 做完）
+  - `world.yaml`（`fw_world: 1`）：
+    - 欄位：`name`（預設資料夾名）、`physics_dt`、`geo_origin`、`ground`、`light`、`objects`（`box`、`position`）、`robots`（`robot`、`position`、`yaw`）。
+    - 只有 extension 讀、驗證、寫（`world_file.ts`；編輯保留註解，寫入前先檢查，不會寫出自己會拒絕的檔案）。
+  - 世界端：
+    - 從環境變數 `FW_SIM_WORLD` 拿 JSON（`protocol.world_spec` 只檢查形狀、補預設值）。
+    - 地面、光、方塊、機器人都在 play 之前放進 USD，PhysX 一次讀進。
+    - `--name`、`--dt`、`--geo-origin` 拿掉了。
+    - 為什麼不用命令列參數：Isaac 的 `python.sh` 預載 libcarb，它自己讀命令列，碰到 JSON 參數就 segfault，連 log 都沒有。
+  - 只在暫停時改變：
+    - `add_instance`、`remove_instance`、`add_box`、`remove_box` 在世界沒暫停時被拒絕。
+    - extension 的匯入、移除、Reload 在世界跑著時丟 `PauseProblem`，提示附 Pause the world。
+    - 世界跑著時存的 `world.yaml` 會記下，暫停時再套用（`Robots.apply`：機器人與方塊）。
+    - 暫停時改了 `name`、`physics_dt`、`geo_origin`、`ground`、`light`，跳 Restart 提示。
+  - 暫停時加入的機器人，在繼續後的第一步才 bind（`will_step`），其他機器人留在原地。lockstep 仍然重新載入 physics，因為 step 要等 fw，fw 又要等感測器。
+  - extension：
+    - 視窗的資料夾裡沒有 `world.yaml` 就擋下 Start（`WorldProblem`），提示附 Create a default world here、Open a folder…；有好幾個就讓使用者挑。
+    - 世界資料夾唯讀掛在 `/scene`；容器的 label `fw_sim.world` 記著世界資料夾，資料夾不同的視窗顯示 `elsewhere`，不會 attach。
+    - 設定拿掉 `fwSim.worldName`、`fwSim.physicsDt`、`fwSim.geoOrigin`；`GEO_ORIGIN` 移到 `world_file.ts`。
+    - 0.1.6 以前存在 globalState 的機器人清單，第一次開世界時問要不要寫進 `world.yaml`。
+  - 測試：
+    - `test_world.sh` 用 `FW_SIM_TEST_WORLD`（預設 `tests/fixtures/world.json`）；`rover` 會先暫停、加入、再繼續。
+    - `check_add_robot` 在暫停時改（也確認跑著時會被拒絕）。
+    - `check_render_latency` 和兩個 bench 把機器人寫在開機的世界裡。
+    - 真 VS Code 測試的工作區放在 host 上（世界的 docker run 要掛它）；錯誤訊息改由 `ui.error` 顯示，測試會記下來，不會卡住。
+  - 驗證：
+    - unit：Python 55 個、extension 23 個（新的 `world_file.test.ts`）。
+    - `npm run e2e` 32 項；真 VS Code 16 個。
+    - check_world、check_add_robot（暫停時加 r9，r1 0.0000 m）、check_reset、check_render_latency（兩種）、fw 的 s5、s7 都通過。
+  - 還沒做：`world.yaml` 引用資料夾裡的 USD 場景（`/scene` 已經掛上）。
 - [x] V-0：影像用 `ReferenceTime` 當 stamp，加上 `check_render_latency` 檢查 render 靠得很近的情況。（2026-11-28 做完）
   - 修之前：`check_render_latency.sh --render-dt 0.002`（每一步都 render）時，depth 的 stamp 晚了 +2.00 ms，也就是一步，FAIL。
   - 做法：

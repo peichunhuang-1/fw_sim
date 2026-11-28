@@ -1,0 +1,2 @@
+{"fw_world": 1, "name": "fw_sim_test", "physics_dt": 0.002, "geo_origin": {"lat": 47.3977, "lon": 8.5456, "alt": 488.0},
+ "ground": true, "light": 1000, "objects": {}, "robots": {}}

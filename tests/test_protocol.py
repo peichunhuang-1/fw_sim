@@ -231,5 +231,34 @@ class Rates(unittest.TestCase):
         self.assertEqual(p.next_ns({"r1", "r3"}), "r2")
 
 
+class World(unittest.TestCase):
+    """world_spec: the world the extension sends as JSON (it checks world.yaml first, world_file.ts)."""
+
+    def test_defaults(self):
+        w = p.world_spec({"fw_world": 1})
+        self.assertEqual((w["name"], w["physics_dt"], w["geo_origin"], w["ground"], w["light"]),
+                         ("fw_sim", 0.002, p.GEO_ORIGIN, True, 1000.0))
+        self.assertEqual((w["objects"], w["robots"]), ({}, {}))
+
+    def test_a_world(self):
+        w = p.world_spec({"fw_world": 1, "name": "yard", "physics_dt": 0.001, "geo_origin": {"lat": 25.0, "lon": 121.5, "alt": 10},
+                          "ground": False, "light": 300, "objects": {"wall": {"box": [0.2, 4, 2], "position": [3, 0, 1]}},
+                          "robots": {"r1": {"robot_yaml": "/robots/rover/robot.yaml", "position": [0, 1, 0], "yaw": 90}}})
+        self.assertEqual(w["geo_origin"], (25.0, 121.5, 10.0))
+        self.assertEqual(w["objects"]["wall"], {"box": [0.2, 4.0, 2.0], "position": [3.0, 0.0, 1.0]})
+        self.assertEqual(w["robots"]["r1"], {"robot_yaml": "/robots/rover/robot.yaml", "position": [0.0, 1.0, 0.0], "yaw": 90.0})
+        self.assertFalse(w["ground"])
+
+    def test_refused(self):
+        for d, says in (({}, "fw_world"), ({"fw_world": 2}, "fw_world"), ({"fw_world": 1, "physics_dt": 0}, "physics_dt"),
+                        ({"fw_world": 1, "objects": {"Wall": {"box": [1, 1, 1]}}}, "objects"),
+                        ({"fw_world": 1, "objects": {"wall": {"box": [1, 0, 1]}}}, "above 0"),
+                        ({"fw_world": 1, "robots": {"r1": {"position": [0, 0, 0]}}}, "robot_yaml"),
+                        ({"fw_world": 1, "geo_origin": {"lat": 91}}, "geo origin")):
+            with self.assertRaises(ValueError) as c:
+                p.world_spec(d)
+            self.assertIn(says, str(c.exception), d)
+
+
 if __name__ == "__main__":
     unittest.main()

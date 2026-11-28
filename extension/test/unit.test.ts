@@ -11,9 +11,7 @@ import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settin
 const config: WorldConfig = {
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
   containerName: "fw_sim_world",
-  worldName: "warehouse",
   controlPort: 47811,
-  physicsDt: 0.002,
   renderDt: 1 / 60,
   rtf: 1,
   startPaused: false,
@@ -24,7 +22,6 @@ const config: WorldConfig = {
   env: {},
   extraDockerArgs: [],
   robotsRoot: "",
-  geoOrigin: { lat: 47.3977, lon: 8.5456, alt: 488 },
 };
 
 function envOf(args: string[]): Record<string, string> {
@@ -47,13 +44,23 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   const img = a.indexOf(config.image);
   assert.equal(a[img - 1], "/isaac-sim/python.sh");
   assert.deepEqual(a.slice(img + 1, img + 3), ["-m", "fw_world.main"]);
-  assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
   assert.equal(envOf(a).OMNICLIENT_HUB_MODE, "disabled"); // no Omniverse Hub: no assets come from it
   assert.ok(!a.includes("--mode")); // it runs in the mode of the fw launch that connects (sim-protocol.md, hello)
-  assert.equal(a[a.indexOf("--geo-origin", img) + 1], "47.3977,8.5456,488");
+  for (const gone of ["--name", "--dt", "--geo-origin"]) assert.ok(!a.slice(img).includes(gone), gone); // the world's: world.yaml
   assert.ok(!a.includes("--paused"));
+});
+
+test("runArgs: the world's folder read-only at /scene, its label, and the world as JSON in FW_SIM_WORLD", () => {
+  const json = JSON.stringify({ fw_world: 1, name: "yard", robots: {} });
+  const a = runArgs(config, "/ext/dist/world", {}, "", { folder: "/home/u/worlds/yard", json });
+  const mount = a[a.indexOf("--mount") + 1];
+  assert.equal(mount, "type=bind,source=/home/u/worlds/yard,target=/scene,readonly");
+  assert.ok(a.includes("fw_sim.world=/home/u/worlds/yard"));
+  assert.equal(envOf(a).FW_SIM_WORLD, json); // not an argument: libcarb reads the command line itself
+  assert.ok(a.indexOf("--mount") < a.indexOf(config.image));
+  assert.ok(!runArgs(config, "/w", {}).includes("--mount")); // no world, no root: nothing mounted
 });
 
 test("rosEnv: Humble, the domain from settings, else the host, else 0", () => {
@@ -125,9 +132,8 @@ test("the settings' defaults are package.json's", () => {
 
 test("configProblems: the defaults pass; bad values are named", () => {
   assert.deepEqual(configProblems(DEFAULTS), []);
-  const bad = configProblems({ ...DEFAULTS, renderDt: 0.001, cpuThreads: 0, rosDomainId: 300, geoOrigin: { lat: 91, lon: 0, alt: 0 } });
-  for (const k of ["renderDt", "cpuThreads", "rosDomainId", "geoOrigin"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
-  assert.ok(configProblems({ ...DEFAULTS, physicsDt: 0 }).some((p) => p.includes("fwSim.physicsDt")));
+  const bad = configProblems({ ...DEFAULTS, renderDt: -1, cpuThreads: 0, rosDomainId: 300 });
+  for (const k of ["renderDt", "cpuThreads", "rosDomainId"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
 });
 
 test("bootCrash: Isaac's crash while starting is told apart from other exits", () => {

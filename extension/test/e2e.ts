@@ -1,22 +1,26 @@
 // The extension's own world lifecycle, end to end, without the VS Code UI: WorldController (docker,
-// control channel) and Robots (the remembered list) against a real Isaac world of its own.
+// control channel), Robots (world.yaml's robots) and world.yaml against a real Isaac world of its own.
 //   npm run e2e         (container fw_sim_e2e, control port 47813, ROS_DOMAIN_ID 79: never the user's world)
-// Steps, on a scratch robots root (fwSim.robotsRoot; never the user's own) and scratch folders
-// outside it: with no root set, Start and import are refused (a RootProblem: "Set robots root…");
-// with a root that is not there, Start is refused; the root made, an unreadable robot in it is
-// refused; start (the root mounted read-only at /robots, /tmp/fw_sim the world's own); import
-// root/rover as r1 while the world runs (placed from /robots/rover); edit its robot.yaml and
-// Reload: the edit is placed; a folder in the root not named as its robot, a folder outside the
-// root, a second checkout of rover are refused; root/rover_c as r2; the root changed while the
-// world runs: refused until a restart; stop, start (the saved list places both again; a remembered
-// robot outside the root is reported, not copied); reset; remove both. Not here: the dialogs, the views.
+// Steps, on a scratch robots root (fwSim.robotsRoot; never the user's own), a scratch world folder and scratch folders
+// outside the root: with no folder, or a folder without world.yaml, Start is refused (a WorldProblem); a default
+// world.yaml made; with no root set, Start and import are refused (a RootProblem); with a root that is not there, Start
+// is refused; an unreadable robot is refused; root/rover imported while the world is stopped (written to world.yaml,
+// placed when it starts); start (a GPU crash at boot starts it once more; the root read-only at /robots, the world's
+// folder read-only at /scene, the container labelled with it, /tmp/fw_sim the world's own); an import while the world
+// runs is refused until it is paused (a PauseProblem); root/rover_c as r2, paused, built after the resume; Reload
+// places an edit of robot.yaml (paused); a folder in the root not named as its robot, a folder outside the root, a
+// second checkout of rover are refused; the root changed while the world runs: refused until a restart; a box written
+// into world.yaml while paused is placed, and taken out again; a world.yaml robot the root does not have stops a Start;
+// stop, start (world.yaml's robots placed again where they stand in it); reset; remove both; another folder's world
+// running is not attached to; the list remembered before world.yaml is moved into it. Not here: the dialogs, the views.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { Memento, settings } from "./vscode_stub";
-import { Robots } from "../src/robots";
-import { WorldController } from "../src/world_controller";
+import { PauseProblem, Robots } from "../src/robots";
+import { WorldController, WorldProblem } from "../src/world_controller";
 import { RootProblem } from "../src/docker";
+import { defaultWorldText, loadWorld, setEntry, WORLD_FILE } from "../src/world_file";
 
 const out = { appendLine: (s: string) => { if (process.env.FW_SIM_E2E_LOG) console.log("  | " + s); }, show() {} };
 const failures: string[] = [];
@@ -31,23 +35,20 @@ async function waitFor(f: () => boolean, ms: number) {
 
 async function main() {
   const repo = path.resolve(__dirname, "..", "..", ".."); // dist/test -> the repo
-  const ctl = new WorldController(path.join(repo, "extension", "dist", "world"), out as never);
-  const memento = new Memento();
-  const robots = new Robots(ctl, memento as never);
-  const syncFailed: { text: string; root: boolean }[] = [];
-  ctl.on("attached", async () => {
-    const failed = await robots.sync();
-    for (const f of failed) console.log("sync failed: " + f.text);
-    syncFailed.push(...failed);
-  });
-  const name = ctl.state.config.containerName;
-  if (name === "fw_sim_world") throw new Error("refusing to run against the user's container (fw_sim_world)");
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-e2e-"));
   fs.chmodSync(scratch, 0o755);
+  let folders: string[] = []; // the window's folders
+  const ctl = new WorldController(path.join(repo, "extension", "dist", "world"), out as never, () => folders);
+  const memento = new Memento();
+  const robots = new Robots(ctl, memento as never);
+  const name = ctl.state.config.containerName;
+  if (name === "fw_sim_world") throw new Error("refusing to run against the user's container (fw_sim_world)");
   const root = path.join(scratch, "robots"), outside = path.join(scratch, "elsewhere"), other = path.join(scratch, "other");
+  const worldDir = path.join(scratch, "yard"), worldFile = path.join(worldDir, WORLD_FILE);
   const rover = path.join(root, "rover");
   fs.mkdirSync(outside);
   fs.mkdirSync(other, { mode: 0o755 });
+  fs.mkdirSync(worldDir, { mode: 0o755 });
   const variant = (dir: string, robotName: string) => { // a copy of the rover whose robot.yaml says robotName
     fs.cpSync(path.join(repo, "examples", "rover"), dir, { recursive: true });
     const y = path.join(dir, "robot.yaml");
@@ -60,8 +61,18 @@ async function main() {
     try { await f(); return { msg: "" } as { msg: string; e?: Error }; } catch (e) { return { msg: (e as Error).message, e: e as Error }; }
   };
   const rootProblem = (r: { e?: Error }, restart = false) => r.e instanceof RootProblem && r.e.restart === restart;
+  const status = async () => await ctl.request("status") as unknown as { epoch: number; resetting: boolean; paused: boolean; objects: Record<string, unknown> };
   try {
     await ctl.refresh();
+    const noFolder = await refusal(() => ctl.start());
+    check(noFolder.e instanceof WorldProblem && /no folder is open/.test(noFolder.msg), `no folder: Start is refused: ${noFolder.msg}`);
+    folders = [worldDir];
+    const noWorld = await refusal(() => ctl.start());
+    check(noWorld.e instanceof WorldProblem && /no world.yaml in/.test(noWorld.msg), `a folder without world.yaml: refused: ${noWorld.msg}`);
+    fs.writeFileSync(worldFile, defaultWorldText("yard"));
+    fs.chmodSync(worldFile, 0o644);
+    check(ctl.locate() === worldFile, "a default world.yaml is this window's world");
+
     settings.robotsRoot = "";
     const unset = await refusal(() => ctl.start());
     check(rootProblem(unset) && /no robots root is set/.test(unset.msg) && !ctl.running, `no robots root set: Start is refused: ${unset.msg}`);
@@ -79,13 +90,16 @@ async function main() {
     fs.chmodSync(path.join(root, "rover_u"), 0o700);
     const unreadable = await refusal(() => robots.add(path.join(root, "rover_u"), "r9"));
     check(unreadable.msg.includes("chmod -R o+rX") && robots.saved.length === 0, `an unreadable folder is refused: ${unreadable.msg}`);
+    const ns = await robots.add(rover, "r1");
+    check(ns === "r1" && JSON.stringify(loadWorld(worldFile).robots.r1) === JSON.stringify({ robot: "rover", position: [0, 0, 0], yaw: 0 }),
+      `imported root/rover as r1 while the world is stopped: written to world.yaml (${fs.readFileSync(worldFile, "utf8").match(/r1:.*$/m)?.[0]})`);
 
     // the first start crashes as Isaac did on the GPU now and then (a stand-in container prints its crash line and
     // exits); the controller must start the world once more by itself
     const realStart = ctl.docker.start.bind(ctl.docker);
     let starts = 0;
-    ctl.docker.start = async (c, worldDir, root) => {
-      if (starts++ > 0) return realStart(c, worldDir, root);
+    ctl.docker.start = async (c, wd, rt, world) => {
+      if (starts++ > 0) return realStart(c, wd, rt, world);
       await ctl.docker.run(["rm", "-f", c.containerName]);
       return (await ctl.docker.run(["run", "-d", "--name", c.containerName, "--entrypoint", "sh", c.image, "-c",
         "echo '[Error] [omni.rtx] GPU crash is detected. Trying to write crash dump into: x.nv-gpudmp'; sleep 1; exit 1"])).stdout.trim();
@@ -93,61 +107,94 @@ async function main() {
     await ctl.start();
     ctl.docker.start = realStart;
     check(starts === 2 && ctl.state.phase === "running", `a crash on the GPU while booting: started once more by itself (${starts} starts)`);
-    check(ctl.state.phase === "running", `the world runs (${name}, port ${ctl.state.config.controlPort})`);
+    check(ctl.state.phase === "running" && ctl.state.status?.name === "yard", `the world runs, named from world.yaml (${ctl.state.status?.name}; ${name}, port ${ctl.state.config.controlPort})`);
+    await waitFor(() => (inst()?.built.sensors.length ?? 0) > 0, 20_000);
+    check(inst()?.path === "/robots/rover/robot.yaml" && JSON.stringify(inst()?.built.sensors.sort()) === JSON.stringify(["front", "gps", "imu", "joints", "lidar", "odom"]),
+      `world.yaml's r1 placed when the world started, from /robots/rover, built: ${inst()?.built.sensors}`);
     const m = await ctl.docker.mounts(name);
-    check(m.get(root) === "/robots", `the robots root is mounted at /robots (${JSON.stringify([...m])})`);
-    const ro = await ctl.docker.run(["exec", name, "touch", "/robots/x"]);
-    check(ro.code !== 0, "read-only");
+    check(m.get(root) === "/robots" && m.get(worldDir) === "/scene", `the robots root at /robots, the world's folder at /scene (${JSON.stringify([...m])})`);
+    const ro = await ctl.docker.run(["exec", name, "sh", "-c", "touch /robots/x || touch /scene/x || echo neither"]);
+    check(ro.stdout.includes("neither"), "both read-only");
+    check(await ctl.docker.worldOf(name) === worldDir, "the container is labelled with the world's folder");
     const own = await ctl.docker.run(["exec", name, "sh", "-c", "echo $(id -u) $(stat -c %u /tmp/fw_sim /tmp/fw_sim/usd)"]);
     const [me, ...owners] = own.stdout.trim().split(/\s+/);
     check(owners.length === 2 && owners.every((o) => o === me), `/tmp/fw_sim and its usd/ are the world's user's ${me}, made at boot (${owners})`);
 
-    const ns = await robots.add(rover, "r1");
-    check(ns === "r1" && inst()?.path === "/robots/rover/robot.yaml", `imported root/rover as r1 while the world runs, from /robots/rover (${inst()?.path})`);
-    // built a physics step after it is placed (PhysX takes a robot in when it next simulates): the world's event says so
-    await waitFor(() => (inst()?.built.sensors.length ?? 0) > 0, 10_000);
-    check(JSON.stringify(inst()?.built.sensors.sort()) === JSON.stringify(["front", "gps", "imu", "joints", "lidar", "odom"]),
-      `built sensors: ${inst()?.built.sensors}`);
+    const running = await refusal(() => robots.add(path.join(root, "rover_c"), "r2"));
+    check(running.e instanceof PauseProblem && !inst("r2") && !loadWorld(worldFile).robots.r2, `an import while the world runs is refused: ${running.msg}`);
+    await ctl.request("pause");
+    await robots.add(path.join(root, "rover_c"), "r2");
+    check(inst("r2")?.path === "/robots/rover_c/robot.yaml" && JSON.stringify(loadWorld(worldFile).robots.r2?.position) === "[0,1,0]",
+      `paused: root/rover_c as r2, placed and written at (0, 1, 0) (${inst("r2")?.path})`);
+    await ctl.request("resume");
+    check(await waitFor(() => (inst("r2")?.built.sensors.length ?? 0) > 0, 10_000), `r2 built at the first step after the resume: ${inst("r2")?.built.sensors}`);
 
     const yaml = path.join(rover, "robot.yaml");
     fs.writeFileSync(yaml, fs.readFileSync(yaml, "utf8").replace(/^ *front:.*\n/m, ""));
+    const reloadRunning = await refusal(() => robots.reload("r1"));
+    check(reloadRunning.e instanceof PauseProblem, `Reload while the world runs is refused: ${reloadRunning.msg}`);
+    await ctl.request("pause");
     await robots.reload("r1");
+    await ctl.request("resume");
     const edited = await waitFor(() => !!inst() && !inst()!.declared.sensors.includes("front") && inst()!.built.sensors.length === 5, 60_000);
     check(edited, `an edit of robot.yaml in the folder is placed by Reload (sensors now ${inst()?.built.sensors})`);
 
+    await ctl.request("pause");
     const wrong = await refusal(() => robots.add(path.join(root, "wrongname"), "r3"));
     check(/rename the folder to rover_b/.test(wrong.msg), `a folder in the root not named as its robot is refused: ${wrong.msg}`);
     const out_ = await refusal(() => robots.add(path.join(outside, "rover_o"), "r3"));
     check(rootProblem(out_) && /is not in the robots root/.test(out_.msg) && !inst("r3"), `a folder outside the root is refused, not copied: ${out_.msg}`);
     const second = await refusal(() => robots.add(path.join(outside, "rover"), "r4"));
-    check(second.msg.includes(rover) && robots.saved.length === 1, `a second checkout of rover is refused: ${second.msg}`);
-
-    await robots.add(path.join(root, "rover_c"), "r2");
-    check(inst("r2")?.path === "/robots/rover_c/robot.yaml", `root/rover_c as r2 (${inst("r2")?.path})`);
+    check(second.msg.includes(rover) && robots.saved.length === 2, `a second checkout of rover is refused: ${second.msg}`);
 
     settings.robotsRoot = other;
     const moved = await refusal(() => robots.add(path.join(root, "wrongname"), "r5"));
     check(rootProblem(moved, true) && /restart the world/.test(moved.msg), `the root changed while the world runs: refused until a restart: ${moved.msg}`);
     settings.robotsRoot = root;
 
-    await memento.update("fwSim.robots", [...robots.saved, { folder: path.join(outside, "rover_o"), ns: "r6" }]); // remembered from before
+    setEntry(worldFile, "objects", "wall", { box: [0.2, 4, 2], position: [3, 0, 1] });
+    const placed = await robots.apply();
+    check(JSON.stringify((await status()).objects.wall) === JSON.stringify({ box: [0.2, 4, 2], position: [3, 0, 1] }),
+      `a box written into world.yaml while paused is placed: ${placed}`);
+    setEntry(worldFile, "objects", "wall", undefined);
+    await robots.apply();
+    check(!(await status()).objects.wall, "and taken out again");
+    await ctl.request("resume");
+
     await ctl.stop();
+    setEntry(worldFile, "robots", "r6", { robot: "rover_x", position: [0, 5, 0], yaw: 0 });
+    const gone = await refusal(() => ctl.start());
+    check(/r6 is a rover_x, but the robots root .* has no rover_x\/robot.yaml/.test(gone.msg) && !ctl.running, `a world.yaml robot the root does not have stops a Start: ${gone.msg}`);
+    setEntry(worldFile, "robots", "r6", undefined);
     await ctl.start();
-    const back = await waitFor(() => !!inst() && !!inst("r2") && inst()!.built.sensors.length > 0 && syncFailed.length > 0, 120_000);
-    check(back && ctl.state.instances.length === 2, `after a restart both are placed again (${ctl.state.instances.map((i) => i.ns)})`);
-    check(syncFailed.length === 1 && syncFailed[0].root && /r6 .*is not in the robots root/.test(syncFailed[0].text) && !inst("r6"),
-      `a remembered robot outside the root is reported, not copied: ${syncFailed[0]?.text}`);
-    await robots.remove("r6");
+    const back = await waitFor(() => !!inst() && !!inst("r2") && inst()!.built.sensors.length > 0, 120_000);
+    check(back && ctl.state.instances.length === 2 && JSON.stringify(inst("r2")?.position) === "[0,1,0]",
+      `after a restart world.yaml's robots are placed again where it says (${ctl.state.instances.map((i) => `${i.ns} at ${i.position}`)})`);
 
     const epoch = ctl.state.status?.epoch ?? 0;
     await ctl.request("reset");
     const started = await waitFor(() => (ctl.state.status?.epoch ?? 0) === epoch + 1, 15_000);
-    const st = await ctl.request("status") as unknown as { epoch: number; resetting: boolean };
+    const st = await status();
     check(started && st.epoch === epoch + 1 && !st.resetting, `reset: epoch ${epoch} -> ${st.epoch}, started again`);
 
+    await ctl.request("pause");
     await robots.remove("r1");
     await robots.remove("r2");
-    check(ctl.state.instances.length === 0 && robots.saved.length === 0, "removed both from the world and from the list");
+    check(ctl.state.instances.length === 0 && robots.saved.length === 0, "removed both from the world and from world.yaml");
+
+    const elsewhere = path.join(scratch, "field");
+    fs.mkdirSync(elsewhere);
+    fs.writeFileSync(path.join(elsewhere, WORLD_FILE), defaultWorldText("field"));
+    const otherCtl = new WorldController(path.join(repo, "extension", "dist", "world"), out as never, () => [elsewhere]);
+    await otherCtl.refresh();
+    check(otherCtl.state.phase === "elsewhere" && !otherCtl.running && (otherCtl.state.detail ?? "").includes(worldDir),
+      `another folder's window does not attach to this world: ${otherCtl.state.phase}: ${otherCtl.state.detail}`);
+    otherCtl.dispose();
+
+    await memento.update("fwSim.robots", [{ folder: rover, ns: "r7" }, { folder: path.join(outside, "rover_o"), ns: "r8" }]);
+    const legacy = await robots.adoptLegacy();
+    check(!!loadWorld(worldFile).robots.r7 && !loadWorld(worldFile).robots.r8 && memento.get("fwSim.robots") === undefined && /r8 .*not added/.test(legacy.join(" ")),
+      `the robots remembered before world.yaml are moved into it (outside the root: reported): ${legacy}`);
   } finally {
     await ctl.stop().catch(() => undefined);
     await ctl.docker.run(["rm", "-f", name]);

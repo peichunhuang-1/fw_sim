@@ -9,10 +9,22 @@ import { WorldConfig } from "./settings";
 
 /** Where things live inside the container. */
 export const IN_CONTAINER = {
-  world: "/fw_sim/world",
+  world: "/fw_sim/world", // the world server's code (the extension's dist/world)
   robots: ROBOTS_ROOT, // the robots root, mounted read-only: /robots/<name> (robotDir)
+  scene: "/scene", // the world's folder (its world.yaml and what it refers to), read-only
   isaac: "/isaac-sim",
 };
+
+/** The container's label that says whose world it is: the world's folder on this machine. */
+export const WORLD_LABEL = "fw_sim.world";
+
+/** The world a container is started with: its folder (mounted at /scene) and what the server builds, as JSON
+ *  (world_file.ts wire; the server reads it from FW_SIM_WORLD, not an argument: Isaac's python.sh preloads libcarb,
+ *  which reads the command line itself and crashed on the JSON there). */
+export interface WorldRun {
+  folder: string;
+  json: string;
+}
 
 /** The robots root (fwSim.robotsRoot, one folder per robot, named as its robot.yaml's name) is
  *  mounted read-only at /robots, so a robot under it is at /robots/<name> in the world, the same
@@ -82,8 +94,8 @@ export function rosEnv(c: WorldConfig, hostEnv: NodeJS.ProcessEnv = process.env)
 
 /** The `docker run` arguments for the world container. `worldDir` is the world server's source on the
  *  host; `root` the robots root to mount ("": none; the caller checks that it exists). */
-export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.ProcessEnv = process.env, root = ""): string[] {
-  const env = {
+export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.ProcessEnv = process.env, root = "", world?: WorldRun): string[] {
+  const env: Record<string, string> = {
     ACCEPT_EULA: "Y", PRIVACY_CONSENT: "Y", PYTHONPATH: IN_CONTAINER.world,
     // no Omniverse Hub (a local cache for omniverse:// assets, which the world never loads): without it omni.client
     // tries to launch one at every start and logs ~40 warnings in the first 11 s
@@ -95,21 +107,21 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--gpus", "all",
     "--network", "host", "--ipc", "host", // the protocol's advice for containers on one machine
     "--label", "fw_sim=world",
+    ...(world ? ["--label", `${WORLD_LABEL}=${world.folder}`] : []),
     "-v", `${worldDir}:${IN_CONTAINER.world}:ro`,
     ...rootMount(root),
+    ...(world ? ["--mount", ["type=bind", `source=${path.resolve(world.folder)}`, `target=${IN_CONTAINER.scene}`, "readonly"].map(csvField).join(",")] : []),
   ];
+  if (world) env.FW_SIM_WORLD = world.json;
   for (const [vol, path] of Object.entries(CACHE_VOLUMES)) args.push("-v", `${vol}:${path}:rw`);
   for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
   args.push(...c.extraDockerArgs);
   args.push("--entrypoint", `${IN_CONTAINER.isaac}/python.sh`, c.image);
   args.push("-m", "fw_world.main",
     "--port", String(c.controlPort),
-    "--name", c.worldName,
-    "--dt", String(c.physicsDt),
     "--render-dt", String(c.renderDt),
     "--rtf", String(c.rtf),
-    "--cpu-threads", String(c.cpuThreads),
-    "--geo-origin", `${c.geoOrigin.lat},${c.geoOrigin.lon},${c.geoOrigin.alt}`);
+    "--cpu-threads", String(c.cpuThreads));
   if (c.startPaused) args.push("--paused");
   return args;
 }
@@ -214,10 +226,16 @@ export class Docker {
     return r.code === 0 ? (r.stdout.trim() as ContainerState) : "none";
   }
 
-  async start(c: WorldConfig, worldDir: string, root = ""): Promise<string> {
+  async start(c: WorldConfig, worldDir: string, root = "", world?: WorldRun): Promise<string> {
     if ((await this.state(c.containerName)) !== "none") await this.remove(c.containerName);
     await this.ok(prepareArgs(c.image), "preparing the cache volumes");
-    return this.ok(runArgs(c, worldDir, process.env, root), "docker run");
+    return this.ok(runArgs(c, worldDir, process.env, root, world), "docker run");
+  }
+
+  /** The world's folder a container was started with (its WORLD_LABEL), or "" (none, or started without one). */
+  async worldOf(name: string): Promise<string> {
+    const r = await this.run(["container", "inspect", "--format", `{{index .Config.Labels "${WORLD_LABEL}"}}`, name]);
+    return r.code === 0 ? r.stdout.trim().replace(/^<no value>$/, "") : "";
   }
 
   /** The container's bind mounts: host folder -> path in the container. */

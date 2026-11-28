@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Adding a robot to a running world leaves the robots already there where they are (plan S2 to-do), from outside.
+"""Adding a robot to a world leaves the robots already there where they are (plan S2 to-do), from outside.
 
     python3 tests/check_add_robot.py [--port 47812] [--ns r1] [--robot-yaml /robots/rover/robot.yaml]
 
 With r1 in the world (tests/test_world.sh rover), this drives r1's base 0.3 m/s for 2 s of world time, stops it,
-then adds a static box 2 m away, places a second rover (r9, 1 m to the side) and removes it again. It expects r9
-to be built in full (a physics step after it is placed), and r1 not to move at any of the three (it jumped back to
-where it was placed while omni.physx.fabric did not track a robot added mid-run: the plan, S2 to-do).
+then adds a static box 2 m away, places a second rover (r9, 1 m to the side) and removes it again. The world changes
+only while paused (plan 2026-11-28-plan-viewer-and-world-folder.md, W9), so each of the three is made paused and the
+world resumed. It expects r9 to be built in full (at the first physics step after the resume), and r1 not to move at
+any of the three (it jumped back to where it was placed while omni.physx.fabric did not track a robot added mid-run,
+and a robot added while paused loaded the physics again: the plans).
 Exit status 0 when everything holds.
 """
 
@@ -83,11 +85,22 @@ def main():
             problems.append(f"{what} moved {a.ns} by {d:.3f} m")
         before = now
 
-    r = request(a.port, "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[before[0] - 2.0, before[1] - 2.0, 0.1])
+    def paused(cmd, **fields):
+        """`cmd` with the world paused (it changes only then), resumed after"""
+        request(a.port, "pause")
+        try:
+            return request(a.port, cmd, **fields)
+        finally:
+            request(a.port, "resume")
+
+    refused = request(a.port, "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[0, 0, 0])
+    if refused.get("ok") or "paused" not in str(refused.get("error")):
+        problems.append(f"a change while the world runs was not refused: {refused}")
+    r = paused("add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[before[0] - 2.0, before[1] - 2.0, 0.1])
     if not r.get("ok"):
         problems.append(f"add a box: {r.get('error')}")
     jumped("adding a box")
-    r = request(a.port, "add_instance", robot_yaml=a.robot_yaml, ns="r9", position=[before[0], before[1] + 1.0, 0.0])
+    r = paused("add_instance", robot_yaml=a.robot_yaml, ns="r9", position=[before[0], before[1] + 1.0, 0.0])
     if not r.get("ok"):
         problems.append(f"add r9: {r.get('error')}")
     else:
@@ -97,7 +110,7 @@ def main():
         r9 = next((i for i in st["world"]["instances"] if i["ns"] == "r9"), None)
         if r9 is None or sorted(r9["sensors"]) != declared["sensors"] or list(r9["truth"]) != declared["truth"]:
             problems.append(f"r9 not built in full: {r9 and (sorted(r9['sensors']), list(r9['truth']))} of {declared}")
-        r = request(a.port, "remove_instance", ns="r9")
+        r = paused("remove_instance", ns="r9")
         if not r.get("ok"):
             problems.append(f"remove r9: {r.get('error')}")
         jumped("removing r9")

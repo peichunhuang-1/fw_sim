@@ -47,7 +47,7 @@ const isNumber = (x: unknown): x is number => typeof x === "number" && Number.is
 
 /** A gps entry, as protocol.py's check_gps: rate required, noise {horizontal, vertical} >= 0, no origin. */
 function checkGps(e: Entry, where: string) {
-  if ("origin" in e) throw new RobotError(`${where}: a gps entry has no origin: the site is the world's (fwSim.geoOrigin, sent as geo_origin)`);
+  if ("origin" in e) throw new RobotError(`${where}: a gps entry has no origin: the site is the world's (world.yaml's geo_origin, sent as geo_origin)`);
   if (e.rate === undefined || e.rate === null) throw new RobotError(`${where}: a gps entry needs rate: (Hz)`);
   const noise = e.noise ?? {};
   if (typeof noise !== "object" || Array.isArray(noise) || Object.keys(noise).some((k) => k !== "horizontal" && k !== "vertical")) {

@@ -21,6 +21,7 @@ const PHASE: Record<ControllerState["phase"], [string, string]> = {
   running: ["running", "pass-filled"],
   stopping: ["stopping", "loading~spin"],
   failed: ["failed", "error"],
+  elsewhere: ["another folder's world is running", "warning"],
 };
 
 export function secs(t_ns: number): string {
@@ -43,6 +44,8 @@ export class WorldView implements vscode.TreeDataProvider<Item> {
     if (i) return i.children;
     const s = this.ctl.state;
     const c = s.config;
+    // no world in this window: nothing, so the view's welcome (create one, open a folder) shows
+    if (!s.worldFile && !["running", "starting", "stopping", "elsewhere"].includes(s.phase)) return [];
     const [label, icon] = PHASE[s.phase];
     const top: Item[] = [];
     let phase = label;
@@ -53,6 +56,13 @@ export class WorldView implements vscode.TreeDataProvider<Item> {
       contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
     }));
     if (s.detail) top.push(new Item("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
+    if (s.worldFile) {
+      top.push(new Item("world.yaml", s.worldFile + (s.worldChanged ? " · changed: applies at the next pause" : ""), {
+        iconPath: new vscode.ThemeIcon(s.worldChanged ? "diff-modified" : "file"),
+        command: { command: "fwSim.openWorld", title: "Open world.yaml" },
+        tooltip: s.worldChanged ? "world.yaml changed while the world runs: the change applies when you pause it" : "this window's world",
+      }));
+    }
     if (s.status) {
       const st = s.status;
       top.push(new Item("Time", `${secs(st.t_ns)} · step ${st.k} · epoch ${st.epoch}`, { iconPath: new vscode.ThemeIcon("clock") }));

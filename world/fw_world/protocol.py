@@ -95,7 +95,7 @@ def check_gps(e, where):
     """A gps entry: rate (Hz) required; noise {horizontal, vertical}: Gaussian sigmas in m, default 0.
     The origin is the world's (--geo-origin, sent as geo_origin), not the robot's."""
     if "origin" in e:
-        raise RobotError(f"{where}: a gps entry has no origin: the site is the world's (fwSim.geoOrigin, sent as geo_origin)")
+        raise RobotError(f"{where}: a gps entry has no origin: the site is the world's (world.yaml's geo_origin, sent as geo_origin)")
     if e.get("rate") is None:
         raise RobotError(f"{where}: a gps entry needs rate: (Hz)")
     noise = e.get("noise", {})
@@ -120,6 +120,48 @@ def check_geo_origin(lat, lon, alt):
 
 def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+FW_WORLD = 1  # world.yaml's version; the extension reads the file and sends the world as JSON (--world)
+
+
+def world_spec(d):
+    """The world the extension sends (--world, JSON; it reads and checks world.yaml, extension/src/world_file.ts),
+    with this side's defaults filled in. A ValueError names what does not fit: the extension's checks come first,
+    these only guard the shape (a test, or another client, may send it too)."""
+    if not isinstance(d, dict) or d.get("fw_world") != FW_WORLD:
+        raise ValueError(f"the world must be an object with fw_world: {FW_WORLD}")
+
+    def vec(v, what, positive=False):
+        if not (isinstance(v, list) and len(v) == 3 and all(_number(x) for x in v)) or (positive and min(v) <= 0):
+            raise ValueError(f"{what} must be [x, y, z]{', each above 0' if positive else ''}, got {v!r}")
+        return [float(x) for x in v]
+
+    def names(section):
+        m = d.get(section) or {}
+        if not isinstance(m, dict) or not all(isinstance(k, str) and NAME.match(k) for k in m):
+            raise ValueError(f"{section}: a map of names (a-z, 0-9 and _)")
+        return m
+
+    g = d.get("geo_origin") or {}
+    geo = check_geo_origin(g.get("lat", GEO_ORIGIN[0]), g.get("lon", GEO_ORIGIN[1]), g.get("alt", GEO_ORIGIN[2]))
+    dt = d.get("physics_dt", 0.002)
+    light = d.get("light", 1000.0)
+    if not _number(dt) or dt <= 0 or not _number(light) or light < 0:
+        raise ValueError(f"physics_dt must be above 0 and light at least 0, got {dt!r}, {light!r}")
+    objects = {n: {"box": vec(o.get("box"), f"objects.{n}.box", True), "position": vec(o.get("position", [0, 0, 0]), f"objects.{n}.position")}
+               for n, o in names("objects").items()}
+    robots = {}
+    for ns, r in names("robots").items():
+        if not isinstance(r.get("robot_yaml"), str) or not _number(r.get("yaw", 0)):
+            raise ValueError(f"robots.{ns}: needs robot_yaml (a path in the world), and yaw a number (degrees)")
+        robots[ns] = {"robot_yaml": r["robot_yaml"], "position": vec(r.get("position", [0, 0, 0]), f"robots.{ns}.position"),
+                      "yaw": float(r.get("yaw", 0))}
+    name = d.get("name", "fw_sim")
+    if not isinstance(name, str) or not name:
+        raise ValueError(f"name must be a non-empty string, got {name!r}")
+    return {"name": name, "physics_dt": float(dt), "geo_origin": geo, "ground": bool(d.get("ground", True)),
+            "light": float(light), "objects": objects, "robots": robots}
 
 
 def check_hardware(section, path="robot.yaml"):

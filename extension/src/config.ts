@@ -13,9 +13,7 @@ export function readConfig(): WorldConfig {
     ...DEFAULTS,
     image: get("image"),
     containerName: get("containerName"),
-    worldName: get("worldName"),
     controlPort: get("controlPort"),
-    physicsDt: get("physicsDt"),
     renderDt: get("renderDt"),
     rtf: get("rtf"),
     startPaused: get("startPaused"),
@@ -26,6 +24,5 @@ export function readConfig(): WorldConfig {
     env: get("env"),
     extraDockerArgs: get("extraDockerArgs"),
     robotsRoot: expandHome(get("robotsRoot")),
-    geoOrigin: { ...DEFAULTS.geoOrigin, ...get("geoOrigin") },
   };
 }

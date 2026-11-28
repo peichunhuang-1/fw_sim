@@ -4,7 +4,11 @@
 # extension's world (extension/src/docker.ts runArgs).
 #
 #   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
-#   tests/test_world.sh rover [ns]            place the rover from /robots/rover (default ns r1)
+#   tests/test_world.sh rover [ns]            place the rover from /robots/rover (default ns r1): the world changes
+#                                             only while paused, so it pauses, places it, and resumes
+#
+# The world it builds (fw_world.main's FW_SIM_WORLD, the JSON the extension makes of world.yaml): FW_SIM_TEST_WORLD, a
+# JSON file, default tests/fixtures/world.json (a ground, a light, no robots).
 #   tests/test_world.sh stop                  remove the container
 #   tests/test_world.sh logs                  follow its log
 #
@@ -17,6 +21,7 @@ DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
 IMAGE=nvcr.io/nvidia/isaac-sim:6.1.0
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 ROBOTS=$(cd "${FW_SIM_TEST_ROBOTS:-$HERE/examples}" && pwd)
+WORLD=${FW_SIM_TEST_WORLD:-$HERE/tests/fixtures/world.json}
 VOLS=(fw_sim_cache_main:/isaac-sim/.cache fw_sim_cache_compute:/isaac-sim/.nv/ComputeCache
       fw_sim_cache_logs:/isaac-sim/.nvidia-omniverse/logs fw_sim_cache_config:/isaac-sim/.nvidia-omniverse/config
       fw_sim_cache_data:/isaac-sim/.local/share/ov/data fw_sim_cache_pkg:/isaac-sim/.local/share/ov/pkg
@@ -39,7 +44,8 @@ start)
             -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
             -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
             -e FASTRTPS_DEFAULT_PROFILES_FILE=/fw_sim/world/fastdds_udp.xml -e OMNICLIENT_HUB_MODE=disabled \
-            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --name fw_sim_test "$@" >/dev/null
+            -e FW_SIM_WORLD="$(cat "$WORLD")" \
+            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT "$@" >/dev/null
         for _ in $(seq 300); do
             ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
             [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || break
@@ -54,7 +60,10 @@ start)
         docker logs --tail 50 $NAME; exit 1
     done ;;
 rover)
-    ctl add_instance robot_yaml=/robots/rover/robot.yaml ns="${2:-r1}" ;;
+    paused=$(ctl status | python3 -c 'import json, sys; print(json.load(sys.stdin)["paused"])')
+    ctl pause >/dev/null
+    ctl add_instance robot_yaml=/robots/rover/robot.yaml ns="${2:-r1}"
+    [ "$paused" = True ] || ctl resume >/dev/null ;;
 stop) docker rm -f $NAME >/dev/null 2>&1 || true; echo "$NAME removed" ;;
 logs) docker logs -f $NAME ;;
 *) echo "usage: $0 start|rover [ns]|stop|logs"; exit 2 ;;

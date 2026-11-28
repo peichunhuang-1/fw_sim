@@ -25,10 +25,17 @@ mk l32 "channels: 32, samples: 1024"
 chmod -R o+rX "$ROOT"
 trap '"$HERE/test_world.sh" stop >/dev/null; rm -rf "$ROOT"' EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@"; }
+# the world it opens with: N of robot $1 side by side, 1 m apart, and the objects $3 (JSON), as the extension sends a
+# world.yaml (fw_world.main's FW_SIM_WORLD)
+world_json() {
+  python3 -c 'import json, sys
+robot, n, objects = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])
+print(json.dumps({"fw_world": 1, "name": "fw_sim_test", "objects": objects,
+                  "robots": {f"r{i}": {"robot_yaml": f"/robots/{robot}/robot.yaml", "position": [0, i - 1, 0]} for i in range(1, n + 1)}}))' "$1" "$2" "${3:-{\}}"
+}
 run() {  # robot count
-  FW_SIM_TEST_ROBOTS="$ROOT" "$HERE/test_world.sh" start >/dev/null
-  for i in $(seq 1 $2); do ctl add_instance robot_yaml=/robots/$1/robot.yaml ns=r$i "position=[0,$((i - 1)),0]" >/dev/null; done
-  ctl add_box name=wall 'size=[0.2,20,2]' 'position=[3.0,0,1]' >/dev/null
+  world_json "$1" "$2" '{"wall": {"box": [0.2, 20, 2], "position": [3.0, 0, 1]}}' > "$ROOT/world.json"
+  FW_SIM_TEST_ROBOTS="$ROOT" FW_SIM_TEST_WORLD="$ROOT/world.json" "$HERE/test_world.sh" start >/dev/null
   sleep 4
   v=$(for _ in 1 2 3 4 5; do ctl status | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["lidar_ms"], d["rtf"], d["publish_ms"])'; sleep 1; done)
   echo "$v" | awk -v r=$1 -v n=$2 '{l+=$1; f+=$2; p+=$3; k++} END {printf "%-4s x %d: one scan %.3f ms, publish %.3f ms a step, rtf %.2f\n", r, n, l/k, p/k, f/k}'
