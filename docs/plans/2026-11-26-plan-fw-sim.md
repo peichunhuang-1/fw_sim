@@ -586,6 +586,6 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 真 VS Code 測試 `tests/test_vscode.sh --vsix`（0.1.2 的 vsix 裝好後測）：15 個通過，包括第二台 rover 的確認訊息寫 `robots: <name>: { kind: rover, instance: r2 }`。
 - **待使用者決定**（fw-0d 提出）：
   - [x] `fwSim.sensorQos: best_effort` 會讓 fw 收不到感測器資料：已決定並完成，見上面「資料 topic 一律 reliable」。
-  - [ ] `robot_dir` 現在對 extension 放的機器人一定會有（root 必填）。要不要在協定裡改成必有（例如寫進 proto_minor 1），是協定的決定；fw 目前不需要依賴它。
+  - [x] `robot_dir` 現在對 extension 放的機器人一定會有（root 必填）。要不要在協定裡改成必有：使用者 2026-11-28 決定**先不改**，維持選用；fw 目前不需要依賴它。
 - **新的待查**：
   - [ ] 2026-11-28 測試世界第一次啟動時，Isaac 在 Vulkan 初始化（`libcarb.graphics-vulkan`、`gpu_foundation`）時 segfault，log 說「GPU crash is detected」；那時 fw_world 的程式還沒開始跑。第二次啟動就正常。原因未知（driver 595.84）；再發生時看 `kit/logs` 裡的 `.nv-gpudmp`。
