@@ -1,8 +1,9 @@
 #!/bin/bash
-# Is a camera's image the scene at its stamp? A test world of its own (tests/test_world.sh: fw_sim_test, port
-# 47812, ROS_DOMAIN_ID 78) with a robots root of this script's own: rover_depth, the example rover with one depth
-# camera on cam_link and its base_twist and truth (examples/rover is not edited). A wall stands 2.9 m ahead; then
-# tests/check_render_latency.py drives at it and compares each image's depth with the truth at its stamp.
+# Are a camera's image and a lidar's scan the scene at their stamp? A test world of its own (tests/test_world.sh:
+# fw_sim_test, port 47812, ROS_DOMAIN_ID 78) with a robots root of this script's own: rover_depth, the example rover
+# with one depth camera on cam_link, a 16-channel lidar on lidar_link, its base_twist and truth (examples/rover is
+# not edited). A wall stands 2.9 m ahead; then tests/check_render_latency.py drives at it and compares each image's
+# depth and each scan's range ahead with the truth at its stamp.
 #
 #   tests/check_render_latency.sh [world args, e.g. --render-dt 0.02]   (FW_SIM_KEEP=1 leaves the world running;
 #   FW_SIM_LATENCY_ARGS=--show prints every image)
@@ -17,6 +18,7 @@ name: rover_depth
 model: urdf/rover.urdf
 sensors:
   depth: { kind: depth, frame: cam_link, rate: 10, width: 64, height: 48 }
+  lidar: { kind: lidar, frame: lidar_link, rate: 10, channels: 16, vertical_fov: 30 }
 actuators:
   base: { kind: base_twist }
 truth: [base_link]

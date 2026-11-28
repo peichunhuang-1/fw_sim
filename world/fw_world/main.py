@@ -101,7 +101,9 @@ class WorldServer:
         self.next_prune = 0.0
         self.sensors = {}  # ns -> sensors.InstanceSensors
         self.make_sensors = lambda inst: self.new_sensors(inst, InstanceSensors(
-            inst, self.ros.node, data_qos(), self.log, lambda name: self.instances.link_path(inst.ns, name)))
+            inst, self.ros.node, data_qos(), self.log, lambda name: self.instances.link_path(inst.ns, name),
+            lambda: self.rayscene))
+        self.rayscene = None  # rayscene.RayScene: the collision shapes on the GPU, made when a lidar is first built
         self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, data_qos(), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
         self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
@@ -366,6 +368,7 @@ class WorldServer:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
         if self.rebind_tries is None:
             self.resync_fabric()
+        self.build_rayscene(stage)
         rates = [r for s in self.sensors.values() for r in s.camera_rates()]
         self.render_grid = self.protocol.render_grid(rates, self.dt)
         if len(set(rates)) > 1:
@@ -377,6 +380,17 @@ class WorldServer:
             self.log(f"{ns}: built sensors {inst.sensors or 'none'}, actuators {inst.actuators or 'none'}, "
                      f"truth {inst.truth or 'none'}")
 
+    def build_rayscene(self, stage):
+        """The lidars' world (rayscene.py), made again from the stage's colliders at every bind: robots and boxes
+        added or removed, a reset."""
+        if not any(s.lidars for s in self.sensors.values()):
+            return
+        if self.rayscene is None:
+            from .rayscene import RayScene
+
+            self.rayscene = RayScene(self.log)
+        self.rayscene.build(stage, self.sensors)
+
     # -- control channel -----------------------------------------------------------------
     def status(self):
         return {"mode": self.mode, "name": self.args.name, "paused": self.paused, "k": self.k,
@@ -385,6 +399,7 @@ class WorldServer:
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
                 "renders_per_s": round(getattr(self, "renders_per_s", 0.0), 1),
                 "apply_ms": round(getattr(self, "apply_ms", 0.0), 3), "publish_ms": round(getattr(self, "publish_ms", 0.0), 3),
+                "lidar_ms": round(getattr(self, "lidar_ms", 0.0), 3),
                 "instances": self.instance_summaries(), **self.participants.snapshot()}
 
     def handle(self, req):
@@ -524,6 +539,11 @@ class WorldServer:
             self.step_ms, self.apply_ms, self.publish_ms = per_step(c["step"]), per_step(c["apply"]), per_step(c["publish"])
             self.render_ms = 1e3 * c["render"] / c["renders"] if c["renders"] else 0.0
             self.renders_per_s = c["renders"] / (now - start)  # wall
+            scans = [s.lidar_cost for s in self.sensors.values()]
+            n = sum(x[1] for x in scans)
+            self.lidar_ms = 1e3 * sum(x[0] for x in scans) / n if n else 0.0  # one scan, wall (its rays and the move)
+            for x in scans:
+                x[:] = [0.0, 0]
             self.cost = dict(NO_COST)
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),

@@ -72,7 +72,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
 | `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用世界的 `fwSim.geoOrigin` 換算成經緯度 |
 | `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8。stamp 是畫面那一刻的時間；影像晚一個 render（0.1 s）才送出，像真的相機有一個 frame 的延遲 |
-| `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2 |
+| `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2（只有打到東西的點，在 `lidar_link` 的座標裡）。掃描是那一步的場景，打到的是碰撞形狀（物理碰得到的東西），看不到自己這台機器人。多層：在 robot.yaml 的這一項加 `channels: 16`（層數）與 `vertical_fov: 30`（上下總角度，度）；其他可設的有 `samples`（每圈點數，預設 360）、`fov`（水平角度，預設 360）、`range_min`（0.1 m）、`range_max`（30 m）、`scan: true`（改送 LaserScan，只能一層） |
 | `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |
 | `base` | base_twist | `/r1/base/cmd` | 直接給車身速度（運動學）；送全 0 會停下並放開，輪子才推得動 |
 | `base_link` | truth | `/r1/truth/base_link` | 每步一次，真值 pose 與速度（`world` → `base_link`） |

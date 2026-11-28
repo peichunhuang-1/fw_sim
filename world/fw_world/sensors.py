@@ -9,6 +9,9 @@ camera, depth and lidar (S4) are made in perception.py and published from here; 
 have no source yet, so they are not built and not listed in /fw_sim/world (fw goes by that list).
 """
 
+import array
+import time
+
 import numpy as np
 
 from . import kinematics as km
@@ -37,9 +40,10 @@ class InstanceSensors:
     """The S2 publishers of one instance. Publishers live as long as the instance; the physics
     binding (`bind`) is redone whenever the physics view is rebuilt (an instance added or removed)."""
 
-    def __init__(self, inst, node, qos, log, link_path):
-        """link_path(name): the prim of the frame called `name` in this instance (Instances.link_path)."""
-        self.inst, self.node, self.qos, self.log, self.link_path = inst, node, qos, log, link_path
+    def __init__(self, inst, node, qos, log, link_path, scene=None):
+        """link_path(name): the prim of the frame called `name` in this instance (Instances.link_path).
+        scene(): the world's rayscene.RayScene, which its lidars cast their rays in."""
+        self.inst, self.node, self.qos, self.log, self.link_path, self.scene = inst, node, qos, log, link_path, scene
         self.view = None
         self.pubs = {}  # sensor name -> (entry, publisher)
         self.truth_pubs = {}  # link -> publisher
@@ -55,6 +59,7 @@ class InstanceSensors:
         self.geo_origin = protocol.GEO_ORIGIN  # the world's (lat, lon, alt) of (0, 0, 0): set by the world
         self.epoch = 0
         self.rngs = {}  # sensor name -> numpy Generator, restarted at every reset
+        self.lidar_cost = [0.0, 0]  # wall seconds of lidar scans and how many, since the world last read it (status)
 
     # -- building ------------------------------------------------------------------------
     def warn_once(self, key, text):
@@ -153,7 +158,7 @@ class InstanceSensors:
                 if kind == "lidar" and n not in self.lidars:
                     from .perception import Lidar
 
-                    self.lidars[n] = Lidar(n, e, self.inst.prim)
+                    self.lidars[n] = Lidar(n, e, self.inst.ns, self.scene)
             except ValueError as err:
                 self.warn_once(("bad", n), f"{ns}/{n}: not built: {err}")
                 continue
@@ -274,7 +279,10 @@ class InstanceSensors:
             elif kind == "lidar":
                 s = state(frame)
                 L = self.lidars[n]
-                ranges = L.scan(s.p, s.q)
+                t0 = time.perf_counter()
+                ranges = L.scan(s.p, s.q, k)
+                self.lidar_cost[0] += time.perf_counter() - t0
+                self.lidar_cost[1] += 1
                 m = laser_msg(stamp, frame, L, ranges) if e.get("scan") else cloud_msg(stamp, frame, L, ranges)
             else:
                 idx = self.dofs[n]
@@ -363,7 +371,7 @@ def image_msg(stamp, frame, w, h, encoding, step, data):
 
     m = _header(Image(), stamp, frame)
     m.width, m.height, m.encoding, m.step = w, h, encoding, step
-    m.data = data
+    m.data = as_uint8(data)
     return m
 
 
@@ -378,6 +386,13 @@ def camera_info_msg(stamp, frame, w, h, k):
     m.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
     m.p = [k[0], 0.0, k[2], 0.0, 0.0, k[4], k[5], 0.0, 0.0, 0.0, 1.0, 0.0]
     return m
+
+
+def as_uint8(data):
+    """Bytes for a uint8[] field (Image.data, PointCloud2.data) as an array.array('B'): rclpy takes that as it is,
+    but checks bytes one element at a time when set and again when serialized (393 KB: 28 + 33 ms, against 0.03 +
+    0.2 ms; plan, "lidar on the GPU")."""
+    return array.array("B", data)
 
 
 def laser_msg(stamp, frame, lidar, ranges):
@@ -401,5 +416,5 @@ def cloud_msg(stamp, frame, lidar, ranges):
     m.height, m.width = 1, len(pts)
     m.fields = [PointField(name=c, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, c in enumerate("xyz")]
     m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 12, 12 * len(pts), True
-    m.data = pts.tobytes()
+    m.data = as_uint8(pts.tobytes())
     return m

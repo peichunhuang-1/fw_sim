@@ -317,7 +317,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - 兩台時 RTF 0.58，因為兩台的相機時間沒有對齊，要分開 render，lidar 也加倍，每台每步還要發布約 0.7 ms。
     - 資料都照世界的時間，所以結果正確，只是比 wall time 慢。
 - **S4 新增的待辦**：
-  - [ ] **lidar 改成一次批次 raycast**：可以用 Isaac 的 PhysX lidar（C++，`isaacsim.sensors.physx`，已經 deprecated）、RTX lidar（要 render），或自己用 warp 在 GPU 上打光線。目標是一次掃描小於 1 ms。
+  - [x] **lidar 改成一次批次 raycast**：可以用 Isaac 的 PhysX lidar（C++，`isaacsim.sensors.physx`，已經 deprecated）、RTX lidar（要 render），或自己用 warp 在 GPU 上打光線。目標是一次掃描小於 1 ms。（2026-11-28 做了：warp，一次掃描約 0.6 ms，見「lidar 改在 GPU 上」。）
   - [x] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。（已做，使用者決定：見「相機共用一個 render 時間格」。）
   - [x] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
     - 2026-11-28 量了（`tests/check_render_latency.sh`：depth 相機以 0.3 m/s 開向牆，每張影像中央的深度對照 stamp 那一步的 truth），**確實晚一個 render**：影像比 stamp 舊 +100.00 ms（10 Hz，散佈 0.34 ms），也就是剛 render 完讀 annotator，拿到的是上一次 render（任何一次 app.update）的畫面。
@@ -325,7 +325,37 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - 結果：影像比 stamp 晚一個 render 才送出（10 Hz 時晚 0.1 s），像真的相機有一個 frame 的延遲，stamp 是畫面的時間。每個 epoch 的第一次相機 render 不送影像（這個 epoch 還沒有畫面）；reset 時會清掉 render 的時間。
     - 驗證：check_world（rate 與 stamp 都在 step 格上）、check_reset、fw 的 s7（lockstep，兩個 epoch 逐步相同）都通過。
     - fw-0d：fw 不假設影像的 stamp 就是它到達的那一步（bridge 照 header.stamp 收，不丟、不重排）。要注意的只有 `ON_SYNC`：依 stamp 配對影像的 block，`MAX_WAIT` 要比一個 render 長，和真的相機一樣由 block 自己設定。寫進協定的句子已交給 fw-0d，等 fw 的使用者同意。
-  - [ ] 相機的雜訊、曝光，以及 lidar 的多層（`channels`）都還沒做。
+  - [ ] 相機的雜訊、曝光都還沒做。lidar 的多層（`channels`）2026-11-28 做了。
+
+## lidar 改在 GPU 上（2026-11-28，使用者同意）
+
+S4 的 lidar 是 CPU 上的 PhysX raycast，Python 每條光線呼叫一次：一圈 360 條要 1.8 ms，多層做不到（16 層就要約 29 ms）。改成在 GPU 上打光線，順便做了多層。
+
+- **先試了 RTX lidar，沒有採用**（`isaacsim.sensors.experimental.rtx`，探查用的程式在 session 的 scratchpad，沒有放進 repo）：
+  - 能用：不帶 asset 的 OmniLidar prim 不必從 NVIDIA 的伺服器下載，掃描的樣式（層數、角度、頻率）都是 prim 的屬性；距離正確（2.500 m 的牆讀 2.500）。
+  - 成本：一個 16×360 的 lidar 讓一次 render 多約 2 ms；讀出並解析一次掃描 0.25 ms；Isaac 預設的 128×3600 多約 5 ms，解析 1.1 ms。
+  - 不採用的原因是時間：lidar 依 physics 的時間在自己的 tick 上掃描，但掃描顯示的場景比讀到它時舊 1 到 3 次 render，看 render 的頻率而定（只在 lidar 到期時 render 就是 2 次，10 Hz 時 0.2 s）；它的 `timestampNs` 是 tick 的計數，不是模擬時間；把它的 render product 關掉再打開，它就再也不掃描了；Isaac 的 zero-delay 設定（`hydraEngine.waitIdle`、`checkForHydraRenderComplete`）也沒有改變這些。要給正確的 stamp，就得看相機的 render 格怎麼排來推算，很脆弱。
+  - 以後要模擬真的 lidar 型號（強度、材質、Ouster 的樣式）時可以再拿出來。
+- **採用：自己用 warp 在 GPU 上打光線**（`world/fw_world/rayscene.py`、`raykernels.py`，warp 1.16 本來就在 Isaac 裡，`fw_sim.kit` 有 `omni.warp.core`）：
+  - 打到的東西跟 PhysX 碰撞的一樣：每個有 `CollisionAPI` 的 prim（Cube、Sphere、Cylinder、Capsule、Cone、Plane、Mesh）在世界 bind 感測器時（加減機器人或方塊、reset）轉成三角形一次。不屬於任何機器人的（地面、方塊）合成一個靜態 mesh；地面的碰撞 Plane 在 PhysX 裡是無限大，這裡是邊長 2×10 km 的正方形。每台機器人一個 mesh，頂點跟著它所屬的 link。
+  - 某一步有 lidar 到期時，先把每台機器人的 mesh 移到 PhysX 這一步的 link pose（一個 kernel，再 refit BVH；同一步不管幾個 lidar 只做一次），再打光線。所以掃描是這一步的場景，跟以前一樣看不到自己這台機器人，也不用 render。
+  - Mesh 碰撞形狀打到的是它的三角形（PhysX 對會動的 mesh 可能用 convex 近似）；不屬於機器人的剛體目前當成靜態（現在場景裡沒有這種東西）。
+  - robot.yaml 的 lidar 多了 `channels`（層數，預設 1）與 `vertical_fov`（上下總角度，多層時預設 30 度）；`scan: true`（LaserScan）只能一層。PointCloud2 的點一層一層排，從最低的一層開始。
+- **結果**（`tests/bench_lidar.sh`，status 新增的 `lidar_ms`：一次掃描的 wall ms，含移動 mesh）：
+
+  | lidar | 光線數 | 一次掃描 | 發訊息（每步平均） | RTF |
+  |---|---|---|---|---|
+  | 1×360 | 360 | 0.59 ms | 0.26 ms | 1.00 |
+  | 16×360 | 5760 | 0.60 ms | 0.26 ms | 1.00 |
+  | 32×1024 | 32768 | 0.62 ms | 0.27 ms | 1.00 |
+  | 8 台，各 16×360 | 46080 | 0.55 ms | 1.61 ms | 0.59 |
+
+  - 一次掃描的成本幾乎都是固定開銷（kernel 啟動、同步、讀回），跟光線數無關；以前一圈 360 條在 CPU 上 1.8 ms。8 台時剩下的成本是每台每步的 truth（見「physics 能不能讓 CPU 與 GPU 自己分配」）。
+  - `tests/check_render_latency.sh` 現在也查 lidar（rover 加一個 16 層 lidar，開向牆，每次掃描正前方牆上的點對照 stamp 那一步的 truth）：depth 與 lidar 都比 stamp 舊 +0.00 ms（散佈 0.00 ms）。
+  - `check_world`：範例 rover 的 lidar 10.0 Hz，牆在 2.9 m 時 71 點（一圈 360 條裡大約 ±35° 打到牆）。
+- **順便找到的：rclpy 的 `uint8[]` 欄位給 `bytes` 非常慢**：一個 393 KB 的 PointCloud2，設定 `data` 要 28 ms、序列化 33 ms，因為 rclpy 一個一個元素檢查；給 `array.array('B')` 只要 0.03 與 0.2 ms。32×1024 的 lidar 本來每次掃描要約 100 ms 在這上面（RTF 0.61），改了之後 RTF 1.00。相機的影像也一樣改了（`sensors.as_uint8`）：64×48 的 rgb 影像以前每張約 1.5 ms，640×480 的 rgb 會是約 140 ms。
+- [ ] lidar 的雜訊（距離的高斯雜訊，像 gps 的 `noise`）與強度還沒做。
+- [ ] 不屬於機器人、會動的剛體（以後場景裡可以推的東西）要跟著 PhysX 的 pose 移動。
 
 ## P2 reset、P3 lockstep 結果（2026-11-27）
 
@@ -640,7 +670,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   | 空的世界 | 0% | 1.8 GB | 30 W |
   | rover，相機 10 Hz | 5% | 2.6 GB | 45 W |
   - 一次 render 約 6 ms（RTX，64×48 也一樣，固定成本為主）；同一個 render 格上的相機共用一次。
-  - GPU 還可以做的（都還沒做）：lidar 改成在 GPU 上打光線（warp，或 RTX lidar），取代現在 CPU 上每圈 1.8 ms 的 Python raycast；相機與 depth 的雜訊在 GPU 上加；要 deformable、particle 時，physics 再改回 GPU（rigid 的機器人到 32 台 GPU 都沒有比較快，見下一項）。
+  - GPU 還可以做的：lidar 改成在 GPU 上打光線，取代 CPU 上每圈 1.8 ms 的 Python raycast（2026-11-28 做了，warp：見「lidar 改在 GPU 上」）；相機與 depth 的雜訊在 GPU 上加（還沒做）；要 deformable、particle 時，physics 再改回 GPU（rigid 的機器人到 32 台 GPU 都沒有比較快，見下一項）。
   - 目前的瓶頸是 CPU 和 RAM，不是 GPU：VRAM 用了 2.6 / 16 GB。
 - [x] **physics 能不能讓 CPU 與 GPU 自己分配**（2026-11-28，使用者問）：一個 PhysX 場景同時只能在一個 device 上，換 device 要停下 timeline 再 play（等於重新載入 physics），所以只能在 Start 或 reset 時依場景大小選。先量了交叉點：世界加了 `--physics-device cpu|gpu`（預設 cpu），`tests/bench_physics.sh` 放 N 台只有關節、base_twist 與 truth 的 rover（沒有相機、lidar），全部以 0.3 m/s 開，`--rtf 0`（能多快就多快），取 5 秒的 `status` 平均。
   | 台數 | CPU physics | GPU physics | 整步（CPU） | 送出指令 | 發訊息 | RTF |
