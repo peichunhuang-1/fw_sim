@@ -17,6 +17,8 @@ import time
 
 from .protocol import GEO_ORIGIN, check_geo_origin
 
+# a step's wall seconds, summed over the status window: commands applied, the physics, renders, messages sent
+NO_COST = {"apply": 0.0, "step": 0.0, "publish": 0.0, "steps": 0, "render": 0.0, "renders": 0}
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="fw_sim world server")
@@ -36,6 +38,9 @@ def parse_args(argv):
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
     p.add_argument("--geo-origin", default=",".join(str(x) for x in GEO_ORIGIN), metavar="LAT,LON,ALT",
                    help="the WGS84 point of the world's (0, 0, 0): gps sensors convert from it; sent as geo_origin")
+    p.add_argument("--physics-device", choices=["cpu", "gpu"], default="cpu",
+                   help="cpu (default): the whole PhysX scene on the CPU (a robot or two step ~6x faster); gpu: Isaac's "
+                        "default scene, GPU dynamics and broadphase (for many robots; tests/bench_physics.sh)")
     p.add_argument("--cpu-threads", type=int, default=1,
                    help="Kit's worker threads (carb.tasking, TBB). Idle workers spin between steps (~0.6 of a core "
                         "each) and the world needs none: PhysX runs on the stepping thread (fw_sim.kit), and a step, "
@@ -121,8 +126,9 @@ class WorldServer:
         # CPU device (which the numpy tensor views need). A robot added to the running GPU pipeline raised CUDA
         # error 700 ("Simulation cannot continue"); on the CPU a robot or two costs no more, and it is the
         # deterministic path lockstep relies on.
-        SimulationManager.enable_gpu_dynamics(False)
-        SimulationManager.set_broadphase_type("MBP")
+        if args.physics_device == "cpu":
+            SimulationManager.enable_gpu_dynamics(False)
+            SimulationManager.set_broadphase_type("MBP")
         self.physics_config = (f"physics on {SimulationManager.get_device()}, broadphase {SimulationManager.get_broadphase_type()}, "
                                f"gpu dynamics {SimulationManager.is_gpu_dynamics_enabled()}")
         # replicator's annotators (cameras, S4) stay empty unless it captures while the timeline plays
@@ -139,7 +145,7 @@ class WorldServer:
         self.control = ControlServer(args.host, args.port)
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
         self.rtf = 0.0
-        self.cost = {"step": 0.0, "steps": 0, "render": 0.0, "renders": 0}  # wall seconds, this window
+        self.cost = dict(NO_COST)  # wall seconds, this window
 
     # -- logging -------------------------------------------------------------------------
     def log(self, text, level="info"):
@@ -378,6 +384,7 @@ class WorldServer:
                 "render_dt": (self.render_every or 0) * self.dt, "rtf_target": self.args.rtf, "rtf": round(self.rtf, 3),
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
                 "renders_per_s": round(getattr(self, "renders_per_s", 0.0), 1),
+                "apply_ms": round(getattr(self, "apply_ms", 0.0), 3), "publish_ms": round(getattr(self, "publish_ms", 0.0), 3),
                 "instances": self.instance_summaries(), **self.participants.snapshot()}
 
     def handle(self, req):
@@ -475,6 +482,7 @@ class WorldServer:
 
     # -- stepping ------------------------------------------------------------------------
     def physics_step(self):
+        ta = time.perf_counter()
         for a in self.actuators.values():  # commands that arrived since the last step apply now
             a.apply(self.dt)
         t0 = time.perf_counter()
@@ -493,10 +501,13 @@ class WorldServer:
             self.render()  # cameras due: one frame for all of them
             self.cost["render"] += time.perf_counter() - tr
             self.cost["renders"] += 1
+        tp = time.perf_counter()
         for s in self.sensors.values():  # this step's data, then its /clock
             s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.image_t_ns)
         self.ros.publish_clock(self.t_ns)
+        self.cost["apply"] += t0 - ta
         self.cost["step"] += t1 - t0
+        self.cost["publish"] += time.perf_counter() - tp
         self.cost["steps"] += 1
         if self.render_every and self.k % self.render_every == 0 and not rendered:
             self.render()
@@ -509,10 +520,11 @@ class WorldServer:
             self.rtf = (self.k - k0) * self.dt / (now - start)
             self.rate_window = (now, self.k)
             c = self.cost
-            self.step_ms = 1e3 * c["step"] / c["steps"] if c["steps"] else 0.0
+            per_step = lambda x: 1e3 * x / c["steps"] if c["steps"] else 0.0  # noqa: E731
+            self.step_ms, self.apply_ms, self.publish_ms = per_step(c["step"]), per_step(c["apply"]), per_step(c["publish"])
             self.render_ms = 1e3 * c["render"] / c["renders"] if c["renders"] else 0.0
             self.renders_per_s = c["renders"] / (now - start)  # wall
-            self.cost = {"step": 0.0, "steps": 0, "render": 0.0, "renders": 0}
+            self.cost = dict(NO_COST)
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),
                                     "render_ms": round(self.render_ms, 2)})

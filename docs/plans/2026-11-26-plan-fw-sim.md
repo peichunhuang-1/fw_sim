@@ -640,5 +640,16 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   | 空的世界 | 0% | 1.8 GB | 30 W |
   | rover，相機 10 Hz | 5% | 2.6 GB | 45 W |
   - 一次 render 約 6 ms（RTX，64×48 也一樣，固定成本為主）；同一個 render 格上的相機共用一次。
-  - GPU 還可以做的（都還沒做）：lidar 改成在 GPU 上打光線（warp，或 RTX lidar），取代現在 CPU 上每圈 1.8 ms 的 Python raycast；相機與 depth 的雜訊在 GPU 上加；機器人很多（幾十台以上）或要 deformable、particle 時，physics 再改回 GPU（一兩台時 CPU 快 6 倍）。
+  - GPU 還可以做的（都還沒做）：lidar 改成在 GPU 上打光線（warp，或 RTX lidar），取代現在 CPU 上每圈 1.8 ms 的 Python raycast；相機與 depth 的雜訊在 GPU 上加；要 deformable、particle 時，physics 再改回 GPU（rigid 的機器人到 32 台 GPU 都沒有比較快，見下一項）。
   - 目前的瓶頸是 CPU 和 RAM，不是 GPU：VRAM 用了 2.6 / 16 GB。
+- [x] **physics 能不能讓 CPU 與 GPU 自己分配**（2026-11-28，使用者問）：一個 PhysX 場景同時只能在一個 device 上，換 device 要停下 timeline 再 play（等於重新載入 physics），所以只能在 Start 或 reset 時依場景大小選。先量了交叉點：世界加了 `--physics-device cpu|gpu`（預設 cpu），`tests/bench_physics.sh` 放 N 台只有關節、base_twist 與 truth 的 rover（沒有相機、lidar），全部以 0.3 m/s 開，`--rtf 0`（能多快就多快），取 5 秒的 `status` 平均。
+  | 台數 | CPU physics | GPU physics | 整步（CPU） | 送出指令 | 發訊息 | RTF |
+  |---|---|---|---|---|---|---|
+  | 1 | 0.35 ms | 1.79 ms | 1.37 ms | 0.08 ms | 0.33 ms | 1.46 |
+  | 4 | 0.59 ms | 0.58 ms | 2.77 ms | 0.24 ms | 1.07 ms | 0.72 |
+  | 16 | 1.62 ms | 1.59 ms | 8.76 ms | 0.89 ms | 4.24 ms | 0.23 |
+  | 32 | 2.97 ms | 2.95 ms | 17.07 ms | 1.81 ms | 8.63 ms | 0.12 |
+  - 結論：到 32 台 GPU 都沒有比 CPU 快（4 台以上一樣，1 台時 CPU 快 5 倍），所以不做自動選擇，預設留在 CPU；`--physics-device gpu` 留給以後的大場景或 deformable、particle 再量。兩種 device 的 RTF 一樣，因為瓶頸不在 physics。
+  - 機器人多時真正的成本在 Python 這邊，每台每步約 0.5 ms：發訊息每台每步 0.27 ms（這個 rover 每步兩則：truth 與沒有設 rate 的 joint_state，也就是每台每秒 1000 則，每則約 0.13 ms，含讀 tensor view 與 rclpy 序列化），送出指令每台 0.06 ms，其他（`spin_once`、控制通道）每台約 0.1 ms。32 台時 physics 只佔一步的 17%。
+  - status 多了 `apply_ms`、`publish_ms`（每步送出指令、發訊息的 wall ms），跟 `step_ms` 一起看。
+  - [ ] 機器人多（十幾台以上）時要省的是這部分，不是換 device：所有機器人共用一個 articulation view、一次讀完 tensor（現在每台各讀一次）；truth 與 joint_state 給預設 rate（現在沒設就是每步）；再不夠就把發訊息搬到 C++（OmniGraph 的 ROS 2 publisher 或自己的 rclcpp）。
