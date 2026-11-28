@@ -204,6 +204,20 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - 2026-11-28 fw 的寫法改了（fw `85fe765`）：機器人只寫在 `robots:`，舊的 `sim: { robot, instance }` 是錯誤。比對的方式沒有變。見 `docs/plans/2026-11-28-plan-fw-robots.md`。
 - **S2 新增的待辦**：
   - [ ] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
+    - 2026-11-28 查過（`tests/check_add_robot.py`：r1 開動之後，加一個方塊、再加一台 r9、再移除）：
+      - 不只是第一台：世界在跑時加入的**每一台**，PhysX 都要到下一次 simulate 才讀進來，所以剛加完時 view 裡什麼都沒有。原本因此每次都重新載入 physics（stop/play）。
+      - 現在改成：世界自己在跑時（realtime、沒暫停、沒在 reset），等下一個 physics step 再 bind（最多 10 步），bind 好就再發布一次 `/fw_sim/world`。不再 stop/play，也不再偷偷多走一步 physics。世界不在跑時（lockstep 停在第 0 步、暫停、reset 中）照舊重新載入，因為等不到下一步。
+      - **還沒解決**：PhysX 讀進一個新的 articulation 時，其他機器人會回到放進來的位置（r1 從 0.58 m 跳回 0）。和重新載入無關（不重新載入也一樣），加方塊不會。原因應該是 PhysX 從 USD 重新讀場景，而 `physics.updateToUsd` 關掉之後 USD 一直是放進來的位置。試過但沒用：先把機器人設成 inactive 再啟用；`flush_changes()`（讓 PhysX 馬上讀進來，但在 GPU 的 pipeline 上引起 CUDA error 700）；`update_transformations(updateToUsd)` 把目前的 pose 寫進一個 USD layer（有 Fabric 時什麼都沒寫）。可能的解法：自己把每個 link 的 pose 與速度寫進一個 USD layer，reset 時清掉。目前 `check_add_robot` 把這一項報成 WARN（`--strict` 時算失敗）。
+      - 對使用者的影響：世界在跑、fw 正在驅動一台機器人時再匯入第二台，第一台會跳回原位。一般流程（先放好機器人，再接 fw）不受影響。
+- [x] **PhysX 整個場景改在 CPU 上**（2026-11-28，查上一項時發現）：Isaac 預設的場景即使 device 是 cpu（numpy 的 tensor view 需要），也開著 GPU dynamics 與 GPU broadphase。改成 `enable_gpu_dynamics(False)`、broadphase MBP 之後：
+  - 機器人在動時每步 physics 從 1.78 ms 降到 0.27–0.30 ms；靜止時從約 0.45 ms 降到 0.20 ms（`status` 的 `step_ms`）。「機器人在動時每步的成本」那一段量的 1.78 ms，大部分其實是 GPU pipeline 的成本。
+  - 在 GPU pipeline 上加入機器人可能引起 CUDA error 700（「Simulation cannot continue」），CPU 上沒有這個問題；CPU 也是 lockstep 要的決定性路線。
+  - 開機的 log 會寫出 physics 跑在哪裡（`physics on cpu, broadphase MBP, gpu dynamics False`）。
+- [x] **控制通道的 TCP self-connect**（2026-11-28，查測試世界兩次開不起來時發現）：等世界開機時，client 一直連 127.0.0.1:<port>；port（47811、47812）在 Linux 的 ephemeral 範圍（32768–60999）裡，kernel 有時把同一個 port 給 client 當來源，連線就連到自己（`ss` 看得到 `127.0.0.1:47812 → 127.0.0.1:47812`）。這條連線佔住 port，世界開機時 bind 就失敗（`Errno 98 Address already in use`）。
+  - extension 的 `WorldClient.connect` 與 `tests/world_ctl.py` 現在把連到自己的連線當成「沒有人在聽」，關掉再試。使用者的世界（47811）在 Start 時也可能遇到，只是還沒發生過。
+  - `tests/test_world.sh start` 也會先等 port 空出來。
+- **驗證**（CPU 場景、延後 bind、self-connect 之後）：check_add_robot（r9 一步後建好；r1 的跳回是已知的 WARN）、check_world、check_actuators、check_reset 通過；fw 的 s5 通過（0.979 m，原本 0.981：CPU 的解算略有不同），s7 兩個 epoch 逐步相同；`npm run e2e` 通過；真 VS Code `--vsix`（0.1.3）15 個通過。
+  - e2e 與 VS Code 測試原本在匯入後馬上讀「建好了哪些」，現在要等世界的事件（晚一個 physics step），兩個測試都改成等它。
   - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
   - [ ] IMU 和 odometry 的雜訊、bias、漂移：robot.yaml 可以加世界自己的欄位（例如 `noise:`）。
   - [x] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。（已做：訊息重用，見「S4 的 RTF：便宜的那幾項」。）

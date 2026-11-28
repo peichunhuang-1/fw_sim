@@ -114,7 +114,12 @@ suite("fw sim in VS Code", () => {
     api.ui.pickFolder = async () => rover;
     api.ui.ask = async (o: vscode.InputBoxOptions) => { assert.strictEqual(o.value, "r1", "proposes r1"); return "r1"; };
     await vscode.commands.executeCommand("fwSim.addRobot");
-    const [r1] = await until("r1 in the Robots view", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1);
+    await until("r1 in the Robots view", () => api.views.instances.getChildren(), (v: vscode.TreeItem[]) => v.length === 1);
+    // built a physics step after it is placed (PhysX takes a robot in when it next simulates); an item's children are
+    // made with it, so r1 is taken again once its sensors are built
+    await until("r1's sensors built", () => api.views.instances.getChildren(api.views.instances.getChildren()[0]),
+      (k: vscode.TreeItem[]) => k.some((i) => i.label === "sensors" && i.description === "6/6 built"), 10_000);
+    const [r1] = api.views.instances.getChildren();
     assert.strictEqual(r1.label, "r1");
     assert.strictEqual(r1.description, "rover · in the world");
     assert.strictEqual(r1.contextValue, "fwSim.instance.placed");

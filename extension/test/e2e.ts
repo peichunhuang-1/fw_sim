@@ -92,13 +92,15 @@ async function main() {
 
     const ns = await robots.add(rover, "r1");
     check(ns === "r1" && inst()?.path === "/robots/rover/robot.yaml", `imported root/rover as r1 while the world runs, from /robots/rover (${inst()?.path})`);
+    // built a physics step after it is placed (PhysX takes a robot in when it next simulates): the world's event says so
+    await waitFor(() => (inst()?.built.sensors.length ?? 0) > 0, 10_000);
     check(JSON.stringify(inst()?.built.sensors.sort()) === JSON.stringify(["front", "gps", "imu", "joints", "lidar", "odom"]),
       `built sensors: ${inst()?.built.sensors}`);
 
     const yaml = path.join(rover, "robot.yaml");
     fs.writeFileSync(yaml, fs.readFileSync(yaml, "utf8").replace(/^ *front:.*\n/m, ""));
     await robots.reload("r1");
-    const edited = await waitFor(() => !!inst() && !inst()!.declared.sensors.includes("front"), 60_000);
+    const edited = await waitFor(() => !!inst() && !inst()!.declared.sensors.includes("front") && inst()!.built.sensors.length === 5, 60_000);
     check(edited, `an edit of robot.yaml in the folder is placed by Reload (sensors now ${inst()?.built.sensors})`);
 
     const wrong = await refusal(() => robots.add(path.join(root, "wrongname"), "r3"));

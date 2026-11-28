@@ -105,6 +105,7 @@ class WorldServer:
         # in this epoch yet, so no image to publish.
         self.last_render_ns = self.image_t_ns = None
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
+        self.rebind_tries = None  # a robot placed while the world steps: binding is tried again after each step
         self.gravity = (0.0, 0.0, -9.81)
 
         # Isaac Sim 6.x experimental API: physics and rendering are stepped separately
@@ -115,6 +116,14 @@ class WorldServer:
 
         UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/fw_sim_light").CreateIntensityAttr(1000.0)  # cameras see
         SimulationManager.set_physics_dt(args.dt)
+        # The whole PhysX scene on the CPU: Isaac's default scene has GPU dynamics and a GPU broadphase even with the
+        # CPU device (which the numpy tensor views need). A robot added to the running GPU pipeline raised CUDA
+        # error 700 ("Simulation cannot continue"); on the CPU a robot or two costs no more, and it is the
+        # deterministic path lockstep relies on.
+        SimulationManager.enable_gpu_dynamics(False)
+        SimulationManager.set_broadphase_type("MBP")
+        self.physics_config = (f"physics on {SimulationManager.get_device()}, broadphase {SimulationManager.get_broadphase_type()}, "
+                               f"gpu dynamics {SimulationManager.is_gpu_dynamics_enabled()}")
         # replicator's annotators (cameras, S4) stay empty unless it captures while the timeline plays
         import carb
 
@@ -306,23 +315,36 @@ class WorldServer:
         self.gravity = tuple(float(x) for x in (g if not hasattr(g, "x") else (g.x, g.y, g.z)))
         return stage
 
-    def bind_sensors(self):
-        """Bind every instance's sensors to a new physics view. A robot added while the physics runs
-        sometimes reaches PhysX incomplete (only its root body, no joints: seen with the first robot
-        of a new world); then the physics is loaded again from USD once (timeline stop and play,
-        which puts every robot back where USD has it)."""
+    REBIND_STEPS = 10  # physics steps a robot added while the physics runs may take to reach PhysX in full
+
+    def stepping(self):
+        """Whether the world steps on its own now: realtime and not paused or resetting. In lockstep a step waits for
+        fw (at step 0 for its first box), so a robot placed then cannot wait for one."""
+        return self.mode == "realtime" and not self.paused and not self.reset_wait.pending
+
+    def bind_sensors(self, tries=0):
+        """Bind every instance's sensors to a new physics view. PhysX takes in a robot added while the physics runs
+        only when it next simulates, so until then the robot's view holds nothing: while the world steps on its own,
+        binding is tried again after each physics step (physics_step), for up to REBIND_STEPS steps. Otherwise (or
+        after that) the physics is loaded again from USD (timeline stop and play, which steps PhysX once).
+        Either way PhysX taking in a new articulation puts the other robots back where they were placed (USD has
+        those poses: physics.updateToUsd is off); see the plan, tests/check_add_robot.py."""
+        self.rebind_tries = None
         if not self.sensors:
             self.render_grid = None
             return
-        for attempt in (1, 2):
+        stage = self.make_sim_view()
+        problems = [why for why in (s.bind(self.sim_view, stage) for s in self.sensors.values()) if why]
+        if problems and tries < self.REBIND_STEPS and self.stepping():
+            self.rebind_tries = tries + 1  # the complete ones are bound below now, the rest after the next step
+            if tries == 0:
+                self.log(f"{'; '.join(problems)}: binding again after the next physics step")
+        elif problems:
+            self.log(f"{'; '.join(problems)}: loading the physics again", "warn")
+            self.reload_physics()
             stage = self.make_sim_view()
             problems = [why for why in (s.bind(self.sim_view, stage) for s in self.sensors.values()) if why]
-            if not problems:
-                break
-            if attempt == 1:
-                self.log(f"{'; '.join(problems)}: loading the physics again", "warn")
-                self.reload_physics()
-            else:
+            if problems:
                 self.log(f"{'; '.join(problems)}: still incomplete; its sensors are not built", "error")
         rates = [r for s in self.sensors.values() for r in s.camera_rates()]
         self.render_grid = self.protocol.render_grid(rates, self.dt)
@@ -446,6 +468,10 @@ class WorldServer:
         t1 = time.perf_counter()
         self.k += 1
         self.t_ns += self.dt_ns
+        if self.rebind_tries is not None:  # a robot placed since the last step: PhysX has it now
+            self.bind_sensors(self.rebind_tries)
+            if self.rebind_tries is None:
+                self.publish_world()  # what was built is what fw may bind
         grid = self.render_grid
         rendered = any(s.needs_render(self.k, self.dt, grid) for s in self.sensors.values())
         if rendered:
@@ -482,7 +508,7 @@ class WorldServer:
         self.ros.publish_clock(self.t_ns)
         if self.mode == "lockstep":
             self.publish_step_msg()  # step 0: the start time, no data (rule 1)
-        self.log(f"world '{self.args.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, "
+        self.log(f"world '{self.args.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, {self.physics_config}, "
                  f"render {f'every {self.render_every} steps' if self.render_every else 'on demand'}, rtf {self.args.rtf or 'max'}")
         next_wall = time.monotonic()
         while self.app.is_running() and not self.quit:

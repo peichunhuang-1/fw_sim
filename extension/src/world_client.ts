@@ -80,7 +80,18 @@ export class WorldClient extends EventEmitter {
       const s = net.createConnection({ host: this.host, port: this.port });
       const timer = setTimeout(() => { s.destroy(); reject(new Error("timed out")); }, timeoutMs);
       s.setEncoding("utf8");
-      s.once("connect", () => { clearTimeout(timer); this.sock = s; resolve(); });
+      s.once("connect", () => {
+        clearTimeout(timer);
+        if (s.localPort === s.remotePort && s.localAddress === s.remoteAddress) {
+          // a TCP self-connect: nothing listens yet and the kernel gave this socket the world's port as its source
+          // (47811 is in the ephemeral range). Held open, it would keep the booting world from binding that port.
+          s.destroy();
+          reject(new Error(`nothing listens on ${this.port} (the connection reached itself)`));
+          return;
+        }
+        this.sock = s;
+        resolve();
+      });
       s.once("error", (e) => { clearTimeout(timer); reject(e); });
       s.on("data", (d: string) => this.data(d));
       s.on("close", () => {

@@ -17,6 +17,11 @@ import sys
 
 def request(port, cmd, timeout=300, **fields):
     s = socket.create_connection(("127.0.0.1", port), timeout=timeout)
+    if s.getsockname() == s.getpeername():
+        # a TCP self-connect: nothing listens yet, and the kernel gave this socket the port itself as its source
+        # (47812 is in the ephemeral range). Held open, it would keep the booting world from binding its port.
+        s.close()
+        raise ConnectionRefusedError(f"nothing listens on {port} (the connection reached itself)")
     s.sendall((json.dumps({"id": 1, "cmd": cmd, **fields}) + "\n").encode())
     buf = b""
     while True:

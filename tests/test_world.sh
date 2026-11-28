@@ -28,6 +28,8 @@ case "$1" in
 start)
     shift
     docker rm -f $NAME >/dev/null 2>&1 || true
+    # a world just removed may still hold its control port for a moment (host network): wait for it
+    for _ in $(seq 40); do ss -ltn 2>/dev/null | grep -q ":$PORT " || break; sleep 0.25; done
     v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
     docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
     docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
