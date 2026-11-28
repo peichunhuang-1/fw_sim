@@ -7,8 +7,17 @@
 #
 #   tests/check_render_latency.sh [world args, e.g. --render-dt 0.02]   (FW_SIM_KEEP=1 leaves the world running;
 #   FW_SIM_LATENCY_ARGS=--show prints every image)
+#
+# Without world args it runs twice: renders on demand (the cameras' own), then a render every physics step
+# (--render-dt 0.002). A camera's annotator holds the latest frame the renderer finished, which with renders a step
+# apart is not the last render's: an image must still be stamped with its own frame's step (perception.Camera's
+# ReferenceTime; plan 2026-11-28-plan-viewer-and-world-folder.md, V2).
 set -eo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
+if [ $# -eq 0 ] && [ -z "$FW_SIM_LATENCY_ONE" ]; then
+    FW_SIM_LATENCY_ONE=1 "$0" && echo "== a render every physics step" && FW_SIM_LATENCY_ONE=1 "$0" --render-dt 0.002
+    exit $?
+fi
 ROOT=$(mktemp -d /tmp/fw-sim-latency-XXXXXX)
 chmod 755 "$ROOT"
 cp -r "$HERE/../examples/rover" "$ROOT/rover_depth"

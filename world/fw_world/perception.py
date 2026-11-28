@@ -13,7 +13,9 @@ the frame's xy plane, tilted from -vertical_fov/2 to +vertical_fov/2 (one ring: 
 more than one channel), `range_min` (0.1), `range_max` (30). PointCloud2 (x, y, z float32, the hits only, in the
 frame, ring by ring from the lowest) or, with `scan: true` (one channel only), LaserScan (inf where nothing is hit).
 
-Images are stamped with the step they were rendered at; header.frame_id is the entry's frame.
+Images are stamped with the step they were rendered at, read from the frame itself (the ReferenceTime annotator):
+the annotators hold the latest frame the renderer finished, which is not always the last render's. header.frame_id
+is the entry's frame.
 """
 
 import math
@@ -50,6 +52,9 @@ class Camera:
         kind = entry["kind"]
         self.annotator = rep.AnnotatorRegistry.get_annotator("rgb" if kind == "camera" else "distance_to_image_plane")
         self.annotator.attach([self.rp])
+        # the simulated time of the frame the annotators hold: an image is stamped with it (WorldServer.stamp_of)
+        self.ref = rep.AnnotatorRegistry.get_annotator("ReferenceTime")
+        self.ref.attach([self.rp])
         f = self.w / 2 / math.tan(fov / 2)
         self.k = [f, 0.0, self.w / 2, 0.0, f, self.h / 2, 0.0, 0.0, 1.0]
 
@@ -64,9 +69,17 @@ class Camera:
         img = np.ascontiguousarray(data, dtype=np.float32)
         return "32FC1", self.w * 4, img.tobytes()
 
+    def frame_time(self):
+        """The simulated time (s) of the frame the annotators hold, or None."""
+        r = self.ref.get_data()
+        if isinstance(r, dict) and r.get("referenceTimeDenominator"):
+            return r["referenceTimeNumerator"] / r["referenceTimeDenominator"]
+        return None
+
     def destroy(self):
         try:
             self.annotator.detach([self.rp])
+            self.ref.detach([self.rp])
             self.rp.destroy()
         except Exception:
             pass

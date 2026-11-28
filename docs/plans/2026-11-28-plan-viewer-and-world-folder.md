@@ -180,7 +180,15 @@
 ## 分期（決定後再定）
 
 - W-1：世界資料夾與世界檔（W1–W11、W9 的細節）；mode 跟著 fw（要 fw 一起改）。
-- V-0：影像用 `ReferenceTime` 當 stamp，加上 `check_render_latency` 檢查 render 靠得很近的情況。
+- [x] V-0：影像用 `ReferenceTime` 當 stamp，加上 `check_render_latency` 檢查 render 靠得很近的情況。（2026-11-28 做完）
+  - 修之前：`check_render_latency.sh --render-dt 0.002`（每一步都 render）時，depth 的 stamp 晚了 +2.00 ms，也就是一步，FAIL。
+  - 做法：
+    - 每台相機的 render product 多接一個 `ReferenceTime` annotator（`Camera.frame_time`）。
+    - 世界記下每次 render 的模擬時間和它的 t_ns（`WorldServer.renders`、`stamp_of`，每個 epoch 清空）。
+    - 影像用自己畫面那次 render 的 t_ns 當 stamp；不是這個 epoch 的 render，或已經發過的畫面，就不發。
+  - 修之後：兩種 render 方式 depth 都是 ±0.00 ms。
+  - `check_render_latency.sh` 不帶參數時兩種都跑。
+  - check_world（front 10.0 Hz）、check_add_robot（0.0000 m）、check_reset、fw 的 s5、s7 都通過。
 - V-1：webview。先做感測器相機，以及世界檔裡的固定與跟隨相機；RTSP 串流加上 Node 的 RTSP 客戶端、WebCodecs；fps 自動讓路。
 - V-2：自由視角：視角在本地，pose 預測，只補旋轉的 timewarp。
 - W-2：編輯：放物件、移動物件；從畫面點選物件，可以用 instance segmentation 找出 prim。

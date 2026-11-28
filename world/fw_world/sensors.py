@@ -59,7 +59,8 @@ class InstanceSensors:
         self.geo_origin = protocol.GEO_ORIGIN  # the world's (lat, lon, alt) of (0, 0, 0): set by the world
         self.epoch = 0
         self.rngs = {}  # sensor name -> numpy Generator, restarted at every reset
-        self.lidar_cost = [0.0, 0]  # wall seconds of lidar scans and how many, since the world last read it (status)
+        self.lidar_cost = [0.0, 0]
+        self.last_shot = {}  # camera name -> t_ns of the frame it last published (a frame goes out once)  # wall seconds of lidar scans and how many, since the world last read it (status)
 
     # -- building ------------------------------------------------------------------------
     def warn_once(self, key, text):
@@ -184,6 +185,7 @@ class InstanceSensors:
         sensor's noise starts its sequence again (so every epoch draws the same noise)."""
         self.odom_origin.clear()
         self.sent.clear()
+        self.last_shot.clear()
         self.rngs.clear()
         if epoch is not None:
             self.epoch = epoch
@@ -226,9 +228,10 @@ class InstanceSensors:
         return self.view is not None and any(
             self.is_due(n, self.pubs[n][0], k, dt, grid) for n in self.cameras if n in self.pubs)
 
-    def publish(self, k, dt, t_ns, gravity, grid=None, image_t_ns=None):
-        """This step's due messages, stamped t_ns; a camera's image is the frame of an earlier render, stamped
-        image_t_ns, its time (none: no image yet in this epoch, so the camera publishes nothing)."""
+    def publish(self, k, dt, t_ns, gravity, grid=None, stamp_of=None):
+        """This step's due messages, stamped t_ns. A camera's image is the latest frame the renderer finished, stamped
+        with the step of its render (stamp_of(the frame's simulated time)); nothing when that is no render of this
+        epoch, or the frame was published already."""
         if self.view is None:
             return
         due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if self.is_due(n, e, k, dt, grid)]
@@ -265,9 +268,11 @@ class InstanceSensors:
             elif kind in ("camera", "depth"):
                 c = self.cameras[n]
                 frame_data = c.read()
-                if frame_data is None or image_t_ns is None:
-                    continue  # nothing rendered yet (the first frames), or nothing in this epoch
-                shot = Time(sec=image_t_ns // 1_000_000_000, nanosec=image_t_ns % 1_000_000_000)
+                shot_ns = stamp_of(c.frame_time()) if frame_data is not None and stamp_of else None
+                if shot_ns is None or shot_ns <= self.last_shot.get(n, -1):
+                    continue  # nothing rendered in this epoch yet, or this frame went out already
+                self.last_shot[n] = shot_ns
+                shot = Time(sec=shot_ns // 1_000_000_000, nanosec=shot_ns % 1_000_000_000)
                 m = image_msg(shot, frame, c.w, c.h, *frame_data)
                 self.info_pubs[n].publish(camera_info_msg(shot, frame, c.w, c.h, c.k))
             elif kind == "gps":

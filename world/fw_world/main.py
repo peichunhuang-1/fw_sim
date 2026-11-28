@@ -9,6 +9,7 @@ one physics_dt at a time and publishes /clock at every step (realtime: it does n
 """
 
 import argparse
+import collections
 import faulthandler
 import os
 import signal
@@ -109,11 +110,12 @@ class WorldServer:
         self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, data_qos(), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
         self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
-        # A camera's annotator holds the frame of the render before the last one (measured with
-        # tests/check_render_latency.sh: an image read right after a render is one render old), so an image is
-        # stamped with that render's time: image_t_ns. last_render_ns: the time of the last render. None: no render
-        # in this epoch yet, so no image to publish.
-        self.last_render_ns = self.image_t_ns = None
+        # A camera's annotator holds the latest frame the renderer has finished: usually the render before the last,
+        # but two back when renders are a step apart, and which one depends only on the renders' order in simulated
+        # time (plan 2026-11-28-plan-viewer-and-world-folder.md, V2). So each image is stamped with its own frame's
+        # time (its ReferenceTime annotator, perception.Camera.frame_time), mapped back to the step that render was
+        # at (stamp_of). renders: (simulated time of a render, its t_ns), this epoch's only.
+        self.renders = collections.deque(maxlen=64)
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
         self.rebind_tries = None  # a robot placed while the world steps: binding is tried again after each step
         self.gravity = (0.0, 0.0, -9.81)
@@ -302,7 +304,7 @@ class WorldServer:
         self.gate.reset()
         self.bind_sensors()
         self.k, self.t_ns = 0, 0
-        self.last_render_ns = self.image_t_ns = None  # the next image is of a render in the new epoch
+        self.renders.clear()  # an image is of a render in the new epoch
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
         if announce:
@@ -314,11 +316,20 @@ class WorldServer:
         self.control.broadcast({"event": "start", "epoch": self.epoch})
 
     def render(self):
-        """One rendered frame (an app.update that does not step the physics). Afterwards the cameras' annotators
-        hold the frame of the render before this one, so their images are stamped with its time (image_t_ns)."""
-        self.image_t_ns = self.last_render_ns
+        """One rendered frame (an app.update that does not step the physics), remembered by its simulated time so a
+        camera's frame of it is stamped with this step (stamp_of)."""
         self.rendering.render()
-        self.last_render_ns = self.t_ns
+        self.renders.append((self.sim.get_simulation_time(), self.t_ns))
+
+    def stamp_of(self, frame_s):
+        """The t_ns of the render a camera's frame (its simulated time, s) is of; None when it is no render of this
+        epoch (a frame from before a reset, or none yet)."""
+        if frame_s is None:
+            return None
+        for s, t_ns in reversed(self.renders):
+            if abs(s - frame_s) < self.dt / 4:
+                return t_ns
+        return None
 
     def resync_fabric(self):
         """omni.physx.fabric writes the physics' poses into Fabric, which the cameras render from, but only for the
@@ -559,7 +570,7 @@ class WorldServer:
             self.cost["renders"] += 1
         tp = time.perf_counter()
         for s in self.sensors.values():  # this step's data, then its /clock
-            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.image_t_ns)
+            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.stamp_of)
         self.ros.publish_clock(self.t_ns)
         self.cost["apply"] += t0 - ta
         self.cost["step"] += t1 - t0
