@@ -289,7 +289,12 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - **S4 新增的待辦**：
   - [ ] **lidar 改成一次批次 raycast**：可以用 Isaac 的 PhysX lidar（C++，`isaacsim.sensors.physx`，已經 deprecated）、RTX lidar（要 render），或自己用 warp 在 GPU 上打光線。目標是一次掃描小於 1 ms。
   - [x] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。（已做，使用者決定：見「相機共用一個 render 時間格」。）
-  - [ ] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
+  - [x] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
+    - 2026-11-28 量了（`tests/check_render_latency.sh`：depth 相機以 0.3 m/s 開向牆，每張影像中央的深度對照 stamp 那一步的 truth），**確實晚一個 render**：影像比 stamp 舊 +100.00 ms（10 Hz，散佈 0.34 ms），也就是剛 render 完讀 annotator，拿到的是上一次 render（任何一次 app.update）的畫面。
+    - 修法（不多 render，不加成本）：世界記下每次 render 的時間（`WorldServer.render`），影像用它顯示的那一次 render 的時間當 stamp。修好後 0.00 ms；加 `--render-dt 0.02`（相機以外也固定 render）也是 0.00 ms。
+    - 結果：影像比 stamp 晚一個 render 才送出（10 Hz 時晚 0.1 s），像真的相機有一個 frame 的延遲，stamp 是畫面的時間。每個 epoch 的第一次相機 render 不送影像（這個 epoch 還沒有畫面）；reset 時會清掉 render 的時間。
+    - 驗證：check_world（rate 與 stamp 都在 step 格上）、check_reset、fw 的 s7（lockstep，兩個 epoch 逐步相同）都通過。
+    - fw-0d：fw 不假設影像的 stamp 就是它到達的那一步（bridge 照 header.stamp 收，不丟、不重排）。要注意的只有 `ON_SYNC`：依 stamp 配對影像的 block，`MAX_WAIT` 要比一個 render 長，和真的相機一樣由 block 自己設定。寫進協定的句子已交給 fw-0d，等 fw 的使用者同意。
   - [ ] 相機的雜訊、曝光，以及 lidar 的多層（`channels`）都還沒做。
 
 ## P2 reset、P3 lockstep 結果（2026-11-27）

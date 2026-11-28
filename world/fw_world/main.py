@@ -99,6 +99,11 @@ class WorldServer:
         self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, data_qos(), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
         self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
+        # A camera's annotator holds the frame of the render before the last one (measured with
+        # tests/check_render_latency.sh: an image read right after a render is one render old), so an image is
+        # stamped with that render's time: image_t_ns. last_render_ns: the time of the last render. None: no render
+        # in this epoch yet, so no image to publish.
+        self.last_render_ns = self.image_t_ns = None
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
         self.gravity = (0.0, 0.0, -9.81)
 
@@ -239,6 +244,7 @@ class WorldServer:
         self.gate.reset()
         self.bind_sensors()
         self.k, self.t_ns = 0, 0
+        self.last_render_ns = self.image_t_ns = None  # the next image is of a render in the new epoch
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
         self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
@@ -248,12 +254,19 @@ class WorldServer:
         self.log("start")
         self.control.broadcast({"event": "start", "epoch": self.epoch})
 
+    def render(self):
+        """One rendered frame (an app.update that does not step the physics). Afterwards the cameras' annotators
+        hold the frame of the render before this one, so their images are stamped with its time (image_t_ns)."""
+        self.image_t_ns = self.last_render_ns
+        self.rendering.render()
+        self.last_render_ns = self.t_ns
+
     def reload_physics(self):
         """Load the physics again from USD (timeline stop and play): every body back to its USD pose."""
         self.app_utils.stop()
-        self.rendering.render()
+        self.render()
         self.app_utils.play()
-        self.rendering.render()
+        self.render()
         self.sim.step()  # the first step after play creates the PhysX scene
 
     def broadcast_participants(self):
@@ -273,7 +286,7 @@ class WorldServer:
         # PhysX picks up USD changes (a robot added or removed) in Kit's stage update, which runs in
         # app.update(); the loop never calls it, so do one frame now. RenderingManager.render() is an
         # app.update() that does not advance the physics.
-        self.rendering.render()
+        self.render()
         self.bind_sensors()
         for line in self.participants.recheck(self.mode, self.instances.namespaces()):
             self.log(line, "warn")
@@ -437,16 +450,16 @@ class WorldServer:
         rendered = any(s.needs_render(self.k, self.dt, grid) for s in self.sensors.values())
         if rendered:
             tr = time.perf_counter()
-            self.rendering.render()  # cameras due: one frame for all of them
+            self.render()  # cameras due: one frame for all of them
             self.cost["render"] += time.perf_counter() - tr
             self.cost["renders"] += 1
         for s in self.sensors.values():  # this step's data, then its /clock
-            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid)
+            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.image_t_ns)
         self.ros.publish_clock(self.t_ns)
         self.cost["step"] += t1 - t0
         self.cost["steps"] += 1
         if self.render_every and self.k % self.render_every == 0 and not rendered:
-            self.rendering.render()
+            self.render()
             self.cost["render"] += time.perf_counter() - t1
             self.cost["renders"] += 1
 

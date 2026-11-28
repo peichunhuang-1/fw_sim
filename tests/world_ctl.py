@@ -2,7 +2,7 @@
 """One request on a world's control channel (world/fw_world/control.py), printed as JSON.
 
     python3 tests/world_ctl.py [--port 47812] status
-    python3 tests/world_ctl.py add_instance robot_yaml=/tmp/fw_sim/robots/rover-test/robot.yaml ns=r1
+    python3 tests/world_ctl.py add_instance robot_yaml=/robots/rover/robot.yaml ns=r1
     python3 tests/world_ctl.py inspect ns=r1
 
 Values after key= are parsed as JSON when they can be (numbers, lists), else kept as text.

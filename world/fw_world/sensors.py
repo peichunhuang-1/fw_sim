@@ -221,7 +221,9 @@ class InstanceSensors:
         return self.view is not None and any(
             self.is_due(n, self.pubs[n][0], k, dt, grid) for n in self.cameras if n in self.pubs)
 
-    def publish(self, k, dt, t_ns, gravity, grid=None):
+    def publish(self, k, dt, t_ns, gravity, grid=None, image_t_ns=None):
+        """This step's due messages, stamped t_ns; a camera's image is the frame of an earlier render, stamped
+        image_t_ns, its time (none: no image yet in this epoch, so the camera publishes nothing)."""
         if self.view is None:
             return
         due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if self.is_due(n, e, k, dt, grid)]
@@ -258,10 +260,11 @@ class InstanceSensors:
             elif kind in ("camera", "depth"):
                 c = self.cameras[n]
                 frame_data = c.read()
-                if frame_data is None:
-                    continue  # nothing rendered yet (the first frames)
-                m = image_msg(stamp, frame, c.w, c.h, *frame_data)
-                self.info_pubs[n].publish(camera_info_msg(stamp, frame, c.w, c.h, c.k))
+                if frame_data is None or image_t_ns is None:
+                    continue  # nothing rendered yet (the first frames), or nothing in this epoch
+                shot = Time(sec=image_t_ns // 1_000_000_000, nanosec=image_t_ns % 1_000_000_000)
+                m = image_msg(shot, frame, c.w, c.h, *frame_data)
+                self.info_pubs[n].publish(camera_info_msg(shot, frame, c.w, c.h, c.k))
             elif kind == "gps":
                 h, v = protocol.gps_noise(e)
                 p = state(frame).p
