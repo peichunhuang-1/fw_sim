@@ -51,6 +51,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
+  assert.equal(envOf(a).OMNICLIENT_HUB_MODE, "disabled"); // no Omniverse Hub: no assets come from it
   assert.equal(a[a.indexOf("--mode", img) + 1], "realtime");
   assert.equal(a[a.indexOf("--geo-origin", img) + 1], "47.3977,8.5456,488");
   assert.ok(!a.includes("--paused"));

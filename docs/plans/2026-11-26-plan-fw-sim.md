@@ -131,13 +131,15 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 
 ## 待查與待辦
 
-- [ ] **還在空轉的執行緒**：CPU 仍有約 370%，主要是一條不是主執行緒的 `python3` 執行緒（約 90%，從不主動讓出 CPU）和 3 條 TBB worker（各約 60%）。gdb 的 sidecar 抓得到 stack，但 `/proc/<pid>/maps` 讀不到（Permission denied），所以還沒對到是哪個函式庫。下一步：sidecar 也用 `--cap-add SYS_PTRACE` 加 `-u 0` 讀 maps，或在 world 容器裡裝 gdb，並加上 `set sysroot /proc/<pid>/root`。
+- [ ] **還在空轉的執行緒**：CPU 仍有約 370%（2026-11-28 量空世界約 255%），主要是一條不是主執行緒的 `python3` 執行緒（約 90%，從不主動讓出 CPU）和 3 條 TBB worker（各約 60%）。gdb 的 sidecar 抓得到 stack，但 `/proc/<pid>/maps` 讀不到（Permission denied），所以還沒對到是哪個函式庫。下一步：sidecar 也用 `--cap-add SYS_PTRACE` 加 `-u 0` 讀 maps，或在 world 容器裡裝 gdb，並加上 `set sysroot /proc/<pid>/root`。
 - [ ] **TBB worker**：`omni.tbb.globalcontrol/maxThreadCount` 會被 `SimulationApp` 用 `limit_cpu_threads` 覆蓋，沒辦法單獨設定。找出每一步是誰在用 TBB。
 - [ ] **RAM 6.3 GiB**：還可以從 `fw_sim.kit` 拿掉更多東西，例如檢查 `ml_archive`、replicator、rtx 是否真的需要，以及 S4 之前沒有相機時能不能延後載入。
-- [ ] **開機時間**：快取已熱時約 1 分 45 秒。可以看是哪些 extension 啟動最慢。
-- [ ] **OmniHub**：一直重連失敗，每 0.3 秒一則警告（`/var/cache/hub` 不能寫，或沒有 hub 程序）。這會讓 log 變大，也浪費 CPU。關掉它，或給它一個可以寫的目錄。
-- [ ] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。
-- [ ] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。
+- [x] **開機時間**：快取已熱時約 1 分 45 秒。可以看是哪些 extension 啟動最慢。
+  - 2026-11-28：快取已熱時，Start 到 running 約 30 秒（真 VS Code 測試的 Start 是 29.6 秒）。1 分 45 秒是 S0 時用 Isaac 預設 app 量的。
+- [x] **OmniHub**：一直重連失敗，每 0.3 秒一則警告（`/var/cache/hub` 不能寫，或沒有 hub 程序）。這會讓 log 變大，也浪費 CPU。關掉它，或給它一個可以寫的目錄。
+  - 2026-11-28：用 Isaac 6.1 加精簡的 kit 時，警告只出現在開機的前 11 秒（每次約 39 則），不是一直出現。世界不從 Hub 讀任何東西（沒有 `omniverse://` 的資產），所以 `docker run` 加上 `OMNICLIENT_HUB_MODE=disabled`（extension 的 `runArgs` 與 `tests/test_world.sh`）：0 則警告，rover 照常放好，check_world 通過。CPU 沒有差別（空世界都約 255%）。
+- [x] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。（S4 量過：一次 render 6–7.4 ms，見「S4 結果」；相機共用一個 render 時間格，見該段。）
+- [x] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。（S4 量完：頻寬最大的是 truth 212 KB/s，瓶頸在 CPU，不在頻寬，所以不需要。）
 - [x] **感測器 topic 的 QoS**：reliable、keep_last 10。原本可設成 best_effort（`--sensor-qos`、`fwSim.sensorQos`），2026-11-28 拿掉了（見「接 fw 的 refactor」）。
 - [x] ~~**best_effort 只給 realtime**~~：2026-11-28 起資料 topic 在兩種模式都是 reliable，設定已拿掉。
 
@@ -204,7 +206,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [ ] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
   - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
   - [ ] IMU 和 odometry 的雜訊、bias、漂移：robot.yaml 可以加世界自己的欄位（例如 `noise:`）。
-  - [ ] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。
+  - [x] 每則 Odometry 在 Python 裡組要約 0.18 ms（rosidl 的 setter 會檢查型別）。機器人多了以後，可以考慮重用訊息物件，或改用 Isaac 的 OmniGraph publisher。（已做：訊息重用，見「S4 的 RTF：便宜的那幾項」。）
 
 ## S3 結果（2026-11-27）
 
@@ -224,7 +226,8 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - base 0.3 m/s、0.5 rad/s：2 秒內移動 0.56 m、轉了 0.95 rad；送 0 之後停下。
   - fw-00 的 `isaac_smoke.sh s3`：通過，輪速跟著 wave（-0.38 到 +0.34 rad/s）。smoke 只綁了 wheels；base 由我們自己的檢查涵蓋。
 - **S3 新增的待辦**：
-  - [ ] **base_twist 每步要多花約 2 ms**：每步呼叫一次 tensor API 的 `set_root_velocities` 就要約 2 ms（step 從 0.42 ms 變成 2.4 ms，RTF 0.55）。只有 twist 不是零的時候才會這樣，而且資料都照世界的時間，所以結果正確，只是比 wall time 慢。可以試的方向：
+  - [x] **base_twist 每步要多花約 2 ms**：每步呼叫一次 tensor API 的 `set_root_velocities` 就要約 2 ms（step 從 0.42 ms 變成 2.4 ms，RTF 0.55）。只有 twist 不是零的時候才會這樣，而且資料都照世界的時間，所以結果正確，只是比 wall time 慢。可以試的方向：
+    - （已查清：原因是 articulation 醒著，不是 `set_root_velocities`，見「機器人在動時每步的成本」；不寫回 USD 之後是 1.78 ms，剩下的看 solver iteration，使用者說之後再決定。）
     - 用 SimulationManager 的 warp view，或 omni.physx 的 rigid body 介面，看看是不是比較便宜；
     - 只在收到命令時設定，加上每 N 步補一次（摩擦會讓速度在兩次設定之間掉一點）；
     - 改成在 root 上加一個 velocity drive 或 D6 joint，讓 PhysX 自己追 twist。
@@ -285,7 +288,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
     - 資料都照世界的時間，所以結果正確，只是比 wall time 慢。
 - **S4 新增的待辦**：
   - [ ] **lidar 改成一次批次 raycast**：可以用 Isaac 的 PhysX lidar（C++，`isaacsim.sensors.physx`，已經 deprecated）、RTX lidar（要 render），或自己用 warp 在 GPU 上打光線。目標是一次掃描小於 1 ms。
-  - [ ] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。
+  - [x] **對齊相機的 render**：rate 不同的相機也盡量在同一步 render，例如把到期時間取整到共同的格點，或允許最多晚一步。（已做，使用者決定：見「相機共用一個 render 時間格」。）
   - [ ] **render 的延遲**：還沒量 annotator 給的是不是這一步的畫面（可能晚一個 frame）。可以讓相機前的物體在已知時間移動來量。
   - [ ] 相機的雜訊、曝光，以及 lidar 的多層（`channels`）都還沒做。
 
@@ -340,7 +343,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [x] 主迴圈的 `spin_once` 原本每次只處理一個 callback，現在會一直處理到沒有待處理的為止（最多 64 個）。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。
   - [ ] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。
-  - [ ] 跑 s7（lockstep）時，status 顯示每步 physics 2.5 ms，realtime 時是 0.45 ms。原因還沒查，可能和 lockstep 迴路一直在等（`spin(0.0005)`）、Kit 的 worker 搶 CPU 有關。結果是正確的，只是比較慢（RTF 0.39）。
+  - [x] 跑 s7（lockstep）時，status 顯示每步 physics 2.5 ms，realtime 時是 0.45 ms。原因還沒查，可能和 lockstep 迴路一直在等（`spin(0.0005)`）、Kit 的 worker 搶 CPU 有關。結果是正確的，只是比較慢（RTF 0.39）。（已查清：和 lockstep 無關，是 rover 在動時 articulation 醒著，見「機器人在動時每步的成本」；2026-11-28 的 s7 是 2.06 ms。）
 
 ## 在真的 VS Code 裡測 extension（2026-11-27）
 

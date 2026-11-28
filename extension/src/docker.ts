@@ -69,7 +69,13 @@ export function rosEnv(c: WorldConfig, hostEnv: NodeJS.ProcessEnv = process.env)
 /** The `docker run` arguments for the world container. `worldDir` is the world server's source on the
  *  host; `root` the robots root to mount ("": none; the caller checks that it exists). */
 export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.ProcessEnv = process.env, root = ""): string[] {
-  const env = { ACCEPT_EULA: "Y", PRIVACY_CONSENT: "Y", PYTHONPATH: IN_CONTAINER.world, ...rosEnv(c, hostEnv) };
+  const env = {
+    ACCEPT_EULA: "Y", PRIVACY_CONSENT: "Y", PYTHONPATH: IN_CONTAINER.world,
+    // no Omniverse Hub (a local cache for omniverse:// assets, which the world never loads): without it omni.client
+    // tries to launch one at every start and logs ~40 warnings in the first 11 s
+    OMNICLIENT_HUB_MODE: "disabled",
+    ...rosEnv(c, hostEnv),
+  };
   const args = [
     "run", "-d", "--name", c.containerName,
     "--gpus", "all",
