@@ -43,6 +43,15 @@ export const COLD_START_THREADS = 8;
 /** The volume that holds the shader cache: absent, the start is a cold one. */
 export const SHADER_CACHE_VOLUME = "fw_sim_cache_kit";
 
+/** Why a world's container died while booting, from its log, when Isaac crashed on the GPU: undefined otherwise.
+ *  Seen on this kind of host (2026-11-28): the NVIDIA driver could not allocate host memory (NV_ERR_NO_MEMORY in
+ *  the kernel log, then Xid 32) in Vulkan's start, when the host's memory is fragmented; the next start works. */
+export function bootCrash(log: string): string | undefined {
+  if (/GPU crash is detected/.test(log)) return "Isaac Sim's renderer crashed on the GPU while starting";
+  if (/carb\.crashreporter[^\n]*\[crash\]|exit code 139/.test(log)) return "Isaac Sim crashed while starting";
+  return undefined;
+}
+
 /** Docker volumes that keep Isaac's shader and asset caches between runs (a cold start is minutes). */
 export const CACHE_VOLUMES: Record<string, string> = {
   fw_sim_cache_main: "/isaac-sim/.cache",
@@ -244,6 +253,12 @@ export class Docker {
     p.stdout.setEncoding("utf8").on("data", feed);
     p.stderr.setEncoding("utf8").on("data", feed);
     return p;
+  }
+
+  /** The last `lines` lines of the container's log (stdout and stderr). */
+  async logTail(name: string, lines = 400): Promise<string> {
+    const r = await this.run(["logs", "--tail", String(lines), name]);
+    return r.stdout + r.stderr;
   }
 
   async exitInfo(name: string): Promise<string> {

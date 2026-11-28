@@ -2,7 +2,7 @@
   "name": "fw-sim",
   "displayName": "fw sim (Isaac Sim world)",
   "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "fw",
   "private": true,
   "engines": {

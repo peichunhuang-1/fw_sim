@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
+import { bootCrash, CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
 import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
 
 const config: WorldConfig = {
@@ -129,4 +129,15 @@ test("configProblems: the defaults pass; bad values are named", () => {
   const bad = configProblems({ ...DEFAULTS, renderDt: 0.001, cpuThreads: 0, rosDomainId: 300, geoOrigin: { lat: 91, lon: 0, alt: 0 } });
   for (const k of ["renderDt", "cpuThreads", "rosDomainId", "geoOrigin"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
   assert.ok(configProblems({ ...DEFAULTS, physicsDt: 0 }).some((p) => p.includes("fwSim.physicsDt")));
+});
+
+test("bootCrash: Isaac's crash while starting is told apart from other exits", () => {
+  // the lines of the 2026-11-28 crash (Vulkan's start, the driver out of host memory)
+  const gpu = "2026-11-28T06:17:35Z [13,196ms] [Error] [omni.rtx] GPU crash is detected. Trying to write crash dump into: x.nv-gpudmp\n";
+  const seg = "[Fatal] [carb.crashreporter-breakpad.plugin] [crash] NOTE: *** indicates a low-confidence frame\n" +
+    "[Warning] [carb.crashreporter-breakpad.plugin] terminating this process with exit code 139.\n";
+  assert.match(bootCrash(gpu) ?? "", /crashed on the GPU/);
+  assert.match(bootCrash(seg) ?? "", /crashed while starting/);
+  assert.equal(bootCrash("OSError: [Errno 98] Address already in use\n[16.727s] Simulation App Shutting Down\n"), undefined);
+  assert.equal(bootCrash("[fw_sim t=0.000s k=0 epoch=0] world 'fw_sim' up\n"), undefined);
 });

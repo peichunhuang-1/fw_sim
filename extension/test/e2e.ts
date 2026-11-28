@@ -80,7 +80,19 @@ async function main() {
     const unreadable = await refusal(() => robots.add(path.join(root, "rover_u"), "r9"));
     check(unreadable.msg.includes("chmod -R o+rX") && robots.saved.length === 0, `an unreadable folder is refused: ${unreadable.msg}`);
 
+    // the first start crashes as Isaac did on the GPU now and then (a stand-in container prints its crash line and
+    // exits); the controller must start the world once more by itself
+    const realStart = ctl.docker.start.bind(ctl.docker);
+    let starts = 0;
+    ctl.docker.start = async (c, worldDir, root) => {
+      if (starts++ > 0) return realStart(c, worldDir, root);
+      await ctl.docker.run(["rm", "-f", c.containerName]);
+      return (await ctl.docker.run(["run", "-d", "--name", c.containerName, "--entrypoint", "sh", c.image, "-c",
+        "echo '[Error] [omni.rtx] GPU crash is detected. Trying to write crash dump into: x.nv-gpudmp'; sleep 1; exit 1"])).stdout.trim();
+    };
     await ctl.start();
+    ctl.docker.start = realStart;
+    check(starts === 2 && ctl.state.phase === "running", `a crash on the GPU while booting: started once more by itself (${starts} starts)`);
     check(ctl.state.phase === "running", `the world runs (${name}, port ${ctl.state.config.controlPort})`);
     const m = await ctl.docker.mounts(name);
     check(m.get(root) === "/robots", `the robots root is mounted at /robots (${JSON.stringify([...m])})`);

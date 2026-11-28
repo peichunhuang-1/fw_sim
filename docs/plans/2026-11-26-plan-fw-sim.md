@@ -626,4 +626,19 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - [x] `fwSim.sensorQos: best_effort` 會讓 fw 收不到感測器資料：已決定並完成，見上面「資料 topic 一律 reliable」。
   - [x] `robot_dir` 現在對 extension 放的機器人一定會有（root 必填）。要不要在協定裡改成必有：使用者 2026-11-28 決定**先不改**，維持選用；fw 目前不需要依賴它。
 - **新的待查**：
-  - [ ] 2026-11-28 測試世界第一次啟動時，Isaac 在 Vulkan 初始化（`libcarb.graphics-vulkan`、`gpu_foundation`）時 segfault，log 說「GPU crash is detected」；那時 fw_world 的程式還沒開始跑。第二次啟動就正常。原因未知（driver 595.84）；再發生時看 `kit/logs` 裡的 `.nv-gpudmp`。
+  - [x] 2026-11-28 測試世界第一次啟動時，Isaac 在 Vulkan 初始化（`libcarb.graphics-vulkan`、`gpu_foundation`）時 segfault，log 說「GPU crash is detected」；那時 fw_world 的程式還沒開始跑。第二次啟動就正常。原因未知（driver 595.84）；再發生時看 `kit/logs` 裡的 `.nv-gpudmp`。
+    - 2026-11-28 查清楚了（主機的 kernel log，`journalctl -k`）：那次啟動時，NVIDIA driver 配**主機記憶體**失敗（`NV_ERR_NO_MEMORY`，`NV01_MEMORY_SYSTEM`，`system_mem.c`），接著是 Xid 32，Isaac 的 Vulkan 初始化就當掉了。
+      - 這種失敗今天只出現 3 次，都在下午第一批的 Isaac 啟動；之後幾十次啟動都沒有。
+      - 主機開機 68 天，記憶體很零碎：Normal zone 一塊 2 MB、4 MB 的連續空間都沒有（`/proc/buddyinfo`），kernel 的 compaction 有 71% 失敗（`/proc/vmstat`：37134 次 stall、26379 次 fail）。所以一天的第一批啟動配不到大塊的連續記憶體；kernel 整理過之後就好了，第二次啟動都正常。
+      - 這是主機的狀態，世界改不了。處理：extension 遇到 Isaac 在開機時、還沒回應之前就因 GPU 當掉（log 有 `GPU crash is detected` 或 crashreporter 的 `[crash]`），會自動再啟動一次，並在 log 說明原因（`docker.bootCrash`、`WorldController.start`）；`tests/test_world.sh start` 也一樣。e2e 用一個印出這行就結束的容器代替第一次啟動，確認會自動重來（2 次啟動，世界正常）。
+      - 主機那邊能做、但要 sudo、這裡沒有做的：啟動前 `sudo sysctl -w vm.compact_memory=1` 先整理記憶體，或調高 `vm.compaction_proactiveness`（現在是 20）。
+      - 另外 11-26、11-27 各有一次 Xid 31（MMU fault），11-28 14:51 那次是 `flush_changes()` 實驗造成的 CUDA error 700。
+- [x] **全部在 CPU 上跑之後 GPU 在做什麼**（2026-11-28，使用者問）：只有 render。量的是 `nvidia-smi`，每秒取樣 10 秒：
+  | | GPU 使用率 | VRAM | 功耗 |
+  |---|---|---|---|
+  | 沒有世界 | 0% | 38 MiB | 7 W |
+  | 空的世界 | 0% | 1.8 GB | 30 W |
+  | rover，相機 10 Hz | 5% | 2.6 GB | 45 W |
+  - 一次 render 約 6 ms（RTX，64×48 也一樣，固定成本為主）；同一個 render 格上的相機共用一次。
+  - GPU 還可以做的（都還沒做）：lidar 改成在 GPU 上打光線（warp，或 RTX lidar），取代現在 CPU 上每圈 1.8 ms 的 Python raycast；相機與 depth 的雜訊在 GPU 上加；機器人很多（幾十台以上）或要 deformable、particle 時，physics 再改回 GPU（一兩台時 CPU 快 6 倍）。
+  - 目前的瓶頸是 CPU 和 RAM，不是 GPU：VRAM 用了 2.6 / 16 GB。

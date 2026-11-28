@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
-import { COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
+import { bootCrash, COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
 import { configProblems, WorldConfig } from "./settings";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
@@ -137,16 +137,28 @@ export class WorldController extends EventEmitter {
       this.log(`no shader cache yet: this first start compiles the RTX shaders (minutes) on ${COLD_START_THREADS} threads; ` +
         `later starts use fwSim.cpuThreads (${config.cpuThreads})`);
     }
-    try {
-      const since = new Date().toISOString();
-      await this.docker.start(run, this.worldDir, config.robotsRoot);
-      this.followLog(config.containerName, since);
-      this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
-      await this.attach(BOOT_TIMEOUT_MS);
-    } catch (e) {
-      const info = await this.docker.exitInfo(config.containerName).catch(() => "");
-      this.set({ phase: "failed", detail: (e as Error).message + (info ? ` (container exit: ${info})` : "") });
-      throw e;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const since = new Date().toISOString();
+        await this.docker.start(run, this.worldDir, config.robotsRoot);
+        this.followLog(config.containerName, since);
+        this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
+        await this.attach(BOOT_TIMEOUT_MS);
+        return;
+      } catch (e) {
+        const crash = (await this.docker.state(config.containerName)) !== "running"
+          ? bootCrash(await this.docker.logTail(config.containerName).catch(() => "")) : undefined;
+        if (crash && attempt === 1 && !this.stopping) {
+          // seen once in a while on the first start of a day: the GPU driver could not get host memory (it is
+          // fragmented); the next start has worked every time
+          this.log(`${crash} (it does so now and then when the host's memory is fragmented); starting it once more`);
+          this.set({ detail: `${crash}: starting it once more` });
+          continue;
+        }
+        const info = await this.docker.exitInfo(config.containerName).catch(() => "");
+        this.set({ phase: "failed", detail: (e as Error).message + (crash ? ` (${crash})` : "") + (info ? ` (container exit: ${info})` : "") });
+        throw e;
+      }
     }
   }
 

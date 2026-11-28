@@ -118,6 +118,7 @@ robots:
 | fw 說實例不存在，或資源沒建 | 看 Robots 裡的實例名稱，以及資源是否已建好。 |
 | fw launches 出現 *refused* | 展開它就能看到原因，例如 mode、ns 或 ros_distro 不符。 |
 | 第一次 Start 很久、CPU 滿載 | 正在編譯 shader，只會發生一次。 |
+| log 說 Isaac 在 GPU 上當掉，接著自己又啟動一次 | 主機記憶體零碎時，NVIDIA driver 偶爾在 Isaac 開機時配不到記憶體（多半是一天的第一次）。extension 會自動再啟動一次，通常就好了。常發生的話，啟動前先 `sudo sysctl -w vm.compact_memory=1`。 |
 | 機器人匯入失敗 | 看 log。常見原因：robot.yaml 格式錯、`model` 指的檔案不在資料夾內。 |
 | 跨電腦連不上 | 要在同一個網段；跨網段請設 `fwSim.discoveryServer`，fw 端也要設同一個。 |
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |

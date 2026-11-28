@@ -27,24 +27,32 @@ ctl() { python3 "$HERE/tests/world_ctl.py" --port $PORT "$@"; }
 case "$1" in
 start)
     shift
-    docker rm -f $NAME >/dev/null 2>&1 || true
-    # a world just removed may still hold its control port for a moment (host network): wait for it
-    for _ in $(seq 40); do ss -ltn 2>/dev/null | grep -q ":$PORT " || break; sleep 0.25; done
-    v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
-    docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
-    docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
-        -v "$HERE/world:/fw_sim/world:ro" -v "$ROBOTS:/robots:ro" "${v[@]}" \
-        -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
-        -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
-        -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
-        -e FASTRTPS_DEFAULT_PROFILES_FILE=/fw_sim/world/fastdds_udp.xml -e OMNICLIENT_HUB_MODE=disabled \
-        --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --name fw_sim_test "$@" >/dev/null
-    for _ in $(seq 300); do
-        ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
-        [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || { docker logs --tail 50 $NAME; exit 1; }
-        sleep 1
-    done
-    echo "$NAME did not answer in 300 s"; exit 1 ;;
+    for attempt in 1 2; do
+        docker rm -f $NAME >/dev/null 2>&1 || true
+        # a world just removed may still hold its control port for a moment (host network): wait for it
+        for _ in $(seq 40); do ss -ltn 2>/dev/null | grep -q ":$PORT " || break; sleep 0.25; done
+        v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
+        docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
+        docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
+            -v "$HERE/world:/fw_sim/world:ro" -v "$ROBOTS:/robots:ro" "${v[@]}" \
+            -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
+            -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
+            -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
+            -e FASTRTPS_DEFAULT_PROFILES_FILE=/fw_sim/world/fastdds_udp.xml -e OMNICLIENT_HUB_MODE=disabled \
+            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --name fw_sim_test "$@" >/dev/null
+        for _ in $(seq 300); do
+            ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
+            [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || break
+            sleep 1
+        done
+        [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] && { echo "$NAME did not answer in 300 s"; exit 1; }
+        # Isaac crashing on the GPU while it starts (the driver out of host memory when that is fragmented; the plan,
+        # "GPU crash at start") is started once more, as the extension does (world_controller.ts start)
+        if [ $attempt = 1 ] && docker logs --tail 400 $NAME 2>&1 | grep -qE "GPU crash is detected|crashreporter.*\[crash\]"; then
+            echo "$NAME: Isaac crashed on the GPU while starting; starting it once more"; continue
+        fi
+        docker logs --tail 50 $NAME; exit 1
+    done ;;
 rover)
     ctl add_instance robot_yaml=/robots/rover/robot.yaml ns="${2:-r1}" ;;
 stop) docker rm -f $NAME >/dev/null 2>&1 || true; echo "$NAME removed" ;;
