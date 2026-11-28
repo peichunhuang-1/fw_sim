@@ -1,42 +1,56 @@
-// Unit tests for robot.yaml checking (same rules as world/fw_world/protocol.py) and container paths.
+// Unit tests for robot.yaml checking (the rules of world/fw_world/protocol.py: both run the cases of
+// tests/fixtures/contract.yaml) and container paths.
 
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { robotDir } from "../src/docker";
-import { checkHardware, checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_yaml";
+import * as ry from "../src/robot_yaml";
+import { checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_yaml";
+import { GEO_ORIGIN } from "../src/settings";
 
 const ROVER = path.join(__dirname, "..", "..", "..", "examples", "rover"); // from dist/test
+const CONTRACT = parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "tests", "fixtures", "contract.yaml"), "utf8"));
 
-function robot(over: Record<string, unknown> = {}) {
-  return {
-    fw_robot: 1, name: "rover", model: "urdf/rover.urdf",
-    sensors: { imu: { kind: "imu", frame: "imu_link", rate: 200 } },
-    actuators: { wheels: { kind: "joint_velocity", joints: ["fl", "fr"] } },
-    truth: ["base_link"], ...over,
-  };
-}
+test("contract.yaml: the constants are the world's (protocol.py holds the same)", () => {
+  const t = CONTRACT.tables;
+  assert.equal(ry.FW_ROBOT, t.fw_robot);
+  assert.equal(ry.NAME.source, t.name);
+  assert.deepEqual([ry.ROBOT_NAME_RULE, ry.NAME_RULE], [t.robot_name_rule, t.name_rule]);
+  assert.equal(ry.ROBOTS_ROOT, t.robots_root);
+  assert.deepEqual(ry.SENSOR_KINDS, t.sensor_kinds);
+  assert.deepEqual(ry.ACTUATOR_KINDS, t.actuator_kinds);
+  assert.deepEqual(ry.MODEL_SUFFIXES, t.model_suffixes);
+  assert.deepEqual(ry.UNITS, t.units);
+  assert.equal(ry.HW_NAME.source, t.hardware_name);
+  assert.deepEqual(GEO_ORIGIN, t.geo_origin);
+});
+
+test("contract.yaml: every case gets the world's verdict and message", () => {
+  assert.ok(CONTRACT.cases.length > 50);
+  for (const c of CONTRACT.cases) {
+    const doc = "doc" in c ? c.doc : { ...CONTRACT.base, ...(c.robot ?? {}) };
+    for (const k of c.drop ?? []) delete doc[k];
+    if ("error" in c) {
+      assert.throws(() => checkRobot(doc), (e: Error) => e instanceof RobotError && e.message.includes(c.error), c.case);
+      continue;
+    }
+    const r = checkRobot(doc);
+    const got: Record<string, unknown> = { name: r.name, sensors: Object.keys(r.sensors), actuators: Object.keys(r.actuators),
+      truth: r.truth, hardware: r.hardware ?? null };
+    const want = c.expect ?? {};
+    assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, got[k]])), want, c.case);
+  }
+});
 
 test("the example rover loads, with its model inside the folder", () => {
   const r = loadRobotFolder(ROVER);
   assert.equal(r.name, "rover");
   assert.ok(r.model.endsWith(path.join("urdf", "rover.urdf")));
   assert.deepEqual(Object.keys(r.actuators).sort(), ["base", "wheels"]);
-});
-
-test("checkRobot reports what is wrong, as the world does", () => {
-  assert.throws(() => checkRobot(robot({ fw_robot: 2 })), /fw_robot is 2, this world reads fw_robot: 1/);
-  assert.throws(() => checkRobot(robot({ name: "Rover" })), /name must be/);
-  assert.throws(() => checkRobot(robot({ sensors: { Imu: { kind: "imu" } } })), /sensors\.Imu: a name uses only/);
-  assert.throws(() => checkRobot(robot({ sensors: { x: { kind: "sonar" } } })), /kind must be one of/);
-  assert.throws(() => checkRobot(robot({ actuators: { imu: { kind: "base_twist" } } })), /the name is used twice/);
-  assert.throws(() => checkRobot(robot({ actuators: { w: { kind: "joint_effort" } } })), /needs joints/);
-  assert.throws(() => checkRobot(robot({ sensors: { c: { kind: "custom" } } })), /needs type/);
-  assert.throws(() => checkRobot(robot({ model: "rover.sdf" })), /model must be/);
-  assert.throws(() => checkRobot(robot({ sensors: { i: { kind: "imu", rate: -1 } } })), /rate must be/);
-  assert.throws(() => checkRobot([]), RobotError);
 });
 
 test("loadRobotFolder: no robot.yaml, missing model, model outside the folder", () => {
@@ -62,38 +76,9 @@ test("instance names and the robot repository path", () => {
   assert.equal(robotDir("rover"), "/robots/rover"); // the path fw mounts the same repository at (plan D10)
 });
 
-test("hardware: (D10): entries forwarded as written; the same errors as the world", () => {
-  const hw = {
-    wheel_radius: { value: 60, unit: "mm", doc: "wheel radius, to the tread" }, track: { value: 0.34, unit: "m" },
-    gains: { value: [1, 2.5], unit: "1" }, flipped: { value: true }, motor: { value: "maxon EC 45", doc: "the part" },
-  };
-  assert.deepEqual(checkRobot(robot({ hardware: hw })).hardware, hw);
-  assert.equal(checkRobot(robot()).hardware, undefined);
-  assert.deepEqual(checkRobot(robot({ hardware: {} })).hardware, {});
-  assert.equal(checkHardware({ k: { value: 3, unit: 1 } }).k.unit, "1");
-  const bad: [string, unknown][] = [
-    ["a number needs a unit", { value: 1 }], ["unit 'furlong' is not one of", { value: 1, unit: "furlong" }],
-    ["a bool has no unit", { value: true, unit: "m" }], ["a string has no unit", { value: "x", unit: "m" }],
-    ["a list holds numbers only", { value: [1, "x"], unit: "m" }], ["a list holds numbers only", { value: [], unit: "m" }],
-    ["value must be", { value: { a: 1 } }], ["an entry is", { unit: "m" }],
-    ["unknown key 'default'", { value: 1, unit: "m", default: 2 }], ["doc is text", { value: 1, unit: "m", doc: 3 }],
-  ];
-  for (const [why, e] of bad) assert.throws(() => checkRobot(robot({ hardware: { x: e } })), new RegExp(`hardware\\.x: ${why}`), why);
-  assert.throws(() => checkRobot(robot({ hardware: [1] })), /hardware must be a map/);
-  assert.throws(() => checkRobot(robot({ hardware: { "2x": { value: 1, unit: "m" } } })), /hardware\.2x: a name/);
-  const rover = loadRobotFolder(ROVER).hardware!;
-  assert.deepEqual(Object.fromEntries(Object.entries(rover).map(([n, e]) => [n, [e.value, e.unit]])),
+test("the example rover's hardware and gps", () => {
+  const r = loadRobotFolder(ROVER);
+  assert.deepEqual(Object.fromEntries(Object.entries(r.hardware!).map(([n, e]) => [n, [e.value, e.unit]])),
     { wheel_radius: [60, "mm"], track: [0.34, "m"], max_wheel: [30, "rad/s"] });
+  assert.equal(r.sensors.gps.rate, 5);
 });
-
-test("gps: rate required, noise {horizontal, vertical} >= 0, the origin is the world's", () => {
-  const gps = (e: Record<string, unknown>) => checkRobot(robot({ sensors: { gps: { kind: "gps", frame: "gps_link", ...e } } }));
-  assert.equal(gps({ rate: 5, noise: { horizontal: 0.5, vertical: 1 } }).sensors.gps.kind, "gps");
-  assert.equal(gps({ rate: 5 }).sensors.gps.kind, "gps"); // noise defaults to 0
-  assert.throws(() => gps({}), /needs rate/);
-  assert.throws(() => gps({ rate: 5, origin: { lat: 1, lon: 2, alt: 3 } }), /no origin: the site is the world's/);
-  assert.throws(() => gps({ rate: 5, noise: { horizontal: -1 } }), /noise\.horizontal must be/);
-  assert.throws(() => gps({ rate: 5, noise: { x: 1 } }), /noise is \{horizontal, vertical\}/);
-  assert.equal(loadRobotFolder(ROVER).sensors.gps.rate, 5);
-});
-

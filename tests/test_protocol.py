@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 from fw_world import protocol as p  # noqa: E402
 
 ROVER = os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml")
+CONTRACT = os.path.join(os.path.dirname(__file__), "fixtures", "contract.yaml")
 
 
 def robot(**over):
@@ -31,25 +32,22 @@ class RobotYaml(unittest.TestCase):
         self.assertTrue(r["model"].endswith("urdf/rover.urdf"))
         self.assertIn("wheels", r["actuators"])
 
-    def test_version_mismatch_names_both(self):
-        with self.assertRaisesRegex(p.RobotError, "fw_robot is 2, this world reads fw_robot: 1"):
-            p.check_robot(robot(fw_robot=2))
-
-    def test_bad_names_and_kinds(self):
-        with self.assertRaisesRegex(p.RobotError, "name must be"):
-            p.check_robot(robot(name="Rover"))
-        with self.assertRaisesRegex(p.RobotError, r"sensors\.Imu: a name uses only"):
-            p.check_robot(robot(sensors={"Imu": {"kind": "imu"}}))
-        with self.assertRaisesRegex(p.RobotError, "kind must be one of"):
-            p.check_robot(robot(sensors={"x": {"kind": "sonar"}}))
-        with self.assertRaisesRegex(p.RobotError, "the name is used twice"):
-            p.check_robot(robot(actuators={"imu": {"kind": "base_twist"}}))
-        with self.assertRaisesRegex(p.RobotError, "needs joints"):
-            p.check_robot(robot(actuators={"w": {"kind": "joint_effort"}}))
-        with self.assertRaisesRegex(p.RobotError, "needs type"):
-            p.check_robot(robot(sensors={"c": {"kind": "custom"}}))
-        with self.assertRaisesRegex(p.RobotError, "model must be"):
-            p.check_robot(robot(model="rover.sdf"))
+    def test_folder(self):
+        """load_robot (the folder-level rules; robot_yaml.ts's loadRobotFolder has the same)."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "r"))
+            yaml_path = os.path.join(d, "r", "robot.yaml")
+            with self.assertRaisesRegex(p.RobotError, "No such file"):
+                p.load_robot(yaml_path)
+            with open(yaml_path, "w") as f:
+                f.write("fw_robot: 1\nname: r\nmodel: m.urdf\n")
+            with self.assertRaisesRegex(p.RobotError, "model m.urdf not found"):
+                p.load_robot(yaml_path)
+            open(os.path.join(d, "x.urdf"), "w").close()
+            with open(yaml_path, "w") as f:
+                f.write("fw_robot: 1\nname: r\nmodel: ../x.urdf\n")
+            with self.assertRaisesRegex(p.RobotError, "outside the robot's folder"):
+                p.load_robot(yaml_path)
 
     def test_not_yaml(self):
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
@@ -68,39 +66,55 @@ HW = {"wheel_radius": {"value": 60, "unit": "mm", "doc": "wheel radius, to the t
       "motor": {"value": "maxon EC 45", "doc": "the part"}}
 
 
+class Contract(unittest.TestCase):
+    """tests/fixtures/contract.yaml: the cases and constants the extension's robot_yaml.ts runs too."""
+
+    @classmethod
+    def setUpClass(cls):
+        import yaml
+
+        with open(CONTRACT) as f:
+            cls.c = yaml.safe_load(f)
+
+    def test_tables(self):
+        t = self.c["tables"]
+        self.assertEqual(p.FW_ROBOT, t["fw_robot"])
+        self.assertEqual(p.NAME.pattern, t["name"])
+        self.assertEqual((p.ROBOT_NAME_RULE, p.NAME_RULE), (t["robot_name_rule"], t["name_rule"]))
+        self.assertEqual(p.ROBOTS_ROOT, t["robots_root"])
+        self.assertEqual(list(p.SENSOR_TYPES), t["sensor_kinds"])
+        self.assertEqual(list(p.ACTUATOR_TYPES), t["actuator_kinds"])
+        self.assertEqual(list(p.MODEL_SUFFIXES), t["model_suffixes"])
+        self.assertEqual(list(p.UNITS), t["units"])
+        self.assertEqual(p.HW_NAME.pattern, t["hardware_name"])
+        g = t["geo_origin"]
+        self.assertEqual(p.GEO_ORIGIN, (g["lat"], g["lon"], g["alt"]))
+
+    def test_cases(self):
+        for case in self.c["cases"]:
+            with self.subTest(case["case"]):
+                doc = case["doc"] if "doc" in case else {**self.c["base"], **(case.get("robot") or {})}
+                for key in case.get("drop", []):
+                    del doc[key]
+                if "error" in case:
+                    with self.assertRaises(p.RobotError) as e:
+                        p.check_robot(doc)
+                    self.assertIn(case["error"], str(e.exception))
+                    continue
+                r = p.check_robot(doc)
+                want = case.get("expect") or {}
+                got = {"name": r["name"], "sensors": list(r["sensors"]), "actuators": list(r["actuators"]),
+                       "truth": r["truth"], "hardware": r["hardware"]}
+                self.assertEqual({k: got[k] for k in want}, want)
+
+
 class Hardware(unittest.TestCase):
     """D10: robot.yaml's hardware: and the robot's folder under the robots root."""
 
     def test_entries_are_forwarded_as_written(self):
         r = p.check_robot(robot(hardware=HW))
-        self.assertEqual(r["hardware"], HW)
         self.assertIsInstance(r["hardware"]["wheel_radius"]["value"], int)  # as YAML parsed it
         self.assertNotIn("doc", r["hardware"]["track"])
-        self.assertIsNone(p.check_robot(robot())["hardware"])  # no section
-        self.assertEqual(p.check_robot(robot(hardware={}))["hardware"], {})
-        self.assertEqual(p.check_robot(robot(hardware={"k": {"value": 3, "unit": 1}}))["hardware"]["k"]["unit"], "1")
-
-    def test_errors(self):
-        bad = {
-            "a number needs a unit": {"value": 1},
-            "unit 'furlong' is not one of": {"value": 1, "unit": "furlong"},
-            "a bool has no unit": {"value": True, "unit": "m"},
-            "a string has no unit": {"value": "x", "unit": "m"},
-            "a list holds numbers only": {"value": [1, "x"], "unit": "m"},
-            "value must be": {"value": {"a": 1}},
-            "an entry is": {"unit": "m"},
-            "unknown key 'default'": {"value": 1, "unit": "m", "default": 2},
-            "doc is text": {"value": 1, "unit": "m", "doc": 3},
-        }
-        for why, e in bad.items():
-            with self.subTest(why), self.assertRaisesRegex(p.RobotError, "hardware.x: " + why):
-                p.check_robot(robot(hardware={"x": e}))
-        with self.assertRaisesRegex(p.RobotError, "a list holds numbers only"):
-            p.check_robot(robot(hardware={"x": {"value": [], "unit": "m"}}))
-        with self.assertRaisesRegex(p.RobotError, "hardware must be a map"):
-            p.check_robot(robot(hardware=[1]))
-        with self.assertRaisesRegex(p.RobotError, "hardware.2x: a name"):
-            p.check_robot(robot(hardware={"2x": {"value": 1, "unit": "m"}}))
 
     def test_example_rover_has_its_hardware(self):
         hw = p.load_robot(ROVER)["hardware"]
@@ -114,7 +128,8 @@ class Hardware(unittest.TestCase):
             p.ROBOTS_ROOT = root
             try:
                 for folder in ("rover", "other"):
-                    os.makedirs(os.path.join(root, folder))
+                    os.makedirs(os.path.join(root, folder, "urdf"))
+                    open(os.path.join(root, folder, "urdf", "rover.urdf"), "w").close()
                     with open(os.path.join(root, folder, "robot.yaml"), "w") as f:
                         yaml.safe_dump(robot(hardware=HW), f)
                 r = p.load_robot(os.path.join(root, "rover", "robot.yaml"))
@@ -124,8 +139,8 @@ class Hardware(unittest.TestCase):
                     p.load_robot(os.path.join(root, "other", "robot.yaml"))
             finally:
                 p.ROBOTS_ROOT = old
-        d = p.describe_instance("r1", p.check_robot(robot(), "/tmp/fw_sim/robots/rover/robot.yaml"), [], [], [])
-        self.assertNotIn("robot_dir", d)  # copied in: no path shared with fw
+        d = p.describe_instance("r1", p.check_robot(robot(), "/tmp/elsewhere/rover/robot.yaml"), [], [], [])
+        self.assertNotIn("robot_dir", d)  # not from the robots root: no path shared with fw
         self.assertNotIn("hardware", d)   # no section: absent
 
 
@@ -136,12 +151,6 @@ class Gps(unittest.TestCase):
     def test_entry(self):
         self.assertEqual(p.gps_noise(self.gps(rate=5, noise={"horizontal": 0.5, "vertical": 1.0})), (0.5, 1.0))
         self.assertEqual(p.gps_noise(self.gps(rate=5)), (0.0, 0.0))
-        for why, e in {"needs rate": {}, "no origin: the site is the world's": {"rate": 5, "origin": {"lat": 1}},
-                       r"noise\.vertical must be": {"rate": 5, "noise": {"vertical": -1}},
-                       "noise is": {"rate": 5, "noise": {"up": 1}}}.items():
-            with self.subTest(why), self.assertRaisesRegex(p.RobotError, why):
-                self.gps(**e)
-        self.assertEqual(p.check_robot(robot(sensors={"g": {"kind": "gps", "rate": 1}}))["sensors"]["g"]["kind"], "gps")
         self.assertEqual(p.sensor_type({"kind": "gps"}), "sensor_msgs/msg/NavSatFix")
         self.assertEqual(p.load_robot(ROVER)["sensors"]["gps"]["rate"], 5)
 

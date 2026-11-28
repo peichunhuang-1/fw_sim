@@ -1,45 +1,16 @@
-// The docker side of the world: pull the Isaac Sim image, run the world server in a container,
-// stop it, follow its log, mount (or copy) robot repositories into it. Talks to the docker CLI; nothing
-// here imports vscode, so the argument building is unit-tested (test/unit.ts).
+// The docker side of the world: pull the Isaac Sim image, run the world server in a container with
+// the robots root mounted read-only, stop it, follow its log. Talks to the docker CLI; nothing here
+// imports vscode, so the argument building is unit-tested (test/unit.test.ts).
 
 import { ChildProcess, spawn } from "node:child_process";
-import * as os from "node:os";
 import * as path from "node:path";
-
-export interface WorldConfig {
-  image: string;
-  containerName: string;
-  worldName: string;
-  controlPort: number;
-  physicsDt: number;
-  renderDt: number;
-  rtf: number;
-  startPaused: boolean;
-  cpuThreads: number; // Kit's worker threads (carb.tasking, TBB)
-  sensorQos: "reliable" | "best_effort"; // the sensor and truth publishers (lockstep: always reliable)
-  mode: "realtime" | "lockstep";
-  rosDomainId: number | null; // null: the extension host's ROS_DOMAIN_ID, else 0
-  rmw: string;
-  discoveryServer: string;
-  env: Record<string, string>;
-  extraDockerArgs: string[];
-  robotsRoot: string; // host folder of the robot repositories, mounted at /robots; "": none
-  geoOrigin: { lat: number; lon: number; alt: number }; // WGS84 point of the world's (0, 0, 0): gps
-}
-
-/** "~" and "~/x" are the user's home; an empty setting stays empty (no root). */
-export function expandHome(p: string, home = os.homedir()): string {
-  p = (p || "").trim();
-  if (!p) return "";
-  if (p === "~") return home;
-  if (p.startsWith("~/")) return path.join(home, p.slice(2));
-  return path.resolve(p);
-}
+import { ROBOTS_ROOT } from "./robot_yaml";
+import { WorldConfig } from "./settings";
 
 /** Where things live inside the container. */
 export const IN_CONTAINER = {
   world: "/fw_sim/world",
-  robots: "/robots", // the robots root, mounted read-only: /robots/<name> (robotDir)
+  robots: ROBOTS_ROOT, // the robots root, mounted read-only: /robots/<name> (robotDir)
   isaac: "/isaac-sim",
 };
 
@@ -118,7 +89,6 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
     "--render-dt", String(c.renderDt),
     "--rtf", String(c.rtf),
     "--cpu-threads", String(c.cpuThreads),
-    "--sensor-qos", c.sensorQos,
     "--mode", c.mode,
     "--geo-origin", `${c.geoOrigin.lat},${c.geoOrigin.lon},${c.geoOrigin.alt}`);
   if (c.startPaused) args.push("--paused");

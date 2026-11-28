@@ -2,7 +2,7 @@
   "name": "fw-sim",
   "displayName": "fw sim (Isaac Sim world)",
   "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "fw",
   "private": true,
   "engines": {
@@ -321,15 +321,6 @@
           ],
           "default": "realtime",
           "description": "realtime: the world steps on wall time (fwSim.rtf) and does not wait for fw. lockstep: it steps only when every fw box has handled the last step, so a run gives the same result however fast the computer is; fw's graph must be launched with the world's mode. Takes effect at the next Start."
-        },
-        "fwSim.sensorQos": {
-          "type": "string",
-          "enum": [
-            "reliable",
-            "best_effort"
-          ],
-          "default": "reliable",
-          "description": "Reliability of the sensor and ground-truth topics (keep_last 10). reliable: no message is dropped on the way, which fw's subscriptions accept either way; best_effort: lighter for large data on a slow link."
         },
         "fwSim.startPaused": {
           "type": "boolean",

@@ -8,7 +8,7 @@ import * as vscode from "vscode";
 import { readConfig, SECTION } from "./config";
 import { RootProblem } from "./docker";
 import { Robots } from "./robots";
-import { nextNs, loadRobotFolder, NAME } from "./robot_yaml";
+import { nextNs, loadRobotFolder, NAME, ROBOT_NAME_RULE } from "./robot_yaml";
 import { InstanceItem, InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { WorldView, secs } from "./views/world_view";
@@ -127,14 +127,15 @@ export function activate(ctx: vscode.ExtensionContext) {
     const ns = await ui.ask({
       title: `Instance name for ${robot.name}`, prompt: "Its ROS namespace: topics are /<name>/<sensor> and /<name>/<actuator>/cmd",
       value: nextNs(used),
-      validateInput: (v) => !NAME.test(v) ? "use only [a-z0-9_]" : used.has(v) ? `${v} already exists` : undefined,
+      validateInput: (v) => !NAME.test(v) ? ROBOT_NAME_RULE : used.has(v) ? `${v} already exists` : undefined,
     });
     if (!ns) return;
     const others = robots.sameKind(robot.name);
     if (others.length) {
       const go = await ui.confirm(
         `There is already a ${robot.name} in the world (${others.join(", ")}). With two, a graph that names only ` +
-        `the robot is refused: it must name the instance, with sim: { instance: ${ns} } or fw launch --instance ${ns}.`,
+        `the robot is refused: it must name the instance, with robots: <name>: { kind: ${robot.name}, instance: ${ns} } ` +
+        `or fw launch --instance ${ns}.`,
         "Import anyway");
       if (go !== "Import anyway") return;
     }

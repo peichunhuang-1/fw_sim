@@ -1,0 +1,246 @@
+# The world side's rules in one form. The world (world/fw_world/protocol.py) and the extension
+# (extension/src/robot_yaml.ts, which checks a folder when it is picked) both run every case here and must
+# reach the same verdict with the same message: tests/test_protocol.py and extension/test/robot_yaml.test.ts.
+#
+# tables: the constants both sides hold. tests/check_contract.py compares them with fw's
+#   sim-protocol.md (the contract); the setting defaults are compared with package.json (unit.test.ts).
+# cases: `robot` sets top-level keys of `base` and `drop` removes some, or `doc` is the whole file.
+#   `error` is a piece of the message both sides give; with no `error` the robot is accepted and `expect`
+#   says what the check returns (names of sensors and actuators, truth, hardware as written; null: none).
+
+tables:
+  fw_robot: 1
+  name: "^[a-z0-9_]+$"
+  robot_name_rule: "a robot's name uses only a-z, 0-9 and _"
+  name_rule: "a name uses only a-z, 0-9 and _"
+  robots_root: /robots
+  sensor_kinds: [imu, camera, depth, lidar, joint_state, odometry, gps, custom]
+  actuator_kinds: [joint_position, joint_velocity, joint_effort, base_twist, custom]
+  model_suffixes: [.urdf, .usd, .usda, .usdc]
+  units: [m, cm, mm, rad, deg, s, ms, kg, m/s, rad/s, rpm, N, N*m, A, V, Hz, "1"]
+  hardware_name: "^[A-Za-z_][A-Za-z0-9_]*$"
+  geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488.0 }
+
+base:
+  fw_robot: 1
+  name: rover
+  model: urdf/rover.urdf
+  sensors: { imu: { kind: imu, frame: imu_link, rate: 200 } }
+  actuators: { wheels: { kind: joint_velocity, joints: [fl, fr] } }
+  truth: [base_link]
+
+cases:
+  # the top, the version, the name, the model
+  - case: the base robot
+    expect: { name: rover, sensors: [imu], actuators: [wheels], truth: [base_link], hardware: null }
+  - case: not a map at the top
+    doc: [1, 2]
+    error: "expected a map at the top"
+  - case: no fw_robot
+    drop: [fw_robot]
+    error: "fw_robot is required (fw_robot: 1)"
+  - case: another fw_robot
+    robot: { fw_robot: 2 }
+    error: "fw_robot is 2, this world reads fw_robot: 1"
+  - case: fw_robot as text
+    robot: { fw_robot: "1" }
+    error: "this world reads fw_robot: 1"
+  - case: fw_robot true
+    robot: { fw_robot: true }
+    error: "fw_robot is true, this world reads fw_robot: 1"
+  - case: no name
+    drop: [name]
+    error: "name is required: the robot's kind, e.g. name: rover"
+  - case: a name with a capital
+    robot: { name: Rover }
+    error: "name 'Rover': a robot's name uses only a-z, 0-9 and _ (its folder under /robots is named so too)"
+  - case: a name with a dash
+    robot: { name: my-rover }
+    error: "a robot's name uses only a-z, 0-9 and _"
+  - case: a model that is neither URDF nor USD
+    robot: { model: rover.sdf }
+    error: 'model must be a .urdf or .usd file, got "rover.sdf"'
+  - case: no model
+    drop: [model]
+    error: "model must be a .urdf or .usd file, got null"
+  - case: model as a number
+    robot: { model: 5 }
+    error: "model must be a .urdf or .usd file, got 5"
+  - case: a USD model, any case of the suffix
+    robot: { model: rover.USDA }
+    expect: { name: rover }
+
+  # sensors and actuators
+  - case: an entry name with a capital
+    robot: { sensors: { Imu: { kind: imu } } }
+    error: "sensors.Imu: a name uses only a-z, 0-9 and _"
+  - case: an unknown kind
+    robot: { sensors: { x: { kind: sonar } } }
+    error: "sensors.x: kind must be one of imu, camera, depth, lidar, joint_state, odometry, gps, custom"
+  - case: no kind
+    robot: { sensors: { x: { rate: 5 } } }
+    error: "sensors.x: kind must be one of"
+  - case: a kind that is a list
+    robot: { sensors: { x: { kind: [imu] } } }
+    error: "sensors.x: kind must be one of"
+  - case: an entry that is not a map
+    robot: { actuators: { w: joint_velocity } }
+    error: "actuators.w: kind must be one of joint_position, joint_velocity, joint_effort, base_twist, custom"
+  - case: a sensor kind among the actuators
+    robot: { actuators: { w: { kind: imu } } }
+    error: "actuators.w: kind must be one of"
+  - case: a sensor and an actuator of one name
+    robot: { actuators: { imu: { kind: base_twist } } }
+    error: "actuators.imu: the name is used twice"
+  - case: a joint entry without joints
+    robot: { actuators: { w: { kind: joint_effort } } }
+    error: "actuators.w: a joint_effort entry needs joints: (a list of joint names)"
+  - case: joints as one name, not a list
+    robot: { actuators: { w: { kind: joint_velocity, joints: fl } } }
+    error: "actuators.w: a joint_velocity entry needs joints:"
+  - case: an empty list of joints
+    robot: { sensors: { j: { kind: joint_state, joints: [] } } }
+    error: "sensors.j: a joint_state entry needs joints:"
+  - case: a custom entry without type
+    robot: { sensors: { c: { kind: custom } } }
+    error: "sensors.c: a custom entry needs type: (pkg/msg/Name)"
+  - case: a custom type that is not a message type
+    robot: { sensors: { c: { kind: custom, type: Float64 } } }
+    error: 'sensors.c: type is a message type pkg/msg/Name, not "Float64"'
+  - case: a custom entry
+    robot: { sensors: { c: { kind: custom, type: std_msgs/msg/Float64 } } }
+    expect: { sensors: [c] }
+  - case: a negative rate
+    robot: { sensors: { i: { kind: imu, rate: -1 } } }
+    error: "sensors.i: rate must be a positive number of Hz"
+  - case: a rate of true
+    robot: { sensors: { i: { kind: imu, rate: true } } }
+    error: "sensors.i: rate must be a positive number of Hz"
+  - case: a rate as text
+    robot: { sensors: { i: { kind: imu, rate: fast } } }
+    error: "sensors.i: rate must be a positive number of Hz"
+  - case: sensors as a list
+    robot: { sensors: [] }
+    error: "sensors must be a map: name -> {kind: ...}"
+  - case: empty sensors, actuators and truth (null)
+    robot: { sensors: null, actuators: null, truth: null }
+    expect: { sensors: [], actuators: [], truth: [] }
+  - case: no sensors, no actuators, no truth
+    drop: [sensors, actuators, truth]
+    expect: { sensors: [], actuators: [], truth: [] }
+
+  # truth
+  - case: truth as one name, not a list
+    robot: { truth: base_link }
+    error: "truth is a list of links, e.g. [base_link]"
+  - case: truth with a map in it
+    robot: { truth: [{ link: base_link }] }
+    error: "truth is a list of links"
+  - case: a link twice in truth
+    robot: { truth: [base_link, base_link] }
+    error: "truth.base_link: the name is used twice"
+  - case: truth may share a name with a sensor (its topic is /<ns>/truth/<link>)
+    robot: { truth: [imu] }
+    expect: { truth: [imu] }
+
+  # hardware (D10)
+  - case: hardware forwarded as written
+    robot:
+      hardware:
+        wheel_radius: { value: 60, unit: mm, doc: "wheel radius, to the tread" }
+        track: { value: 0.34, unit: m }
+        gains: { value: [1, 2.5], unit: "1" }
+        flipped: { value: true }
+        motor: { value: maxon EC 45, doc: the part }
+    expect:
+      hardware:
+        wheel_radius: { value: 60, unit: mm, doc: "wheel radius, to the tread" }
+        track: { value: 0.34, unit: m }
+        gains: { value: [1, 2.5], unit: "1" }
+        flipped: { value: true }
+        motor: { value: maxon EC 45, doc: the part }
+  - case: an empty hardware section
+    robot: { hardware: {} }
+    expect: { hardware: {} }
+  - case: "hardware: with nothing (null) is no section"
+    robot: { hardware: null }
+    expect: { hardware: null }
+  - case: "unit: 1 is YAML's number 1, read as no unit"
+    robot: { hardware: { k: { value: 3, unit: 1 } } }
+    expect: { hardware: { k: { value: 3, unit: "1" } } }
+  - case: every unit of the table
+    robot:
+      hardware:
+        a: { value: 1, unit: m }
+        b: { value: 1, unit: cm }
+        c: { value: 1, unit: mm }
+        d: { value: 1, unit: rad }
+        e: { value: 1, unit: deg }
+        f: { value: 1, unit: s }
+        g: { value: 1, unit: ms }
+        h: { value: 1, unit: kg }
+        i: { value: 1, unit: m/s }
+        j: { value: 1, unit: rad/s }
+        k: { value: 1, unit: rpm }
+        l: { value: 1, unit: N }
+        m: { value: 1, unit: N*m }
+        n: { value: 1, unit: A }
+        o: { value: 1, unit: V }
+        p: { value: 1, unit: Hz }
+    expect: { sensors: [imu] }
+  - case: a number with no unit
+    robot: { hardware: { x: { value: 1 } } }
+    error: "hardware.x: a number needs a unit, one of m cm mm rad deg s ms kg m/s rad/s rpm N N*m A V Hz 1 (1: no unit)"
+  - case: a unit not in the table
+    robot: { hardware: { x: { value: 1, unit: furlong } } }
+    error: "hardware.x: unit 'furlong' is not one of"
+  - case: a bool with a unit
+    robot: { hardware: { x: { value: true, unit: m } } }
+    error: "hardware.x: a bool has no unit"
+  - case: a string with a unit
+    robot: { hardware: { x: { value: x, unit: m } } }
+    error: "hardware.x: a string has no unit"
+  - case: a mixed list
+    robot: { hardware: { x: { value: [1, x], unit: m } } }
+    error: "hardware.x: a list holds numbers only, at least one"
+  - case: an empty list
+    robot: { hardware: { x: { value: [], unit: m } } }
+    error: "hardware.x: a list holds numbers only, at least one"
+  - case: a map as the value
+    robot: { hardware: { x: { value: { a: 1 } } } }
+    error: "hardware.x: value must be a number, a bool, a string or a list of numbers"
+  - case: an entry with no value
+    robot: { hardware: { x: { unit: m } } }
+    error: "hardware.x: an entry is {value, unit, doc}"
+  - case: an unknown key in an entry
+    robot: { hardware: { x: { value: 1, unit: m, default: 2 } } }
+    error: "hardware.x: unknown key 'default' (an entry has value, unit, doc)"
+  - case: doc that is not text
+    robot: { hardware: { x: { value: 1, unit: m, doc: 3 } } }
+    error: "hardware.x: doc is text"
+  - case: hardware as a list
+    robot: { hardware: [1] }
+    error: "hardware must be a map: name -> {value, unit, doc}"
+  - case: a hardware name that starts with a digit
+    robot: { hardware: { 2x: { value: 1, unit: m } } }
+    error: "hardware.2x: a name is a letter or _ then letters, digits or _"
+
+  # gps
+  - case: a gps entry with its noise
+    robot: { sensors: { gps: { kind: gps, frame: gps_link, rate: 5, noise: { horizontal: 0.5, vertical: 1.0 } } } }
+    expect: { sensors: [gps] }
+  - case: a gps entry without noise (0)
+    robot: { sensors: { gps: { kind: gps, rate: 5 } } }
+    expect: { sensors: [gps] }
+  - case: a gps entry without rate
+    robot: { sensors: { gps: { kind: gps } } }
+    error: "sensors.gps: a gps entry needs rate: (Hz)"
+  - case: a gps entry with an origin
+    robot: { sensors: { gps: { kind: gps, rate: 5, origin: { lat: 1, lon: 2, alt: 3 } } } }
+    error: "sensors.gps: a gps entry has no origin: the site is the world's"
+  - case: a negative noise
+    robot: { sensors: { gps: { kind: gps, rate: 5, noise: { vertical: -1 } } } }
+    error: "sensors.gps: noise.vertical must be a number >= 0 (sigma in m)"
+  - case: a noise axis that is not horizontal or vertical
+    robot: { sensors: { gps: { kind: gps, rate: 5, noise: { up: 1 } } } }
+    error: "sensors.gps: noise is {horizontal, vertical} (sigma in m)"

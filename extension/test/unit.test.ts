@@ -2,8 +2,11 @@
 //   npm test
 
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { test } from "node:test";
-import { CACHE_VOLUMES, PullTracker, WorldConfig, expandHome, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
+import { CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
+import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
 
 const config: WorldConfig = {
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
@@ -15,7 +18,6 @@ const config: WorldConfig = {
   rtf: 1,
   startPaused: false,
   cpuThreads: 4,
-  sensorQos: "reliable",
   mode: "realtime",
   rosDomainId: null,
   rmw: "rmw_fastrtps_cpp",
@@ -48,7 +50,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.deepEqual(a.slice(img + 1, img + 3), ["-m", "fw_world.main"]);
   assert.equal(a[a.indexOf("--name", img) + 1], "warehouse");
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
-  assert.equal(a[a.indexOf("--sensor-qos", img) + 1], "reliable");
+  assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
   assert.equal(a[a.indexOf("--mode", img) + 1], "realtime");
   assert.equal(a[a.indexOf("--geo-origin", img) + 1], "47.3977,8.5456,488");
   assert.ok(!a.includes("--paused"));
@@ -112,4 +114,18 @@ test("prepareArgs hands every cache volume to the image's user, as root, and not
 test("rosEnv: Fast DDS over UDP only (shared memory does not cross users); not for Cyclone", () => {
   assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
   assert.equal(rosEnv({ ...config, rmw: "rmw_cyclonedds_cpp" }, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+});
+
+test("the settings' defaults are package.json's", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")); // from dist/test
+  const props: Record<string, { default: unknown }> = pkg.contributes.configuration.properties;
+  const declared = Object.fromEntries(Object.entries(props).map(([k, v]) => [k.replace(/^fwSim\./, ""), v.default]));
+  assert.deepEqual(declared, DEFAULTS);
+});
+
+test("configProblems: the defaults pass; bad values are named", () => {
+  assert.deepEqual(configProblems(DEFAULTS), []);
+  const bad = configProblems({ ...DEFAULTS, renderDt: 0.001, cpuThreads: 1, rosDomainId: 300, geoOrigin: { lat: 91, lon: 0, alt: 0 } });
+  for (const k of ["renderDt", "cpuThreads", "rosDomainId", "geoOrigin"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
+  assert.ok(configProblems({ ...DEFAULTS, physicsDt: 0 }).some((p) => p.includes("fwSim.physicsDt")));
 });

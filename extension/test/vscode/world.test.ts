@@ -134,6 +134,8 @@ suite("fw sim in VS Code", () => {
     api.ui.confirm = async (text: string) => { asked = text; return undefined; };
     await vscode.commands.executeCommand("fwSim.addRobot");
     assert.match(asked, /already a rover in the world \(r1\)/);
+    // fw's graph names the instance in robots: (sim: { instance } is an error since fw 85fe765)
+    assert.match(asked, /robots: <name>: \{ kind: rover, instance: r2 \} or fw launch --instance r2/);
     assert.strictEqual(api.views.instances.getChildren().length, 1);
   });
 

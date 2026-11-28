@@ -11,6 +11,8 @@ export interface InstanceSummary {
   prim: string;
   built: { sensors: string[]; actuators: string[]; truth: string[] };
   declared: { sensors: string[]; actuators: string[]; truth: string[] };
+  // the topic of every declared resource, as the world names it (protocol.instance_topics)
+  topics: { sensors: Record<string, string>; actuators: Record<string, string>; truth: Record<string, string> };
 }
 
 export interface LaunchInfo {
@@ -48,6 +50,7 @@ export interface WorldStatus extends Participants {
   rtf: number;
   step_ms?: number;
   render_ms?: number;
+  renders_per_s?: number;
   instances: InstanceSummary[];
 }
 

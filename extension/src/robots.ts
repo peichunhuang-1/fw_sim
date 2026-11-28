@@ -12,7 +12,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
 import { robotDir, RootProblem } from "./docker";
-import { loadRobotFolder, NAME, nextNs, Robot } from "./robot_yaml";
+import { loadRobotFolder, NAME, nextNs, Robot, ROBOT_NAME_RULE } from "./robot_yaml";
 import { checkRoot, WorldController } from "./world_controller";
 
 export interface SavedRobot {
@@ -104,7 +104,7 @@ export class Robots {
     const robot = loadRobotFolder(folder);
     const used = new Set([...this.saved.map((s) => s.ns), ...this.ctl.state.instances.map((i) => i.ns)]);
     ns = ns || nextNs(used);
-    if (!NAME.test(ns)) throw new Error(`instance name ${JSON.stringify(ns)}: use only [a-z0-9_]`);
+    if (!NAME.test(ns)) throw new Error(`instance name '${ns}': ${ROBOT_NAME_RULE}`);
     if (used.has(ns)) throw new Error(`instance ${ns} already exists`);
     this.checkOneCheckout(robot, folder);
     this.checkFolder(robot, folder, await this.root());

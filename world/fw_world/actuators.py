@@ -21,6 +21,7 @@ import numpy as np
 
 from . import kinematics as km
 from . import protocol
+from .ros_io import CALLS, msg_class
 
 DEFAULT_GAINS = {"joint_velocity": (0.0, 1000.0), "joint_position": (1000.0, 100.0), "joint_effort": (0.0, 0.0)}
 FIELD = {"joint_position": "position", "joint_velocity": "velocity", "joint_effort": "effort"}
@@ -40,8 +41,8 @@ class InstanceActuators:
         for n, e in inst.robot["actuators"].items():
             if e["kind"] == "custom":
                 continue
-            topic = f"/{inst.ns}/{n}/cmd"
-            cls = _msg_class(protocol.actuator_type(e))
+            topic = protocol.actuator_topic(inst.ns, n)
+            cls = msg_class(protocol.actuator_type(e))
             self.subs[n] = node.create_subscription(cls, topic, lambda m, n=n, t=topic: self.on_cmd(n, t, m), qos)
 
     def warn_once(self, key, text):
@@ -50,8 +51,6 @@ class InstanceActuators:
             self.log(text, "warn")
 
     def on_cmd(self, name, topic, m):
-        from .ros_io import CALLS
-
         CALLS[0] += 1
         self.received[topic] = self.received.get(topic, 0) + 1
         self.pending[name] = m
@@ -150,8 +149,3 @@ class InstanceActuators:
         for sub in self.subs.values():
             self.node.destroy_subscription(sub)
         self.subs, self.view = {}, None
-
-
-def _msg_class(type_name):
-    pkg, _, name = type_name.split("/")
-    return getattr(__import__(f"{pkg}.msg", fromlist=[name]), name)

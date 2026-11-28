@@ -17,8 +17,7 @@ function resources(inst: InstanceSummary): InstanceItem[] {
   const out: InstanceItem[] = [];
   for (const what of ["sensors", "actuators", "truth"] as const) {
     const built = new Set(inst.built[what]);
-    const topic = (n: string) =>
-      what === "sensors" ? `/${inst.ns}/${n}` : what === "actuators" ? `/${inst.ns}/${n}/cmd` : `/${inst.ns}/truth/${n}`;
+    const topic = (n: string) => inst.topics?.[what]?.[n] ?? "";
     const kids = inst.declared[what].map((n) => new InstanceItem(n, {
       description: built.has(n) ? topic(n) : "not built yet",
       iconPath: new vscode.ThemeIcon(built.has(n) ? "check" : "circle-outline"),

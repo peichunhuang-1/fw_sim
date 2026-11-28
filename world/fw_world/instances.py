@@ -9,7 +9,7 @@ import os
 
 from . import protocol
 
-USD_OUT = "/tmp/fw_sim/usd"  # the image's user's (made at boot); /fw_sim itself is root's
+USD_OUT = "/tmp/fw_sim/usd"  # where URDFs are imported to: the world makes it at boot, as the image's user
 
 
 class Instance:
@@ -24,6 +24,7 @@ class Instance:
         r = self.robot
         return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim,
                 "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
+                "topics": protocol.instance_topics(self.ns, r),
                 "declared": {"sensors": sorted(r["sensors"]), "actuators": sorted(r["actuators"]), "truth": r["truth"]}}
 
 
@@ -42,11 +43,9 @@ class Instances:
         robot = protocol.load_robot(robot_yaml)
         ns = ns or protocol.next_ns(self.namespaces())
         if not protocol.NAME.match(ns):
-            raise ValueError(f"instance name {ns!r}: use only [a-z0-9_]")
+            raise ValueError(f"instance name '{ns}': {protocol.ROBOT_NAME_RULE}")
         if ns in self.by_ns:
             raise ValueError(f"instance {ns!r} is already in the world")
-        if not os.path.isfile(robot["model"]):
-            raise ValueError(f"{robot['path']}: model {robot['doc']['model']!r} not found")
         usd = self.model_usd(robot, ns)
         prim = f"/World/{ns}"
         if position is None:

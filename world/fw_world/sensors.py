@@ -13,16 +13,9 @@ import numpy as np
 
 from . import kinematics as km
 from . import protocol
+from .ros_io import msg_class
 
 BUILT_HERE = ("imu", "joint_state", "odometry", "camera", "depth", "lidar", "gps")
-
-
-def sensor_qos(name, depth=10):
-    """The QoS of sensor and truth publishers: 'reliable' (default) or 'best_effort', keep_last `depth`."""
-    from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-
-    rel = {"reliable": ReliabilityPolicy.RELIABLE, "best_effort": ReliabilityPolicy.BEST_EFFORT}[name]
-    return QoSProfile(depth=depth, history=HistoryPolicy.KEEP_LAST, reliability=rel, durability=DurabilityPolicy.VOLATILE)
 
 
 def _usd_pose(cache, prim):
@@ -156,7 +149,7 @@ class InstanceSensors:
                     from sensor_msgs.msg import CameraInfo
 
                     self.cameras[n] = Camera(n, e, self.link_path(e.get("frame") or n), stage)
-                    self.info_pubs[n] = self.node.create_publisher(CameraInfo, f"/{ns}/{n}/camera_info", self.qos)
+                    self.info_pubs[n] = self.node.create_publisher(CameraInfo, protocol.sensor_topic(ns, n) + "/camera_info", self.qos)
                 if kind == "lidar" and n not in self.lidars:
                     from .perception import Lidar
 
@@ -166,7 +159,7 @@ class InstanceSensors:
                 continue
             built.append(n)
             if n not in self.pubs:
-                self.pubs[n] = (e, self.node.create_publisher(_msg_class(protocol.sensor_type(e)), f"/{ns}/{n}", self.qos))
+                self.pubs[n] = (e, self.node.create_publisher(msg_class(protocol.sensor_type(e)), protocol.sensor_topic(ns, n), self.qos))
         truth = []
         for link in robot["truth"]:
             try:
@@ -178,7 +171,7 @@ class InstanceSensors:
             if link not in self.truth_pubs:
                 from nav_msgs.msg import Odometry
 
-                self.truth_pubs[link] = self.node.create_publisher(Odometry, f"/{ns}/truth/{link}", self.qos)
+                self.truth_pubs[link] = self.node.create_publisher(Odometry, protocol.truth_topic(ns, link), self.qos)
         self.inst.sensors, self.inst.truth = built, truth
 
     def reset(self, epoch=None):
@@ -253,7 +246,7 @@ class InstanceSensors:
 
         for n, e, pub in due:
             kind, frame = e["kind"], e.get("frame") or n
-            topic = f"/{self.inst.ns}/{n}"
+            topic = protocol.sensor_topic(self.inst.ns, n)
             if kind == "imu":
                 m = imu_msg(stamp, frame, *km.imu_reading(state(frame, True), gravity), m=self.reuse.get(topic))
             elif kind == "odometry":
@@ -289,7 +282,7 @@ class InstanceSensors:
             self.count(topic)
         for link, pub in self.truth_pubs.items():
             s = state(link)
-            topic = f"/{self.inst.ns}/truth/{link}"
+            topic = protocol.truth_topic(self.inst.ns, link)
             m = odom_msg(stamp, "world", link, s.p, s.q, *km.body_twist(s), m=self.reuse.get(topic))
             pub.publish(m)
             self.reuse[topic] = m
@@ -297,11 +290,6 @@ class InstanceSensors:
 
     def count(self, topic):
         self.sent[topic] = self.sent.get(topic, 0) + 1
-
-
-def _msg_class(type_name):
-    pkg, _, name = type_name.split("/")
-    return getattr(__import__(f"{pkg}.msg", fromlist=[name]), name)
 
 
 def _header(m, stamp, frame):

@@ -41,7 +41,6 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 | `fwSim.mode` | `realtime`（預設，照 wall time 跑）或 `lockstep`（每一步都等 fw 處理完才前進，結果和電腦快慢無關）。fw 的圖要寫同一個模式（`sim: { mode: lockstep }`）。 |
 | `fwSim.geoOrigin` | 世界的 (0, 0, 0) 在地球上的位置 `{lat, lon, alt}`（x 朝東、y 朝北、z 朝上）。gps 用它換算，也會在 `/fw_sim/world` 以 `geo_origin` 送給 fw。fw 的 EKF 設定裡的原點要和它相同。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
-| `fwSim.sensorQos` | 感測器 topic 預設 reliable；`best_effort` 只在 realtime 有用，lockstep 一律 reliable。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。
 
@@ -90,10 +89,13 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 在 fw 的視窗，圖的最外層寫：
 
 ```yaml
-sim: { robot: rover }    # rover 是 robot.yaml 的 name
+robots:
+  rover: { kind: rover }    # kind 是 robot.yaml 的 name
 ```
 
-然後用 Sim 執行（`fw launch --target sim`）。fw 會在世界裡找 `rover` 這種機器人；只有一台時就直接用它。有好幾台時，要再加上 `instance: r1`。綁定的名稱就是上表的名稱（例如 `sim: { imu: imu }`）。
+然後用 Sim 執行（`fw launch --target sim`）。fw 會在世界裡找 `rover` 這種機器人；只有一台時就直接用它。有好幾台時，在同一項寫出實例：`rover: { kind: rover, instance: r1 }`，或用 `fw launch --instance r1`。綁定的名稱就是上表的名稱（例如 block 的 `sim: { imu: imu }`）。
+
+機器人只寫在 `robots:`。圖的 `sim:` 只放世界的設定（`mode`、`step_timeout`）；舊寫法 `sim: { robot: rover }` 與 `sim: { instance: r1 }` 在 fw 是錯誤，訊息會寫出 `robots:` 該怎麼寫。圖有 `sim:`，或有 block 綁定到世界時，才有 sim target。
 
 舊的圖也能重新連上：實例名稱和機器人名稱在世界重啟後都不會變，因為記住的機器人每次 Start 都會用同一個名字放回去。
 
@@ -106,7 +108,7 @@ sim: { robot: rover }    # rover 是 robot.yaml 的 name
 
 ## lockstep
 
-把 `fwSim.mode` 設成 `lockstep` 再重新 Start，fw 的圖也要寫 `sim: { robot: rover, mode: lockstep }`。世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關；沒有任何 fw 的框連進來時，世界就停在第 0 步。
+把 `fwSim.mode` 設成 `lockstep` 再重新 Start，fw 的圖除了上面的 `robots:`，還要寫 `sim: { mode: lockstep }`。世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關；沒有任何 fw 的框連進來時，世界就停在第 0 步。
 
 ## 常見錯誤
 

@@ -1,18 +1,24 @@
 // robot.yaml (fw_robot: 1), checked the same way as world/fw_world/protocol.py's check_robot, so a
-// bad file is reported when the folder is picked instead of after it is copied into the world.
+// bad file is reported when the folder is picked, not when the world places it. Both run the cases of
+// tests/fixtures/contract.yaml (test/robot_yaml.test.ts and tests/test_protocol.py).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parse } from "yaml";
 
 export const FW_ROBOT = 1;
-export const NAME = /^[a-z0-9_]+$/;
-const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps", "custom"];
-const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
-const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
+export const NAME = /^[a-z0-9_]+$/; // robot.yaml's name, its entries' names, instance names (sim-protocol.md)
+// What a name that breaks NAME is told, in fw's words, so both windows say the same
+export const ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _"; // robot.yaml's name, an instance's name
+export const NAME_RULE = "a name uses only a-z, 0-9 and _"; // a sensor's or an actuator's name
+export const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps", "custom"];
+export const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
+export const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
 // D10 hard rule 4: the units a hardware number may carry; "1" is no unit
 export const UNITS = ["m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1"];
-const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The robots root in the world (and in fw's container): /robots/<name> is a robot on both sides (plan D10). */
+export const ROBOTS_ROOT = "/robots";
 
 export interface HardwareEntry {
   value: number | boolean | string | number[];
@@ -85,30 +91,46 @@ export function checkHardware(section: unknown, file = "robot.yaml"): Record<str
   return out;
 }
 
+const show = (x: unknown) => JSON.stringify(x === undefined ? null : x); // a value in a message, as protocol.py writes it
+
 export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new RobotError(`${file}: expected a map at the top`);
   const d = doc as Record<string, unknown>;
-  if (d.fw_robot !== FW_ROBOT) throw new RobotError(`${file}: fw_robot is ${JSON.stringify(d.fw_robot)}, this world reads fw_robot: ${FW_ROBOT}`);
-  if (typeof d.name !== "string" || !NAME.test(d.name)) throw new RobotError(`${file}: name must be [a-z0-9_]+, got ${JSON.stringify(d.name)}`);
+  if (d.fw_robot === undefined || d.fw_robot === null) throw new RobotError(`${file}: fw_robot is required (fw_robot: ${FW_ROBOT})`);
+  if (d.fw_robot !== FW_ROBOT) throw new RobotError(`${file}: fw_robot is ${show(d.fw_robot)}, this world reads fw_robot: ${FW_ROBOT}`);
+  if (d.name === undefined || d.name === null) throw new RobotError(`${file}: name is required: the robot's kind, e.g. name: rover`);
+  if (typeof d.name !== "string" || !NAME.test(d.name)) {
+    throw new RobotError(`${file}: name '${String(d.name)}': ${ROBOT_NAME_RULE} (its folder under ${ROBOTS_ROOT} is named so too)`);
+  }
   if (typeof d.model !== "string" || !MODEL_SUFFIXES.some((s) => (d.model as string).toLowerCase().endsWith(s))) {
-    throw new RobotError(`${file}: model must be a .urdf or .usd file, got ${JSON.stringify(d.model)}`);
+    throw new RobotError(`${file}: model must be a .urdf or .usd file, got ${show(d.model)}`);
   }
   const seen = new Set<string>();
   const entries = (key: string, kinds: string[]): Record<string, Entry> => {
     const section = d[key] ?? {};
-    if (typeof section !== "object" || Array.isArray(section)) throw new RobotError(`${file}: ${key} must be a map`);
+    if (typeof section !== "object" || Array.isArray(section)) throw new RobotError(`${file}: ${key} must be a map: name -> {kind: ...}`);
     const out: Record<string, Entry> = {};
     for (const [n, e] of Object.entries(section as Record<string, unknown>)) {
       const where = `${file}: ${key}.${n}`;
-      if (!NAME.test(n)) throw new RobotError(`${where}: a name uses only [a-z0-9_]`);
+      if (!NAME.test(n)) throw new RobotError(`${where}: ${NAME_RULE}`);
       if (seen.has(n)) throw new RobotError(`${where}: the name is used twice`);
       seen.add(n);
       const entry = e as Entry;
-      if (!entry || typeof entry !== "object" || !kinds.includes(entry.kind)) throw new RobotError(`${where}: kind must be one of ${kinds.join(", ")}`);
-      if (entry.kind === "custom" && !entry.type) throw new RobotError(`${where}: a custom entry needs type:`);
-      if (entry.kind.startsWith("joint") && !(Array.isArray(entry.joints) && entry.joints.length)) throw new RobotError(`${where}: a ${entry.kind} entry needs joints:`);
+      if (!entry || typeof entry !== "object" || Array.isArray(entry) || typeof entry.kind !== "string" || !kinds.includes(entry.kind)) {
+        throw new RobotError(`${where}: kind must be one of ${kinds.join(", ")}`);
+      }
+      if (entry.kind === "custom") {
+        if (!entry.type) throw new RobotError(`${where}: a custom entry needs type: (pkg/msg/Name)`);
+        if (typeof entry.type !== "string" || !entry.type.includes("/msg/")) {
+          throw new RobotError(`${where}: type is a message type pkg/msg/Name, not ${show(entry.type)}`);
+        }
+      }
+      const joints = entry.joints;
+      if (entry.kind.startsWith("joint") && !(Array.isArray(joints) && joints.length && joints.every((j) => typeof j === "string"))) {
+        throw new RobotError(`${where}: a ${entry.kind} entry needs joints: (a list of joint names)`);
+      }
       const rate = entry.rate;
-      if (rate !== undefined && rate !== null && !(typeof rate === "number" && rate > 0)) throw new RobotError(`${where}: rate must be a positive number of Hz`);
+      if (rate !== undefined && rate !== null && !(isNumber(rate) && rate > 0)) throw new RobotError(`${where}: rate must be a positive number of Hz`);
       if (entry.kind === "gps") checkGps(entry, where);
       out[n] = entry;
     }
@@ -116,7 +138,14 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   };
   const sensors = entries("sensors", SENSOR_KINDS);
   const actuators = entries("actuators", ACTUATOR_KINDS);
-  const truth = ((d.truth as unknown[]) ?? []).map(String);
+  const rawTruth = d.truth ?? [];
+  if (!Array.isArray(rawTruth) || !rawTruth.every((t) => typeof t === "string" || isNumber(t))) {
+    throw new RobotError(`${file}: truth is a list of links, e.g. [base_link]`);
+  }
+  const truth = rawTruth.map(String);
+  truth.forEach((link, i) => {
+    if (truth.indexOf(link) < i) throw new RobotError(`${file}: truth.${link}: the name is used twice`);
+  });
   const hardware = d.hardware === undefined || d.hardware === null ? undefined : checkHardware(d.hardware, file);
   const abs = path.resolve(file);
   return { name: d.name, file: abs, model: path.resolve(path.dirname(abs), d.model as string), sensors, actuators, truth,
@@ -139,10 +168,11 @@ export function loadRobotFolder(folder: string): Robot {
     throw new RobotError(`${file}: not YAML: ${(e as Error).message}`);
   }
   const robot = checkRobot(doc, file);
-  if (!fs.existsSync(robot.model)) throw new RobotError(`${file}: model ${path.relative(folder, robot.model)} not found`);
+  const model = (doc as Record<string, unknown>).model;
   if (path.relative(folder, robot.model).startsWith("..")) {
-    throw new RobotError(`${file}: model ${(doc as any).model} is outside the robot's folder; only the folder is copied into the world`);
+    throw new RobotError(`${file}: model ${model} is outside the robot's folder; a robot repository holds its own model`);
   }
+  if (!fs.existsSync(robot.model)) throw new RobotError(`${file}: model ${model} not found`);
   return robot;
 }
 

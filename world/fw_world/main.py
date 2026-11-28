@@ -15,6 +15,8 @@ import signal
 import sys
 import time
 
+from .protocol import GEO_ORIGIN, check_geo_origin
+
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="fw_sim world server")
@@ -32,10 +34,8 @@ def parse_args(argv):
                    help="lockstep: how long a step waits for a short link or command topic before stepping on (s, default 2)")
     p.add_argument("--reset-timeout", type=float, default=10.0,
                    help="how long a reset waits for the fw boxes' ready (seconds, default 10)")
-    p.add_argument("--geo-origin", default=",".join(str(x) for x in (47.3977, 8.5456, 488.0)), metavar="LAT,LON,ALT",
+    p.add_argument("--geo-origin", default=",".join(str(x) for x in GEO_ORIGIN), metavar="LAT,LON,ALT",
                    help="the WGS84 point of the world's (0, 0, 0): gps sensors convert from it; sent as geo_origin")
-    p.add_argument("--sensor-qos", choices=["reliable", "best_effort"], default="reliable",
-                   help="reliability of the sensor and truth publishers (keep_last 10; default reliable)")
     p.add_argument("--cpu-threads", type=int, default=4,
                    help="Kit's worker threads (carb.tasking, TBB). Idle workers spin, so more threads cost CPU "
                         "for nothing; PhysX runs on the stepping thread (fw_sim.kit), so few are needed. With a "
@@ -50,7 +50,6 @@ def parse_args(argv):
         p.error("need --dt > 0, --render-dt 0 or >= --dt, and --rtf >= 0")
     try:
         lat, lon, alt = (float(x) for x in args.geo_origin.split(","))
-        from .protocol import check_geo_origin
         args.geo_origin = check_geo_origin(lat, lon, alt)
     except ValueError as e:
         p.error(f"--geo-origin {args.geo_origin}: {e}")
@@ -72,7 +71,8 @@ class WorldServer:
         from .ros_io import RosIO
         from .actuators import InstanceActuators
         from .coordination import LockstepGate, ResetWait
-        from .sensors import InstanceSensors, sensor_qos
+        from .ros_io import data_qos
+        from .sensors import InstanceSensors
 
         self.args, self.app, self.protocol = args, app, protocol
         self.geo_origin = args.geo_origin  # (lat, lon, alt) of the world's (0, 0, 0): gps, and geo_origin in /fw_sim/world
@@ -82,14 +82,12 @@ class WorldServer:
         # headless, nobody looks, so render only on a fixed cadence when asked, else when a sensor needs it (S4)
         self.render_every = max(1, round(args.render_dt / args.dt)) if args.render_dt else None
         self.mode = args.mode
-        if self.mode == "lockstep" and args.sensor_qos != "reliable":
-            args.sensor_qos = "reliable"  # the protocol: lockstep sensors and commands are reliable (rule 2)
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
         self.paused = args.paused
         self.quit = False
-        os.makedirs(USD_OUT, exist_ok=True)  # before any robot is copied in as root under /tmp/fw_sim
+        os.makedirs(USD_OUT, exist_ok=True)  # the world's own (uid 1234), before the first URDF import
         self.instances = Instances(self.log)
         self.participants = Participants()
         self.reset_wait = ResetWait(args.reset_timeout)
@@ -97,8 +95,8 @@ class WorldServer:
         self.next_prune = 0.0
         self.sensors = {}  # ns -> sensors.InstanceSensors
         self.make_sensors = lambda inst: self.new_sensors(inst, InstanceSensors(
-            inst, self.ros.node, sensor_qos(args.sensor_qos), self.log, lambda name: self.instances.link_path(inst.ns, name)))
-        self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, sensor_qos(args.sensor_qos), self.log)
+            inst, self.ros.node, data_qos(), self.log, lambda name: self.instances.link_path(inst.ns, name)))
+        self.make_actuators = lambda inst: InstanceActuators(inst, self.ros.node, data_qos(), self.log)
         self.actuators = {}  # ns -> actuators.InstanceActuators
         self.render_grid = None  # Hz: every camera renders on this shared grid (the fastest camera's rate)
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
@@ -379,7 +377,7 @@ class WorldServer:
         from pxr import Gf, UsdGeom, UsdPhysics
 
         if not self.protocol.NAME.match(name):
-            raise ValueError(f"box name {name!r}: use only [a-z0-9_]")
+            raise ValueError(f"box name '{name}': {self.protocol.NAME_RULE}")
         path = f"/World/fw_sim_boxes/{name}"
         stage = stage_utils.get_current_stage()
         cube = UsdGeom.Cube.Define(stage, path)

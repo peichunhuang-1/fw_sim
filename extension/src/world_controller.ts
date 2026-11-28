@@ -5,8 +5,9 @@ import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as vscode from "vscode";
-import { configProblems, readConfig } from "./config";
-import { ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv, WorldConfig } from "./docker";
+import { readConfig } from "./config";
+import { ContainerState, Docker, IN_CONTAINER, RootProblem, rosEnv } from "./docker";
+import { configProblems, WorldConfig } from "./settings";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 
 export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed";

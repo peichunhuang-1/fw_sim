@@ -14,8 +14,23 @@ import re
 PROTO = 1
 PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10), geo_origin (gps)
 FW_ROBOT = 1
+# The protocol's topics (sim-protocol.md, the table of control messages): name -> (latched, depth). All are
+# reliable; a latched one is transient_local, the others volatile. fw's mock world has the same table (TOPICS in
+# tools/fw_sim_mock.py); tests/check_contract.py compares this one with it and with the table in sim-protocol.md.
+TOPICS = {
+    "/fw_sim/world": (True, 1),
+    "/fw_sim/hello": (True, 100),
+    "/fw_sim/control": (False, 10),
+    "/fw_sim/status": (False, 100),
+    "/fw_sim/step": (True, 1),
+    "/fw_sim/done": (False, 100),
+    "/clock": (False, 1),
+}
+# The instances' data topics (sensors, truth, commands): reliable, volatile, keep_last DATA_DEPTH in both modes
+# (sim-protocol.md: realtime too, since 2026-11-28); the depth holds at least one step's messages of a topic
+DATA_DEPTH = 10
 ROS_DISTRO = "humble"
-NAME = re.compile(r"^[a-z0-9_]+$")
+NAME = re.compile(r"^[a-z0-9_]+$")  # robot.yaml's name, its entries' names, instance names (sim-protocol.md)
 
 SENSOR_TYPES = {
     "imu": "sensor_msgs/msg/Imu",
@@ -39,10 +54,14 @@ ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only: /robots/<name> (D
 # D10 hard rule 4: the units a hardware number may carry; "1" is no unit
 UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
 HW_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# What a name that breaks NAME is told, in fw's words (fw::is_robot_name's messages), so both windows say the same
+ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _"  # robot.yaml's name, an instance's name
+NAME_RULE = "a name uses only a-z, 0-9 and _"  # a sensor's or an actuator's name
 
 
-class RobotError(Exception):
-    pass
+class RobotError(ValueError):
+    """A robot.yaml (or its folder) that breaks a rule: a refusal with its reason (the control channel
+    answers ValueError with the message, without a traceback)."""
 
 
 def load_robot(path):
@@ -61,6 +80,10 @@ def load_robot(path):
     if os.path.dirname(folder) == ROBOTS_ROOT and os.path.basename(folder) != robot["name"]:
         raise RobotError(f"{path}: a robot under the robots root is in a folder named as its name: "
                          f"rename the folder to {robot['name']}, or the robot to {os.path.basename(folder)}")
+    if os.path.relpath(robot["model"], folder).startswith(".."):
+        raise RobotError(f"{path}: model {doc['model']} is outside the robot's folder; a robot repository holds its own model")
+    if not os.path.isfile(robot["model"]):
+        raise RobotError(f"{path}: model {doc['model']} not found")
     return robot
 
 
@@ -138,50 +161,75 @@ def check_hardware(section, path="robot.yaml"):
     return out
 
 
+def _show(x):
+    """A value in a message, written as the extension (TS) writes it: JSON."""
+    return json.dumps(x, default=str)
+
+
 def check_robot(doc, path="robot.yaml"):
-    """Check a parsed robot.yaml. Returns the robot as a dict; raises RobotError."""
+    """Check a parsed robot.yaml. Returns the robot as a dict; raises RobotError. The extension's
+    robot_yaml.ts has the same rules: both run tests/fixtures/contract.yaml."""
     if not isinstance(doc, dict):
         raise RobotError(f"{path}: expected a map at the top")
-    if doc.get("fw_robot") != FW_ROBOT:
-        raise RobotError(f"{path}: fw_robot is {doc.get('fw_robot')!r}, this world reads fw_robot: {FW_ROBOT}")
+    if doc.get("fw_robot") is None:
+        raise RobotError(f"{path}: fw_robot is required (fw_robot: {FW_ROBOT})")
+    if doc["fw_robot"] != FW_ROBOT or isinstance(doc["fw_robot"], bool):
+        raise RobotError(f"{path}: fw_robot is {_show(doc['fw_robot'])}, this world reads fw_robot: {FW_ROBOT}")
     name = doc.get("name")
+    if name is None:
+        raise RobotError(f"{path}: name is required: the robot's kind, e.g. name: rover")
     if not isinstance(name, str) or not NAME.match(name):
-        raise RobotError(f"{path}: name must be [a-z0-9_]+, got {name!r}")
+        raise RobotError(f"{path}: name '{name}': {ROBOT_NAME_RULE} (its folder under {ROBOTS_ROOT} is named so too)")
     model = doc.get("model")
     if not isinstance(model, str) or not model.lower().endswith(MODEL_SUFFIXES):
-        raise RobotError(f"{path}: model must be a .urdf or .usd file, got {model!r}")
+        raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")
     seen = set()
 
     def entries(key, kinds):
-        section = doc.get(key) or {}
+        section = doc.get(key)
+        if section is None:
+            return {}
         if not isinstance(section, dict):
-            raise RobotError(f"{path}: {key} must be a map")
+            raise RobotError(f"{path}: {key} must be a map: name -> {{kind: ...}}")
         out = {}
         for n, e in section.items():
+            n = str(n)
             where = f"{path}: {key}.{n}"
-            if not NAME.match(str(n)):
-                raise RobotError(f"{where}: a name uses only [a-z0-9_]")
+            if not NAME.match(n):
+                raise RobotError(f"{where}: {NAME_RULE}")
             if n in seen:
                 raise RobotError(f"{where}: the name is used twice")
             seen.add(n)
-            if not isinstance(e, dict) or e.get("kind") not in kinds:
+            kind = e.get("kind") if isinstance(e, dict) else None
+            if not isinstance(kind, str) or kind not in kinds:
                 raise RobotError(f"{where}: kind must be one of {', '.join(kinds)}")
-            if e["kind"] == "custom" and not e.get("type"):
-                raise RobotError(f"{where}: a custom entry needs type:")
-            if e["kind"].startswith("joint") and not e.get("joints"):
-                raise RobotError(f"{where}: a {e['kind']} entry needs joints:")
+            if kind == "custom":
+                if not e.get("type"):
+                    raise RobotError(f"{where}: a custom entry needs type: (pkg/msg/Name)")
+                if not isinstance(e["type"], str) or "/msg/" not in e["type"]:
+                    raise RobotError(f"{where}: type is a message type pkg/msg/Name, not {_show(e['type'])}")
+            joints = e.get("joints")
+            if kind.startswith("joint") and not (isinstance(joints, list) and joints and all(isinstance(j, str) for j in joints)):
+                raise RobotError(f"{where}: a {kind} entry needs joints: (a list of joint names)")
             rate = e.get("rate")
-            if rate is not None and (not isinstance(rate, (int, float)) or rate <= 0):
+            if rate is not None and (not _number(rate) or rate <= 0):
                 raise RobotError(f"{where}: rate must be a positive number of Hz")
-            if e["kind"] == "gps":
+            if kind == "gps":
                 check_gps(e, where)
             out[n] = dict(e)
         return out
 
     sensors = entries("sensors", SENSOR_TYPES)
     actuators = entries("actuators", ACTUATOR_TYPES)
-    truth = [str(t) for t in (doc.get("truth") or [])]
-    hardware = check_hardware(doc.get("hardware"), path) if "hardware" in doc else None
+    truth = doc.get("truth")
+    truth = [] if truth is None else truth
+    if not isinstance(truth, list) or not all(isinstance(t, (str, int, float)) and not isinstance(t, bool) for t in truth):
+        raise RobotError(f"{path}: truth is a list of links, e.g. [base_link]")
+    truth = [str(t) for t in truth]
+    for i, link in enumerate(truth):
+        if link in truth[:i]:
+            raise RobotError(f"{path}: truth.{link}: the name is used twice")
+    hardware = check_hardware(doc.get("hardware"), path)
     base = os.path.dirname(os.path.abspath(path))
     return {"name": name, "path": os.path.abspath(path), "model": os.path.join(base, model),
             "sensors": sensors, "actuators": actuators, "truth": truth, "hardware": hardware, "doc": doc}
@@ -199,23 +247,50 @@ def actuator_type(e):
     return e["type"] if e["kind"] == "custom" else ACTUATOR_TYPES[e["kind"]]
 
 
+# The topics of an instance (sim-protocol.md): every name below the instance's namespace
+def sensor_topic(ns, name):
+    return f"/{ns}/{name}"
+
+
+def actuator_topic(ns, name):
+    return f"/{ns}/{name}/cmd"
+
+
+def truth_topic(ns, link):
+    return f"/{ns}/truth/{link}"
+
+
+def robot_dir(robot):
+    """The robot's folder when it is the robots root's (/robots/<name>, the same path on fw's side), else None."""
+    d = os.path.dirname(robot["path"])
+    return d if d == f"{ROBOTS_ROOT}/{robot['name']}" else None
+
+
 def describe_instance(ns, robot, sensors, actuators, truth):
     """One entry of /fw_sim/world `instances`. `sensors`, `actuators` and `truth` are the names
     the world actually built: the protocol says fw goes by this list, not by robot.yaml.
     `robot_yaml` (an extra field, which readers that do not know it ignore) is the file the instance
     was built from, as the world sees it, so a tool can tell where an instance came from."""
     s, a = robot["sensors"], robot["actuators"]
+    d = robot_dir(robot)
     return {
         "ns": ns, "robot": robot["name"], "fw_robot": FW_ROBOT, "robot_yaml": robot["path"],
-        "sensors": {n: {"kind": s[n]["kind"], "topic": f"/{ns}/{n}", "type": sensor_type(s[n]),
+        "sensors": {n: {"kind": s[n]["kind"], "topic": sensor_topic(ns, n), "type": sensor_type(s[n]),
                         **({"rate": s[n]["rate"]} if s[n].get("rate") else {})} for n in sensors},
-        "actuators": {n: {"kind": a[n]["kind"], "topic": f"/{ns}/{n}/cmd", "type": actuator_type(a[n])} for n in actuators},
-        "truth": {l: f"/{ns}/truth/{l}" for l in truth},
-        # D10: the hardware as robot.yaml writes it (absent: no section), and where the world has the
-        # robot's folder when it is the robots root's (/robots/<name>; absent for a copied-in robot)
+        "actuators": {n: {"kind": a[n]["kind"], "topic": actuator_topic(ns, n), "type": actuator_type(a[n])} for n in actuators},
+        "truth": {l: truth_topic(ns, l) for l in truth},
+        # D10: the hardware as robot.yaml writes it (absent: no section), and the robot's folder under the
+        # robots root (absent only for a robot the world was asked to place from elsewhere, e.g. a test's)
         **({"hardware": robot["hardware"]} if robot.get("hardware") is not None else {}),
-        **({"robot_dir": d} if (d := os.path.dirname(robot["path"])) == f"{ROBOTS_ROOT}/{robot['name']}" else {}),
+        **({"robot_dir": d} if d else {}),
     }
+
+
+def instance_topics(ns, robot):
+    """For the extension: the topic of every resource robot.yaml declares, built or not."""
+    return {"sensors": {n: sensor_topic(ns, n) for n in robot["sensors"]},
+            "actuators": {n: actuator_topic(ns, n) for n in robot["actuators"]},
+            "truth": {l: truth_topic(ns, l) for l in robot["truth"]}}
 
 
 def world_message(name, mode, physics_dt, epoch, instances, geo_origin=GEO_ORIGIN):

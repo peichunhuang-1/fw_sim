@@ -17,20 +17,27 @@
    - extension（TypeScript）負責介面與 docker 管理：pull、啟動、停止、設定環境（ROS_DOMAIN_ID、RMW、discovery server、physics/render dt、rtf、額外的 env 與 docker 參數）、看 log。
    - 世界的邏輯全部在容器裡，用 Isaac 的 Python 執行（`world/fw_world`）。
    - 兩邊用本機的 TCP JSON-lines 溝通（`control.py`），extension 不需要 ROS。
-3. **用 `docker cp` 把機器人 repo 送進容器**（`/fw_sim/robots/<name>-<hash>`），不必重啟 Isaac。
-   - 代價：不會自動同步，所以提供 Reload 指令。
-   - 容器刪掉後檔案就沒了，所以 extension 會記住匯入過的清單，每次 Start 時重新複製。
+3. ~~**用 `docker cp` 把機器人 repo 送進容器**~~（2026-11-27 起不再這樣做：robots root 唯讀掛在 `/robots`，root 必填，root 外的資料夾一律拒絕；見「robots root 必填、拿掉 docker cp」）。
+   - extension 仍然記住匯入過的清單，每次 Start 時用同一個名字放回去；改了 repo 按 Reload。
 4. **base_twist 一律用運動學處理**：把 Twist 直接設成 root body 在 base frame 的速度，世界不需要知道機器人的運動學。要用物理方式驅動輪子，就在 fw 的圖上綁 `joint_velocity`。
 5. 不另做 Dockerfile。直接用官方映像，世界的程式碼以唯讀方式掛到 `/fw_sim/world`。Isaac 的快取放在 docker volume `fw_sim_cache_*`。
 
 ## 架構
 
 ```
-extension/   VS Code extension: docker.ts（CLI 封裝）、world_client.ts（控制通道）、world_controller.ts（生命週期）、views/
-world/       fw_world: protocol.py（純 Python）、control.py、ros_io.py（rclpy）、main.py（SimulationApp headless）
+extension/   VS Code extension（TypeScript）
+  src/       settings.ts（設定的形狀、預設值、檢查；不 import vscode）、config.ts（從 VS Code 讀設定）、
+             robot_yaml.ts（robot.yaml 的檢查，規則同 protocol.py）、docker.ts（docker CLI）、
+             world_client.ts（控制通道）、world_controller.ts（生命週期）、robots.ts（匯入與記住的清單）、views/
+world/       fw_world（容器裡的 Isaac Python）：protocol.py（協定的常數與規則，純 Python）、ros_io.py（世界的 rclpy node，
+             協定 topic 照 protocol.TOPICS 建）、control.py、main.py、instances.py、sensors.py、actuators.py、
+             perception.py、coordination.py、participants.py、kinematics.py
 examples/    rover：robot.yaml + URDF
-tests/       test_protocol.py（unittest）；之後加 conformance.py
+tests/       單元測試（test_*.py；extension/test/）、fixtures/contract.yaml（兩種語言共用的規則案例）、
+             check_contract.py（對照 fw 的 sim-protocol.md）、對真的世界的檢查（check_*.py、check_fw_sim.sh）
 ```
+
+**規則只有一個出處**（2026-11-28 起，和 fw 的 refactor 計畫 R4 相同）：協定的常數與規則在每種語言各一處（Python 是 `protocol.py`，TS 是 `robot_yaml.ts`、`settings.ts`）。兩種語言之間不能共用的，用測試比對：`tests/fixtures/contract.yaml` 兩邊都跑；`check_contract.py` 對照 fw 的協定文件；設定的預設值對照 `package.json`。
 
 ### 誰負責哪一部分
 
@@ -131,8 +138,8 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - [ ] **OmniHub**：一直重連失敗，每 0.3 秒一則警告（`/var/cache/hub` 不能寫，或沒有 hub 程序）。這會讓 log 變大，也浪費 CPU。關掉它，或給它一個可以寫的目錄。
 - [ ] **render 的成本**（S4 之前）：關掉預設 viewport 後，量 3 台 640×480 相機每個 frame 的耗時，對照的預算是 30 Hz 時每個 frame 不超過 20 ms。
 - [ ] **跨 uid 的 shared memory**：如果影像頻寬成為瓶頸，可以讓容器改用主機的 uid 執行，把 Fast DDS 的 shared memory 開回來（S4 量完再決定）。
-- [x] **感測器 topic 的 QoS**：預設 reliable、keep_last 10，可設成 best_effort（`--sensor-qos`、`fwSim.sensorQos`）。S2 完成。
-- [ ] **best_effort 只給 realtime**：lockstep 依協定一律 reliable。做 P3 時，lockstep 下忽略這個設定（或拒絕啟動並說明）。
+- [x] **感測器 topic 的 QoS**：reliable、keep_last 10。原本可設成 best_effort（`--sensor-qos`、`fwSim.sensorQos`），2026-11-28 拿掉了（見「接 fw 的 refactor」）。
+- [x] ~~**best_effort 只給 realtime**~~：2026-11-28 起資料 topic 在兩種模式都是 reliable，設定已拿掉。
 
 ## S1 結果（2026-11-26）
 
@@ -180,7 +187,7 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - IMU：理想的 IMU，沒有雜訊和 bias。orientation 是世界座標；angular_velocity 在 IMU 自己的座標；linear_acceleration 是比力（加速度減重力），靜止時讀 (0, 0, +9.81)。
   - odometry：完美的 odometry，`odom` 的原點是第一次看到這台機器人時的 pose。twist 在 `child_frame_id`（nav_msgs 的慣例，fw 也是這樣假設）。
   - truth：`world` 到該 link，每步一次，twist 同樣在 child frame。
-  - QoS 預設 reliable、keep_last 10；`--sensor-qos best_effort` 可以改。
+  - QoS 是 reliable、keep_last 10（原本可用 `--sensor-qos best_effort` 改，2026-11-28 拿掉）。
   - camera、depth、lidar 還沒建（S4），custom 也還沒，所以都不列在 `/fw_sim/world`，log 會說明。
 - **新世界的第一台機器人**：在 physics 執行中加入時，PhysX 只會讀進它的一部分（根 body，或什麼都沒有：「pattern did not match any articulations」）。第二台以後就正常。
   - 處理方式：每次實例有變動，就重建 view，並把 link 數和 dof 數拿來跟 USD 的 body 數、可動 joint 數比對。不足的話，就從 USD 重新載入一次 physics（timeline stop 再 play），然後再建一次。
@@ -191,7 +198,8 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
   - `tests/check_world.py`（從世界外面，`--at-rest`）：imu 200.0、joints 500.0、odom 50.0、truth 500.0 則／模擬秒，stamp 都在 step 的格點上，frame 正確，靜止時 IMU 讀 (0, 0, 9.81)，RTF 1.0。
   - fw-00 的 `isaac_smoke.sh s2`（fw 50a9c7e，測試世界，domain 78）：通過。imu 200/s、joints 500/s、truth 500/s、wave 50/s，box 正常結束。smoke 的圖沒有綁 odom，只列出、沒有實際用到。
 - **測試工具**：`tests/test_world.sh start|rover|stop|logs`（自己的容器 `fw_sim_test`、port 47812、domain 78）、`tests/world_ctl.py`（控制通道的一個請求）。控制通道遇到非 ValueError 的例外時，會把 traceback 印進 log。
-- **重新連線要靠的名字**（導師確認過）：fw 的 `sim: { robot: rover }` 比對的是 `/fw_sim/world` 的 `instances[].robot`，也就是 robot.yaml 的 `name`。`instance:` 比對的是 ns。extension 記住 `{folder, ns}`，每次 Start 用同一個 ns 放回去（`Robots.sync`），不會重新編號。entry 名稱照 robot.yaml 原樣發布。
+- **重新連線要靠的名字**（導師確認過）：fw 的圖裡 `robots:` 那一項的 `kind`（例如 `robots: rover: { kind: rover }`）比對的是 `/fw_sim/world` 的 `instances[].robot`，也就是 robot.yaml 的 `name`；同一項的 `instance` 比對的是 ns。extension 記住 `{folder, ns}`，每次 Start 用同一個 ns 放回去（`Robots.sync`），不會重新編號。entry 名稱照 robot.yaml 原樣發布。
+  - 2026-11-28 fw 的寫法改了（fw `85fe765`）：機器人只寫在 `robots:`，舊的 `sim: { robot, instance }` 是錯誤。比對的方式沒有變。見 `docs/plans/2026-11-28-plan-fw-robots.md`。
 - **S2 新增的待辦**：
   - [ ] 多台機器人時，新世界的第一台加入後要重新載入 physics，這會讓其他機器人回到 USD 的位置。可以改成開機時先把記住的機器人全部放好，再開始 play；或找出讓 PhysX 一次就讀完整的方法（例如 payload 載完再 `force_load_physics_from_usd`）。
   - [ ] 不是 articulation 的機器人（單一 rigid body 的 USD）目前沒有感測器。之後改用 `create_rigid_body_view`。
@@ -538,3 +546,46 @@ realtime 沒有變動；reset 只在 lockstep 下多了第 9 點。
 - **測試**：
   - `npm run e2e` 20 項全過：沒 root 時 Start 與匯入都被拒；root 不存在時被拒；不可讀的資料夾被拒；root 唯讀掛載；`/tmp/fw_sim` 屬於 1234；從 `/robots/rover` 匯入；Reload 會生效；名稱不符、root 外、第二個 checkout 被拒；r2；root 改了就要重啟；重啟後兩個都回來；記住的 root 外機器人會回報、不會複製；reset；移除。
   - unit 14 個。
+
+## 接 fw 的 refactor：`robots:` 寫法，以及這邊的 refactor（2026-11-28，fw-0d 交接）
+
+- **fw 那邊改了什麼**（fw `85fe765`、`9b39255`、`6ee1de9`，`feat/sim`，沒有 push）：圖的機器人只寫在 `robots:`，`sim:` 只剩 `mode` 與 `step_timeout`，舊的 `sim: { robot, instance }` 是錯誤。交接清單是 `docs/plans/2026-11-28-plan-fw-robots.md`，四處都改了：
+  - `docs/quickstart.md`「在 fw 那邊連進來」與「lockstep」改成 `robots: rover: { kind: rover }`，另外說明 `instance` 寫在同一項、`sim:` 只放世界的設定。
+  - 匯入第二台同種機器人時的確認訊息改成 `robots: <name>: { kind: rover, instance: r2 }`；真 VS Code 測試現在會檢查這句。
+  - 本計畫 S2 的「重新連線要靠的名字」。
+- **與 fw-0d 確認的交握**：
+  - fw 從 `/fw_sim/world` 讀的欄位沒有變多：C++ 讀 proto、mode、instances 的 ns、robot、fw_robot、sensors、actuators；editor 讀選用的 `robot_dir`。`proto_minor`、`geo_origin`、`robot_yaml` fw 都不讀。
+  - 協定文件的控制訊息表由 fw 的測試固定格式，要改會先通知。fw 的測試不讀 fw_sim 的檔案（fw 不依賴 fw_sim），所以比對放在這邊，而且只對照文件，不對照 mock 的內部名稱。
+  - fw 第 5 階段（lockstep 的等待改成通知）只改框的內部，線上的訊息與順序不變。
+- **這邊的 refactor**（照 fw 的 R4：規則只有一個出處，跨語言用測試比對）：
+  - 協定 topic 與 QoS 集中在 `protocol.TOPICS`（形狀同 fw 的 mock），`ros_io.py` 從它建每個 `/fw_sim/*` 與 `/clock`。
+  - instance 的 topic 名稱集中在 `protocol.sensor_topic` / `actuator_topic` / `truth_topic`；sensors、actuators、`/fw_sim/world` 都用它們。Robots view 不再自己拼 topic，改讀世界在 instance summary 裡給的 `topics`。
+  - `msg_class` 只剩 `ros_io.py` 一份（原本 sensors 與 actuators 各一份）。
+  - `tests/fixtures/contract.yaml`：robot.yaml 的 63 個案例與共用的常數，`protocol.py` 與 `robot_yaml.ts` 都跑，要得到相同的結論與相同的訊息。取代兩邊各自寫的案例。
+  - `tests/check_contract.py <fw>`：用 fw 自己的 regex 讀 sim-protocol.md（中英），比對 proto、fw_robot、最新的 proto_minor、控制 topic 的 QoS、感測器與致動器的種類、型別與 topic、truth 的 topic、robots root、名稱規則、hardware 的名稱規則與單位、gps 的 R。故意改壞的 7 種都會失敗。
+  - extension 的 `settings.ts`：設定的形狀、預設值與檢查從 `config.ts` 分出來（不 import vscode）；單元測試比對預設值與 `package.json`。`GEO_ORIGIN` 只剩這一份（`main.py` 的預設值改用 `protocol.GEO_ORIGIN`）。
+  - 拿掉已經不成立的「複製」說法（docker cp 早就拿掉了）。
+- **行為變更**（都只在出錯時看得到，或讓兩邊一致）：
+  - 名稱違規的訊息改用 fw 的句子：robot.yaml 的 `name` 與實例名稱是「a robot's name uses only a-z, 0-9 and _」，感測器與致動器名稱是「a name uses only a-z, 0-9 and _」。
+  - Python 與 TS 原本不一致、現在一致（也和 fw 的 robot.yaml 規則一致）的地方：`rate: true` 拒絕（Python 原本接受）；`joints` 必須是名稱的 list（Python 原本接受一個字串）；`sensors: []` 拒絕（Python 原本當成空的）；`kind` 是 list 時給錯誤訊息（Python 原本直接丟例外）；`truth` 必須是 list（原本 Python 會把字串拆成字母，TS 會丟例外），同一個 link 寫兩次是錯誤；custom 的 `type` 必須是 `pkg/msg/Name`；沒有 `fw_robot` 或 `name` 時說「is required」。
+  - 世界的 `load_robot` 也檢查 model 在機器人的資料夾裡、而且存在（原本只有 extension 檢查資料夾；世界在放的時候才發現檔案不在）。
+  - `RobotError` 改成 `ValueError`：控制通道把它當成有原因的拒絕回報，不再印 traceback。
+  - 資料 topic 一律 reliable、keep_last 10（`protocol.DATA_DEPTH`、`ros_io.data_qos`），realtime 也一樣：**`fwSim.sensorQos` 與 `--sensor-qos` 拿掉了**。
+    - 原因（fw-0d 查到）：fw 的框以 reliable、深度 10 訂閱世界的感測器 topic，而且圖改不了（sim target 會清掉被綁定 block 的 `ros:`）。DDS 的 reliable reader 不和 best_effort writer 配對，所以設成 best_effort 時 fw 收不到任何感測器資料。
+    - 使用者決定協定在 realtime 也規定資料 topic 一律 reliable（fw `21ff02e`，sim-protocol.md 中英），以及 fw_sim 拿掉這個設定（不是只留 reliable 一個選項）。`check_contract.py` 也比對這條規則和深度。
+    - 命令的訂閱原本也跟著這個設定，現在一樣是 reliable。
+    - 以後世界和 fw 跨機器跑、遇到延遲時，再考慮讓 fw 在 realtime 改用 best_effort 訂閱。
+- **驗證**：
+  - 單元測試：Python 39 個、extension 16 個，typecheck 無誤；`check_contract.py ~/Desktop/code/fw/fw` 通過（fw `21ff02e` 之後的文件）。
+  - 測試世界（真的 Isaac）：`check_world --at-rest`（每個 topic 的 rate、stamp、frame、D10、gps）、`check_actuators`、`check_reset` 都通過，log 沒有 traceback。
+  - fw 的 smoke，fw `6ee1de9`（fw 的 refactor 之後第一次用真的 Isaac 跑），`check_fw_sim.sh`：
+    - s5：通過。rover 停在 0.981 m，世界時間 3.5 秒時第一次進入目標範圍；最後一秒移動 0.0001 m。
+    - s7：通過。兩個 epoch 都是 0.981 m；每個 truth 的 step 剛好一筆命令；停止值在 epoch 0 的最後一步到達；兩個 epoch 的 truth 逐步相同（6001 步），命令也相同（6000 筆）。
+    - 這兩次跑的世界還有 `--sensor-qos`；拿掉它之後，資料 topic 的 QoS 值和之前完全相同（reliable、volatile、keep_last 10）。
+  - `npm run e2e`（拿掉 `--sensor-qos` 之後）：20 項全過。
+  - 真 VS Code 測試 `tests/test_vscode.sh --vsix`（0.1.2 的 vsix 裝好後測）：15 個通過，包括第二台 rover 的確認訊息寫 `robots: <name>: { kind: rover, instance: r2 }`。
+- **待使用者決定**（fw-0d 提出）：
+  - [x] `fwSim.sensorQos: best_effort` 會讓 fw 收不到感測器資料：已決定並完成，見上面「資料 topic 一律 reliable」。
+  - [ ] `robot_dir` 現在對 extension 放的機器人一定會有（root 必填）。要不要在協定裡改成必有（例如寫進 proto_minor 1），是協定的決定；fw 目前不需要依賴它。
+- **新的待查**：
+  - [ ] 2026-11-28 測試世界第一次啟動時，Isaac 在 Vulkan 初始化（`libcarb.graphics-vulkan`、`gpu_foundation`）時 segfault，log 說「GPU crash is detected」；那時 fw_world 的程式還沒開始跑。第二次啟動就正常。原因未知（driver 595.84）；再發生時看 `kit/logs` 裡的 `.nv-gpudmp`。
