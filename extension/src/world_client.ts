@@ -12,6 +12,8 @@ export interface InstanceSummary {
   position?: [number, number, number]; // where it was placed (world.yaml)
   yaw?: number; // degrees
   built: { sensors: string[]; actuators: string[]; truth: string[] };
+  // the built cameras and depths: what a view can show ("<ns>/<name>")
+  cameras?: Record<string, { kind: "camera" | "depth"; width: number; height: number; rate?: number }>;
   declared: { sensors: string[]; actuators: string[]; truth: string[] };
   // the topic of every declared resource, as the world names it (protocol.instance_topics)
   topics: { sensors: Record<string, string>; actuators: Record<string, string>; truth: Record<string, string> };
@@ -55,6 +57,9 @@ export interface WorldStatus extends Participants {
   render_ms?: number;
   renders_per_s?: number;
   instances: InstanceSummary[];
+  views?: Record<string, unknown>; // world.yaml's views as the world has them
+  open_views?: Record<string, { url: string; kind: string; width: number; height: number; sent: number; dropped: number }>;
+  view_fps?: number; // the rate the views render at in realtime (they give way to the simulation)
 }
 
 export type WorldEvent =
@@ -62,7 +67,8 @@ export type WorldEvent =
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
   | ({ event: "participants" } & Participants)
   | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean }
-  | { event: "reset" | "start"; epoch: number };
+  | { event: "reset" | "start"; epoch: number }
+  | { event: "view"; name: string; open: boolean; why?: string };
 
 export class WorldClient extends EventEmitter {
   private sock: net.Socket | undefined;

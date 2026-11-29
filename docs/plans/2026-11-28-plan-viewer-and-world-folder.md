@@ -1,6 +1,6 @@
 # 計畫：觀眾相機（可視化）與世界資料夾
 
-> 狀態：2026-11-28 使用者提出兩項功能。先做評估與「和現在實作的矛盾」分析，和使用者一項一項對過之後才開始做。W1–W11、V8–V10 已決定；V1–V7 使用者要先 survey（結果在「V1–V7 survey」）；mode 與 W9 的細節、survey 帶出的選擇在「還沒決定」。
+> 狀態：2026-11-29 W-1、V-0、V-1 做完（見「分期」）；V-2、W-2 還沒做。2026-11-28 使用者提出兩項功能。先做評估與「和現在實作的矛盾」分析，和使用者一項一項對過之後才開始做。W1–W11、V8–V10 已決定；V1–V7 使用者要先 survey（結果在「V1–V7 survey」）；mode 與 W9 的細節、survey 帶出的選擇在「還沒決定」。
 
 使用者的需求（原話整理）：
 
@@ -218,6 +218,46 @@
   - 修之後：兩種 render 方式 depth 都是 ±0.00 ms。
   - `check_render_latency.sh` 不帶參數時兩種都跑。
   - check_world（front 10.0 Hz）、check_add_robot（0.0000 m）、check_reset、fw 的 s5、s7 都通過。
-- V-1：webview。先做感測器相機，以及世界檔裡的固定與跟隨相機；RTSP 串流加上 Node 的 RTSP 客戶端、WebCodecs；fps 自動讓路。
+- [x] V-1：webview。感測器相機，以及世界檔裡的固定與跟隨相機；RTSP 串流加上 Node 的 RTSP 客戶端、WebCodecs；fps 自動讓路。（2026-11-29 做完）
+  - 開始前再量了一次（scratchpad `v1_probe/`，自己的容器）：
+    - 一個 process 可以同時開好幾個 `Server("rtsp")`，各用自己的 port。
+    - 伺服器會把小於 256 px 的邊拉到 256，之後尺寸不同的畫面一律丟掉。所以 64×48 的相機放大整數倍到 384×288（`stream_scale`）。
+    - 時間戳要用 wall time：管線是 live 的，照時間戳排程。用模擬時間的話，它一跑到 wall time 前面，串流就停了，客戶端斷線。
+    - 用 wall time 時，每張的呼叫約 1.2 ms。它是 ctypes，會放掉 GIL，所以放在每個視角自己的執行緒，主執行緒只花約 0.06 ms。
+    - 客戶端的 DESCRIBE 要等伺服器拿到第一張才回，所以視角一打開就先送一張暗的，之後沒有新畫面時每秒重送最後一張（暫停、lockstep 等待、1 Hz 的相機）。
+    - RTP 時間戳跟著我們給的時間（從 0 起算）。只對 raw CUDA 畫面的話，metadata（SEI）會被忽略，所以畫面上不寫模擬時間。
+  - `world.yaml` 的 `views:`（`world_file.ts` 檢查；世界的 `protocol.view_spec` 只檢查形狀、補預設值）：
+    - 固定：`position`、`look_at`。
+    - 跟隨：`follow`、`link`、`mode`（full、yaw、world）、`offset`、`look_at`、`smooth`。
+    - 兩種都有 `fov`。預設世界放一個 `overview`。
+  - **我做的決定**：`views:` 不是模擬，存檔就生效，世界跑著也一樣（`set_views`）。`worldKey` 不含 views，所以只改 views 不會標成「暫停時套用」。
+  - 世界端 `views.py`：
+    - 每個打開的視角是一個 RTSP 伺服器，在 `--view-port`（設定 `fwSim.viewPort`，預設 47820）起的第一個空 port，共 8 個，mount `/fw_sim`。
+    - 觀眾相機在打開時建立 render product，關掉時刪除。
+    - 跟隨：每次 render 前讀被跟隨 frame 的 pose（`InstanceSensors.frame_pose`），在模擬時間裡平滑。
+    - 機器人的相機：用它發布的那一張（`Camera.last`、`.shot`），在 GPU 上放大，depth 轉成假色（turbo）。
+    - 什麼時候 render：
+      - realtime：照 wall time，fps 讓路（`Pacer`：RTF 低於目標的 95% 就降三成，跟上了就每秒加 2，範圍 5–30）。相機的 render 也算。
+      - lockstep 進行中：只在模擬時間的格子上。有 5 Hz 以上的相機時只跟著相機的 render。
+      - 暫停、或 lockstep 沒有 launch：打開或修改時 render 兩次。
+    - 沒人看 20 秒的視角會自己關掉（VS Code 被關掉時）。
+  - extension：
+    - `rtsp.ts`：RTSP 客戶端，RTP 走 RTSP 那條 TCP 連線；H.264 的 STAP-A、FU-A 組回 access unit，掉了封包的那張丟掉。
+    - `viewer.ts`、`viewer_page.ts`：一個視角一個 webview panel，用 WebCodecs 解碼畫到 canvas。panel 看不到（關掉、被蓋住）就關掉世界裡的視角；看到時重開。解析度跟著 panel 寬度，在 640×360、960×540、1280×720 之間選。
+    - Views tree（`views_view.ts`），以及 **Add a view…**（寫進 `world.yaml`，每一項都寫出來）。
+  - 測試：
+    - `tests/test_views.py`（14 個：跟隨的數學、平滑、放大倍數、lockstep 格子、Pacer、view_spec）。
+    - `test/rtsp.test.ts`（6 個：depacketizer、SDP、對一個假的 RTSP 伺服器跑完整 session）。`world_file.test.ts` 加了 views。
+    - `tests/check_views.sh`：
+      - 自己的測試世界，視角 port 47830 起。
+      - 兩個觀眾視角同時開，加上 r1/front。
+      - 改尺寸重開、暫停時的畫面、從 `world.yaml` 拿掉的視角會關、關掉的 port 真的關了。
+      - 兩個視角開著時 RTF 1.00。
+    - `check_render_latency.sh` 不帶參數時多跑一次「開著一個視角」：視角在相機的 render 之間 render，depth 與 lidar 仍然 ±0.00 ms。
+    - `npm run e2e` 加了視角（e2e 的 port 47840 起）；真 VS Code 加了一個測試：panel 真的解出畫面、關掉 panel 世界就不再 render（VS Code 測試的 port 47850 起）。
+    - `check_views` 也測：視角開著時 reset（physics 在它底下重新載入），世界和視角都照常。每個視角的錯誤只會關掉那個視角，不會讓世界停下（`Views.guarded`）。
+    - `FW_SIM_VIEW=1 tests/check_fw_sim.sh <fw> s7`：整段 lockstep 都開著一個跟隨視角，兩個 epoch 的 truth 和命令仍然逐步相同（6001 步）。
+    - 用 GStreamer 把五個視角各解一張 PNG 來看（scratchpad `snap/`）：顏色（BGRA）、跟隨的方向、從正上方看、相機放大、depth 的假色都對。
+    - 回歸：unit（Python 69、extension 30）、check_world、check_add_robot、check_reset、check_render_latency 三種、fw s5 與 s7 都通過；真 VS Code 17 個（dev 與裝好的 0.1.8 vsix）。
 - V-2：自由視角：視角在本地，pose 預測，只補旋轉的 timewarp。
 - W-2：編輯：放物件、移動物件；從畫面點選物件，可以用 instance segmentation 找出 prim。

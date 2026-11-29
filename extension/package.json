@@ -2,7 +2,7 @@
   "name": "fw-sim",
   "displayName": "fw sim (Isaac Sim world)",
   "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "publisher": "fw",
   "private": true,
   "engines": {
@@ -20,6 +20,7 @@
     "onView:fwSim.world",
     "onView:fwSim.instances",
     "onView:fwSim.launches",
+    "onView:fwSim.views",
     "workspaceContains:world.yaml"
   ],
   "contributes": {
@@ -43,6 +44,10 @@
           "name": "Robots"
         },
         {
+          "id": "fwSim.views",
+          "name": "Views"
+        },
+        {
           "id": "fwSim.launches",
           "name": "fw launches"
         }
@@ -62,6 +67,11 @@
       {
         "view": "fwSim.instances",
         "contents": "No robot imported yet.\n[Import a robot…](command:fwSim.addRobot)\nA robot is a folder with robot.yaml at its root."
+      },
+      {
+        "view": "fwSim.views",
+        "contents": "No view yet. A view is a spectator camera of world.yaml's (fixed, or following a robot) or a robot's camera; it is rendered only while its panel shows it.\n[Add a view…](command:fwSim.addView)",
+        "when": "fwSim.world == found"
       },
       {
         "view": "fwSim.launches",
@@ -160,6 +170,18 @@
         "icon": "$(pin)"
       },
       {
+        "command": "fwSim.openView",
+        "title": "Show the view",
+        "category": "fw sim",
+        "icon": "$(device-camera-video)"
+      },
+      {
+        "command": "fwSim.addView",
+        "title": "Add a view…",
+        "category": "fw sim",
+        "icon": "$(add)"
+      },
+      {
         "command": "fwSim.createWorld",
         "title": "Create a default world here",
         "category": "fw sim",
@@ -230,6 +252,11 @@
           "group": "navigation"
         },
         {
+          "command": "fwSim.addView",
+          "when": "view == fwSim.views && fwSim.world == found",
+          "group": "navigation"
+        },
+        {
           "command": "fwSim.openWorld",
           "when": "view == fwSim.world && fwSim.world == found",
           "group": "navigation@6"
@@ -258,6 +285,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "fwSim.openView",
+          "when": "view == fwSim.views",
+          "group": "inline"
+        },
         {
           "command": "fwSim.keepInstance",
           "when": "view == fwSim.instances && viewItem == fwSim.instance.foreign",
@@ -300,6 +332,11 @@
           "type": "integer",
           "default": 47811,
           "description": "The local TCP port of the world server's control channel (the container uses the host network)."
+        },
+        "fwSim.viewPort": {
+          "type": "integer",
+          "default": 47820,
+          "description": "The first of the local ports the world streams its views on (RTSP, H.264), one per open view panel: this one and the 7 after it. A view streams only while its panel shows it."
         },
         "fwSim.renderDt": {
           "type": "number",
@@ -369,8 +406,8 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "typecheck": "tsc -p .",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js",
-    "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"rosDomainId\":79,\"renderDt\":0}' node dist/test/e2e.js",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js",
+    "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"viewPort\":47840,\"rosDomainId\":79,\"renderDt\":0}' node dist/test/e2e.js",
     "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {

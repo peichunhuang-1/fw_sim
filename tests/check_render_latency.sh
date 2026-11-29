@@ -8,14 +8,16 @@
 #   tests/check_render_latency.sh [world args, e.g. --render-dt 0.02]   (FW_SIM_KEEP=1 leaves the world running;
 #   FW_SIM_LATENCY_ARGS=--show prints every image)
 #
-# Without world args it runs twice: renders on demand (the cameras' own), then a render every physics step
-# (--render-dt 0.002). A camera's annotator holds the latest frame the renderer finished, which with renders a step
-# apart is not the last render's: an image must still be stamped with its own frame's step (perception.Camera's
-# ReferenceTime; plan 2026-11-28-plan-viewer-and-world-folder.md, V2).
+# Without world args it runs three times: renders on demand (the cameras' own); a render every physics step
+# (--render-dt 0.002); and with a view open (FW_SIM_LATENCY_VIEW=1: a view following r1, received by
+# tests/rtsp_client.py, renders between the camera's renders on wall time). A camera's annotator holds the latest frame
+# the renderer finished, which with renders close together is not the last render's: an image must still be stamped
+# with its own frame's step (perception.Camera's ReferenceTime; plan 2026-11-28-plan-viewer-and-world-folder.md, V2).
 set -eo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ $# -eq 0 ] && [ -z "$FW_SIM_LATENCY_ONE" ]; then
-    FW_SIM_LATENCY_ONE=1 "$0" && echo "== a render every physics step" && FW_SIM_LATENCY_ONE=1 "$0" --render-dt 0.002
+    FW_SIM_LATENCY_ONE=1 "$0" && echo "== a render every physics step" && FW_SIM_LATENCY_ONE=1 "$0" --render-dt 0.002 &&
+        echo "== a view open (renders between the camera's)" && FW_SIM_LATENCY_ONE=1 FW_SIM_LATENCY_VIEW=1 "$0"
     exit $?
 fi
 ROOT=$(mktemp -d /tmp/fw-sim-latency-XXXXXX)
@@ -36,12 +38,18 @@ chmod -R o+rX "$ROOT"
 # the world: rover_depth as r1 at the origin, the wall 2.9 m ahead (what the extension sends of a world.yaml)
 cat > "$ROOT/world.json" <<'EOF2'
 {"fw_world": 1, "name": "fw_sim_test", "objects": {"wall": {"box": [0.2, 4, 2], "position": [3.0, 0, 1]}},
- "robots": {"r1": {"robot_yaml": "/robots/rover_depth/robot.yaml", "position": [0, 0, 0]}}}
+ "robots": {"r1": {"robot_yaml": "/robots/rover_depth/robot.yaml", "position": [0, 0, 0]}},
+ "views": {"chase": {"follow": "r1", "offset": [-2, 0, 1]}}}
 EOF2
-cleanup() { [ -n "$FW_SIM_KEEP" ] || "$HERE/test_world.sh" stop; rm -rf "$ROOT"; }
+cleanup() { [ -n "$VIEWER" ] && kill "$VIEWER" 2>/dev/null; [ -n "$FW_SIM_KEEP" ] || "$HERE/test_world.sh" stop; rm -rf "$ROOT"; }
 trap cleanup EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@" > /dev/null; }
 FW_SIM_TEST_ROBOTS="$ROOT" FW_SIM_TEST_WORLD="$ROOT/world.json" "$HERE/test_world.sh" start "$@"
+if [ -n "$FW_SIM_LATENCY_VIEW" ]; then  # a viewer panel open on the view: it renders on wall time, between the camera's
+    url=$(python3 "$HERE/world_ctl.py" --port 47812 open_view name=chase width=640 height=360 | python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
+    python3 "$HERE/rtsp_client.py" "$url" --seconds 120 > /dev/null & VIEWER=$!
+    sleep 2
+fi
 [ -n "$FW_SIM_LATENCY_RESET" ] && ctl reset && sleep 12
 docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" -v "$HERE:/t:ro" ros:humble-ros-base \
     bash -c "source /opt/ros/humble/setup.bash; python3 /t/check_render_latency.py ${FW_SIM_LATENCY_ARGS:-}"

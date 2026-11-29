@@ -12,7 +12,8 @@
 // second checkout of rover are refused; the root changed while the world runs: refused until a restart; a box written
 // into world.yaml while paused is placed, and taken out again; a world.yaml robot the root does not have stops a Start;
 // stop, start (world.yaml's robots placed again where they stand in it); reset; remove both; another folder's world
-// running is not attached to; the list remembered before world.yaml is moved into it. Not here: the dialogs, the views.
+// running is not attached to; the list remembered before world.yaml is moved into it; the views (world.yaml's, a
+// robot's camera, one added while the world runs) stream over RTSP and close. Not here: the dialogs, the panels.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -21,6 +22,7 @@ import { PauseProblem, Robots } from "../src/robots";
 import { WorldController, WorldProblem } from "../src/world_controller";
 import { RootProblem } from "../src/docker";
 import { defaultWorldText, loadWorld, setEntry, WORLD_FILE } from "../src/world_file";
+import { AccessUnit, RtspClient } from "../src/rtsp";
 
 const out = { appendLine: (s: string) => { if (process.env.FW_SIM_E2E_LOG) console.log("  | " + s); }, show() {} };
 const failures: string[] = [];
@@ -170,6 +172,37 @@ async function main() {
     const back = await waitFor(() => !!inst() && !!inst("r2") && inst()!.built.sensors.length > 0, 120_000);
     check(back && ctl.state.instances.length === 2 && JSON.stringify(inst("r2")?.position) === "[0,1,0]",
       `after a restart world.yaml's robots are placed again where it says (${ctl.state.instances.map((i) => `${i.ns} at ${i.position}`)})`);
+
+    // the views: the default world's overview, r2's camera, and one written into world.yaml while the world runs
+    // (no simulation: the world takes it at once), each received over RTSP as a viewer panel does (src/rtsp.ts)
+    type Opened = { url: string; width: number; height: number };
+    const play = async (url: string, ms: number) => {
+      const c = new RtspClient(url);
+      const got: AccessUnit[] = [];
+      let codec = "";
+      c.on("codec", (x: string) => { codec = x; });
+      c.on("au", (a: AccessUnit) => got.push(a));
+      await c.start();
+      await sleep(ms);
+      c.close();
+      return { aus: got.length, firstKey: !!got[0]?.key, codec };
+    };
+    const vs = await ctl.request("status") as unknown as { views: Record<string, unknown> };
+    check(!!vs.views?.overview, `the world has world.yaml's views: ${Object.keys(vs.views ?? {})}`);
+    const ov = await ctl.request("open_view", { name: "overview", width: 640, height: 360 }) as unknown as Opened;
+    const ovGot = await play(ov.url, 3000);
+    check(ovGot.aus >= 10 && ovGot.firstKey && /^avc1\./.test(ovGot.codec), `overview: ${ovGot.aus} access units in 3 s from a key frame (${ovGot.codec}, ${ov.url})`);
+    const cam = await ctl.request("open_view", { name: "r2/front" }) as unknown as Opened;
+    const camGot = await play(cam.url, 2000);
+    check(cam.width === 384 && camGot.aus >= 8 && camGot.firstKey, `r2's camera: ${cam.width}x${cam.height}, ${camGot.aus} access units in 2 s`);
+    setEntry(worldFile, "views", "chase", { follow: "r2", mode: "yaw", offset: [-2, 0, 1], look_at: [0, 0, 0], smooth: 0.3, fov: 70 });
+    await ctl.request("set_views", { views: loadWorld(worldFile).views });
+    const chase = await ctl.request("open_view", { name: "chase", width: 640, height: 360 }) as unknown as Opened;
+    const chaseGot = await play(chase.url, 2000);
+    check(chaseGot.aus >= 5 && chaseGot.firstKey, `a view written into world.yaml while the world runs shows at once: ${chaseGot.aus} access units`);
+    for (const n of ["overview", "r2/front", "chase"]) await ctl.request("close_view", { name: n });
+    const closed = await ctl.request("status") as unknown as { open_views: Record<string, unknown> };
+    check(Object.keys(closed.open_views ?? {}).length === 0, "closed views are closed in the world (rendered no more)");
 
     const epoch = ctl.state.status?.epoch ?? 0;
     await ctl.request("reset");

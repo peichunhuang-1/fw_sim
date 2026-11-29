@@ -20,7 +20,7 @@ code --install-extension fw_sim/extension/fw-sim-<version>.vsix
 
 開發時也可以不安裝：`code fw_sim/extension`，按 F5 開一個載入 fw sim 的新視窗。
 
-在新視窗的活動列點地球圖示（fw sim），會看到 World、Robots、fw launches 三個 view。
+在新視窗的活動列點地球圖示（fw sim），會看到 World、Robots、Views、fw launches 四個 view。
 
 ## 世界資料夾
 
@@ -46,6 +46,9 @@ objects:                    # 會碰撞的靜態方塊：box 是尺寸（m），
   wall: { box: [0.2, 4, 2], position: [3, 0, 1] }
 robots:                     # 實例名稱（ROS namespace）：robot 是 robot.yaml 的 name
   r1: { robot: rover, position: [0, 0, 0], yaw: 0 }
+views:                      # 觀眾視角（見「觀眾視角」）：不是模擬的一部分，存檔就生效
+  overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5] }
+  chase:    { follow: r1, mode: yaw, offset: [-3, 0, 1.5], smooth: 0.3 }
 ```
 
 ## 啟動與停止
@@ -64,6 +67,7 @@ robots:                     # 實例名稱（ROS namespace）：robot 是 robot.
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
 | `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
+| `fwSim.viewPort` | 預設 47820：觀眾視角串流用的 port，從這個開始共 8 個，一個打開的 panel 用一個（見「觀眾視角」）。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。世界本身的東西（名字、physics 的步長、`geo_origin`、地面、光、物件、機器人）在 `world.yaml`，不在設定裡。
 
@@ -110,6 +114,33 @@ robots:                     # 實例名稱（ROS namespace）：robot 是 robot.
 
 要在場景裡放障礙物（例如讓 lidar 和相機有東西可看），寫在 `world.yaml` 的 `objects:`（會碰撞的靜態方塊）。
 
+## 觀眾視角（Views）
+
+**Views** 列出可以看的畫面，點一下就在旁邊開一個 panel：
+
+- `world.yaml` 的 `views:`：觀眾自己的相機，不是機器人的感測器，不發 ROS topic，fw 也看不到。
+  - 固定的：`{ position: [x, y, z], look_at: [x, y, z] }`，座標是世界的。
+  - 跟著機器人的：`{ follow: r1, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }`。
+    - `offset` 與 `look_at` 在被跟隨的座標裡，預設是機器人的根 link，`link: cam_link` 可以換成別的 link。
+    - `mode: yaw` 只跟位置和航向，畫面保持水平；`full` 整個跟著 link 轉；`world` 只跟位置。
+    - `smooth` 是平滑的時間常數（模擬時間的秒）。
+  - 兩種都可以加 `fov`：水平視角，單位是度，預設 70。
+  - Views 標題列的 **+**（Add a view…）會幫你寫一個進 `world.yaml`，每一項都寫出來，方便直接改。
+- 機器人的 camera 與 depth（`r1/front`）：顯示它發布的那一張，世界不會為它多 render。
+  - 小的影像會放大整數倍。
+  - depth 用假色顯示：近的藍、遠的紅。
+
+只有 panel 看得到的時候，世界才 render 那個視角。關掉 panel，或切到別的分頁讓它被蓋住，世界就不再 render；再看到它時會重新打開。
+
+- `world.yaml` 的 `views:` 在世界跑著時存檔就生效，因為它不是模擬，不用等暫停。
+- realtime 時，視角會讓路給模擬：世界跑得比 `fwSim.rtf` 慢的話，視角就降低 fps，從 30 降到最低 5。剛打開一個視角時，模擬會停頓一次約 0.2 秒。
+- lockstep 時，視角只在模擬時間的格子上 render。機器人有 5 Hz 以上的相機時，視角只跟著相機的 render 一起更新，所以開不開視角，相機的影像都一樣。
+- 暫停時，畫面停在暫停的那一刻。打開或修改視角時會 render 一次。
+- 解析度跟著 panel 大小，在 640×360、960×540、1280×720 之間選。
+- 畫面是在 GPU 上編碼的 H.264（NVENC），透過 RTSP 從 `127.0.0.1:47820` 起的 port 送進 VS Code。
+  - 只有 panel 開著時才有串流；資料走一條本機 TCP 連線，不會廣播，也不經過網路卡。
+  - port 聽在所有介面上，所以同一個區網的人知道 port 也能連上看（只能看，不能控制）。
+
 ## 在 fw 那邊連進來
 
 在 fw 的視窗，圖的最外層寫：
@@ -155,6 +186,8 @@ robots:
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |
 | 世界停著不動（lockstep） | 上一個 lockstep 的 launch 已經結束，世界停在那一步等下一個；或 launch 的框還沒全部連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
+| 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
+| 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示目前的 fps；縮小 panel 會用較小的解析度。 |
 
 除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
 

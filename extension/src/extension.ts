@@ -13,9 +13,11 @@ import { PauseProblem, Robots } from "./robots";
 import { nextNs, loadRobotFolder, NAME, ROBOT_NAME_RULE } from "./robot_yaml";
 import { InstanceItem, InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
+import { ViewsView } from "./views/views_view";
+import { Viewers } from "./viewer";
 import { WorldView, secs } from "./views/world_view";
 import { WorldController, WorldProblem } from "./world_controller";
-import { defaultWorldText, loadWorld, WORLD_FILE, World } from "./world_file";
+import { defaultWorldText, FOLLOW_OFFSET, loadWorld, setEntry, VIEW_FOV, WORLD_FILE, World, worldKey, WorldView as ViewSpec } from "./world_file";
 
 /** The dialogs the commands open: fields so the VS Code tests (test/vscode) can answer them. */
 export const ui = {
@@ -33,11 +35,15 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   // the robots are world.yaml's; the global state only holds the list remembered before world.yaml (legacy)
   const robots = new Robots(ctl, ctx.globalState);
-  const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl) };
+  const viewers = new Viewers(ctl, (s) => out.appendLine(s));
+  const views = { world: new WorldView(ctl), instances: new InstancesView(ctl, robots), launches: new LaunchesView(ctl),
+    views: new ViewsView(ctl, viewers) };
   ctx.subscriptions.push(
     vscode.window.registerTreeDataProvider("fwSim.world", views.world),
     vscode.window.registerTreeDataProvider("fwSim.instances", views.instances),
+    vscode.window.registerTreeDataProvider("fwSim.views", views.views),
     vscode.window.registerTreeDataProvider("fwSim.launches", views.launches),
+    { dispose: () => viewers.dispose() },
   );
   ctl.on("attached", async () => {
     // the world placed world.yaml's robots when it started: one it could not place is in its log
@@ -148,18 +154,22 @@ export function activate(ctx: vscode.ExtensionContext) {
   };
 
   /** world.yaml changed: a stopped world reads it at Start; a paused one takes the change now; a running one at its
-   *  next pause. What a pause cannot change (name, physics_dt, geo_origin, ground, light) waits for a restart. */
+   *  next pause. What a pause cannot change (name, physics_dt, geo_origin, ground, light) waits for a restart. The
+   *  views are no simulation: the world takes them at once, running or not. */
   const applyWorld = async () => {
+    views.views.reload();
     if (!ctl.running || !ctl.state.worldFile) return;
+    let w: World;
+    try { w = loadWorld(ctl.state.worldFile); } catch (e) { out.appendLine(`world.yaml: ${(e as Error).message}`); return; }
+    await ctl.request("set_views", { views: w.views });
+    if (worldKey(w) === ctl.state.applied) { ctl.noteWorldChanged(false); return; } // its views only (or comments)
     if (!ctl.state.status?.paused) {
-      if (!ctl.state.worldChanged) out.appendLine("world.yaml changed while the world runs: the change applies when you pause it");
+      if (!ctl.state.worldChanged) out.appendLine("world.yaml changed while the world runs: the change applies when you pause it (its views have)");
       ctl.noteWorldChanged(true);
       return;
     }
-    ctl.noteWorldChanged(false);
-    let w: World;
-    try { w = loadWorld(ctl.state.worldFile); } catch (e) { out.appendLine(`world.yaml: ${(e as Error).message}`); return; }
     for (const line of await robots.apply()) out.appendLine(`world.yaml: ${line}`);
+    ctl.noteApplied(w);
     const was = ctl.state.started;
     const later = was ? (["name", "physicsDt", "geoOrigin", "ground", "light"] as const).filter((k) => JSON.stringify(was[k]) !== JSON.stringify(w[k])) : [];
     if (later.length) {
@@ -183,6 +193,36 @@ export function activate(ctx: vscode.ExtensionContext) {
     wasPaused = paused;
   });
 
+  cmd("fwSim.openView", "view", async (arg?: string | { view: string }) => { // a name, or the tree's item (its inline button)
+    let name = typeof arg === "string" ? arg : arg?.view;
+    name = name ?? await ui.pick(views.views.getChildren().map((i) => i.view), "The view to show");
+    if (name) viewers.open(name);
+  });
+  cmd("fwSim.addView", "add view", async () => {
+    const file = ctl.worldFile();
+    const w = loadWorld(file);
+    const fixed = "Fixed, looking at the origin";
+    const robotsIn = [...new Set([...Object.keys(w.robots), ...ctl.state.instances.map((i) => i.ns)])].sort();
+    const how = await ui.pick([fixed, ...robotsIn.map((ns) => `Follow ${ns}`)], "A new view of world.yaml's");
+    if (!how) return;
+    const follow = how === fixed ? undefined : how.slice("Follow ".length);
+    let n = 1;
+    const base = follow ? `chase_${follow}` : "view";
+    while (w.views[`${base}${n === 1 && follow ? "" : n}`]) n++;
+    const suggested = `${base}${n === 1 && follow ? "" : n}`;
+    const name = await ui.ask({ title: "The view's name", value: suggested,
+      validateInput: (v) => !NAME.test(v) ? "a name uses only a-z, 0-9 and _" : w.views[v] ? `${v} is in world.yaml already` : undefined });
+    if (!name) return;
+    // every key written out, so world.yaml shows what there is to edit
+    const view: ViewSpec = follow
+      ? { follow, mode: "yaw", offset: FOLLOW_OFFSET, look_at: [0, 0, 0], smooth: 0.3, fov: VIEW_FOV }
+      : { position: [-4, -4, 3], look_at: [0, 0, 0.5], fov: VIEW_FOV };
+    setEntry(file, "views", name, view);
+    out.appendLine(`world.yaml: view ${name}, ${follow ? `following ${follow}` : "fixed"} (edit it there)`);
+    views.views.reload();
+    if (ctl.running) await ctl.request("set_views", { views: loadWorld(file).views });
+    viewers.open(name);
+  });
   cmd("fwSim.createWorld", "create world", createWorld);
   cmd("fwSim.openWorld", "open world", async () => { await vscode.window.showTextDocument(vscode.Uri.file(ctl.worldFile())); });
   cmd("fwSim.pullImage", "pull", () => ctl.pull());
@@ -260,7 +300,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   void ctl.refresh().then(offerLegacy);
   // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it. An installed
   // .vsix runs in production mode: its test run (FW_SIM_VSIX) sets FW_SIM_TEST_API in the extension host
-  if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") return { ctl, robots, views, bar, ui };
+  if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") return { ctl, robots, views, viewers, bar, ui };
   return undefined;
 }
 

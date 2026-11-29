@@ -119,6 +119,7 @@ export function runArgs(c: WorldConfig, worldDir: string, hostEnv: NodeJS.Proces
   args.push("--entrypoint", `${IN_CONTAINER.isaac}/python.sh`, c.image);
   args.push("-m", "fw_world.main",
     "--port", String(c.controlPort),
+    "--view-port", String(c.viewPort),
     "--render-dt", String(c.renderDt),
     "--rtf", String(c.rtf),
     "--cpu-threads", String(c.cpuThreads));

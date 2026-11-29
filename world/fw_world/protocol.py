@@ -160,8 +160,57 @@ def world_spec(d):
     name = d.get("name", "fw_sim")
     if not isinstance(name, str) or not name:
         raise ValueError(f"name must be a non-empty string, got {name!r}")
+    views = {n: view_spec(n, v) for n, v in names("views").items()}
     return {"name": name, "physics_dt": float(dt), "geo_origin": geo, "ground": bool(d.get("ground", True)),
-            "light": float(light), "objects": objects, "robots": robots}
+            "light": float(light), "objects": objects, "robots": robots, "views": views}
+
+
+VIEW_MODES = ("full", "yaw", "world")  # a follow view rides on its frame, on its position and heading, on its position
+VIEW_DEFAULTS = {"look_at": [0.0, 0.0, 0.0], "link": None, "mode": "yaw", "offset": [-3.0, 0.0, 1.5], "smooth": 0.0, "fov": 70.0}
+
+
+def view_spec(name, v):
+    """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at} in the world, or
+    following a robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw),
+    offset, look_at (in the followed frame), smooth (s)}; fov (horizontal, degrees) either way. The extension checks
+    it first (world_file.ts); this guards the shape."""
+    if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
+        raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
+
+    def vec(x, what):
+        if not (isinstance(x, list) and len(x) == 3 and all(_number(c) for c in x)):
+            raise ValueError(f"views.{name}.{what} must be [x, y, z], got {x!r}")
+        return [float(c) for c in x]
+
+    out = {**VIEW_DEFAULTS, "position": None, "follow": None}
+    for k in v:
+        if k not in ("position", "follow", *VIEW_DEFAULTS):
+            raise ValueError(f"views.{name}: unknown key {k} (known: position, follow, {', '.join(VIEW_DEFAULTS)})")
+    out["look_at"] = vec(v.get("look_at", VIEW_DEFAULTS["look_at"]), "look_at")
+    out["fov"] = v.get("fov", VIEW_DEFAULTS["fov"])
+    if not _number(out["fov"]) or not 1 <= out["fov"] <= 170:
+        raise ValueError(f"views.{name}.fov must be degrees in [1, 170], got {out['fov']!r}")
+    out["fov"] = float(out["fov"])
+    if "position" in v:
+        for k in ("link", "mode", "offset", "smooth"):
+            if k in v:
+                raise ValueError(f"views.{name}: {k} is for a view that follows a robot (follow:), not a fixed one")
+        out["position"] = vec(v["position"], "position")
+        return out
+    if not isinstance(v["follow"], str) or not NAME.match(v["follow"]):
+        raise ValueError(f"views.{name}.follow must be an instance's name, got {v['follow']!r}")
+    out["follow"] = v["follow"]
+    if v.get("link") is not None and not isinstance(v["link"], str):
+        raise ValueError(f"views.{name}.link must be a link's name, got {v['link']!r}")
+    out["link"] = v.get("link")
+    if v.get("mode", "yaw") not in VIEW_MODES:
+        raise ValueError(f"views.{name}.mode must be one of {', '.join(VIEW_MODES)}, got {v.get('mode')!r}")
+    out["mode"] = v.get("mode", "yaw")
+    out["offset"] = vec(v.get("offset", VIEW_DEFAULTS["offset"]), "offset")
+    if not _number(v.get("smooth", 0.0)) or v.get("smooth", 0.0) < 0:
+        raise ValueError(f"views.{name}.smooth must be seconds of at least 0, got {v.get('smooth')!r}")
+    out["smooth"] = float(v.get("smooth", 0.0))
+    return out
 
 
 def check_hardware(section, path="robot.yaml"):

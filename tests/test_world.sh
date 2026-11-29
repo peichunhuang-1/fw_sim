@@ -1,6 +1,6 @@
 #!/bin/bash
 # A world of its own for tests, never the user's: container fw_sim_test, control port 47812,
-# ROS_DOMAIN_ID 78 (override with FW_SIM_TEST_DOMAIN). Same image, caches and arguments as the
+# ROS_DOMAIN_ID 78 (override with FW_SIM_TEST_DOMAIN), its views' RTSP ports from 47830 (the user's world: 47820). Same image, caches and arguments as the
 # extension's world (extension/src/docker.ts runArgs).
 #
 #   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
@@ -45,7 +45,7 @@ start)
             -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
             -e FASTRTPS_DEFAULT_PROFILES_FILE=/fw_sim/world/fastdds_udp.xml -e OMNICLIENT_HUB_MODE=disabled \
             -e FW_SIM_WORLD="$(cat "$WORLD")" \
-            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT "$@" >/dev/null
+            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --view-port 47830 "$@" >/dev/null
         for _ in $(seq 300); do
             ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
             [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || break

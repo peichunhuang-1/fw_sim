@@ -12,6 +12,7 @@ const config: WorldConfig = {
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
   containerName: "fw_sim_world",
   controlPort: 47811,
+  viewPort: 47820,
   renderDt: 1 / 60,
   rtf: 1,
   startPaused: false,
@@ -38,6 +39,7 @@ function envOf(args: string[]): Record<string, string> {
 test("runArgs: host network, GPU, world mounted read-only, the server after the image", () => {
   const a = runArgs(config, "/ext/dist/world", {});
   const s = a.join(" ");
+  assert.match(s, / --view-port 47820/);
   assert.match(s, /--network host --ipc host/);
   assert.match(s, /--gpus all/);
   assert.match(s, /-v \/ext\/dist\/world:\/fw_sim\/world:ro/);

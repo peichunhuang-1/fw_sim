@@ -26,6 +26,10 @@ class Instance:
         return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim, "position": self.position, "yaw": self.yaw,
                 "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
                 "topics": protocol.instance_topics(self.ns, r),
+                # the built cameras and depths: what a view can show ("<ns>/<name>", views.CameraView)
+                "cameras": {n: {"kind": e["kind"], "width": int(e.get("width", 640)), "height": int(e.get("height", 480)),
+                                "rate": e.get("rate")}
+                            for n, e in sorted(r["sensors"].items()) if n in self.sensors and e["kind"] in ("camera", "depth")},
                 "declared": {"sensors": sorted(r["sensors"]), "actuators": sorted(r["actuators"]), "truth": r["truth"]}}
 
 

@@ -172,6 +172,43 @@ suite("fw sim in VS Code", () => {
     await until("running again", () => api.bar.text, (t: string) => /×/.test(t), 10_000);
   });
 
+  test("Views: world.yaml's overview and r1's camera listed; a click opens a panel that decodes the stream; closing it closes the view", async () => {
+    const openInWorld = async () => Object.keys((await api.ctl.request("status")).open_views ?? {}).sort();
+    const closedInWorld = async () => {
+      for (let i = 0; i < 40 && (await openInWorld()).length; i++) await new Promise((r) => setTimeout(r, 250));
+      return openInWorld();
+    };
+    const items = await until("the views", () => labels(api.views.views.getChildren()),
+      (l: string[]) => l.some((x) => x.startsWith("overview")) && l.some((x) => x.startsWith("r1/front")), 30_000);
+    assert.ok(items.includes("overview = fixed at (-4, -4, 3)"), items.join(" | "));
+    assert.ok(items.includes("r1/front = camera 64×48 · 10 Hz"), items.join(" | "));
+    await vscode.commands.executeCommand("fwSim.openView", "overview");
+    const p = api.viewers.panels.get("overview");
+    assert.ok(p, "a panel for overview");
+    await until("frames decoded in the overview panel", () => p.stats.decoded, (n: number) => n >= 10, 60_000);
+    assert.deepStrictEqual(await openInWorld(), ["overview"]);
+    assert.ok(labels(api.views.views.getChildren()).includes("overview = fixed at (-4, -4, 3) · showing"));
+    p.panel.dispose();
+    assert.deepStrictEqual(await closedInWorld(), [], "a closed panel closes its view: the world renders it no more");
+
+    await vscode.commands.executeCommand("fwSim.openView", "r1/front");
+    const c = api.viewers.panels.get("r1/front");
+    await until("r1/front's frames decoded", () => c.stats.decoded, (n: number) => n >= 5, 60_000);
+    c.panel.dispose();
+
+    // Add a view…: following r1, written into world.yaml (every key, to edit there) and shown at once
+    api.ui.pick = async (choices: string[]) => choices.find((x) => x === "Follow r1");
+    api.ui.ask = async (o: vscode.InputBoxOptions) => o.value;
+    await vscode.commands.executeCommand("fwSim.addView");
+    const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
+    assert.match(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1: \{ follow: r1, mode: yaw, offset: \[ -3, 0, 1\.5 \]/);
+    const ch = api.viewers.panels.get("chase_r1");
+    await until("chase_r1's frames decoded", () => ch.stats.decoded, (n: number) => n >= 5, 60_000);
+    assert.deepStrictEqual(errors.filter((e) => /view/.test(e)), []);
+    ch.panel.dispose();
+    assert.deepStrictEqual(await closedInWorld(), []);
+  });
+
   test("fw launches: a box that said hello, and one the world refused with its reason", async () => {
     // the world runs in the mode of the launch that connects: good1 first (realtime), so bad1 (lockstep) is refused
     boxes.push(box("realtime", "good1"));

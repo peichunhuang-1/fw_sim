@@ -14,6 +14,7 @@ export function readConfig(): WorldConfig {
     image: get("image"),
     containerName: get("containerName"),
     controlPort: get("controlPort"),
+    viewPort: get("viewPort"),
     renderDt: get("renderDt"),
     rtf: get("rtf"),
     startPaused: get("startPaused"),

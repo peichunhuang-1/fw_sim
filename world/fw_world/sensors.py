@@ -131,6 +131,23 @@ class InstanceSensors:
         self.frames[name] = f
         return f
 
+    def frame_pose(self, name=None):
+        """The world pose (p, q xyzw) of the frame `name` (a link, or a prim fixed below one; None: the articulation's
+        root link) now, from the physics; None while the instance is not bound. A ValueError for a frame it has not."""
+        if self.view is None:
+            return None
+        if name is None:
+            f = Frame(None, 0, np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]))
+        else:
+            f = self.frames.get(name)
+            if f is None:
+                import isaacsim.core.experimental.utils.stage as stage_utils
+                from pxr import UsdGeom
+
+                f = self.frame(name, stage_utils.get_current_stage(), UsdGeom.XformCache())
+        tf = np.asarray(self.view.get_link_transforms())[0][f.link]
+        return km.compose(tf[:3], tf[3:7], f.offset_p, f.offset_q)
+
     def build(self, stage):
         from pxr import UsdGeom
 
@@ -272,6 +289,7 @@ class InstanceSensors:
                 if shot_ns is None or shot_ns <= self.last_shot.get(n, -1):
                     continue  # nothing rendered in this epoch yet, or this frame went out already
                 self.last_shot[n] = shot_ns
+                c.shot = shot_ns  # a view of the camera shows this frame (views.CameraView)
                 shot = Time(sec=shot_ns // 1_000_000_000, nanosec=shot_ns % 1_000_000_000)
                 m = image_msg(shot, frame, c.w, c.h, *frame_data)
                 self.info_pubs[n].publish(camera_info_msg(shot, frame, c.w, c.h, c.k))

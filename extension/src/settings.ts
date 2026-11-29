@@ -9,6 +9,7 @@ export interface WorldConfig {
   image: string;
   containerName: string;
   controlPort: number;
+  viewPort: number; // the first of the views' RTSP ports (8: one per open view)
   renderDt: number;
   rtf: number;
   startPaused: boolean;
@@ -26,6 +27,7 @@ export const DEFAULTS: WorldConfig = {
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
   containerName: "fw_sim_world",
   controlPort: 47811,
+  viewPort: 47820,
   renderDt: 0,
   rtf: 1,
   startPaused: false,
@@ -53,6 +55,7 @@ export function configProblems(c: WorldConfig): string[] {
   if (c.renderDt < 0) out.push("fwSim.renderDt must be 0 (on demand) or a number of seconds (at least the world's physics_dt)");
   if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 1)) out.push("fwSim.cpuThreads must be an integer of at least 1");
   if (c.rtf < 0) out.push("fwSim.rtf must be 0 (as fast as possible) or positive");
+  if (!(Number.isInteger(c.viewPort) && c.viewPort >= 1024 && c.viewPort <= 65528)) out.push("fwSim.viewPort must be a port in 1024–65528 (it and the 7 after it)");
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(c.containerName)) out.push("fwSim.containerName is not a valid container name");
   if (c.rosDomainId !== null && !(Number.isInteger(c.rosDomainId) && c.rosDomainId >= 0 && c.rosDomainId <= 232)) {
     out.push("fwSim.rosDomainId must be an integer 0–232");

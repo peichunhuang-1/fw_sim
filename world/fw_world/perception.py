@@ -57,12 +57,16 @@ class Camera:
         self.ref.attach([self.rp])
         f = self.w / 2 / math.tan(fov / 2)
         self.k = [f, 0.0, self.w / 2, 0.0, f, self.h / 2, 0.0, 0.0, 1.0]
+        # the frame last read (the annotator's array: rgba, or depth in m) and the t_ns it went out with (set by
+        # sensors.publish): what a view of this camera shows (views.CameraView)
+        self.last, self.shot = None, None
 
     def read(self):
         """The last rendered frame: (encoding, row step, bytes), or None while nothing is rendered yet."""
         data = self.annotator.get_data()
         if data is None or not hasattr(data, "shape") or data.size == 0:
             return None
+        self.last = data
         if self.entry["kind"] == "camera":
             img = np.ascontiguousarray(data[:, :, :3], dtype=np.uint8)  # rgba -> rgb8
             return "rgb8", self.w * 3, img.tobytes()

@@ -12,7 +12,7 @@ import { checkRobotFolder, checkRoot, real } from "./robot_root";
 import { loadRobotFolder } from "./robot_yaml";
 import { configProblems, WorldConfig } from "./settings";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
-import { loadWorld, locateWorld, wire, World } from "./world_file";
+import { loadWorld, locateWorld, wire, World, worldKey } from "./world_file";
 
 export { checkRoot } from "./robot_root";
 
@@ -42,6 +42,7 @@ export interface ControllerState {
   worldProblem?: string; // why it has none
   worldCandidates: string[]; // the world.yaml files of its folders
   started?: World; // the world as it was when the world started (what a running world was built from)
+  applied?: string; // worldKey of what the running world has: world.yaml as it started, or as last applied
   worldChanged: boolean; // world.yaml changed while the world ran: applied at the next pause
 }
 
@@ -81,6 +82,11 @@ export class WorldController extends EventEmitter {
 
   noteWorldChanged(changed: boolean) {
     this.set({ worldChanged: changed });
+  }
+
+  /** The running world has `w` now (world.yaml applied at a pause). */
+  noteApplied(w: World) {
+    this.set({ applied: worldKey(w), worldChanged: false });
   }
 
   private set(patch: Partial<ControllerState>) {
@@ -181,7 +187,7 @@ export class WorldController extends EventEmitter {
       checkRobotFolder(loadRobotFolder(folder), folder, config.robotsRoot);
     }
     const run_world = { folder: world.folder, json: JSON.stringify(wire(world, (name) => `${robotDir(name)}/robot.yaml`)) };
-    this.set({ phase: "starting", detail: "starting the container", config, started: world, worldChanged: false });
+    this.set({ phase: "starting", detail: "starting the container", config, started: world, applied: worldKey(world), worldChanged: false });
     const env = rosEnv(config);
     this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
     let run = config;
@@ -245,7 +251,10 @@ export class WorldController extends EventEmitter {
     });
     const status = await client.status();
     if (!this.state.started && this.state.worldFile) { // attached to a world started before (another session)
-      try { this.set({ started: loadWorld(this.state.worldFile) }); } catch { /* reported at Start */ }
+      try {
+        const w = loadWorld(this.state.worldFile);
+        this.set({ started: w, applied: worldKey(w) });
+      } catch { /* reported at Start */ }
     }
     this.set({ phase: "running", detail: undefined, status, instances: status.instances,
       participants: { launches: status.launches, refused: status.refused } });
@@ -254,6 +263,7 @@ export class WorldController extends EventEmitter {
 
   private onEvent(e: WorldEvent) {
     if (e.event === "log") return; // the container log carries the same line
+    if (e.event === "view") { this.emit("view", e); return; }
     if (e.event === "world") this.set({ world: e.world, instances: e.instances });
     if (e.event === "participants") this.set({ participants: { launches: e.launches, refused: e.refused } });
     if ((e.event === "reset" || e.event === "start") && this.state.status) {

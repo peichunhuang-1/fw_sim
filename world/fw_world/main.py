@@ -50,6 +50,8 @@ def parse_args(argv):
     p.add_argument("--experience", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fw_sim.kit"),
                    help="the Kit app file (default: fw_sim.kit next to this package, only what the world needs); "
                         "'' for Isaac's default, which loads the whole editor")
+    p.add_argument("--view-port", type=int, default=47820,
+                   help="the first of the views' RTSP ports (views.VIEW_PORTS of them, one per open view; default 47820)")
     p.add_argument("--kit-arg", action="append", default=[], metavar="--/SETTING=VALUE",
                    help="a Kit setting for SimulationApp, e.g. --kit-arg=--/plugins/carb.tasking.plugin/threadCount=4")
     args = p.parse_args(argv)
@@ -121,6 +123,9 @@ class WorldServer:
         self.sim_view = None  # our own tensor-API view of the physics (numpy), rebuilt when instances change
         self.rebind_tries = None  # a robot placed while the world steps: binding is tried again after each step
         self.gravity = (0.0, 0.0, -9.81)
+        from .views import Views
+
+        self.views = Views(self, args.view_port, args.world["views"])  # what the extension's viewer panels show
 
         # Isaac Sim 6.x experimental API: physics and rendering are stepped separately
         self.sim, self.rendering, self.app_utils = SimulationManager, RenderingManager, app_utils
@@ -324,6 +329,7 @@ class WorldServer:
         self.bind_sensors()
         self.k, self.t_ns = 0, 0
         self.renders.clear()  # an image is of a render in the new epoch
+        self.views.reset()
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
         if announce:
@@ -336,9 +342,14 @@ class WorldServer:
 
     def render(self):
         """One rendered frame (an app.update that does not step the physics), remembered by its simulated time so a
-        camera's frame of it is stamped with this step (stamp_of)."""
+        camera's frame of it is stamped with this step (stamp_of). The open views ride along (views.py): the following
+        ones are placed before it, and every one has a new frame after it."""
+        if self.views.open:
+            self.views.before_render()
         self.rendering.render()
         self.renders.append((self.sim.get_simulation_time(), self.t_ns))
+        if self.views.open:
+            self.views.on_render(time.monotonic())
 
     def stamp_of(self, frame_s):
         """The t_ns of the render a camera's frame (its simulated time, s) is of; None when it is no render of this
@@ -472,7 +483,8 @@ class WorldServer:
                 "renders_per_s": round(getattr(self, "renders_per_s", 0.0), 1),
                 "apply_ms": round(getattr(self, "apply_ms", 0.0), 3), "publish_ms": round(getattr(self, "publish_ms", 0.0), 3),
                 "lidar_ms": round(getattr(self, "lidar_ms", 0.0), 3),
-                "instances": self.instance_summaries(), "objects": self.objects, **self.participants.snapshot()}
+                "instances": self.instance_summaries(), "objects": self.objects, **self.views.describe(),
+                **self.participants.snapshot()}
 
     def handle(self, req):
         cmd = req.get("cmd")
@@ -514,6 +526,14 @@ class WorldServer:
             self.remove_box(req["name"])
             self.instances_changed()
             return {}
+        if cmd == "open_view":  # a viewer panel opened: world.yaml's view, or "<ns>/<camera>" (views.py)
+            return self.views.open_view(req["name"], req.get("width"), req.get("height"))
+        if cmd == "close_view":
+            self.views.close_view(req["name"])
+            return {}
+        if cmd == "set_views":  # world.yaml's views changed: they are no simulation, so running or not
+            self.views.set_specs({n: self.protocol.view_spec(n, v) for n, v in (req.get("views") or {}).items()})
+            return self.views.describe()
         if cmd == "pose":  # debugging: a link's world position, {ns, link} or {path}
             path = req.get("path") or self.instances.link_path(req["ns"], req["link"])
             return self.pose(path)
@@ -607,15 +627,18 @@ class WorldServer:
                 self.publish_world()  # what was built is what fw may bind
         grid = self.render_grid
         rendered = any(s.needs_render(self.k, self.dt, grid) for s in self.sensors.values())
-        if rendered:
+        if rendered or self.views.due(self.k, time.monotonic()):
             tr = time.perf_counter()
-            self.render()  # cameras due: one frame for all of them
+            self.render()  # cameras or views due: one frame for all of them
             self.cost["render"] += time.perf_counter() - tr
             self.cost["renders"] += 1
+            rendered = True
         tp = time.perf_counter()
         for s in self.sensors.values():  # this step's data, then its /clock
             s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.stamp_of)
         self.ros.publish_clock(self.t_ns)
+        if self.views.open:
+            self.views.after_publish()  # a robot camera's new frame to its open view
         self.cost["apply"] += t0 - ta
         self.cost["step"] += t1 - t0
         self.cost["publish"] += time.perf_counter() - tp
@@ -641,6 +664,7 @@ class WorldServer:
             for x in scans:
                 x[:] = [0.0, 0]
             self.cost = dict(NO_COST)
+            self.views.pace(self.rtf, self.args.rtf)
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),
                                     "render_ms": round(self.render_ms, 2)})
@@ -663,6 +687,7 @@ class WorldServer:
             self.prune(now)
             if self.held:
                 self.retry_held(now)
+            self.views.tick(now)  # keep-alive frames, views nobody watches, renders while paused
             if self.reset_wait.pending:  # no steps (no sensors, no /clock) until every box is ready
                 self.poll_reset()
                 next_wall = time.monotonic()
@@ -689,6 +714,7 @@ class WorldServer:
                 next_wall = time.monotonic()
 
     def close(self):
+        self.views.close_all()
         self.app_utils.stop()
         self.control.close()
         self.ros.close()
