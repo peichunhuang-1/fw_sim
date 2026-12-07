@@ -38,6 +38,7 @@ import time
 import numpy as np
 
 from . import kinematics as km
+from .kinematics import yaw_of, yaw_quat
 
 VIEW_PORTS = 8  # open views at once: one RTSP server (port) each
 MOUNT = "/fw_sim"
@@ -53,15 +54,7 @@ VIEWS_PRIM = "/World/fw_sim_views"
 
 
 # -- the math (numpy only: tests/test_views.py) -----------------------------------------------------------------------
-
-def yaw_of(q):
-    """The heading (rad, about z) of the rotation q (xyzw)."""
-    x, y, z, w = q
-    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-
-
-def yaw_quat(yaw):
-    return np.array([0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)])
+# yaw_of and yaw_quat live in kinematics.py and are re-exported above for callers.
 
 
 def view_pose(spec, frame=None):
@@ -485,7 +478,7 @@ class Views:
         try:
             v.stream.close()
             v.source.destroy(stage_utils.get_current_stage())
-        except Exception as e:  # noqa: BLE001: closed as far as it goes
+        except Exception as e:  # closed as far as it goes
             self.world.log(f"view {name}: closing it: {type(e).__name__}: {e}", "warn")
         self.world.log(f"view {name} {why}" if quiet else f"view {name} closed: {why}")
         self.world.control.broadcast({"event": "view", "name": name, "open": False, "why": why})
@@ -527,7 +520,7 @@ class Views:
         """f(*args) for view v; a view that fails is closed with the reason, and never stops the world."""
         try:
             return f(*args)
-        except Exception as e:  # noqa: BLE001: a view's trouble is the view's
+        except Exception as e:  # a view's trouble is the view's
             import traceback
 
             traceback.print_exc()
@@ -550,7 +543,7 @@ class Views:
             pose = s.frame_pose(link)
         except ValueError as e:
             return str(e)
-        except Exception as e:  # noqa: BLE001: the physics view while it is loaded again (a reset): no pose now
+        except Exception as e:  # the physics view while it is loaded again (a reset): no pose now
             return f"{ns}'s pose is not readable now ({type(e).__name__})"
         return pose if pose is not None else f"{ns} is not in the physics yet"
 

@@ -3,13 +3,14 @@
 
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
+import { BackendCapabilities, StreamTransportKind, Vec3, WorldObject } from "./shared/types";
 
 export interface InstanceSummary {
   ns: string;
   robot: string;
   path: string; // robot.yaml inside the container
   prim: string;
-  position?: [number, number, number]; // where it was placed (world.yaml)
+  position?: Vec3; // where it was placed (world.yaml)
   yaw?: number; // degrees
   built: { sensors: string[]; actuators: string[]; truth: string[] };
   // the built cameras and depths: what a view can show ("<ns>/<name>")
@@ -43,7 +44,12 @@ export interface Participants {
 export interface WorldStatus extends Participants {
   mode: string;
   name: string;
-  objects?: Record<string, { box: [number, number, number]; position: [number, number, number] }>; // world.yaml's boxes
+  backend?: string;
+  physics_backend?: string;
+  render_backend?: string;
+  protocol_version?: number;
+  capabilities?: BackendCapabilities;
+  objects?: Record<string, WorldObject>; // world.yaml's boxes
   paused: boolean;
   k: number;
   t_ns: number;
@@ -58,7 +64,18 @@ export interface WorldStatus extends Participants {
   renders_per_s?: number;
   instances: InstanceSummary[];
   views?: Record<string, unknown>; // world.yaml's views as the world has them
-  open_views?: Record<string, { url: string; kind: string; width: number; height: number; sent: number; dropped: number }>;
+  open_views?: Record<
+    string,
+    {
+      url: string;
+      transport?: StreamTransportKind;
+      kind: string;
+      width: number;
+      height: number;
+      sent: number;
+      dropped: number;
+    }
+  >;
   view_fps?: number; // the rate the views render at in realtime (they give way to the simulation)
 }
 
@@ -74,9 +91,12 @@ export class WorldClient extends EventEmitter {
   private sock: net.Socket | undefined;
   private buf = "";
   private nextId = 1;
-  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
-  constructor(private readonly host: string, private readonly port: number) {
+  constructor(
+    private readonly host: string,
+    private readonly port: number,
+  ) {
     super();
   }
 
@@ -87,7 +107,10 @@ export class WorldClient extends EventEmitter {
   connect(timeoutMs = 2000): Promise<void> {
     return new Promise((resolve, reject) => {
       const s = net.createConnection({ host: this.host, port: this.port });
-      const timer = setTimeout(() => { s.destroy(); reject(new Error("timed out")); }, timeoutMs);
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error("timed out"));
+      }, timeoutMs);
       s.setEncoding("utf8");
       s.once("connect", () => {
         clearTimeout(timer);
@@ -101,7 +124,10 @@ export class WorldClient extends EventEmitter {
         this.sock = s;
         resolve();
       });
-      s.once("error", (e) => { clearTimeout(timer); reject(e); });
+      s.once("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
       s.on("data", (d: string) => this.data(d));
       s.on("close", () => {
         if (this.sock === s) {
@@ -137,24 +163,28 @@ export class WorldClient extends EventEmitter {
       const line = this.buf.slice(0, i).trim();
       this.buf = this.buf.slice(i + 1);
       if (!line) continue;
-      let m: any;
+      let m: Record<string, unknown>;
       try {
-        m = JSON.parse(line);
+        m = JSON.parse(line) as Record<string, unknown>;
       } catch {
         continue;
       }
       if (m.event) {
-        this.emit("event", m as WorldEvent);
+        this.emit("event", m as unknown as WorldEvent);
       } else if (typeof m.id === "number" && this.pending.has(m.id)) {
         const p = this.pending.get(m.id)!;
         this.pending.delete(m.id);
         if (m.ok) p.resolve(m);
-        else p.reject(new Error(m.error ?? "the world refused the request"));
+        else p.reject(new Error(typeof m.error === "string" ? m.error : "the world refused the request"));
       }
     }
   }
 
-  request<T = Record<string, unknown>>(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
+  request<T = Record<string, unknown>>(
+    cmd: string,
+    fields: Record<string, unknown> = {},
+    timeoutMs = 10000,
+  ): Promise<T> {
     if (!this.sock) return Promise.reject(new Error("not connected to the world"));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -163,8 +193,14 @@ export class WorldClient extends EventEmitter {
         reject(new Error(`${cmd}: no answer from the world within ${timeoutMs / 1000} s`));
       }, timeoutMs);
       this.pending.set(id, {
-        resolve: (v) => { clearTimeout(timer); resolve(v); },
-        reject: (e) => { clearTimeout(timer); reject(e); },
+        resolve: (v) => {
+          clearTimeout(timer);
+          resolve(v as T);
+        },
+        reject: (e) => {
+          clearTimeout(timer);
+          reject(e);
+        },
       });
       this.sock!.write(JSON.stringify({ id, cmd, ...fields }) + "\n");
     });

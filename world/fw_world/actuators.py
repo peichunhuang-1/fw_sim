@@ -21,6 +21,7 @@ import numpy as np
 
 from . import kinematics as km
 from . import protocol
+from .common import WarnOnceMixin
 from .ros_io import CALLS, msg_class
 
 DEFAULT_GAINS = {"joint_velocity": (0.0, 1000.0), "joint_position": (1000.0, 100.0), "joint_effort": (0.0, 0.0)}
@@ -28,7 +29,7 @@ FIELD = {"joint_position": "position", "joint_velocity": "velocity", "joint_effo
 ONE = np.zeros(1, dtype=np.uint32)  # the view holds one articulation: index 0
 
 
-class InstanceActuators:
+class InstanceActuators(WarnOnceMixin):
     def __init__(self, inst, node, qos, log):
         self.inst, self.node, self.log = inst, node, log
         self.subs = {}  # actuator name -> subscription
@@ -44,11 +45,6 @@ class InstanceActuators:
             topic = protocol.actuator_topic(inst.ns, n)
             cls = msg_class(protocol.actuator_type(e))
             self.subs[n] = node.create_subscription(cls, topic, lambda m, n=n, t=topic: self.on_cmd(n, t, m), qos)
-
-    def warn_once(self, key, text):
-        if key not in self.warned:
-            self.warned.add(key)
-            self.log(text, "warn")
 
     def on_cmd(self, name, topic, m):
         CALLS[0] += 1

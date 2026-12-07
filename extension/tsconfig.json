@@ -6,6 +6,9 @@
     "lib": ["ES2022"],
     "strict": true,
     "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
     "noEmit": true,
     "skipLibCheck": true,
     "types": ["node", "vscode"]

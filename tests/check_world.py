@@ -21,7 +21,6 @@ import math
 import sys
 import time
 
-
 UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
 
 
@@ -182,7 +181,7 @@ def watch_sensors(node, w):
         entries = [(n, e["topic"], e["type"], e["kind"], e.get("rate")) for n, e in i.get("sensors", {}).items()]
         entries += [(n + "/camera_info", e["topic"] + "/camera_info", "sensor_msgs/msg/CameraInfo", "camera_info", e.get("rate"))
                     for n, e in i.get("sensors", {}).items() if e["kind"] in ("camera", "depth")]
-        entries += [(l, t, "nav_msgs/msg/Odometry", "truth", None) for l, t in i.get("truth", {}).items()]
+        entries += [(link, t, "nav_msgs/msg/Odometry", "truth", None) for link, t in i.get("truth", {}).items()]
         for name, topic, type_name, kind, rate in entries:
             if type_name not in TYPES:
                 continue

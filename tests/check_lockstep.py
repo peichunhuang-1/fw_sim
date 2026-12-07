@@ -109,7 +109,7 @@ def main():
     ahead = 0
     for _ in range(a.steps):
         s = st["step"]
-        if not spin(lambda: all(got[t] - seen0[t] >= s["sent"].get(t, 0) - sent0[t] for t in got), 5):
+        if not spin(lambda s=s: all(got[t] - seen0[t] >= s["sent"].get(t, 0) - sent0[t] for t in got), 5):
             problems.append(f"step {s['k']}: sent {s['sent']}, arrived {got} (counted from step {k0})")
             break
         if s["k"] % 10 == 0:
@@ -118,7 +118,7 @@ def main():
         done_pub.publish(String(data=json.dumps({"proto": 1, "op": "done", "launch": launch, "box": "ctl", "epoch": epoch,
                                                  "k": s["k"], "links": {}, "cmds": {f"/{a.ns}/wheels/cmd": cmds}, "next_ns": None})))
         k = s["k"]
-        if not spin(lambda: st["step"]["k"] > k, 5):
+        if not spin(lambda k=k: st["step"]["k"] > k, 5):
             problems.append(f"no step after {k} (the world did not step on after done)")
             break
         if st["step"]["k"] != k + 1:

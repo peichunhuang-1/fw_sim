@@ -103,7 +103,8 @@ class Smoothing(unittest.TestCase):
         np.testing.assert_allclose(got, [10 * (1 - math.exp(-1)), 0, 0])
         np.testing.assert_allclose(s(1.0, [99, 0, 0])[0], got)  # no time passed (paused): it does not move
         two = v.Smoother(1.0)  # two half steps are one step
-        two(0.0, [0, 0, 0]); two(0.5, [10, 0, 0])
+        two(0.0, [0, 0, 0])
+        two(0.5, [10, 0, 0])
         np.testing.assert_allclose(two(1.0, [10, 0, 0])[0], got)
 
     def test_none_and_reset(self):

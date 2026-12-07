@@ -13,7 +13,9 @@ import { checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_ya
 import { GEO_ORIGIN } from "../src/world_file";
 
 const ROVER = path.join(__dirname, "..", "..", "..", "examples", "rover"); // from dist/test
-const CONTRACT = parse(fs.readFileSync(path.join(__dirname, "..", "..", "..", "tests", "fixtures", "contract.yaml"), "utf8"));
+const CONTRACT = parse(
+  fs.readFileSync(path.join(__dirname, "..", "..", "..", "tests", "fixtures", "contract.yaml"), "utf8"),
+);
 
 test("contract.yaml: the constants are the world's (protocol.py holds the same)", () => {
   const t = CONTRACT.tables;
@@ -35,12 +37,21 @@ test("contract.yaml: every case gets the world's verdict and message", () => {
     const doc = "doc" in c ? c.doc : { ...CONTRACT.base, ...(c.robot ?? {}) };
     for (const k of c.drop ?? []) delete doc[k];
     if ("error" in c) {
-      assert.throws(() => checkRobot(doc), (e: Error) => e instanceof RobotError && e.message.includes(c.error), c.case);
+      assert.throws(
+        () => checkRobot(doc),
+        (e: Error) => e instanceof RobotError && e.message.includes(c.error),
+        c.case,
+      );
       continue;
     }
     const r = checkRobot(doc);
-    const got: Record<string, unknown> = { name: r.name, sensors: Object.keys(r.sensors), actuators: Object.keys(r.actuators),
-      truth: r.truth, hardware: r.hardware ?? null };
+    const got: Record<string, unknown> = {
+      name: r.name,
+      sensors: Object.keys(r.sensors),
+      actuators: Object.keys(r.actuators),
+      truth: r.truth,
+      hardware: r.hardware ?? null,
+    };
     const want = c.expect ?? {};
     assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, got[k]])), want, c.case);
   }
@@ -78,7 +89,10 @@ test("instance names and the robot repository path", () => {
 
 test("the example rover's hardware and gps", () => {
   const r = loadRobotFolder(ROVER);
-  assert.deepEqual(Object.fromEntries(Object.entries(r.hardware!).map(([n, e]) => [n, [e.value, e.unit]])),
-    { wheel_radius: [60, "mm"], track: [0.34, "m"], max_wheel: [30, "rad/s"] });
+  assert.deepEqual(Object.fromEntries(Object.entries(r.hardware!).map(([n, e]) => [n, [e.value, e.unit]])), {
+    wheel_radius: [60, "mm"],
+    track: [0.34, "m"],
+    max_wheel: [30, "rad/s"],
+  });
   assert.equal(r.sensors.gps.rate, 5);
 });

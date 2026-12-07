@@ -11,7 +11,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 export const SETTINGS = {
-  "fwSim.containerName": "fw_sim_vscode", "fwSim.controlPort": 47814, "fwSim.viewPort": 47850, "fwSim.rosDomainId": 80,
+  "fwSim.containerName": "fw_sim_vscode",
+  "fwSim.controlPort": 47814,
+  "fwSim.viewPort": 47850,
+  "fwSim.rosDomainId": 80,
   // the tests' own robots root (test_vscode.sh), never the user's
   "fwSim.robotsRoot": process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "",
 };
@@ -31,18 +34,36 @@ async function main() {
   const vsix = process.env.FW_SIM_VSIX;
   let dev = ext;
   let extArgs = ["--disable-extensions"];
-  const env: Record<string, string> = { FW_SIM_REPO: path.resolve(ext, ".."), FW_TEST_GREP: process.env.FW_TEST_GREP ?? "",
-                                        FW_SIM_WORK: process.env.FW_SIM_WORK ?? "" };
+  const env: Record<string, string> = {
+    FW_SIM_REPO: path.resolve(ext, ".."),
+    FW_TEST_GREP: process.env.FW_TEST_GREP ?? "",
+    FW_SIM_WORK: process.env.FW_SIM_WORK ?? "",
+  };
   if (vsix) {
     const extDir = process.env.FW_SIM_EXT_DIR!;
     const code = await downloadAndUnzipVSCode({ cachePath });
     const [cli, ...cliArgs] = resolveCliArgsFromVSCodeExecutablePath(code);
-    execFileSync(cli, [...cliArgs, "--extensions-dir", extDir, "--user-data-dir", path.join(scratch, "ud"),
-                       ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), "--install-extension", vsix], { stdio: "inherit" });
+    execFileSync(
+      cli,
+      [
+        ...cliArgs,
+        "--extensions-dir",
+        extDir,
+        "--user-data-dir",
+        path.join(scratch, "ud"),
+        ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+        "--install-extension",
+        vsix,
+      ],
+      { stdio: "inherit" },
+    );
     // the tests need a development extension to run from: an empty one, so fw.fw-sim is the installed one
     dev = path.join(scratch, "host");
     fs.mkdirSync(dev);
-    fs.writeFileSync(path.join(dev, "package.json"), JSON.stringify({ name: "fw-sim-test-host", publisher: "fw", version: "0.0.0", engines: { vscode: "^1.90.0" } }));
+    fs.writeFileSync(
+      path.join(dev, "package.json"),
+      JSON.stringify({ name: "fw-sim-test-host", publisher: "fw", version: "0.0.0", engines: { vscode: "^1.90.0" } }),
+    );
     extArgs = ["--extensions-dir", extDir];
     Object.assign(env, { FW_SIM_TEST_API: "1", FW_SIM_EXPECT_INSTALLED: extDir });
   }
@@ -52,14 +73,24 @@ async function main() {
       extensionTestsPath: path.join(ext, "dist/test/vscode/index.js"),
       cachePath,
       extensionTestsEnv: env,
-      launchArgs: [workspace, ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []), ...extArgs,
-                   "--user-data-dir", path.join(scratch, "ud"), "--disable-renderer-backgrounding",
-                   "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling",
-                   "--disable-features=CalculateNativeWinOcclusion"],
+      launchArgs: [
+        workspace,
+        ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
+        ...extArgs,
+        "--user-data-dir",
+        path.join(scratch, "ud"),
+        "--disable-renderer-backgrounding",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-background-timer-throttling",
+        "--disable-features=CalculateNativeWinOcclusion",
+      ],
     });
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-main().catch((e) => { console.error(e); process.exit(1); });
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

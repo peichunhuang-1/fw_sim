@@ -1,0 +1,30 @@
+// Shared TreeItem and TreeDataProvider boilerplate for the fw sim sidebar views.
+
+import * as vscode from "vscode";
+
+export class BaseTreeItem<Child extends BaseTreeItem<Child> = BaseTreeItem<never>> extends vscode.TreeItem {
+  constructor(
+    label: string,
+    opts: Partial<vscode.TreeItem> = {},
+    readonly children: Child[] = [],
+    defaultCollapsible: vscode.TreeItemCollapsibleState = vscode.TreeItemCollapsibleState.Expanded,
+  ) {
+    super(label, children.length ? defaultCollapsible : vscode.TreeItemCollapsibleState.None);
+    Object.assign(this, opts);
+  }
+}
+
+export abstract class ReactiveTreeProvider<T extends vscode.TreeItem> implements vscode.TreeDataProvider<T> {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+
+  protected fire(): void {
+    this.changed.fire();
+  }
+
+  getTreeItem(element: T): T {
+    return element;
+  }
+
+  abstract getChildren(element?: T): T[];
+}

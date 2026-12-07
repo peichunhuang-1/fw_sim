@@ -2,7 +2,11 @@
 // here imports vscode (test/unit.test.ts).
 
 /** A spectator's sizes: the world renders and streams one of these. */
-export const VIEW_SIZES: [number, number][] = [[640, 360], [960, 540], [1280, 720]];
+export const VIEW_SIZES: [number, number][] = [
+  [640, 360],
+  [960, 540],
+  [1280, 720],
+];
 
 /** The spectator size for a panel `width` device pixels wide: the smallest about as wide, up to the largest. */
 export function sizeFor(width: number): [number, number] {

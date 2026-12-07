@@ -6,14 +6,19 @@ steps; it never blocks. A request is {"id": n, "cmd": "...", ...}; the reply is
 events {"event": "...", ...} to every client (log lines, the world's state).
 """
 
+from __future__ import annotations
+
+import contextlib
 import json
-import traceback
 import selectors
 import socket
+import traceback
+from collections.abc import Callable
+from typing import Any
 
 
 class ControlServer:
-    def __init__(self, host, port):
+    def __init__(self, host: str, port: int) -> None:
         self.sel = selectors.DefaultSelector()
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -21,9 +26,9 @@ class ControlServer:
         self.srv.listen(4)
         self.srv.setblocking(False)
         self.sel.register(self.srv, selectors.EVENT_READ, None)
-        self.clients = {}  # socket -> receive buffer
+        self.clients: dict[socket.socket, bytes] = {}  # socket -> receive buffer
 
-    def poll(self, handle):
+    def poll(self, handle: Callable[[dict[str, Any]], Any]) -> None:
         """Accept clients and run `handle(request) -> reply dict` for every complete line."""
         for key, _ in self.sel.select(timeout=0):
             if key.data is None:
@@ -33,6 +38,7 @@ class ControlServer:
                 self.clients[conn] = b""
                 continue
             conn = key.fileobj
+            assert isinstance(conn, socket.socket)
             try:
                 data = conn.recv(65536)
             except (BlockingIOError, InterruptedError):
@@ -49,7 +55,7 @@ class ControlServer:
                 if line.strip():
                     self.send(conn, self.answer(line, handle))
 
-    def answer(self, line, handle):
+    def answer(self, line: bytes, handle: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
         try:
             req = json.loads(line)
         except ValueError:
@@ -63,26 +69,24 @@ class ControlServer:
                 traceback.print_exc()
             return {"id": rid, "ok": False, "error": str(e)}
 
-    def send(self, conn, msg):
+    def send(self, conn: socket.socket, msg: dict[str, Any]) -> None:
         try:
             conn.sendall((json.dumps(msg) + "\n").encode())
         except OSError:
             self.drop(conn)
 
-    def broadcast(self, msg):
+    def broadcast(self, msg: dict[str, Any]) -> None:
         for conn in list(self.clients):
             self.send(conn, msg)
 
-    def drop(self, conn):
+    def drop(self, conn: socket.socket) -> None:
         if conn in self.clients:
             del self.clients[conn]
-            try:
+            with contextlib.suppress(KeyError, ValueError):
                 self.sel.unregister(conn)
-            except (KeyError, ValueError):
-                pass
             conn.close()
 
-    def close(self):
+    def close(self) -> None:
         for conn in list(self.clients):
             self.drop(conn)
         self.sel.close()

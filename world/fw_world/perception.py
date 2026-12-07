@@ -22,7 +22,6 @@ import math
 
 import numpy as np
 
-
 CAMERA_KINDS = ("camera", "depth")
 
 

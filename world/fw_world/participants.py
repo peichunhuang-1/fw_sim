@@ -8,18 +8,24 @@ out too. A hello that does not fit the world (proto, ros_distro, mode, ns) is re
 reason is kept so the extension can show it.
 """
 
+from __future__ import annotations
+
+from typing import Any
+
 from . import protocol
 
 GONE_AFTER_S = 3.0
 
 
 class Participants:
-    def __init__(self):
-        self.launches = {}  # launch -> {"boxes": set, "joined": set, "ns": str}
-        self.nodes = {}     # (launch, box) -> [node, last time seen in the graph]
-        self.refused = {}   # (launch, box) -> {"node":..., "ns":..., "problems": [...]}
+    def __init__(self) -> None:
+        self.launches: dict[Any, dict[str, Any]] = {}  # launch -> {"boxes": set, "joined": set, "ns": str}
+        self.nodes: dict[tuple[Any, Any], list[Any]] = {}  # (launch, box) -> [node, last time seen in the graph]
+        self.refused: dict[
+            tuple[Any, Any], dict[str, Any]
+        ] = {}  # (launch, box) -> {"node":..., "ns":..., "problems": [...]}
 
-    def hello(self, m, mode, namespaces, now):
+    def hello(self, m: dict[str, Any], mode: str, namespaces: set[str], now: float) -> str | None:
         """Handle a hello or bye. Returns a line for the log, or None when nothing changed."""
         launch, box = m.get("launch"), m.get("box")
         key = (launch, box)
@@ -96,17 +102,25 @@ class Participants:
                     out.append(f"{launch}/{box}: " + "; ".join(problems))
         return out
 
-    def keys(self):
+    def keys(self) -> set[tuple[str, str]]:
         """The (launch, box) taking part now: those reset and lockstep wait for."""
-        return {(l, b) for l, info in self.launches.items() for b in info["joined"]}
+        return {(launch, box) for launch, info in self.launches.items() for box in info["joined"]}
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, list[dict[str, Any]]]:
         """For the extension: every launch with its boxes, and the refused hellos."""
         return {
             "launches": [
-                {"launch": l, "ns": i["ns"], "boxes": sorted(i["boxes"]), "joined": sorted(i["joined"]),
-                 "missing": sorted(i["boxes"] - i["joined"])}
-                for l, i in sorted(self.launches.items())
+                {
+                    "launch": launch,
+                    "ns": info["ns"],
+                    "boxes": sorted(info["boxes"]),
+                    "joined": sorted(info["joined"]),
+                    "missing": sorted(info["boxes"] - info["joined"]),
+                }
+                for launch, info in sorted(self.launches.items())
             ],
-            "refused": [{"launch": l, "box": b, **r} for (l, b), r in sorted(self.refused.items(), key=lambda x: str(x[0]))],
+            "refused": [
+                {"launch": launch, "box": box, **r}
+                for (launch, box), r in sorted(self.refused.items(), key=lambda x: str(x[0]))
+            ],
         }

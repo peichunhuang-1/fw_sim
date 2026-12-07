@@ -80,7 +80,8 @@ def main():
     rss, swap = mem(pid)
     if not ts:
         sys.exit("no ticks from the world (is it stepping?)")
-    mean = lambda k: sum(t[k] for t in ts) / len(ts)
+    def mean(k):
+        return sum(t[k] for t in ts) / len(ts)
     renders = [t["render_ms"] for t in ts if t["render_ms"]]
     print(f"RAM {(rss + swap) / 2**30:.2f} GiB (resident {rss / 2**30:.2f}, swap {swap / 2**30:.2f})  "
           f"GPU {gpu_mem(pid)} MiB  CPU {cpu:.0f}%")

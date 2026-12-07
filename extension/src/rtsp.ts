@@ -26,8 +26,11 @@ export class H264Depacketizer {
   /** One RTP packet; an access unit when it is the last of one. */
   push(pkt: Buffer): AccessUnit | undefined {
     if (pkt.length < 12 || pkt[0] >> 6 !== 2) return undefined;
-    const cc = pkt[0] & 0x0f, ext = (pkt[0] & 0x10) !== 0, marker = (pkt[1] & 0x80) !== 0;
-    const seq = pkt.readUInt16BE(2), ts = pkt.readUInt32BE(4);
+    const cc = pkt[0] & 0x0f,
+      ext = (pkt[0] & 0x10) !== 0,
+      marker = (pkt[1] & 0x80) !== 0;
+    const seq = pkt.readUInt16BE(2),
+      ts = pkt.readUInt32BE(4);
     let off = 12 + 4 * cc;
     if (ext && pkt.length >= off + 4) off += 4 + 4 * pkt.readUInt16BE(off + 2);
     let end = pkt.length;
@@ -37,19 +40,27 @@ export class H264Depacketizer {
     const pay = pkt.subarray(off, end);
     if (pay.length) {
       const type = pay[0] & 0x1f;
-      if (type === 28 && pay.length > 2) { // FU-A
+      if (type === 28 && pay.length > 2) {
+        // FU-A
         const fuHeader = pay[1];
         if (fuHeader & 0x80) this.fu = [Buffer.from([(pay[0] & 0xe0) | (fuHeader & 0x1f)])];
         if (this.fu) {
           this.fu.push(pay.subarray(2));
-          if (fuHeader & 0x40) { this.nals.push(Buffer.concat(this.fu)); this.fu = undefined; }
+          if (fuHeader & 0x40) {
+            this.nals.push(Buffer.concat(this.fu));
+            this.fu = undefined;
+          }
         } else {
           this.broken = true; // a fragment without its start
         }
-      } else if (type === 24) { // STAP-A
+      } else if (type === 24) {
+        // STAP-A
         for (let i = 1; i + 2 <= pay.length;) {
           const n = pay.readUInt16BE(i);
-          if (i + 2 + n > pay.length) { this.broken = true; break; }
+          if (i + 2 + n > pay.length) {
+            this.broken = true;
+            break;
+          }
           this.nals.push(pay.subarray(i + 2, i + 2 + n));
           i += 2 + n;
         }
@@ -58,13 +69,18 @@ export class H264Depacketizer {
       }
     }
     if (!marker) return undefined;
-    const nals = this.nals, broken = this.broken || this.fu !== undefined;
+    const nals = this.nals,
+      broken = this.broken || this.fu !== undefined;
     this.nals = [];
     this.fu = undefined;
     this.broken = false;
     if (broken || !nals.length) return undefined;
     const data = Buffer.concat(nals.flatMap((n) => [START, n]));
-    return { data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength), key: nals.some((n) => (n[0] & 0x1f) === 5), ts };
+    return {
+      data: new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+      key: nals.some((n) => (n[0] & 0x1f) === 5),
+      ts,
+    };
   }
 }
 
@@ -82,13 +98,22 @@ export function spsOf(sdp: string): Uint8Array | undefined {
 
 /** The media's control URL (SETUP's target) from an SDP and the DESCRIBE's base. */
 export function controlOf(sdp: string, base: string): string {
-  const all = sdp.split(/\r?\n/).filter((l) => l.startsWith("a=control:")).map((l) => l.slice(10).trim()).filter((c) => c !== "*");
+  const all = sdp
+    .split(/\r?\n/)
+    .filter((l) => l.startsWith("a=control:"))
+    .map((l) => l.slice(10).trim())
+    .filter((c) => c !== "*");
   const track = all[all.length - 1] ?? "";
   if (/^rtsp:\/\//.test(track)) return track;
   return `${base.replace(/\/$/, "")}/${track}`;
 }
 
-interface Reply { status: number; line: string; headers: Record<string, string>; body: string }
+interface Reply {
+  status: number;
+  line: string;
+  headers: Record<string, string>;
+  body: string;
+}
 
 /** Plays one rtsp:// URL. Events: "codec" (codec string, from the SDP), "au" (AccessUnit), "close" (why: undefined
  *  when close() was called). */
@@ -113,10 +138,14 @@ export class RtspClient extends EventEmitter {
     const port = Number(u.port || 554);
     await new Promise<void>((resolve, reject) => {
       const s = net.createConnection({ host: u.hostname, port });
-      const timer = setTimeout(() => { s.destroy(); reject(new Error(`${this.url}: no connection within ${timeoutMs / 1000} s`)); }, timeoutMs);
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error(`${this.url}: no connection within ${timeoutMs / 1000} s`));
+      }, timeoutMs);
       s.once("connect", () => {
         clearTimeout(timer);
-        if (s.localPort === s.remotePort && s.localAddress === s.remoteAddress) { // a TCP self-connect: nothing listens
+        if (s.localPort === s.remotePort && s.localAddress === s.remoteAddress) {
+          // a TCP self-connect: nothing listens
           s.destroy();
           reject(new Error(`nothing listens on ${port}`));
           return;
@@ -124,33 +153,63 @@ export class RtspClient extends EventEmitter {
         this.sock = s;
         resolve();
       });
-      s.once("error", (e) => { clearTimeout(timer); reject(e); });
+      s.once("error", (e) => {
+        clearTimeout(timer);
+        reject(e);
+      });
       s.on("data", (d: Buffer) => this.data(d));
       s.on("close", () => this.finish(this.closed ? undefined : "the world's stream ended"));
     });
-    const timed = <T>(p: Promise<T>, what: string) => Promise.race([p, new Promise<T>((_, rej) =>
-      setTimeout(() => rej(new Error(`${what}: no answer from the world within ${timeoutMs / 1000} s`)), timeoutMs))]);
+    const timed = <T>(p: Promise<T>, what: string) =>
+      Promise.race([
+        p,
+        new Promise<T>((_, rej) =>
+          setTimeout(() => rej(new Error(`${what}: no answer from the world within ${timeoutMs / 1000} s`)), timeoutMs),
+        ),
+      ]);
     await timed(this.request("OPTIONS", this.url), "OPTIONS");
     const d = await timed(this.request("DESCRIBE", this.url, { Accept: "application/sdp" }), "DESCRIBE");
     const sps = spsOf(d.body);
     if (sps) this.emit("codec", codecOf(sps));
-    const setup = await timed(this.request("SETUP", controlOf(d.body, d.headers["content-base"] ?? this.url),
-      { Transport: "RTP/AVP/TCP;unicast;interleaved=0-1" }), "SETUP");
+    const setup = await timed(
+      this.request("SETUP", controlOf(d.body, d.headers["content-base"] ?? this.url), {
+        Transport: "RTP/AVP/TCP;unicast;interleaved=0-1",
+      }),
+      "SETUP",
+    );
     this.session = (setup.headers.session ?? "").split(";")[0];
-    await timed(this.request("PLAY", this.url, { Session: this.session, Range: "npt=0.000-" }), "PLAY");
-    this.playing = true;
+    await timed(
+      this.request("PLAY", this.url, { Session: this.session, Range: "npt=0.000-" }, () => {
+        this.playing = true;
+      }),
+      "PLAY",
+    );
     // the server's sessions time out without a word from the client (60 s): a word every 20 s
     this.keepAlive = setInterval(() => this.send("OPTIONS", this.url, { Session: this.session }), 20_000);
   }
 
   private send(method: string, target: string, headers: Record<string, string> = {}) {
-    const h = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("");
+    const h = Object.entries(headers)
+      .map(([k, v]) => `${k}: ${v}\r\n`)
+      .join("");
     this.sock?.write(`${method} ${target} RTSP/1.0\r\nCSeq: ${++this.cseq}\r\nUser-Agent: fw sim\r\n${h}\r\n`);
   }
 
-  private request(method: string, target: string, headers: Record<string, string> = {}): Promise<Reply> {
+  private request(
+    method: string,
+    target: string,
+    headers: Record<string, string> = {},
+    onOk?: () => void,
+  ): Promise<Reply> {
     return new Promise((resolve, reject) => {
-      this.waiting = (r) => (r.status === 200 ? resolve(r) : reject(new Error(`${method} ${target}: ${r.line}`)));
+      this.waiting = (r) => {
+        if (r.status === 200) {
+          onOk?.();
+          resolve(r);
+        } else {
+          reject(new Error(`${method} ${target}: ${r.line}`));
+        }
+      };
       this.send(method, target, headers);
     });
   }
@@ -159,11 +218,13 @@ export class RtspClient extends EventEmitter {
     this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
     for (;;) {
       if (!this.buf.length) return;
-      if (this.buf[0] === 0x24) { // $: an interleaved RTP or RTCP packet
+      if (this.buf[0] === 0x24) {
+        // $: an interleaved RTP or RTCP packet
         if (this.buf.length < 4) return;
         const n = this.buf.readUInt16BE(2);
         if (this.buf.length < 4 + n) return;
-        const ch = this.buf[1], pkt = this.buf.subarray(4, 4 + n);
+        const ch = this.buf[1],
+          pkt = this.buf.subarray(4, 4 + n);
         this.buf = this.buf.subarray(4 + n);
         if (ch === 0 && this.playing) {
           const au = this.depay.push(pkt);

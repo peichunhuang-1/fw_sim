@@ -9,6 +9,7 @@ prints what arrived as JSON: access units, their sizes, the NAL types of the fir
 """
 
 import argparse
+import contextlib
 import json
 import socket
 import struct
@@ -100,10 +101,8 @@ def receive(url, seconds, connect_s=10.0, describe_s=10.0):
     except socket.timeout:
         pass
     finally:
-        try:
+        with contextlib.suppress(OSError):
             s.sendall(f"TEARDOWN {url} RTSP/1.0\r\nCSeq: {cseq[0] + 1}\r\nSession: {session}\r\n\r\n".encode())
-        except OSError:
-            pass
         s.close()
     return {"sdp": sdp, "aus": aus}
 

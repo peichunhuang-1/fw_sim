@@ -21,7 +21,7 @@ def cast(ids: wp.array(dtype=wp.uint64), has_static: int, robots: int, skip: int
     d = wp.transform_vector(frame, dirs[i])
     o = wp.transform_get_translation(frame) + d * rmin
     best = rmax - rmin
-    hit = int(0)
+    hit = int(0)  # noqa: UP018 (explicit int type for Warp kernel)
     for m in range(1 - has_static, robots + 1):
         if m != skip:
             q = wp.mesh_query_ray(ids[m], o, d, best)

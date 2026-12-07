@@ -1,0 +1,61 @@
+[project]
+name = "fw-world"
+version = "0.1.8"
+description = "World server side of the fw simulator protocol"
+requires-python = ">=3.9"
+dependencies = [
+  "pyyaml>=6.0",
+  "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+  "ruff>=0.9",
+  "pyright>=1.1",
+]
+mock = []
+mujoco = [
+  "mujoco>=3.2",
+]
+genesis = [
+  "torch>=2.2",
+  "genesis-world>=0.2",
+]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 120
+src = ["world", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP", "SIM"]
+ignore = [
+  "E501",   # long descriptive comments/messages are allowed; formatter handles code width
+  "SIM108", # ternary vs if/else readability choice
+  "UP007",  # keep Optional/Union compatibility where helpful on Python 3.9
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402", "B017"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.pyright]
+pythonVersion = "3.9"
+include = [
+  "world/fw_world/__main__.py",
+  "world/fw_world/common.py",
+  "world/fw_world/control.py",
+  "world/fw_world/coordination.py",
+  "world/fw_world/kinematics.py",
+  "world/fw_world/participants.py",
+  "world/fw_world/protocol.py",
+  "world/fw_world/core",
+  "world/fw_world/backends",
+]
+extraPaths = ["world"]
+typeCheckingMode = "basic"
+reportMissingImports = "warning"

@@ -16,6 +16,7 @@ import numpy as np
 
 from . import kinematics as km
 from . import protocol
+from .common import WarnOnceMixin
 from .ros_io import msg_class
 
 BUILT_HERE = ("imu", "joint_state", "odometry", "camera", "depth", "lidar", "gps")
@@ -36,7 +37,7 @@ class Frame:
         self.name, self.link, self.offset_p, self.offset_q = name, link_index, offset_p, offset_q
 
 
-class InstanceSensors:
+class InstanceSensors(WarnOnceMixin):
     """The S2 publishers of one instance. Publishers live as long as the instance; the physics
     binding (`bind`) is redone whenever the physics view is rebuilt (an instance added or removed)."""
 
@@ -63,11 +64,6 @@ class InstanceSensors:
         self.last_shot = {}  # camera name -> t_ns of the frame it last published (a frame goes out once)  # wall seconds of lidar scans and how many, since the world last read it (status)
 
     # -- building ------------------------------------------------------------------------
-    def warn_once(self, key, text):
-        if key not in self.warned:
-            self.warned.add(key)
-            self.log(text, "warn")
-
     def articulation_root(self, stage):
         from pxr import Usd, UsdPhysics
 
@@ -168,8 +164,9 @@ class InstanceSensors:
                 else:
                     self.frame(e.get("frame") or n, stage, cache)
                 if kind in ("camera", "depth") and n not in self.cameras:
-                    from .perception import Camera
                     from sensor_msgs.msg import CameraInfo
+
+                    from .perception import Camera
 
                     self.cameras[n] = Camera(n, e, self.link_path(e.get("frame") or n), stage)
                     self.info_pubs[n] = self.node.create_publisher(CameraInfo, protocol.sensor_topic(ns, n) + "/camera_info", self.qos)

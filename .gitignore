@@ -3,3 +3,4 @@ extension/dist/
 *.vsix
 __pycache__/
 .pytest_cache/
+.venv/

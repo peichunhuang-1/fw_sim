@@ -99,12 +99,12 @@ class Instances:
         """The prim of the link named `link` in instance `ns`: robot.yaml's `frame`. The URDF importer
         nests links (/World/r1/Geometry/base_link/fl_wheel), so it is found by name in the subtree."""
         import isaacsim.core.experimental.utils.stage as stage_utils
-        from pxr import Usd
+        from pxr import Usd, UsdGeom
 
         inst = self.get(ns)
         root = stage_utils.get_current_stage().GetPrimAtPath(inst.prim)
         for prim in Usd.PrimRange(root):
-            if prim.GetName() == link and prim.IsA(__import__("pxr").UsdGeom.Xformable):
+            if prim.GetName() == link and prim.IsA(UsdGeom.Xformable):
                 return str(prim.GetPath())
         raise ValueError(f"{ns}: no link {link!r} under {inst.prim}")
 
