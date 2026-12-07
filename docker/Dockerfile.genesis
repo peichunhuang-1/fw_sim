@@ -28,8 +28,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-humble-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 COPY world/requirements/base.txt world/requirements/genesis.txt /tmp/req/
-RUN pip3 install --no-cache-dir -r /tmp/req/genesis.txt && rm -rf /tmp/req
+RUN uv pip install --system --no-cache -r /tmp/req/genesis.txt && rm -rf /tmp/req
 
 COPY world /fw_sim/world
 ENV PYTHONPATH=/fw_sim/world
