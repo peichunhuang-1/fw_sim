@@ -7,7 +7,8 @@
 // errors, queue} once a second.
 
 export function viewerPage(nonce: string, cspSource: string, title: string): string {
-  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+  const esc = (s: string) =>
+    s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
   return `<!doctype html>
 <html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource}; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
@@ -42,8 +43,27 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   }
   window.addEventListener("message", (ev) => {
     const m = ev.data;
-    if (m.type === "stream") { cfg = m; configure(); }
-    else if (m.type === "au") {
+    if (m.type === "stream") {
+      cfg = m;
+      if (m.codec === "image") {
+        if (dec) { try { dec.close(); } catch (e) {} dec = null; }
+        canvas.width = cfg.width; canvas.height = cfg.height;
+        canvas.classList.toggle("pixelated", !!cfg.pixelated);
+      } else {
+        configure();
+      }
+    } else if (m.type === "frame") {
+      const data = m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data);
+      const blob = new Blob([data], { type: m.mime || "image/png" });
+      createImageBitmap(blob).then((bmp) => {
+        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+          canvas.width = bmp.width; canvas.height = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        bmp.close();
+        decoded++; shown++;
+      }).catch((e) => { errors++; vscode.postMessage({ type: "error", text: String(e) }); });
+    } else if (m.type === "au") {
       if (!dec || dec.state !== "configured") return;
       if (waitKey && !m.key) return;
       if (!m.key && dec.decodeQueueSize > 4) { waitKey = true; return; } // behind: skip to the next key frame

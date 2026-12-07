@@ -1,0 +1,36 @@
+# Isolated Genesis + CUDA + ROS 2 Humble runtime (~6-8 GB, fully separate from Isaac Sim).
+# Only engine + ROS 2 dependencies live in the image; fw_world code is bind-mounted at /fw_sim/world:ro.
+#
+# Build:
+#   docker build -f docker/Dockerfile.genesis -t fw-sim-genesis:humble .
+
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    ROS_DISTRO=humble
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl gnupg2 lsb-release ca-certificates \
+    python3 python3-pip \
+    libegl1 libgl1 libglib2.0-0 libgomp1 libxrender1 libxext6 \
+    && curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
+       -o /usr/share/keyrings/ros-archive-keyring.gpg \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] \
+       http://packages.ros.org/ros2/ubuntu $(lsb_release -cs) main" \
+       > /etc/apt/sources.list.d/ros2.list \
+    && apt-get update && apt-get install -y --no-install-recommends \
+    ros-humble-ros-base \
+    ros-humble-sensor-msgs \
+    ros-humble-nav-msgs \
+    ros-humble-geometry-msgs \
+    ros-humble-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY world/requirements/base.txt world/requirements/genesis.txt /tmp/req/
+RUN pip3 install --no-cache-dir -r /tmp/req/genesis.txt && rm -rf /tmp/req
+
+COPY world /fw_sim/world
+ENV PYTHONPATH=/fw_sim/world
+ENTRYPOINT ["bash", "-c", "source /opt/ros/humble/setup.bash && exec python3 -m fw_world --backend genesis \"$@\"", "--"]

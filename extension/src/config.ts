@@ -11,6 +11,9 @@ export function readConfig(): WorldConfig {
   const domain = get("rosDomainId");
   return {
     ...DEFAULTS,
+    backend: get("backend"),
+    pythonPath: expandHome(get("pythonPath")),
+    remoteHost: get("remoteHost"),
     image: get("image"),
     containerName: get("containerName"),
     controlPort: get("controlPort"),
@@ -25,5 +28,6 @@ export function readConfig(): WorldConfig {
     env: get("env"),
     extraDockerArgs: get("extraDockerArgs"),
     robotsRoot: expandHome(get("robotsRoot")),
+    assetsRoot: expandHome(get("assetsRoot")),
   };
 }

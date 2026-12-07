@@ -1,0 +1,420 @@
+"""GenesisBackend: PhysicsEngine + RenderEngine implementation powered by Genesis (genesis-world).
+
+Key design points aligned with Genesis architecture:
+- `gs.Scene.build()` freezes static tensor layouts, so topology edits advertise
+  `hot_edit_topology="rebuild_on_pause"` and rebuild `gs.Scene` in-process while keeping
+  the control channel and ROS node alive; pose-only edits call `entity.set_pos/set_quat` in-place.
+- Static meshes use Genesis's native `gs.morphs.Mesh(convexify=True, decimate=True)` (built-in CoACD).
+- Quaternions are converted cleanly between Genesis's (w, x, y, z) and fw_sim's (x, y, z, w).
+"""
+
+from __future__ import annotations
+
+import importlib
+import platform
+from typing import Any
+
+import numpy as np
+
+from ... import kinematics as km
+from ... import views as view_math
+from ...core.asset_cache import prepare_genesis_asset
+from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
+from ..base import (
+    SceneBackedSimBackend,
+    euler_deg_to_wxyz,
+    flatten_objects,
+    quat_wxyz_to_xyzw,
+    yaw_deg_to_wxyz,
+)
+
+GENESIS_CAPABILITIES = BackendCapabilities(
+    lockstep=True,
+    hot_edit_pose=True,
+    hot_edit_topology="rebuild_on_pause",
+    views_stream=("mjpeg_http",),
+    model_formats=(".urdf", ".xml", ".mjcf", ".obj", ".glb"),
+    sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
+    particles=True,
+)
+
+DEFAULT_GAINS = {
+    "joint_velocity": (0.0, 1000.0),
+    "joint_position": (1000.0, 100.0),
+    "joint_effort": (0.0, 0.0),
+}
+
+_GS_INITIALIZED = False
+
+
+def _to_numpy(val: Any) -> np.ndarray:
+    """Convert a Genesis tensor / torch tensor / array-like to a 1D or ND float numpy array."""
+    if hasattr(val, "detach"):
+        val = val.detach()
+    if hasattr(val, "cpu"):
+        val = val.cpu()
+    if hasattr(val, "numpy"):
+        val = val.numpy()
+    return np.asarray(val, dtype=float)
+
+
+class GenesisBackend(SceneBackedSimBackend):
+    """SimBackend powered by Genesis (`genesis-world`)."""
+
+    backend_name = "genesis"
+    render_backend_name = "genesis"
+
+    def __init__(
+        self,
+        *,
+        device: str = "auto",
+        renderer: str = "rasterizer",
+        gs_module: Any | None = None,
+    ) -> None:
+        super().__init__()
+        self._device = device
+        self._renderer_name = renderer
+        self._gs = gs_module
+        self._scene: Any | None = None
+        self._obj_entities: dict[str, Any] = {}
+        self._robot_entities: dict[str, Any] = {}
+        self._robot_dofs: dict[str, dict[str, int]] = {}  # ns -> {joint_name: dof_idx_local}
+        self._view_cam: Any | None = None
+        self._view_res: tuple[int, int] = (640, 360)
+
+    def capabilities(self) -> BackendCapabilities:
+        return GENESIS_CAPABILITIES
+
+    def _prim_prefix(self) -> str:
+        return "/Genesis"
+
+    def _ensure_gs(self) -> Any:
+        global _GS_INITIALIZED
+        if self._gs is None:
+            try:
+                gs_mod = importlib.import_module("genesis")
+            except ImportError as e:
+                raise RuntimeError(
+                    "Genesis backend requires 'genesis-world' to be installed in the active Python environment "
+                    "(pip install genesis-world)."
+                ) from e
+            self._gs = gs_mod
+        gs: Any = self._gs
+        if not _GS_INITIALIZED:
+            backend = self._resolve_device_backend(gs)
+            gs.init(backend=backend)
+            _GS_INITIALIZED = True
+        return gs
+
+    def _resolve_device_backend(self, gs: Any) -> Any:
+        if self._device == "cpu":
+            return gs.cpu
+        if self._device == "cuda":
+            return gs.cuda
+        if self._device == "metal":
+            return getattr(gs, "metal", gs.cpu)
+        # auto: prefer Metal on Apple Silicon, CUDA when available, else CPU
+        if platform.system() == "Darwin" and hasattr(gs, "metal"):
+            return gs.metal
+        return getattr(gs, "gpu", gs.cpu)
+
+    def _make_renderer(self, gs: Any) -> Any:
+        renderers = getattr(gs, "renderers", None)
+        if renderers is None:
+            return None
+        if self._renderer_name == "raytracer" and hasattr(renderers, "RayTracer"):
+            return renderers.RayTracer()
+        if hasattr(renderers, "Rasterizer"):
+            return renderers.Rasterizer()
+        return None
+
+    def _build_scene(self) -> None:
+        gs = self._ensure_gs()
+        dt = float(self._world_ir.get("physics_dt", 0.002))
+        scene_kwargs: dict[str, Any] = {
+            "sim_options": gs.options.SimOptions(dt=dt, gravity=(0.0, 0.0, -9.81)),
+            "show_viewer": False,
+        }
+        renderer = self._make_renderer(gs)
+        if renderer is not None:
+            scene_kwargs["renderer"] = renderer
+
+        scene = gs.Scene(**scene_kwargs)
+        self._scene = scene
+        self._obj_entities = {}
+        self._robot_entities = {}
+        self._robot_dofs = {}
+
+        if self._world_ir.get("ground", True):
+            scene.add_entity(gs.morphs.Plane())
+
+        for name, o in flatten_objects(self._objects):
+            pos = tuple(o["position"])
+            quat = tuple(o.get("_quat_wxyz") or euler_deg_to_wxyz(o.get("rotation"), o.get("yaw")))
+            fixed = bool(o.get("static", True))
+            collision = o.get("collision", "coacd")
+            has_collision = collision not in (False, "none")
+            scale = o.get("scale")
+
+            if "file" in o:
+                prepared = prepare_genesis_asset(o["file"])
+                if prepared["kind"] == "mjcf":
+                    morph = gs.morphs.MJCF(file=prepared["path"], pos=pos, quat=quat)
+                elif prepared["kind"] == "urdf":
+                    morph = gs.morphs.URDF(file=prepared["path"], pos=pos, quat=quat, fixed=fixed)
+                else:
+                    morph = gs.morphs.Mesh(
+                        file=prepared["path"],
+                        pos=pos,
+                        quat=quat,
+                        scale=tuple(scale) if scale else 1.0,
+                        fixed=fixed,
+                        collision=has_collision,
+                        convexify=has_collision and collision != "trimesh",
+                        decimate=True,
+                    )
+            elif "cylinder" in o:
+                s = scale or [1.0, 1.0, 1.0]
+                morph = gs.morphs.Cylinder(
+                    radius=float(o["cylinder"]["radius"]) * max(s[0], s[1]),
+                    height=float(o["cylinder"]["height"]) * s[2],
+                    pos=pos,
+                    quat=quat,
+                    fixed=fixed,
+                    collision=has_collision,
+                )
+            elif "sphere" in o:
+                s = scale or [1.0, 1.0, 1.0]
+                morph = gs.morphs.Sphere(
+                    radius=float(o["sphere"]["radius"]) * max(s),
+                    pos=pos,
+                    quat=quat,
+                    fixed=fixed,
+                    collision=has_collision,
+                )
+            elif "plane" in o:
+                morph = gs.morphs.Plane(pos=pos, quat=quat)
+            else:
+                bx, by, bz = o["box"]
+                s = scale or [1.0, 1.0, 1.0]
+                morph = gs.morphs.Box(
+                    size=(bx * s[0], by * s[1], bz * s[2]),
+                    pos=pos,
+                    quat=quat,
+                    fixed=fixed,
+                    collision=has_collision,
+                )
+            self._obj_entities[name] = scene.add_entity(morph)
+
+        for ns, meta in self._robots_meta.items():
+            model_path = meta["robot"]["model"]
+            pos = tuple(meta["position"])
+            yaw = float(meta["yaw"])
+            if model_path.lower().endswith((".xml", ".mjcf")):
+                morph = gs.morphs.MJCF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw))
+            else:
+                morph = gs.morphs.URDF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw), fixed=False)
+            self._robot_entities[ns] = scene.add_entity(morph)
+
+        # Register offscreen spectator camera before scene.build() (Genesis requirement)
+        if hasattr(scene, "add_camera"):
+            self._view_cam = scene.add_camera(
+                res=self._view_res,
+                pos=(-4.0, -4.0, 3.0),
+                lookat=(0.0, 0.0, 0.5),
+                fov=70.0,
+                GUI=False,
+            )
+        else:
+            self._view_cam = None
+
+        scene.build()
+        self._bind_robot_dofs_and_gains()
+
+    def _bind_robot_dofs_and_gains(self) -> None:
+        for ns, entity in self._robot_entities.items():
+            robot = self._robots_meta[ns]["robot"]
+            dof_map: dict[str, int] = {}
+            all_joints: set[str] = set()
+            for entry in (*robot["sensors"].values(), *robot["actuators"].values()):
+                for j in entry.get("joints") or []:
+                    all_joints.add(j)
+            for jname in sorted(all_joints):
+                try:
+                    jnt = entity.get_joint(jname)
+                    if jnt is not None and getattr(jnt, "dof_idx_local", None) is not None:
+                        idx = jnt.dof_idx_local
+                        dof_map[jname] = int(idx[0] if isinstance(idx, (list, tuple, np.ndarray)) else idx)
+                except Exception:
+                    continue
+            self._robot_dofs[ns] = dof_map
+
+            # Configure default PD gains per actuator
+            for entry in robot["actuators"].values():
+                kind = entry["kind"]
+                if kind not in DEFAULT_GAINS:
+                    continue
+                ks, kd = DEFAULT_GAINS[kind]
+                idxs = [dof_map[j] for j in entry.get("joints") or [] if j in dof_map]
+                if not idxs:
+                    continue
+                kp = np.full(len(idxs), float(entry.get("stiffness", ks)), dtype=np.float32)
+                kv = np.full(len(idxs), float(entry.get("damping", kd)), dtype=np.float32)
+                if hasattr(entity, "set_dofs_kp"):
+                    entity.set_dofs_kp(kp, dofs_idx_local=idxs)
+                if hasattr(entity, "set_dofs_kv"):
+                    entity.set_dofs_kv(kv, dofs_idx_local=idxs)
+
+    def _apply_held_commands(self) -> None:
+        for ns, cmds in list(self._held_cmds.items()):
+            entity = self._robot_entities.get(ns)
+            if entity is None:
+                continue
+            robot = self._robots_meta[ns]["robot"]
+            dof_map = self._robot_dofs.get(ns, {})
+            for aname, payload in list(cmds.items()):
+                entry = robot["actuators"].get(aname)
+                if entry is None:
+                    continue
+                kind = entry["kind"]
+                if kind == "base_twist":
+                    lin, ang = payload
+                    q_xyzw = quat_wxyz_to_xyzw(_to_numpy(entity.get_quat()).reshape(-1))
+                    vel6 = np.concatenate([km.rotate(q_xyzw, lin), km.rotate(q_xyzw, ang)]).astype(np.float32)
+                    if hasattr(entity, "set_dofs_velocity"):
+                        entity.set_dofs_velocity(vel6, dofs_idx_local=[0, 1, 2, 3, 4, 5])
+                    if not any(lin) and not any(ang):
+                        del cmds[aname]
+                elif kind in ("joint_position", "joint_velocity", "joint_effort"):
+                    idxs = [dof_map[j] for j in payload if j in dof_map]
+                    vals = np.array([float(payload[j]) for j in payload if j in dof_map], dtype=np.float32)
+                    if not idxs:
+                        continue
+                    if kind == "joint_position" and hasattr(entity, "control_dofs_position"):
+                        entity.control_dofs_position(vals, dofs_idx_local=idxs)
+                    elif kind == "joint_velocity" and hasattr(entity, "control_dofs_velocity"):
+                        entity.control_dofs_velocity(vals, dofs_idx_local=idxs)
+                    elif kind == "joint_effort" and hasattr(entity, "control_dofs_force"):
+                        entity.control_dofs_force(vals, dofs_idx_local=idxs)
+
+    def step(self, dt: float) -> None:
+        if self._scene is None:
+            raise RuntimeError("GenesisBackend has not been started")
+        self._apply_held_commands()
+        self._scene.step()
+
+    def reset(self) -> None:
+        self._held_cmds.clear()
+        if self._scene is not None and hasattr(self._scene, "reset"):
+            self._scene.reset()
+        for ns, entity in self._robot_entities.items():
+            meta = self._robots_meta[ns]
+            if hasattr(entity, "set_pos"):
+                entity.set_pos(meta["position"])
+            if hasattr(entity, "set_quat"):
+                entity.set_quat(yaw_deg_to_wxyz(meta["yaw"]))
+
+    def shutdown(self) -> None:
+        self._scene = None
+        self._obj_entities.clear()
+        self._robot_entities.clear()
+        self._robot_dofs.clear()
+        self._view_cam = None
+
+    def _move_object_in_place(
+        self,
+        name: str,
+        position: list[float],
+        yaw: float | None = None,
+        rotation: list[float] | None = None,
+    ) -> None:
+        entity = self._obj_entities.get(name)
+        if entity is None:
+            return
+        if hasattr(entity, "set_pos"):
+            entity.set_pos(position)
+        if (rotation is not None or yaw is not None) and hasattr(entity, "set_quat"):
+            entity.set_quat(euler_deg_to_wxyz(rotation, yaw))
+
+    def export_state(self, t_ns: int) -> SceneState:
+        obj_poses: dict[str, BodyPose] = {}
+        for name, entity in self._obj_entities.items():
+            pos = (
+                _to_numpy(entity.get_pos()).reshape(-1)[:3].tolist()
+                if hasattr(entity, "get_pos")
+                else list(self._objects.get(name, {}).get("position", [0.0, 0.0, 0.0]))
+            )
+            quat = (
+                quat_wxyz_to_xyzw(_to_numpy(entity.get_quat()).reshape(-1))
+                if hasattr(entity, "get_quat")
+                else [0.0, 0.0, 0.0, 1.0]
+            )
+            obj_poses[name] = BodyPose(position=pos, orientation=quat)
+
+        robots: dict[str, RobotState] = {}
+        for ns, entity in self._robot_entities.items():
+            pos = _to_numpy(entity.get_pos()).reshape(-1)[:3].tolist()
+            quat = quat_wxyz_to_xyzw(_to_numpy(entity.get_quat()).reshape(-1))
+            lin = (
+                _to_numpy(entity.get_vel()).reshape(-1)[:3].tolist() if hasattr(entity, "get_vel") else [0.0, 0.0, 0.0]
+            )
+            ang = (
+                _to_numpy(entity.get_ang()).reshape(-1)[:3].tolist() if hasattr(entity, "get_ang") else [0.0, 0.0, 0.0]
+            )
+            qpos_all = (
+                _to_numpy(entity.get_dofs_position()).reshape(-1)
+                if hasattr(entity, "get_dofs_position")
+                else np.array([])
+            )
+            qvel_all = (
+                _to_numpy(entity.get_dofs_velocity()).reshape(-1)
+                if hasattr(entity, "get_dofs_velocity")
+                else np.array([])
+            )
+            dof_map = self._robot_dofs.get(ns, {})
+            jpos = {j: float(qpos_all[idx]) for j, idx in dof_map.items() if idx < len(qpos_all)}
+            jvel = {j: float(qvel_all[idx]) for j, idx in dof_map.items() if idx < len(qvel_all)}
+            robots[ns] = RobotState(
+                ns=ns,
+                root_pose=BodyPose(position=pos, orientation=quat),
+                linear_vel=lin,
+                angular_vel=ang,
+                joint_positions=jpos,
+                joint_velocities=jvel,
+            )
+        return SceneState(t_ns=t_ns, objects=obj_poses, robots=robots)
+
+    def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        entity = self._robot_entities.get(ns)
+        if entity is None:
+            return None
+        if link and hasattr(entity, "get_link"):
+            lk = entity.get_link(link)
+            if lk is not None and hasattr(lk, "get_pos"):
+                return _to_numpy(lk.get_pos()).reshape(-1)[:3], np.asarray(
+                    quat_wxyz_to_xyzw(_to_numpy(lk.get_quat()).reshape(-1)), dtype=float
+                )
+        pos = _to_numpy(entity.get_pos()).reshape(-1)[:3]
+        quat = np.asarray(quat_wxyz_to_xyzw(_to_numpy(entity.get_quat()).reshape(-1)), dtype=float)
+        return pos, quat
+
+    def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
+        if self._view_cam is None:
+            return None
+        frame = None
+        if view_spec.get("follow"):
+            frame = self.link_pose(view_spec["follow"], view_spec.get("link"))
+            if frame is None:
+                return None
+        eye, target, up, forward = view_math.view_pose(view_spec, frame)
+        eye, target, up = view_math.safe_look(eye, target, up, forward)
+        if hasattr(self._view_cam, "set_pose"):
+            self._view_cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
+        out = self._view_cam.render(rgb=True)
+        rgb = out[0] if isinstance(out, tuple) else out
+        if rgb is None:
+            return None
+        arr = np.asarray(rgb, dtype=np.uint8)
+        if arr.ndim == 3 and arr.shape[2] == 4:
+            arr = arr[:, :, :3]
+        return ViewFrame(rgb=arr, t_ns=t_ns)

@@ -1,0 +1,114 @@
+"""Unit tests for fw_world.core (interfaces, sensor_math, frame_streamer) and MockBackend."""
+
+import os
+import sys
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
+from fw_world import protocol
+from fw_world.backends.isaac import ISAAC_CAPABILITIES
+from fw_world.backends.mock import MockBackend
+from fw_world.core import frame_streamer, sensor_math
+
+ROVER_YAML = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml"))
+
+
+class CoreHelpersTest(unittest.TestCase):
+    def test_capabilities_serialization(self):
+        isaac_caps = ISAAC_CAPABILITIES.to_dict()
+        self.assertEqual(isaac_caps["hot_edit_topology"], "in_place")
+        self.assertIn("rtsp_h264", isaac_caps["views_stream"])
+        mock_caps = MockBackend().capabilities().to_dict()
+        self.assertIn("mjpeg_http", mock_caps["views_stream"])
+
+    def test_sensor_math_gps_and_depth(self):
+        lat, lon, alt = sensor_math.gps_sample([0.0, 0.0, 2.0], [47.0, 8.0, 500.0])
+        self.assertAlmostEqual(lat, 47.0, places=6)
+        self.assertAlmostEqual(lon, 8.0, places=6)
+        self.assertAlmostEqual(alt, 502.0, places=6)
+
+        rng = np.random.default_rng(42)
+        lat2, lon2, alt2 = sensor_math.gps_sample(
+            [0.0, 0.0, 0.0], [47.0, 8.0, 500.0], sigma_h=1.0, sigma_v=2.0, rng=rng
+        )
+        self.assertNotEqual((lat2, lon2, alt2), (47.0, 8.0, 500.0))
+
+        depth = np.array([[0.2, 5.0], [10.0, float("nan")]], dtype=np.float32)
+        rgb = sensor_math.colorize_depth(depth, near_m=0.2, far_m=10.0)
+        self.assertEqual(rgb.shape, (2, 2, 3))
+        self.assertEqual(rgb.dtype, np.uint8)
+        self.assertTrue(np.all(rgb[1, 1] == 0))  # invalid depth renders black
+
+    def test_encode_png_valid_header(self):
+        img = np.zeros((16, 24, 3), dtype=np.uint8)
+        img[2:6, 4:10] = (10, 120, 230)
+        png = frame_streamer.encode_png(img)
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertIn(b"IHDR", png)
+        self.assertIn(b"IDAT", png)
+        self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
+
+
+class MockBackendTest(unittest.TestCase):
+    def _world_ir(self):
+        return protocol.world_spec(
+            {
+                "fw_world": 1,
+                "name": "mock_yard",
+                "physics_dt": 0.01,
+                "objects": {"wall": {"box": [0.2, 2.0, 1.0], "position": [2.0, 0.0, 0.5]}},
+                "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0.0, 0.0, 0.0], "yaw": 0.0}},
+                "views": {"overview": {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5]}},
+            }
+        )
+
+    def test_lifecycle_kinematics_objects_and_render(self):
+        b = MockBackend()
+        ir = self._world_ir()
+        b.startup(ir)
+
+        self.assertEqual(b.namespaces(), {"r1"})
+        self.assertIn("wall", b.objects_spec())
+        summaries = b.instances_summary()
+        self.assertEqual(len(summaries), 1)
+        self.assertEqual(summaries[0]["ns"], "r1")
+        self.assertEqual(summaries[0]["robot"], "rover")
+
+        # Drive robot forward at 1 m/s for 50 steps of 0.01 s -> +0.5 m on x
+        b.set_command("r1", "base", ((1.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        for _ in range(50):
+            b.step(0.01)
+        state = b.export_state(500_000_000)
+        self.assertAlmostEqual(state.robots["r1"].root_pose.position[0], 0.5, places=5)
+
+        # Render via SceneState -> RenderEngine boundary
+        b.apply_state(state)
+        frame = b.render_view(ir["views"]["overview"], 160, 120, 500_000_000)
+        self.assertEqual(frame.rgb.shape, (120, 160, 3))
+        self.assertEqual(frame.t_ns, 500_000_000)
+
+        # Object upsert, pose update, and removal
+        b.upsert_object("crate", {"box": [0.5, 0.5, 0.5], "position": [1.0, 1.0, 0.25]})
+        self.assertIn("crate", b.objects_spec())
+        b.update_object_pose("crate", [1.5, -0.5, 0.25], yaw=45.0)
+        self.assertEqual(b.objects_spec()["crate"]["position"], [1.5, -0.5, 0.25])
+        b.remove_object("crate")
+        self.assertNotIn("crate", b.objects_spec())
+
+        # Reset returns robot to origin
+        b.reset()
+        p, _ = b.link_pose("r1")
+        self.assertAlmostEqual(float(p[0]), 0.0, places=6)
+
+        # Reload world replaces scene cleanly
+        ir2 = protocol.world_spec({"fw_world": 1, "name": "empty", "objects": {}, "robots": {}, "views": {}})
+        b.reload_world(ir2)
+        self.assertEqual(b.namespaces(), set())
+        self.assertEqual(b.objects_spec(), {})
+        b.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,280 @@
+"""Independent M3 verification suite for GenesisBackend (world/fw_world/backends/genesis/backend.py).
+
+Uses a faithful in-memory Genesis API double so every code path (scene build, URDF/MJCF/Box/Mesh
+morphs, DOF/PD gain binding, actuator commands, wxyz->xyzw conversion, in-place pose update vs
+rebuild_on_pause, reset, and fixed/follow camera rendering) is verified deterministically without GPU.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import sys
+import types
+import unittest
+
+import numpy as np
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
+from fw_world import protocol
+from fw_world.backends.genesis import backend as genesis_mod
+from fw_world.backends.genesis.backend import GenesisBackend
+
+ROVER_YAML = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml"))
+
+
+class _FakeJoint:
+    def __init__(self, idx: int) -> None:
+        self.dof_idx_local = idx
+
+
+class _FakeEntity:
+    def __init__(self, morph: dict) -> None:
+        self.morph = morph
+        self.pos = np.array(morph.get("pos", (0.0, 0.0, 0.0)), dtype=float)
+        yaw = math.radians(float(morph.get("euler", (0.0, 0.0, 0.0))[2]))
+        self.quat = np.array([math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)], dtype=float)  # wxyz
+        self.vel = np.zeros(3, dtype=float)
+        self.ang = np.zeros(3, dtype=float)
+        self.dofs_pos = np.zeros(10, dtype=float)
+        self.dofs_vel = np.zeros(10, dtype=float)
+        self.kp_calls: list[tuple] = []
+        self.kv_calls: list[tuple] = []
+        self.cmd_log: list[tuple] = []
+        self._joints = {"fl": 6, "fr": 7, "rl": 8, "rr": 9}
+
+    def get_joint(self, name: str):
+        return _FakeJoint(self._joints[name]) if name in self._joints else None
+
+    def set_dofs_kp(self, kp, dofs_idx_local=None):
+        self.kp_calls.append((kp.tolist(), list(dofs_idx_local or [])))
+
+    def set_dofs_kv(self, kv, dofs_idx_local=None):
+        self.kv_calls.append((kv.tolist(), list(dofs_idx_local or [])))
+
+    def control_dofs_velocity(self, vals, dofs_idx_local=None):
+        self.cmd_log.append(("vel", vals.tolist(), list(dofs_idx_local or [])))
+        for v, idx in zip(vals, dofs_idx_local or []):
+            self.dofs_vel[idx] = float(v)
+
+    def control_dofs_position(self, vals, dofs_idx_local=None):
+        self.cmd_log.append(("pos", vals.tolist(), list(dofs_idx_local or [])))
+
+    def control_dofs_force(self, vals, dofs_idx_local=None):
+        self.cmd_log.append(("force", vals.tolist(), list(dofs_idx_local or [])))
+
+    def set_dofs_velocity(self, vals, dofs_idx_local=None):
+        self.cmd_log.append(("root_vel", vals.tolist(), list(dofs_idx_local or [])))
+        self.vel = np.array(vals[:3], dtype=float)
+        self.ang = np.array(vals[3:6], dtype=float)
+
+    def set_pos(self, pos):
+        self.pos = np.array(pos, dtype=float)
+
+    def set_quat(self, quat):
+        self.quat = np.array(quat, dtype=float)
+
+    def get_pos(self):
+        return self.pos
+
+    def get_quat(self):
+        return self.quat
+
+    def get_vel(self):
+        return self.vel
+
+    def get_ang(self):
+        return self.ang
+
+    def get_dofs_position(self):
+        return self.dofs_pos
+
+    def get_dofs_velocity(self):
+        return self.dofs_vel
+
+
+class _FakeCamera:
+    def __init__(self, res, pos, lookat, fov, GUI=False) -> None:
+        self.res = res
+        self.last_pose = (pos, lookat, (0, 0, 1))
+
+    def set_pose(self, pos, lookat, up):
+        self.last_pose = (pos, lookat, up)
+
+    def render(self, rgb=True):
+        w, h = self.res
+        frame = np.full((h, w, 3), (30, 80, 140), dtype=np.uint8)
+        return (frame, None, None, None)
+
+
+class _FakeScene:
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+        self.entities: list[_FakeEntity] = []
+        self.built = False
+        self.steps = 0
+        self.resets = 0
+        self.cameras: list[_FakeCamera] = []
+
+    def add_entity(self, morph):
+        if self.built:
+            raise RuntimeError("Scene is already built")
+        ent = _FakeEntity(morph)
+        self.entities.append(ent)
+        return ent
+
+    def add_camera(self, **kwargs):
+        if self.built:
+            raise RuntimeError("Scene is already built")
+        cam = _FakeCamera(**kwargs)
+        self.cameras.append(cam)
+        return cam
+
+    def build(self):
+        self.built = True
+
+    def step(self):
+        self.steps += 1
+        dt = float(self.kwargs["sim_options"]["dt"])
+        for ent in self.entities:
+            ent.pos = ent.pos + ent.vel * dt
+
+    def reset(self):
+        self.resets += 1
+        for ent in self.entities:
+            ent.vel[:] = 0.0
+            ent.ang[:] = 0.0
+
+
+def _make_fake_genesis():
+    gs = types.SimpleNamespace()
+    gs.cpu = "cpu"
+    gs.cuda = "cuda"
+    gs.metal = "metal"
+    gs.gpu = "gpu"
+    gs.init_calls = []
+    gs.scenes = []
+
+    def _init(backend=None):
+        gs.init_calls.append(backend)
+
+    def _scene(**kwargs):
+        s = _FakeScene(**kwargs)
+        gs.scenes.append(s)
+        return s
+
+    gs.init = _init
+    gs.Scene = _scene
+    gs.options = types.SimpleNamespace(SimOptions=lambda **kw: kw)
+    gs.renderers = types.SimpleNamespace(Rasterizer=lambda: "rasterizer", RayTracer=lambda: "raytracer")
+    gs.morphs = types.SimpleNamespace(
+        Plane=lambda **kw: {"kind": "plane", **kw},
+        Box=lambda **kw: {"kind": "box", **kw},
+        Mesh=lambda **kw: {"kind": "mesh", **kw},
+        URDF=lambda **kw: {"kind": "urdf", **kw},
+        MJCF=lambda **kw: {"kind": "mjcf", **kw},
+    )
+    return gs
+
+
+class GenesisBackendTest(unittest.TestCase):
+    def setUp(self) -> None:
+        genesis_mod._GS_INITIALIZED = False
+        self.gs = _make_fake_genesis()
+
+    def _world_ir(self):
+        return protocol.world_spec(
+            {
+                "fw_world": 1,
+                "name": "gen_yard",
+                "physics_dt": 0.01,
+                "objects": {"wall": {"box": [0.2, 2.0, 1.0], "position": [2.0, 0.0, 0.5]}},
+                "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0.0, 0.0, 0.0], "yaw": 90.0}},
+                "views": {
+                    "overview": {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5]},
+                    "chase": {"follow": "r1", "mode": "yaw", "offset": [-2.0, 0.0, 1.0], "look_at": [0.0, 0.0, 0.0]},
+                },
+            }
+        )
+
+    def test_capabilities_and_startup(self):
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        caps = b.capabilities()
+        self.assertEqual(caps.hot_edit_topology, "rebuild_on_pause")
+        self.assertTrue(caps.hot_edit_pose)
+        self.assertTrue(caps.particles)
+        self.assertIn(".urdf", caps.model_formats)
+        self.assertIn(".glb", caps.model_formats)
+
+        b.startup(self._world_ir())
+        self.assertEqual(self.gs.init_calls, ["cpu"])
+        self.assertEqual(len(self.gs.scenes), 1)
+        scene = self.gs.scenes[0]
+        self.assertTrue(scene.built)
+        kinds = [e.morph["kind"] for e in scene.entities]
+        self.assertEqual(kinds, ["plane", "box", "urdf"])
+
+        # PD gains configured for rover wheels
+        rover_ent = scene.entities[2]
+        self.assertEqual(len(rover_ent.kp_calls), 1)
+        self.assertEqual(len(rover_ent.kv_calls), 1)
+
+    def test_commands_stepping_wxyz_conversion_and_reset(self):
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        b.startup(self._world_ir())
+
+        # Yaw = 90 deg -> body +X points along world +Y
+        b.set_command("r1", "base", ((1.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        b.set_command("r1", "wheels", {"fl": 3.0, "fr": 3.0})
+        for _ in range(10):
+            b.step(0.01)
+
+        state = b.export_state(100_000_000)
+        r1 = state.robots["r1"]
+        self.assertAlmostEqual(r1.root_pose.position[0], 0.0, places=5)
+        self.assertAlmostEqual(r1.root_pose.position[1], 0.1, places=5)
+        # Orientation exported as xyzw for 90 deg yaw: [0, 0, sin(45), cos(45)]
+        self.assertAlmostEqual(r1.root_pose.orientation[2], math.sin(math.pi / 4), places=5)
+        self.assertAlmostEqual(r1.root_pose.orientation[3], math.cos(math.pi / 4), places=5)
+        self.assertAlmostEqual(r1.joint_velocities["fl"], 3.0, places=5)
+
+        b.reset()
+        state2 = b.export_state(0)
+        self.assertAlmostEqual(state2.robots["r1"].root_pose.position[1], 0.0, places=6)
+
+    def test_in_place_pose_update_vs_rebuild_and_render(self):
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        ir = self._world_ir()
+        b.startup(ir)
+        self.assertEqual(len(self.gs.scenes), 1)
+
+        # Pose-only update must NOT rebuild scene
+        b.update_object_pose("wall", [3.0, 1.0, 0.5], yaw=45.0)
+        self.assertEqual(len(self.gs.scenes), 1)
+        self.assertEqual(b.objects_spec()["wall"]["position"], [3.0, 1.0, 0.5])
+
+        # Topology edit (upsert new mesh object) rebuilds scene cleanly without re-calling gs.init
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            chair_glb = Path(tmp) / "chair.glb"
+            chair_glb.write_bytes(b"glTF")
+            b.upsert_object("chair", {"file": str(chair_glb), "position": [1.0, 2.0, 0.0]})
+        self.assertEqual(len(self.gs.scenes), 2)
+        self.assertEqual(len(self.gs.init_calls), 1)
+        mesh_ents = [e for e in self.gs.scenes[-1].entities if e.morph["kind"] == "mesh"]
+        self.assertEqual(len(mesh_ents), 1)
+        self.assertTrue(mesh_ents[0].morph["convexify"])
+
+        # Fixed and follow view rendering
+        f_fixed = b.render_view(ir["views"]["overview"], 640, 360, 10)
+        self.assertIsNotNone(f_fixed)
+        assert f_fixed is not None
+        self.assertEqual(f_fixed.rgb.shape, (360, 640, 3))
+        f_follow = b.render_view(ir["views"]["chase"], 640, 360, 20)
+        self.assertIsNotNone(f_follow)
+
+
+if __name__ == "__main__":
+    unittest.main()

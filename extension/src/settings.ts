@@ -2,10 +2,17 @@
 // checks. Nothing here imports vscode (config.ts reads them from VS Code), so the unit tests hold the
 // defaults to package.json's and check the problems (test/unit.test.ts).
 
-import * as os from "node:os";
-import * as path from "node:path";
+import { expandHome } from "./shared/paths";
+import { BackendKind } from "./shared/types";
+
+export { expandHome };
+
+export const BACKEND_KINDS: readonly BackendKind[] = ["isaac", "genesis", "mujoco", "mock", "remote"];
 
 export interface WorldConfig {
+  backend: BackendKind; // simulator backend & runtime provider
+  pythonPath: string; // local python executable for genesis / mujoco / mock ("": auto-detect)
+  remoteHost: string; // host for remote backend
   image: string;
   containerName: string;
   controlPort: number;
@@ -20,10 +27,14 @@ export interface WorldConfig {
   env: Record<string, string>;
   extraDockerArgs: string[];
   robotsRoot: string; // host folder of the robot repositories, mounted at /robots; "": none
+  assetsRoot: string; // host folder of global asset libraries, mounted at /assets/global; "": default ~/.local/share/fw_sim/libraries
 }
 
 /** Each setting's default: package.json declares the same (a unit test compares them). */
 export const DEFAULTS: WorldConfig = {
+  backend: "isaac",
+  pythonPath: "",
+  remoteHost: "127.0.0.1",
   image: "nvcr.io/nvidia/isaac-sim:6.1.0",
   containerName: "fw_sim_world",
   controlPort: 47811,
@@ -38,25 +49,30 @@ export const DEFAULTS: WorldConfig = {
   env: {},
   extraDockerArgs: [],
   robotsRoot: "", // required: no default folder (the user picks it)
+  assetsRoot: "", // empty: defaults to ~/.local/share/fw_sim/libraries
 };
-
-/** "~" and "~/x" are the user's home; an empty setting stays empty (no root). */
-export function expandHome(p: string, home = os.homedir()): string {
-  p = (p || "").trim();
-  if (!p) return "";
-  if (p === "~") return home;
-  if (p.startsWith("~/")) return path.join(home, p.slice(2));
-  return path.resolve(p);
-}
 
 /** Problems with the settings, before docker is asked anything. */
 export function configProblems(c: WorldConfig): string[] {
   const out: string[] = [];
-  if (c.renderDt < 0) out.push("fwSim.renderDt must be 0 (on demand) or a number of seconds (at least the world's physics_dt)");
-  if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 1)) out.push("fwSim.cpuThreads must be an integer of at least 1");
-  if (c.rtf < 0) out.push("fwSim.rtf must be 0 (as fast as possible) or positive");
-  if (!(Number.isInteger(c.viewPort) && c.viewPort >= 1024 && c.viewPort <= 65528)) out.push("fwSim.viewPort must be a port in 1024–65528 (it and the 7 after it)");
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(c.containerName)) out.push("fwSim.containerName is not a valid container name");
+  if (!BACKEND_KINDS.includes(c.backend)) {
+    out.push(`fwSim.backend must be one of ${BACKEND_KINDS.join(", ")}`);
+  }
+  if (c.renderDt < 0) {
+    out.push("fwSim.renderDt must be 0 (on demand) or a number of seconds (at least the world's physics_dt)");
+  }
+  if (!(Number.isInteger(c.cpuThreads) && c.cpuThreads >= 1)) {
+    out.push("fwSim.cpuThreads must be an integer of at least 1");
+  }
+  if (c.rtf < 0) {
+    out.push("fwSim.rtf must be 0 (as fast as possible) or positive");
+  }
+  if (!(Number.isInteger(c.viewPort) && c.viewPort >= 1024 && c.viewPort <= 65528)) {
+    out.push("fwSim.viewPort must be a port in 1024–65528 (it and the 7 after it)");
+  }
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(c.containerName)) {
+    out.push("fwSim.containerName is not a valid container name");
+  }
   if (c.rosDomainId !== null && !(Number.isInteger(c.rosDomainId) && c.rosDomainId >= 0 && c.rosDomainId <= 232)) {
     out.push("fwSim.rosDomainId must be an integer 0–232");
   }

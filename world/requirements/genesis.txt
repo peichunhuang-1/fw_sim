@@ -1,0 +1,3 @@
+-r base.txt
+torch>=2.2
+genesis-world>=0.2

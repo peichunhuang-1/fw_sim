@@ -9,20 +9,9 @@ import { bootCrash, CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, 
 import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
 
 const config: WorldConfig = {
-  image: "nvcr.io/nvidia/isaac-sim:6.1.0",
-  containerName: "fw_sim_world",
-  controlPort: 47811,
-  viewPort: 47820,
+  ...DEFAULTS,
   renderDt: 1 / 60,
-  rtf: 1,
-  startPaused: false,
   cpuThreads: 4,
-  rosDomainId: null,
-  rmw: "rmw_fastrtps_cpp",
-  discoveryServer: "",
-  env: {},
-  extraDockerArgs: [],
-  robotsRoot: "",
 };
 
 function envOf(args: string[]): Record<string, string> {
@@ -75,7 +64,16 @@ test("rosEnv: Humble, the domain from settings, else the host, else 0", () => {
 });
 
 test("runArgs: user env overrides, extra args go before the image, paused", () => {
-  const a = runArgs({ ...config, env: { RMW_IMPLEMENTATION: "rmw_cyclonedds_cpp", X: "a=b" }, extraDockerArgs: ["--shm-size", "2g"], startPaused: true }, "/w", {});
+  const a = runArgs(
+    {
+      ...config,
+      env: { RMW_IMPLEMENTATION: "rmw_cyclonedds_cpp", X: "a=b" },
+      extraDockerArgs: ["--shm-size", "2g"],
+      startPaused: true,
+    },
+    "/w",
+    {},
+  );
   const env = envOf(a);
   assert.equal(env.RMW_IMPLEMENTATION, "rmw_cyclonedds_cpp");
   assert.equal(env.X, "a=b");
@@ -89,7 +87,10 @@ test("runArgs: the robots root is bind-mounted read-only at /robots, once, befor
   const mounts = a.filter((_, i) => a[i - 1] === "--mount");
   assert.deepEqual(mounts, ["type=bind,source=/home/u/robots,target=/robots,readonly"]);
   assert.ok(a.indexOf("--mount") < a.indexOf(config.image));
-  assert.deepEqual(runArgs(config, "/w", {}).filter((x) => x === "--mount"), []); // no root: nothing mounted
+  assert.deepEqual(
+    runArgs(config, "/w", {}).filter((x) => x === "--mount"),
+    [],
+  ); // no root: nothing mounted
   // docker parses --mount as CSV: a comma or a quote in a path is quoted
   assert.ok(rootMount('/home/u/a,b"c')[1].includes('"source=/home/u/a,b""c"'));
 });
@@ -135,16 +136,25 @@ test("the settings' defaults are package.json's", () => {
 test("configProblems: the defaults pass; bad values are named", () => {
   assert.deepEqual(configProblems(DEFAULTS), []);
   const bad = configProblems({ ...DEFAULTS, renderDt: -1, cpuThreads: 0, rosDomainId: 300 });
-  for (const k of ["renderDt", "cpuThreads", "rosDomainId"]) assert.ok(bad.some((p) => p.includes(`fwSim.${k}`)), k);
+  for (const k of ["renderDt", "cpuThreads", "rosDomainId"])
+    assert.ok(
+      bad.some((p) => p.includes(`fwSim.${k}`)),
+      k,
+    );
 });
 
 test("bootCrash: Isaac's crash while starting is told apart from other exits", () => {
   // the lines of the 2026-11-28 crash (Vulkan's start, the driver out of host memory)
-  const gpu = "2026-11-28T06:17:35Z [13,196ms] [Error] [omni.rtx] GPU crash is detected. Trying to write crash dump into: x.nv-gpudmp\n";
-  const seg = "[Fatal] [carb.crashreporter-breakpad.plugin] [crash] NOTE: *** indicates a low-confidence frame\n" +
+  const gpu =
+    "2026-11-28T06:17:35Z [13,196ms] [Error] [omni.rtx] GPU crash is detected. Trying to write crash dump into: x.nv-gpudmp\n";
+  const seg =
+    "[Fatal] [carb.crashreporter-breakpad.plugin] [crash] NOTE: *** indicates a low-confidence frame\n" +
     "[Warning] [carb.crashreporter-breakpad.plugin] terminating this process with exit code 139.\n";
   assert.match(bootCrash(gpu) ?? "", /crashed on the GPU/);
   assert.match(bootCrash(seg) ?? "", /crashed while starting/);
-  assert.equal(bootCrash("OSError: [Errno 98] Address already in use\n[16.727s] Simulation App Shutting Down\n"), undefined);
+  assert.equal(
+    bootCrash("OSError: [Errno 98] Address already in use\n[16.727s] Simulation App Shutting Down\n"),
+    undefined,
+  );
   assert.equal(bootCrash("[fw_sim t=0.000s k=0 epoch=0] world 'fw_sim' up\n"), undefined);
 });

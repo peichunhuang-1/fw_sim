@@ -7,20 +7,34 @@
 import * as crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
+import { ImageFrame, MjpegClient } from "./mjpeg";
 import { RtspClient } from "./rtsp";
+import { StreamTransportKind } from "./shared/types";
 import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
 import type { WorldController } from "./world_controller";
 
-interface OpenView { url: string; width: number; height: number; kind: string }
-export interface ViewerStats { decoded: number; fps: number; errors: number; queue: number }
+interface OpenView {
+  url: string;
+  transport?: StreamTransportKind;
+  width: number;
+  height: number;
+  kind: string;
+}
+type StreamClient = RtspClient | MjpegClient;
+export interface ViewerStats {
+  decoded: number;
+  fps: number;
+  errors: number;
+  queue: number;
+}
 
 const RETRY_MS = 3000;
 const RESIZE_MS = 1000;
 
 export class ViewerPanel {
   readonly panel: vscode.WebviewPanel;
-  private client: RtspClient | undefined;
+  private client: StreamClient | undefined;
   private starting = false;
   private ready = false;
   private want: [number, number] = VIEW_SIZES[0]; // the size the panel would show best
@@ -32,10 +46,18 @@ export class ViewerPanel {
   aus = 0; // access units passed to the page
   disposed = false;
 
-  constructor(readonly name: string, private readonly ctl: WorldController, private readonly log: (s: string) => void,
-              private readonly gone: (p: ViewerPanel) => void) {
-    this.panel = vscode.window.createWebviewPanel("fwSim.viewer", `View: ${name}`,
-      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, retainContextWhenHidden: false });
+  constructor(
+    readonly name: string,
+    private readonly ctl: WorldController,
+    private readonly log: (s: string) => void,
+    private readonly gone: (p: ViewerPanel) => void,
+  ) {
+    this.panel = vscode.window.createWebviewPanel(
+      "fwSim.viewer",
+      `View: ${name}`,
+      { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
+      { enableScripts: true, retainContextWhenHidden: false },
+    );
     this.page();
     this.panel.webview.onDidReceiveMessage((m) => this.message(m));
     this.panel.onDidChangeViewState(() => {
@@ -51,7 +73,11 @@ export class ViewerPanel {
 
   private page() {
     this.ready = false;
-    this.panel.webview.html = viewerPage(crypto.randomBytes(16).toString("base64"), this.panel.webview.cspSource, this.name);
+    this.panel.webview.html = viewerPage(
+      crypto.randomBytes(16).toString("base64"),
+      this.panel.webview.cspSource,
+      this.name,
+    );
   }
 
   private message(m: { type: string; width?: number; text?: string } & Partial<ViewerStats>) {
@@ -65,9 +91,13 @@ export class ViewerPanel {
       if (want[0] === this.want[0]) return;
       this.want = want;
       if (this.resize) clearTimeout(this.resize);
-      this.resize = setTimeout(() => { // opened again at the new size once the panel holds still
+      this.resize = setTimeout(() => {
+        // opened again at the new size once the panel holds still
         this.resize = undefined;
-        if (this.open && this.open[0] !== this.want[0]) { this.stop(); this.sync(); }
+        if (this.open && this.open[0] !== this.want[0]) {
+          this.stop();
+          this.sync();
+        }
       }, RESIZE_MS);
     } else if (m.type === "stats") {
       this.stats = { decoded: m.decoded ?? 0, fps: m.fps ?? 0, errors: m.errors ?? 0, queue: m.queue ?? 0 };
@@ -89,7 +119,13 @@ export class ViewerPanel {
     if (!this.ctl.running) {
       this.stop();
       const phase = this.ctl.state.phase;
-      this.say(phase === "starting" ? "the world is starting…" : phase === "elsewhere" ? "another folder's world is running" : "the world is not running");
+      this.say(
+        phase === "starting"
+          ? "the world is starting…"
+          : phase === "elsewhere"
+            ? "another folder's world is running"
+            : "the world is not running",
+      );
       return;
     }
     if (this.client) {
@@ -101,42 +137,91 @@ export class ViewerPanel {
 
   private later() {
     if (this.retry || this.disposed) return;
-    this.retry = setTimeout(() => { this.retry = undefined; this.sync(); }, RETRY_MS);
+    this.retry = setTimeout(() => {
+      this.retry = undefined;
+      this.sync();
+    }, RETRY_MS);
   }
 
   private async start() {
     this.starting = true;
-    let client: RtspClient | undefined;
+    let client: StreamClient | undefined;
     try {
       const size = this.want;
-      const r = (await this.ctl.request("open_view", isCamera(this.name) ? { name: this.name } : { name: this.name, width: size[0], height: size[1] })) as unknown as OpenView;
+      const r = (await this.ctl.request(
+        "open_view",
+        isCamera(this.name) ? { name: this.name } : { name: this.name, width: size[0], height: size[1] },
+      )) as unknown as OpenView;
       this.open = [r.width, r.height];
-      client = this.client = new RtspClient(r.url);
-      let configured = false;
-      const configure = (codec: string) => {
-        configured = true;
-        void this.panel.webview.postMessage({ type: "stream", codec, width: r.width, height: r.height, pixelated: isCamera(this.name) });
-      };
-      client.on("codec", configure); // from DESCRIBE, before any access unit
-      client.on("au", (au) => {
-        this.aus++;
-        void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
-      });
-      const c = client;
-      client.on("close", (why?: string) => {
-        if (this.client !== c) return;
-        this.client = undefined;
-        this.open = undefined;
-        if (why) { this.say(why); this.later(); }
-      });
-      this.say("connecting…");
-      await client.start();
-      if (!configured) configure("avc1.4d401e");
-      if (this.disposed || !this.panel.visible || !this.ctl.running) { this.stop(); return; }
+      const useHttp = r.transport === "mjpeg_http" || r.url.startsWith("http://") || r.url.startsWith("https://");
+      if (useHttp) {
+        const httpClient = new MjpegClient(r.url);
+        client = this.client = httpClient;
+        void this.panel.webview.postMessage({
+          type: "stream",
+          codec: "image",
+          width: r.width,
+          height: r.height,
+          pixelated: isCamera(this.name),
+        });
+        httpClient.on("frame", (f: ImageFrame) => {
+          this.aus++;
+          void this.panel.webview.postMessage({ type: "frame", mime: f.mime, data: f.data });
+        });
+        httpClient.on("close", (why?: string) => {
+          if (this.client !== httpClient) return;
+          this.client = undefined;
+          this.open = undefined;
+          if (why) {
+            this.say(why);
+            this.later();
+          }
+        });
+        this.say("connecting…");
+        await httpClient.start();
+      } else {
+        const rtspClient = new RtspClient(r.url);
+        client = this.client = rtspClient;
+        let configured = false;
+        const configure = (codec: string) => {
+          configured = true;
+          void this.panel.webview.postMessage({
+            type: "stream",
+            codec,
+            width: r.width,
+            height: r.height,
+            pixelated: isCamera(this.name),
+          });
+        };
+        rtspClient.on("codec", configure); // from DESCRIBE, before any access unit
+        rtspClient.on("au", (au) => {
+          this.aus++;
+          void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
+        });
+        rtspClient.on("close", (why?: string) => {
+          if (this.client !== rtspClient) return;
+          this.client = undefined;
+          this.open = undefined;
+          if (why) {
+            this.say(why);
+            this.later();
+          }
+        });
+        this.say("connecting…");
+        await rtspClient.start();
+        if (!configured) configure("avc1.4d401e");
+      }
+      if (this.disposed || !this.panel.visible || !this.ctl.running) {
+        this.stop();
+        return;
+      }
       this.said = "";
       this.sync();
     } catch (e) {
-      if (client && this.client === client) { client.close(); this.client = undefined; }
+      if (client && this.client === client) {
+        client.close();
+        this.client = undefined;
+      }
       this.open = undefined;
       if (!this.disposed) {
         this.say((e as Error).message);
@@ -149,8 +234,14 @@ export class ViewerPanel {
 
   /** Closes the stream and the view in the world (it renders it no more). */
   stop(why?: string) {
-    if (this.resize) { clearTimeout(this.resize); this.resize = undefined; }
-    if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
+    if (this.resize) {
+      clearTimeout(this.resize);
+      this.resize = undefined;
+    }
+    if (this.retry) {
+      clearTimeout(this.retry);
+      this.retry = undefined;
+    }
     const c = this.client;
     this.client = undefined;
     c?.close();
@@ -181,11 +272,17 @@ export class ViewerPanel {
 export class Viewers extends EventEmitter {
   readonly panels = new Map<string, ViewerPanel>();
 
-  constructor(private readonly ctl: WorldController, private readonly log: (s: string) => void) {
+  constructor(
+    private readonly ctl: WorldController,
+    private readonly log: (s: string) => void,
+  ) {
     super();
-    ctl.on("change", () => { for (const p of this.panels.values()) p.sync(); });
+    ctl.on("change", () => {
+      for (const p of this.panels.values()) p.sync();
+    });
     ctl.on("view", (e: { name: string; open: boolean; why?: string }) => {
-      if (!e.open && !/^opened again at |^closed$/.test(e.why ?? "")) this.panels.get(e.name)?.closedByWorld(e.why ?? "");
+      if (!e.open && !/^opened again at |^closed$/.test(e.why ?? ""))
+        this.panels.get(e.name)?.closedByWorld(e.why ?? "");
     });
   }
 

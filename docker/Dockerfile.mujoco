@@ -1,0 +1,31 @@
+# Lightweight MuJoCo + ROS 2 Humble runtime (~1.2 GB, CPU/headless EGL+OSMesa, no NVIDIA GPU required).
+# Only engine + ROS 2 dependencies live in the image; fw_world code is bind-mounted at /fw_sim/world:ro.
+#
+# Build:
+#   docker build -f docker/Dockerfile.mujoco -t fw-sim-mujoco:humble .
+
+FROM ros:humble-ros-base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    MUJOCO_GL=osmesa \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3-pip \
+    libosmesa6-dev \
+    libegl1 \
+    libgl1 \
+    libglib2.0-0 \
+    ros-humble-sensor-msgs \
+    ros-humble-nav-msgs \
+    ros-humble-geometry-msgs \
+    ros-humble-rmw-cyclonedds-cpp \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY world/requirements/base.txt world/requirements/mujoco.txt /tmp/req/
+RUN pip3 install --no-cache-dir -r /tmp/req/mujoco.txt && rm -rf /tmp/req
+
+COPY world /fw_sim/world
+ENV PYTHONPATH=/fw_sim/world
+ENTRYPOINT ["bash", "-c", "source /opt/ros/humble/setup.bash && exec python3 -m fw_world --backend mujoco \"$@\"", "--"]
