@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fw-sim.local/spec/world.schema.json",
+  "title": "fw_sim world.yaml",
+  "type": "object",
+  "required": ["fw_world"],
+  "additionalProperties": false,
+  "properties": {
+    "fw_world": { "type": "integer", "enum": [1, 2], "description": "World schema version (1 or 2)." },
+    "name": { "type": "string", "minLength": 1 },
+    "physics_dt": { "type": "number", "exclusiveMinimum": 0, "default": 0.002 },
+    "geo_origin": {
+      "type": "object",
+      "properties": {
+        "lat": { "type": "number", "minimum": -90, "maximum": 90 },
+        "lon": { "type": "number", "minimum": -180, "maximum": 180 },
+        "alt": { "type": "number" }
+      }
+    },
+    "ground": { "type": "boolean", "default": true },
+    "light": { "type": "number", "minimum": 0, "default": 1000 },
+    "libraries": {
+      "type": "object",
+      "description": "Declared asset libraries used by this world (for reproducible installation).",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["source"],
+        "properties": {
+          "source": { "type": "string", "minLength": 1 },
+          "ref": { "type": "string" },
+          "scope": { "type": "string", "enum": ["project", "global"], "default": "project" }
+        }
+      }
+    },
+    "objects": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/worldObject" }
+    },
+    "robots": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["robot"],
+        "properties": {
+          "robot": { "type": "string", "pattern": "^[a-z0-9_]+$" },
+          "position": { "$ref": "#/$defs/vec3" },
+          "yaw": { "type": "number", "default": 0 }
+        }
+      }
+    },
+    "views": {
+      "type": "object",
+      "additionalProperties": { "type": "object" }
+    }
+  },
+  "$defs": {
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "worldObject": {
+      "type": "object",
+      "properties": {
+        "box": { "$ref": "#/$defs/vec3" },
+        "cylinder": {
+          "type": "object",
+          "required": ["radius", "height"],
+          "properties": {
+            "radius": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "sphere": {
+          "oneOf": [
+            { "type": "number", "exclusiveMinimum": 0 },
+            {
+              "type": "object",
+              "required": ["radius"],
+              "properties": { "radius": { "type": "number", "exclusiveMinimum": 0 } }
+            }
+          ]
+        },
+        "plane": {
+          "type": "array",
+          "items": { "type": "number", "exclusiveMinimum": 0 },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "asset": { "type": "string", "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$" },
+        "file": { "type": "string", "minLength": 1 },
+        "group": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/worldObject" }
+        },
+        "position": { "$ref": "#/$defs/vec3" },
+        "yaw": { "type": "number" },
+        "rotation": { "$ref": "#/$defs/vec3" },
+        "scale": { "$ref": "#/$defs/vec3" },
+        "color": {
+          "type": "array",
+          "items": { "type": "number", "minimum": 0, "maximum": 1 },
+          "minItems": 3,
+          "maxItems": 4
+        },
+        "static": { "type": "boolean", "default": true },
+        "mass": { "type": "number", "exclusiveMinimum": 0 },
+        "collision": {
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "string", "enum": ["coacd", "convex_hull", "box", "none"] }
+          ]
+        }
+      }
+    }
+  }
+}
