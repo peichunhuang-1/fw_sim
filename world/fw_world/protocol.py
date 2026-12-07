@@ -6,10 +6,17 @@ topic publishes at. It imports neither Isaac nor ROS, so it is tested on its own
 (tests/test_protocol.py). The behaviour follows fw's reference world, tools/fw_sim_mock.py.
 """
 
+from __future__ import annotations
+
 import json
 import math
 import os
 import re
+from collections.abc import Iterable
+from typing import Any
+
+from .common import is_finite_number as _number
+from .common import parse_vec3
 
 PROTO = 1
 PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10), geo_origin (gps)
@@ -73,16 +80,20 @@ def load_robot(path):
         with open(path) as f:
             doc = yaml.safe_load(f)
     except OSError as e:
-        raise RobotError(f"{path}: {e.strerror}")
+        raise RobotError(f"{path}: {e.strerror}") from e
     except yaml.YAMLError as e:
-        raise RobotError(f"{path}: not YAML: {e}")
+        raise RobotError(f"{path}: not YAML: {e}") from e
     robot = check_robot(doc, path)
     folder = os.path.dirname(robot["path"])
     if os.path.dirname(folder) == ROBOTS_ROOT and os.path.basename(folder) != robot["name"]:
-        raise RobotError(f"{path}: a robot under the robots root is in a folder named as its name: "
-                         f"rename the folder to {robot['name']}, or the robot to {os.path.basename(folder)}")
+        raise RobotError(
+            f"{path}: a robot under the robots root is in a folder named as its name: "
+            f"rename the folder to {robot['name']}, or the robot to {os.path.basename(folder)}"
+        )
     if os.path.relpath(robot["model"], folder).startswith(".."):
-        raise RobotError(f"{path}: model {doc['model']} is outside the robot's folder; a robot repository holds its own model")
+        raise RobotError(
+            f"{path}: model {doc['model']} is outside the robot's folder; a robot repository holds its own model"
+        )
     if not os.path.isfile(robot["model"]):
         raise RobotError(f"{path}: model {doc['model']} not found")
     return robot
@@ -95,7 +106,9 @@ def check_gps(e, where):
     """A gps entry: rate (Hz) required; noise {horizontal, vertical}: Gaussian sigmas in m, default 0.
     The origin is the world's (--geo-origin, sent as geo_origin), not the robot's."""
     if "origin" in e:
-        raise RobotError(f"{where}: a gps entry has no origin: the site is the world's (world.yaml's geo_origin, sent as geo_origin)")
+        raise RobotError(
+            f"{where}: a gps entry has no origin: the site is the world's (world.yaml's geo_origin, sent as geo_origin)"
+        )
     if e.get("rate") is None:
         raise RobotError(f"{where}: a gps entry needs rate: (Hz)")
     noise = e.get("noise", {})
@@ -114,30 +127,89 @@ def gps_noise(e):
 def check_geo_origin(lat, lon, alt):
     """Raises ValueError unless (lat, lon, alt) is a WGS84 point: lat in [-90, 90], lon in [-180, 180]."""
     if not all(_number(x) for x in (lat, lon, alt)) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
-        raise ValueError(f"geo origin ({lat}, {lon}, {alt}): need lat in [-90, 90], lon in [-180, 180], alt a number (m)")
+        raise ValueError(
+            f"geo origin ({lat}, {lon}, {alt}): need lat in [-90, 90], lon in [-180, 180], alt a number (m)"
+        )
     return float(lat), float(lon), float(alt)
 
 
-def _number(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+FW_WORLD = 1  # default world.yaml version; world_spec accepts fw_world 1 and 2
+FW_WORLD_SUPPORTED = (1, 2)
 
 
-FW_WORLD = 1  # world.yaml's version; the extension reads the file and sends the world as JSON (--world)
+def object_spec(name: str, o: Any) -> dict[str, Any]:
+    """Validate one object entry of WorldIR (box, cylinder, sphere, plane, file, or group)."""
+    if not isinstance(o, dict):
+        raise ValueError(f"objects.{name} must be an object map")
+    out: dict[str, Any] = {"position": parse_vec3(o.get("position", [0, 0, 0]), f"objects.{name}.position")}
+    if "box" in o:
+        out["box"] = parse_vec3(o["box"], f"objects.{name}.box", True)
+    elif "cylinder" in o:
+        c = o["cylinder"]
+        if isinstance(c, list) and len(c) == 2 and all(_number(x) and x > 0 for x in c):
+            out["cylinder"] = {"radius": float(c[0]), "height": float(c[1])}
+        elif isinstance(c, dict) and _number(c.get("radius")) and c["radius"] > 0 and _number(c.get("height")) and c["height"] > 0:
+            out["cylinder"] = {"radius": float(c["radius"]), "height": float(c["height"])}
+        else:
+            raise ValueError(f"objects.{name}.cylinder must be {{radius, height}} (> 0), got {c!r}")
+    elif "sphere" in o:
+        s = o["sphere"]
+        if _number(s) and s > 0:
+            out["sphere"] = {"radius": float(s)}
+        elif isinstance(s, dict) and _number(s.get("radius")) and s["radius"] > 0:
+            out["sphere"] = {"radius": float(s["radius"])}
+        else:
+            raise ValueError(f"objects.{name}.sphere must be positive radius or {{radius}}, got {s!r}")
+    elif "plane" in o:
+        p = o["plane"]
+        if not (isinstance(p, list) and len(p) == 2 and all(_number(x) and x > 0 for x in p)):
+            raise ValueError(f"objects.{name}.plane must be [x, y] (> 0), got {p!r}")
+        out["plane"] = [float(p[0]), float(p[1])]
+    elif "file" in o:
+        if not isinstance(o["file"], str) or not o["file"].strip():
+            raise ValueError(f"objects.{name}.file must be a non-empty path, got {o['file']!r}")
+        out["file"] = o["file"]
+    elif "group" in o:
+        if not isinstance(o["group"], dict):
+            raise ValueError(f"objects.{name}.group must be a map")
+        out["group"] = {k: object_spec(f"{name}.{k}", v) for k, v in o["group"].items()}
+    else:
+        raise ValueError(f"objects.{name} must have box, cylinder, sphere, plane, file, or group")
+
+    if o.get("yaw") is not None:
+        if not _number(o["yaw"]):
+            raise ValueError(f"objects.{name}.yaw must be a number (degrees), got {o['yaw']!r}")
+        out["yaw"] = float(o["yaw"])
+    if o.get("rotation") is not None:
+        out["rotation"] = parse_vec3(o["rotation"], f"objects.{name}.rotation")
+    if o.get("scale") is not None:
+        out["scale"] = parse_vec3(o["scale"], f"objects.{name}.scale", True)
+    if o.get("color") is not None:
+        col = o["color"]
+        if not (isinstance(col, list) and len(col) in (3, 4) and all(_number(x) and 0.0 <= x <= 1.0 for x in col)):
+            raise ValueError(f"objects.{name}.color must be [r, g, b(, a)] in [0, 1], got {col!r}")
+        out["color"] = [float(x) for x in col]
+    if "static" in o and o["static"] is not None:
+        if not isinstance(o["static"], bool):
+            raise ValueError(f"objects.{name}.static must be a boolean")
+        out["static"] = o["static"]
+    if o.get("mass") is not None:
+        if not _number(o["mass"]) or o["mass"] <= 0:
+            raise ValueError(f"objects.{name}.mass must be > 0, got {o['mass']!r}")
+        out["mass"] = float(o["mass"])
+    if o.get("collision") is not None:
+        out["collision"] = o["collision"]
+    return out
 
 
-def world_spec(d):
+def world_spec(d: Any) -> dict[str, Any]:
     """The world the extension sends (--world, JSON; it reads and checks world.yaml, extension/src/world_file.ts),
     with this side's defaults filled in. A ValueError names what does not fit: the extension's checks come first,
     these only guard the shape (a test, or another client, may send it too)."""
-    if not isinstance(d, dict) or d.get("fw_world") != FW_WORLD:
+    if not isinstance(d, dict) or d.get("fw_world") not in FW_WORLD_SUPPORTED or isinstance(d.get("fw_world"), bool):
         raise ValueError(f"the world must be an object with fw_world: {FW_WORLD}")
 
-    def vec(v, what, positive=False):
-        if not (isinstance(v, list) and len(v) == 3 and all(_number(x) for x in v)) or (positive and min(v) <= 0):
-            raise ValueError(f"{what} must be [x, y, z]{', each above 0' if positive else ''}, got {v!r}")
-        return [float(x) for x in v]
-
-    def names(section):
+    def names(section: str) -> dict[str, Any]:
         m = d.get(section) or {}
         if not isinstance(m, dict) or not all(isinstance(k, str) and NAME.match(k) for k in m):
             raise ValueError(f"{section}: a map of names (a-z, 0-9 and _)")
@@ -149,27 +221,44 @@ def world_spec(d):
     light = d.get("light", 1000.0)
     if not _number(dt) or dt <= 0 or not _number(light) or light < 0:
         raise ValueError(f"physics_dt must be above 0 and light at least 0, got {dt!r}, {light!r}")
-    objects = {n: {"box": vec(o.get("box"), f"objects.{n}.box", True), "position": vec(o.get("position", [0, 0, 0]), f"objects.{n}.position")}
-               for n, o in names("objects").items()}
+    objects = {n: object_spec(n, o) for n, o in names("objects").items()}
     robots = {}
     for ns, r in names("robots").items():
         if not isinstance(r.get("robot_yaml"), str) or not _number(r.get("yaw", 0)):
             raise ValueError(f"robots.{ns}: needs robot_yaml (a path in the world), and yaw a number (degrees)")
-        robots[ns] = {"robot_yaml": r["robot_yaml"], "position": vec(r.get("position", [0, 0, 0]), f"robots.{ns}.position"),
-                      "yaw": float(r.get("yaw", 0))}
+        robots[ns] = {
+            "robot_yaml": r["robot_yaml"],
+            "position": parse_vec3(r.get("position", [0, 0, 0]), f"robots.{ns}.position"),
+            "yaw": float(r.get("yaw", 0)),
+        }
     name = d.get("name", "fw_sim")
     if not isinstance(name, str) or not name:
         raise ValueError(f"name must be a non-empty string, got {name!r}")
     views = {n: view_spec(n, v) for n, v in names("views").items()}
-    return {"name": name, "physics_dt": float(dt), "geo_origin": geo, "ground": bool(d.get("ground", True)),
-            "light": float(light), "objects": objects, "robots": robots, "views": views}
+    return {
+        "name": name,
+        "physics_dt": float(dt),
+        "geo_origin": geo,
+        "ground": bool(d.get("ground", True)),
+        "light": float(light),
+        "objects": objects,
+        "robots": robots,
+        "views": views,
+    }
 
 
 VIEW_MODES = ("full", "yaw", "world")  # a follow view rides on its frame, on its position and heading, on its position
-VIEW_DEFAULTS = {"look_at": [0.0, 0.0, 0.0], "link": None, "mode": "yaw", "offset": [-3.0, 0.0, 1.5], "smooth": 0.0, "fov": 70.0}
+VIEW_DEFAULTS = {
+    "look_at": [0.0, 0.0, 0.0],
+    "link": None,
+    "mode": "yaw",
+    "offset": [-3.0, 0.0, 1.5],
+    "smooth": 0.0,
+    "fov": 70.0,
+}
 
 
-def view_spec(name, v):
+def view_spec(name: str, v: Any) -> dict[str, Any]:
     """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at} in the world, or
     following a robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw),
     offset, look_at (in the followed frame), smooth (s)}; fov (horizontal, degrees) either way. The extension checks
@@ -177,16 +266,11 @@ def view_spec(name, v):
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
-    def vec(x, what):
-        if not (isinstance(x, list) and len(x) == 3 and all(_number(c) for c in x)):
-            raise ValueError(f"views.{name}.{what} must be [x, y, z], got {x!r}")
-        return [float(c) for c in x]
-
-    out = {**VIEW_DEFAULTS, "position": None, "follow": None}
+    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "follow": None}
     for k in v:
         if k not in ("position", "follow", *VIEW_DEFAULTS):
             raise ValueError(f"views.{name}: unknown key {k} (known: position, follow, {', '.join(VIEW_DEFAULTS)})")
-    out["look_at"] = vec(v.get("look_at", VIEW_DEFAULTS["look_at"]), "look_at")
+    out["look_at"] = parse_vec3(v.get("look_at", VIEW_DEFAULTS["look_at"]), f"views.{name}.look_at")
     out["fov"] = v.get("fov", VIEW_DEFAULTS["fov"])
     if not _number(out["fov"]) or not 1 <= out["fov"] <= 170:
         raise ValueError(f"views.{name}.fov must be degrees in [1, 170], got {out['fov']!r}")
@@ -195,7 +279,7 @@ def view_spec(name, v):
         for k in ("link", "mode", "offset", "smooth"):
             if k in v:
                 raise ValueError(f"views.{name}: {k} is for a view that follows a robot (follow:), not a fixed one")
-        out["position"] = vec(v["position"], "position")
+        out["position"] = parse_vec3(v["position"], f"views.{name}.position")
         return out
     if not isinstance(v["follow"], str) or not NAME.match(v["follow"]):
         raise ValueError(f"views.{name}.follow must be an instance's name, got {v['follow']!r}")
@@ -206,7 +290,7 @@ def view_spec(name, v):
     if v.get("mode", "yaw") not in VIEW_MODES:
         raise ValueError(f"views.{name}.mode must be one of {', '.join(VIEW_MODES)}, got {v.get('mode')!r}")
     out["mode"] = v.get("mode", "yaw")
-    out["offset"] = vec(v.get("offset", VIEW_DEFAULTS["offset"]), "offset")
+    out["offset"] = parse_vec3(v.get("offset", VIEW_DEFAULTS["offset"]), f"views.{name}.offset")
     if not _number(v.get("smooth", 0.0)) or v.get("smooth", 0.0) < 0:
         raise ValueError(f"views.{name}.smooth must be seconds of at least 0, got {v.get('smooth')!r}")
     out["smooth"] = float(v.get("smooth", 0.0))
@@ -249,7 +333,11 @@ def check_hardware(section, path="robot.yaml"):
             raise RobotError(f"{where}: a list holds numbers only, at least one")
         else:
             raise RobotError(f"{where}: value must be a number, a bool, a string or a list of numbers")
-        out[n] = {"value": v, **({"unit": unit} if unit is not None else {}), **({"doc": e["doc"]} if "doc" in e else {})}
+        out[n] = {
+            "value": v,
+            **({"unit": unit} if unit is not None else {}),
+            **({"doc": e["doc"]} if "doc" in e else {}),
+        }
     return out
 
 
@@ -301,7 +389,9 @@ def check_robot(doc, path="robot.yaml"):
                 if not isinstance(e["type"], str) or "/msg/" not in e["type"]:
                     raise RobotError(f"{where}: type is a message type pkg/msg/Name, not {_show(e['type'])}")
             joints = e.get("joints")
-            if kind.startswith("joint") and not (isinstance(joints, list) and joints and all(isinstance(j, str) for j in joints)):
+            if kind.startswith("joint") and not (
+                isinstance(joints, list) and joints and all(isinstance(j, str) for j in joints)
+            ):
                 raise RobotError(f"{where}: a {kind} entry needs joints: (a list of joint names)")
             rate = e.get("rate")
             if rate is not None and (not _number(rate) or rate <= 0):
@@ -315,7 +405,9 @@ def check_robot(doc, path="robot.yaml"):
     actuators = entries("actuators", ACTUATOR_TYPES)
     truth = doc.get("truth")
     truth = [] if truth is None else truth
-    if not isinstance(truth, list) or not all(isinstance(t, (str, int, float)) and not isinstance(t, bool) for t in truth):
+    if not isinstance(truth, list) or not all(
+        isinstance(t, (str, int, float)) and not isinstance(t, bool) for t in truth
+    ):
         raise RobotError(f"{path}: truth is a list of links, e.g. [base_link]")
     truth = [str(t) for t in truth]
     for i, link in enumerate(truth):
@@ -323,8 +415,16 @@ def check_robot(doc, path="robot.yaml"):
             raise RobotError(f"{path}: truth.{link}: the name is used twice")
     hardware = check_hardware(doc.get("hardware"), path)
     base = os.path.dirname(os.path.abspath(path))
-    return {"name": name, "path": os.path.abspath(path), "model": os.path.join(base, model),
-            "sensors": sensors, "actuators": actuators, "truth": truth, "hardware": hardware, "doc": doc}
+    return {
+        "name": name,
+        "path": os.path.abspath(path),
+        "model": os.path.join(base, model),
+        "sensors": sensors,
+        "actuators": actuators,
+        "truth": truth,
+        "hardware": hardware,
+        "doc": doc,
+    }
 
 
 def sensor_type(e):
@@ -366,11 +466,23 @@ def describe_instance(ns, robot, sensors, actuators, truth):
     s, a = robot["sensors"], robot["actuators"]
     d = robot_dir(robot)
     return {
-        "ns": ns, "robot": robot["name"], "fw_robot": FW_ROBOT, "robot_yaml": robot["path"],
-        "sensors": {n: {"kind": s[n]["kind"], "topic": sensor_topic(ns, n), "type": sensor_type(s[n]),
-                        **({"rate": s[n]["rate"]} if s[n].get("rate") else {})} for n in sensors},
-        "actuators": {n: {"kind": a[n]["kind"], "topic": actuator_topic(ns, n), "type": actuator_type(a[n])} for n in actuators},
-        "truth": {l: truth_topic(ns, l) for l in truth},
+        "ns": ns,
+        "robot": robot["name"],
+        "fw_robot": FW_ROBOT,
+        "robot_yaml": robot["path"],
+        "sensors": {
+            n: {
+                "kind": s[n]["kind"],
+                "topic": sensor_topic(ns, n),
+                "type": sensor_type(s[n]),
+                **({"rate": s[n]["rate"]} if s[n].get("rate") else {}),
+            }
+            for n in sensors
+        },
+        "actuators": {
+            n: {"kind": a[n]["kind"], "topic": actuator_topic(ns, n), "type": actuator_type(a[n])} for n in actuators
+        },
+        "truth": {link: truth_topic(ns, link) for link in truth},
         # D10: the hardware as robot.yaml writes it (absent: no section), and the robot's folder under the
         # robots root (absent only for a robot the world was asked to place from elsewhere, e.g. a test's)
         **({"hardware": robot["hardware"]} if robot.get("hardware") is not None else {}),
@@ -380,22 +492,34 @@ def describe_instance(ns, robot, sensors, actuators, truth):
 
 def instance_topics(ns, robot):
     """For the extension: the topic of every resource robot.yaml declares, built or not."""
-    return {"sensors": {n: sensor_topic(ns, n) for n in robot["sensors"]},
-            "actuators": {n: actuator_topic(ns, n) for n in robot["actuators"]},
-            "truth": {l: truth_topic(ns, l) for l in robot["truth"]}}
+    return {
+        "sensors": {n: sensor_topic(ns, n) for n in robot["sensors"]},
+        "actuators": {n: actuator_topic(ns, n) for n in robot["actuators"]},
+        "truth": {link: truth_topic(ns, link) for link in robot["truth"]},
+    }
 
 
 def world_message(name, mode, physics_dt, epoch, instances, geo_origin=GEO_ORIGIN):
     lat, lon, alt = geo_origin
-    return {"proto": PROTO, "proto_minor": PROTO_MINOR, "op": "world", "ros_distro": ROS_DISTRO, "name": name, "mode": mode,
-            "physics_dt": physics_dt, "epoch": epoch, "geo_origin": {"lat": lat, "lon": lon, "alt": alt}, "instances": instances}
+    return {
+        "proto": PROTO,
+        "proto_minor": PROTO_MINOR,
+        "op": "world",
+        "ros_distro": ROS_DISTRO,
+        "name": name,
+        "mode": mode,
+        "physics_dt": physics_dt,
+        "epoch": epoch,
+        "geo_origin": {"lat": lat, "lon": lon, "alt": alt},
+        "instances": instances,
+    }
 
 
 def encode(msg):
     return json.dumps(msg, separators=(",", ":"))
 
 
-def parse(text):
+def parse(text: str) -> tuple[dict[str, Any] | None, str | None]:
     """Parse a control message. Returns (message, None) or (None, reason)."""
     try:
         m = json.loads(text)
@@ -450,7 +574,7 @@ def render_grid(rates, dt):
     return max(rates) if rates else None
 
 
-def next_ns(used):
+def next_ns(used: Iterable[str]) -> str:
     """The first free instance name r1, r2, ..."""
     k = 1
     while f"r{k}" in used:

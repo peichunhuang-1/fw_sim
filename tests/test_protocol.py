@@ -213,7 +213,8 @@ class Rates(unittest.TestCase):
         dt, steps = 0.002, 5000  # 10 s
         grid = p.render_grid([10, 15], dt)
         self.assertEqual(grid, 15)
-        on = lambda r: [k for k in range(1, steps + 1) if p.due_on_grid(r, k, dt, grid)]
+        def on(r):
+            return [k for k in range(1, steps + 1) if p.due_on_grid(r, k, dt, grid)]
         ten, fifteen = on(10), on(15)
         self.assertEqual(len(ten), 100)       # each keeps its stated rate
         self.assertEqual(len(fifteen), 150)
@@ -250,7 +251,7 @@ class World(unittest.TestCase):
         self.assertFalse(w["ground"])
 
     def test_refused(self):
-        for d, says in (({}, "fw_world"), ({"fw_world": 2}, "fw_world"), ({"fw_world": 1, "physics_dt": 0}, "physics_dt"),
+        for d, says in (({}, "fw_world"), ({"fw_world": 3}, "fw_world"), ({"fw_world": 1, "physics_dt": 0}, "physics_dt"),
                         ({"fw_world": 1, "objects": {"Wall": {"box": [1, 1, 1]}}}, "objects"),
                         ({"fw_world": 1, "objects": {"wall": {"box": [1, 0, 1]}}}, "above 0"),
                         ({"fw_world": 1, "robots": {"r1": {"position": [0, 0, 0]}}}, "robot_yaml"),

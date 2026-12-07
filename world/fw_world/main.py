@@ -17,12 +17,11 @@ import signal
 import sys
 import time
 
+from .backends.isaac.backend import ISAAC_CAPABILITIES
+from .common import StepMetrics
 from .protocol import world_spec
 
 WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON (parse_args)
-
-# a step's wall seconds, summed over the status window: commands applied, the physics, renders, messages sent
-NO_COST = {"apply": 0.0, "step": 0.0, "publish": 0.0, "steps": 0, "render": 0.0, "renders": 0}
 
 def parse_args(argv):
     p = argparse.ArgumentParser(description="fw_sim world server")
@@ -77,13 +76,12 @@ class WorldServer:
         from isaacsim.core.simulation_manager import SimulationManager
 
         from . import protocol
+        from .actuators import InstanceActuators
         from .control import ControlServer
+        from .coordination import LockstepGate, ResetWait
         from .instances import USD_OUT, Instances
         from .participants import Participants
-        from .ros_io import RosIO
-        from .actuators import InstanceActuators
-        from .coordination import LockstepGate, ResetWait
-        from .ros_io import data_qos
+        from .ros_io import RosIO, data_qos
         from .sensors import InstanceSensors
 
         self.args, self.app, self.protocol = args, app, protocol
@@ -140,7 +138,7 @@ class WorldServer:
 
         UsdLux.DomeLight.Define(stage_utils.get_current_stage(), "/World/fw_sim_light").CreateIntensityAttr(world["light"])
         for name, o in world["objects"].items():
-            self.make_box(name, o["box"], o["position"])
+            self.make_object(name, o)
         for ns, r in world["robots"].items():
             try:
                 self.instances.add(r["robot_yaml"], ns=ns, position=r["position"], yaw=r["yaw"])
@@ -170,7 +168,7 @@ class WorldServer:
         self.control = ControlServer(args.host, args.port)
         self.rate_window = (time.monotonic(), 0)  # wall time, k at the start of the window
         self.rtf = 0.0
-        self.cost = dict(NO_COST)  # wall seconds, this window
+        self.cost = StepMetrics()  # wall seconds, this window
         if self.instances.by_ns:  # the world's robots: their sensors and actuators, bound once PhysX holds them
             for ns, inst in self.instances.by_ns.items():
                 self.sensors[ns] = self.make_sensors(inst)
@@ -475,8 +473,18 @@ class WorldServer:
         self.rayscene.build(stage, self.sensors)
 
     # -- control channel -----------------------------------------------------------------
+    def capabilities_reply(self):
+        return {
+            "protocol_version": 2,
+            "backend": "isaac",
+            "physics_backend": "isaac",
+            "render_backend": "isaac",
+            "capabilities": ISAAC_CAPABILITIES.to_dict(),
+        }
+
     def status(self):
-        return {"mode": self.mode, "name": self.args.name, "paused": self.paused, "k": self.k,
+        return {**self.capabilities_reply(),
+                "mode": self.mode, "name": self.args.name, "paused": self.paused, "k": self.k,
                 "t_ns": self.t_ns, "epoch": self.epoch, "resetting": self.reset_wait.pending, "physics_dt": self.dt,
                 "render_dt": (self.render_every or 0) * self.dt, "rtf_target": self.args.rtf, "rtf": round(self.rtf, 3),
                 "step_ms": round(getattr(self, "step_ms", 0.0), 3), "render_ms": round(getattr(self, "render_ms", 0.0), 2),
@@ -488,6 +496,8 @@ class WorldServer:
 
     def handle(self, req):
         cmd = req.get("cmd")
+        if cmd == "capabilities":
+            return self.capabilities_reply()
         if cmd == "status":
             return self.status()
         if cmd == "reset":
@@ -501,7 +511,19 @@ class WorldServer:
             self.paused = False
             self.log("resumed")
             return self.status()
-        if cmd in ("add_instance", "remove_instance", "add_box", "remove_box") and not self.paused:
+        if (
+            cmd
+            in (
+                "add_instance",
+                "remove_instance",
+                "add_box",
+                "remove_box",
+                "upsert_object",
+                "update_object_pose",
+                "remove_object",
+            )
+            and not self.paused
+        ):
             raise ValueError("the world changes only while it is paused (or stopped): pause it first")
         if cmd == "add_instance":
             inst = self.instances.add(req["robot_yaml"], ns=req.get("ns") or None, position=req.get("position"),
@@ -522,10 +544,25 @@ class WorldServer:
             path = self.make_box(req["name"], req.get("size", [1, 1, 1]), req.get("position", [0, 0, 0.5]))
             self.instances_changed()
             return {"path": path}
-        if cmd == "remove_box":
+        if cmd == "remove_box" or cmd == "remove_object":
             self.remove_box(req["name"])
             self.instances_changed()
             return {}
+        if cmd == "upsert_object":
+            name = req["name"]
+            spec = req["spec"]
+            if name in self.objects:
+                self.remove_box(name)
+            path = self.make_object(name, self.protocol.object_spec(name, spec))
+            self.instances_changed()
+            return {"path": path}
+        if cmd == "update_object_pose":
+            return self.update_box_pose(
+                req["name"],
+                req["position"],
+                yaw=req.get("yaw"),
+                rotation=req.get("rotation"),
+            )
         if cmd == "open_view":  # a viewer panel opened: world.yaml's view, or "<ns>/<camera>" (views.py)
             return self.views.open_view(req["name"], req.get("width"), req.get("height"))
         if cmd == "close_view":
@@ -549,8 +586,139 @@ class WorldServer:
     def make_box(self, name, size, position):
         """A static box that collides, `size` its edges (m), centred at `position`: in USD only (the caller tells the
         physics: instances_changed, or the timeline's play at boot)."""
+        return self.make_object(name, {"box": [float(x) for x in size], "position": [float(x) for x in position]})
+
+    def _build_usd_object(self, stage, prim_path, spec):
+        """Recursively populate a USD prim for a v1/v2 object spec (box, cylinder, sphere, plane, file, group)."""
+        import asyncio
+        from pathlib import Path
+
+        from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+        pos = [float(x) for x in spec["position"]]
+        rot = spec.get("rotation")
+        euler = [float(x) for x in rot] if rot is not None else [0.0, 0.0, float(spec.get("yaw", 0.0))]
+        scale = [float(x) for x in spec.get("scale", [1.0, 1.0, 1.0])]
+        collision = spec.get("collision", "coacd")
+        has_collision = collision not in (False, "none")
+        is_static = bool(spec.get("static", True))
+
+        if "group" in spec:
+            xform = UsdGeom.Xform.Define(stage, prim_path)
+            xf = UsdGeom.XformCommonAPI(xform.GetPrim())
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if any(euler):
+                xf.SetRotate(Gf.Vec3f(*euler))
+            if scale != [1.0, 1.0, 1.0]:
+                xf.SetScale(Gf.Vec3f(*scale))
+            for child_name, child_spec in spec["group"].items():
+                self._build_usd_object(stage, f"{prim_path}/{child_name}", child_spec)
+            return xform.GetPrim()
+
+        prim = None
+        if "box" in spec:
+            bx, by, bz = [float(x) for x in spec["box"]]
+            cube = UsdGeom.Cube.Define(stage, prim_path)
+            cube.CreateSizeAttr(1.0)
+            prim = cube.GetPrim()
+            xf = UsdGeom.XformCommonAPI(prim)
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if any(euler):
+                xf.SetRotate(Gf.Vec3f(*euler))
+            xf.SetScale(Gf.Vec3f(bx * scale[0], by * scale[1], bz * scale[2]))
+        elif "cylinder" in spec:
+            cyl = UsdGeom.Cylinder.Define(stage, prim_path)
+            cyl.CreateRadiusAttr(float(spec["cylinder"]["radius"]))
+            cyl.CreateHeightAttr(float(spec["cylinder"]["height"]))
+            cyl.CreateAxisAttr("Z")
+            prim = cyl.GetPrim()
+            xf = UsdGeom.XformCommonAPI(prim)
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if any(euler):
+                xf.SetRotate(Gf.Vec3f(*euler))
+            if scale != [1.0, 1.0, 1.0]:
+                xf.SetScale(Gf.Vec3f(*scale))
+        elif "sphere" in spec:
+            sph = UsdGeom.Sphere.Define(stage, prim_path)
+            sph.CreateRadiusAttr(float(spec["sphere"]["radius"]))
+            prim = sph.GetPrim()
+            xf = UsdGeom.XformCommonAPI(prim)
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if scale != [1.0, 1.0, 1.0]:
+                xf.SetScale(Gf.Vec3f(*scale))
+        elif "plane" in spec:
+            px, py = [float(x) for x in spec["plane"]]
+            cube = UsdGeom.Cube.Define(stage, prim_path)
+            cube.CreateSizeAttr(1.0)
+            prim = cube.GetPrim()
+            xf = UsdGeom.XformCommonAPI(prim)
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if any(euler):
+                xf.SetRotate(Gf.Vec3f(*euler))
+            xf.SetScale(Gf.Vec3f(px * scale[0], py * scale[1], 0.01))
+        elif "file" in spec:
+            src = Path(spec["file"])
+            usd_path = str(src)
+            if src.suffix.lower() not in (".usd", ".usda", ".usdc"):
+                from .core.asset_cache import content_hash, default_cache_root
+
+                key = content_hash(src, "isaac_usd")
+                out_usd = default_cache_root() / "isaac" / key / f"{src.stem}.usd"
+                if not out_usd.exists():
+                    out_usd.parent.mkdir(parents=True, exist_ok=True)
+                    import omni.kit.asset_converter as asset_converter
+
+                    ctx = asset_converter.AssetConverterContext()
+                    ctx.ignore_animations = True
+                    task = asset_converter.get_instance().create_converter_task(str(src), str(out_usd), None, ctx)
+                    asyncio.get_event_loop().run_until_complete(task.wait_until_finished())
+                usd_path = str(out_usd)
+            xform = UsdGeom.Xform.Define(stage, prim_path)
+            prim = xform.GetPrim()
+            prim.GetReferences().AddReference(usd_path)
+            xf = UsdGeom.XformCommonAPI(prim)
+            xf.SetTranslate(Gf.Vec3d(*pos))
+            if any(euler):
+                xf.SetRotate(Gf.Vec3f(*euler))
+            if scale != [1.0, 1.0, 1.0]:
+                xf.SetScale(Gf.Vec3f(*scale))
+
+        if prim is None:
+            raise ValueError(f"unsupported object spec at {prim_path}")
+
+        if spec.get("color"):
+            c = spec["color"]
+            UsdGeom.Gprim(prim).CreateDisplayColorAttr([Gf.Vec3f(float(c[0]), float(c[1]), float(c[2]))])
+
+        if has_collision:
+            if "file" in spec:
+                approx_map = {
+                    True: "convexDecomposition",
+                    "coacd": "convexDecomposition",
+                    "convex_decomposition": "convexDecomposition",
+                    "convex_hull": "convexHull",
+                    "trimesh": "none",
+                    "box": "boundingCube",
+                }
+                approx = approx_map.get(collision, "convexDecomposition")
+                for sub in Usd.PrimRange(prim):
+                    if sub.IsA(UsdGeom.Mesh):
+                        UsdPhysics.CollisionAPI.Apply(sub)
+                        mc = UsdPhysics.MeshCollisionAPI.Apply(sub)
+                        mc.CreateApproximationAttr(approx)
+            else:
+                UsdPhysics.CollisionAPI.Apply(prim)
+
+        if not is_static:
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+            if spec.get("mass") is not None:
+                UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(float(spec["mass"]))
+
+        return prim
+
+    def make_object(self, name, spec):
+        """Create a v1/v2 object (box, cylinder, sphere, plane, file, or group) in the Isaac Sim USD stage."""
         import isaacsim.core.experimental.utils.stage as stage_utils
-        from pxr import Gf, UsdGeom, UsdPhysics
 
         if not self.protocol.NAME.match(name):
             raise ValueError(f"box name '{name}': {self.protocol.NAME_RULE}")
@@ -558,15 +726,31 @@ class WorldServer:
             raise ValueError(f"box {name!r} is already in the world")
         path = f"{self.BOXES}/{name}"
         stage = stage_utils.get_current_stage()
-        cube = UsdGeom.Cube.Define(stage, path)
-        cube.CreateSizeAttr(1.0)
-        xf = UsdGeom.XformCommonAPI(cube.GetPrim())
-        xf.SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
-        xf.SetScale(Gf.Vec3f(*[float(x) for x in size]))
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-        self.objects[name] = {"box": [float(x) for x in size], "position": [float(x) for x in position]}
-        self.log(f"box {name} at {position}, size {size}")
+        self._build_usd_object(stage, path, spec)
+        self.objects[name] = dict(spec)
+        self.log(f"object {name} at {spec['position']}")
         return path
+
+    def update_box_pose(self, name, position, yaw=None, rotation=None):
+        import isaacsim.core.experimental.utils.stage as stage_utils
+        from pxr import Gf, UsdGeom
+
+        if name not in self.objects:
+            raise ValueError(f"no box {name!r} (there are: {', '.join(sorted(self.objects)) or 'none'})")
+        prim = stage_utils.get_current_stage().GetPrimAtPath(f"{self.BOXES}/{name}")
+        pos = [float(x) for x in position]
+        xf = UsdGeom.XformCommonAPI(prim)
+        xf.SetTranslate(Gf.Vec3d(*pos))
+        self.objects[name]["position"] = pos
+        if rotation is not None:
+            rot = [float(x) for x in rotation]
+            xf.SetRotate(Gf.Vec3f(*rot))
+            self.objects[name]["rotation"] = rot
+        elif yaw is not None:
+            xf.SetRotate(Gf.Vec3f(0.0, 0.0, float(yaw)))
+            self.objects[name]["yaw"] = float(yaw)
+        self.instances_changed()
+        return {"object": dict(self.objects[name])}
 
     def remove_box(self, name):
         import isaacsim.core.experimental.utils.stage as stage_utils
@@ -630,8 +814,8 @@ class WorldServer:
         if rendered or self.views.due(self.k, time.monotonic()):
             tr = time.perf_counter()
             self.render()  # cameras or views due: one frame for all of them
-            self.cost["render"] += time.perf_counter() - tr
-            self.cost["renders"] += 1
+            self.cost.render += time.perf_counter() - tr
+            self.cost.renders += 1
             rendered = True
         tp = time.perf_counter()
         for s in self.sensors.values():  # this step's data, then its /clock
@@ -639,14 +823,14 @@ class WorldServer:
         self.ros.publish_clock(self.t_ns)
         if self.views.open:
             self.views.after_publish()  # a robot camera's new frame to its open view
-        self.cost["apply"] += t0 - ta
-        self.cost["step"] += t1 - t0
-        self.cost["publish"] += time.perf_counter() - tp
-        self.cost["steps"] += 1
+        self.cost.apply += t0 - ta
+        self.cost.step += t1 - t0
+        self.cost.publish += time.perf_counter() - tp
+        self.cost.steps += 1
         if self.render_every and self.k % self.render_every == 0 and not rendered:
             self.render()
-            self.cost["render"] += time.perf_counter() - t1
-            self.cost["renders"] += 1
+            self.cost.render += time.perf_counter() - t1
+            self.cost.renders += 1
 
     def measure(self, now):
         start, k0 = self.rate_window
@@ -654,16 +838,17 @@ class WorldServer:
             self.rtf = (self.k - k0) * self.dt / (now - start)
             self.rate_window = (now, self.k)
             c = self.cost
-            per_step = lambda x: 1e3 * x / c["steps"] if c["steps"] else 0.0  # noqa: E731
-            self.step_ms, self.apply_ms, self.publish_ms = per_step(c["step"]), per_step(c["apply"]), per_step(c["publish"])
-            self.render_ms = 1e3 * c["render"] / c["renders"] if c["renders"] else 0.0
-            self.renders_per_s = c["renders"] / (now - start)  # wall
+            self.step_ms = c.per_step_ms(c.step)
+            self.apply_ms = c.per_step_ms(c.apply)
+            self.publish_ms = c.per_step_ms(c.publish)
+            self.render_ms = c.render_ms()
+            self.renders_per_s = c.renders / (now - start)  # wall
             scans = [s.lidar_cost for s in self.sensors.values()]
             n = sum(x[1] for x in scans)
             self.lidar_ms = 1e3 * sum(x[0] for x in scans) / n if n else 0.0  # one scan, wall (its rays and the move)
             for x in scans:
                 x[:] = [0.0, 0]
-            self.cost = dict(NO_COST)
+            self.cost.reset()
             self.views.pace(self.rtf, self.args.rtf)
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),

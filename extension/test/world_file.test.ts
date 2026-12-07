@@ -7,7 +7,20 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { checkWorld, defaultWorldText, describeView, freeSpot, GEO_ORIGIN, loadWorld, locateWorld, setEntry, wire, WORLD_FILE, WorldError, worldKey } from "../src/world_file";
+import {
+  checkWorld,
+  defaultWorldText,
+  describeView,
+  freeSpot,
+  GEO_ORIGIN,
+  loadWorld,
+  locateWorld,
+  setEntry,
+  wire,
+  WORLD_FILE,
+  WorldError,
+  worldKey,
+} from "../src/world_file";
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-world-"));
 
@@ -17,19 +30,38 @@ test("the default world: every key with its default, and nothing in it", () => {
   const file = path.join(dir, WORLD_FILE);
   fs.writeFileSync(file, defaultWorldText("yard"));
   const w = loadWorld(file);
-  assert.deepEqual([w.name, w.physicsDt, w.geoOrigin, w.ground, w.light, w.objects, w.robots, w.folder],
-    ["yard", 0.002, GEO_ORIGIN, true, 1000, {}, {}, dir]);
-  assert.deepEqual(w.views, { overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5], fov: 70 } }, "a view to look at it from");
+  assert.deepEqual(
+    [w.name, w.physicsDt, w.geoOrigin, w.ground, w.light, w.objects, w.robots, w.folder],
+    ["yard", 0.002, GEO_ORIGIN, true, 1000, {}, {}, dir],
+  );
+  assert.deepEqual(
+    w.views,
+    { overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5], fov: 70 } },
+    "a view to look at it from",
+  );
 });
 
 test("views: fixed and following, their defaults, what is refused, and what the world gets", () => {
-  const w = checkWorld({ fw_world: 1, views: {
-    top: { position: [0, 0, 10] },
-    chase: { follow: "r1", smooth: 0.5 },
-    cockpit: { follow: "r1", link: "cam_link", mode: "full", offset: [0, 0, 0.1], look_at: [1, 0, 0], fov: 90 },
-  } }, "/tmp/w/world.yaml");
+  const w = checkWorld(
+    {
+      fw_world: 1,
+      views: {
+        top: { position: [0, 0, 10] },
+        chase: { follow: "r1", smooth: 0.5 },
+        cockpit: { follow: "r1", link: "cam_link", mode: "full", offset: [0, 0, 0.1], look_at: [1, 0, 0], fov: 90 },
+      },
+    },
+    "/tmp/w/world.yaml",
+  );
   assert.deepEqual(w.views.top, { position: [0, 0, 10], look_at: [0, 0, 0], fov: 70 });
-  assert.deepEqual(w.views.chase, { follow: "r1", mode: "yaw", offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.5, fov: 70 });
+  assert.deepEqual(w.views.chase, {
+    follow: "r1",
+    mode: "yaw",
+    offset: [-3, 0, 1.5],
+    look_at: [0, 0, 0],
+    smooth: 0.5,
+    fov: 70,
+  });
   assert.equal((w.views.cockpit as { link: string }).link, "cam_link");
   assert.equal(describeView(w.views.top), "fixed at (0, 0, 10)");
   assert.equal(describeView(w.views.cockpit), "follows r1's cam_link (full)");
@@ -45,7 +77,11 @@ test("views: fixed and following, their defaults, what is refused, and what the 
     [{ follow: "r1", zoom: 2 }, /unknown key zoom/],
   ];
   for (const [v, says] of bad) {
-    assert.throws(() => checkWorld({ fw_world: 1, views: { v } }, "w.yaml"), (e: Error) => e instanceof WorldError && says.test(e.message), JSON.stringify(v));
+    assert.throws(
+      () => checkWorld({ fw_world: 1, views: { v } }, "w.yaml"),
+      (e: Error) => e instanceof WorldError && says.test(e.message),
+      JSON.stringify(v),
+    );
   }
   // the views are no simulation: a world that differs only in them needs nothing at a pause
   const other = checkWorld({ fw_world: 1, views: { top: { position: [1, 1, 1] } } }, "/tmp/w/world.yaml");
@@ -54,18 +90,27 @@ test("views: fixed and following, their defaults, what is refused, and what the 
 });
 
 test("a world with objects and robots; name defaults to the folder's", () => {
-  const w = checkWorld({
-    fw_world: 1, physics_dt: 0.001, geo_origin: { lat: 25 }, ground: false, light: 0,
-    objects: { wall: { box: [0.2, 4, 2], position: [3, 0, 1] } },
-    robots: { r1: { robot: "rover", position: [0, 1, 0], yaw: 90 }, r2: { robot: "rover" } },
-  }, "/tmp/somewhere/w/world.yaml");
+  const w = checkWorld(
+    {
+      fw_world: 1,
+      physics_dt: 0.001,
+      geo_origin: { lat: 25 },
+      ground: false,
+      light: 0,
+      objects: { wall: { box: [0.2, 4, 2], position: [3, 0, 1] } },
+      robots: { r1: { robot: "rover", position: [0, 1, 0], yaw: 90 }, r2: { robot: "rover" } },
+    },
+    "/tmp/somewhere/w/world.yaml",
+  );
   assert.equal(w.name, "w");
   assert.deepEqual(w.geoOrigin, { ...GEO_ORIGIN, lat: 25 });
   assert.deepEqual(w.robots.r2, { robot: "rover", position: [0, 0, 0], yaw: 0 });
   assert.deepEqual(freeSpot(w), [0, 2, 0]); // r2 at y 0, r1 at y 1
   const j = wire(w, (r) => `/robots/${r}/robot.yaml`);
-  assert.deepEqual(j.robots, { r1: { robot_yaml: "/robots/rover/robot.yaml", position: [0, 1, 0], yaw: 90 },
-                               r2: { robot_yaml: "/robots/rover/robot.yaml", position: [0, 0, 0], yaw: 0 } });
+  assert.deepEqual(j.robots, {
+    r1: { robot_yaml: "/robots/rover/robot.yaml", position: [0, 1, 0], yaw: 90 },
+    r2: { robot_yaml: "/robots/rover/robot.yaml", position: [0, 0, 0], yaw: 0 },
+  });
   assert.deepEqual([j.fw_world, j.physics_dt, j.ground, j.light], [1, 0.001, false, 0]);
 });
 
@@ -82,7 +127,12 @@ test("what is refused, and why", () => {
     [{ fw_world: 1, robots: { "R-1": { robot: "rover" } } }, /a robot's name uses only a-z, 0-9 and _/],
     [{ fw_world: 1, robots: { r1: { robot: "rover", position: [0, 0] } } }, /position must be \[x, y, z\]/],
   ];
-  for (const [d, says] of bad) assert.throws(() => checkWorld(d, "w.yaml"), (e: Error) => e instanceof WorldError && says.test(e.message), JSON.stringify(d));
+  for (const [d, says] of bad)
+    assert.throws(
+      () => checkWorld(d, "w.yaml"),
+      (e: Error) => e instanceof WorldError && says.test(e.message),
+      JSON.stringify(d),
+    );
 });
 
 test("an edit writes one entry and keeps the rest of the file, comments too", () => {
@@ -93,10 +143,21 @@ test("an edit writes one entry and keeps the rest of the file, comments too", ()
   setEntry(file, "robots", "r2", { robot: "rover", position: [0, 1, 0], yaw: 0 });
   setEntry(file, "objects", "wall", { box: [0.2, 4, 2], position: [3, 0, 1] });
   setEntry(file, "robots", "r1", undefined);
-  setEntry(file, "views", "chase", { follow: "r2", mode: "yaw", offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3, fov: 70 });
+  setEntry(file, "views", "chase", {
+    follow: "r2",
+    mode: "yaw",
+    offset: [-3, 0, 1.5],
+    look_at: [0, 0, 0],
+    smooth: 0.3,
+    fov: 70,
+  });
   const text = fs.readFileSync(file, "utf8");
   assert.match(text, /# spectator cameras/);
-  assert.match(text, /^  chase: \{ follow: r2, mode: yaw, offset: \[ -3, 0, 1\.5 \], look_at: \[ 0, 0, 0 \], smooth: 0\.3, fov: 70 \}$/m, "one line");
+  assert.match(
+    text,
+    /^ {2}chase: \{ follow: r2, mode: yaw, offset: \[ -3, 0, 1\.5 \], look_at: \[ 0, 0, 0 \], smooth: 0\.3, fov: 70 \}$/m,
+    "one line",
+  );
   assert.deepEqual(Object.keys(loadWorld(file).views), ["overview", "chase"]);
   assert.match(text, /# where the world's \(0, 0, 0\) is on Earth/);
   assert.match(text, /r2: \{ robot: rover, position: \[ 0, 1, 0 \], yaw: 0 \}/);
@@ -109,7 +170,9 @@ test("an edit writes one entry and keeps the rest of the file, comments too", ()
 });
 
 test("which world a window has", () => {
-  const a = scratch(), b = scratch(), c = scratch();
+  const a = scratch(),
+    b = scratch(),
+    c = scratch();
   fs.writeFileSync(path.join(a, WORLD_FILE), defaultWorldText("a"));
   fs.writeFileSync(path.join(b, WORLD_FILE), defaultWorldText("b"));
   assert.match(locateWorld([]).problem!, /no folder is open/);

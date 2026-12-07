@@ -1,35 +1,39 @@
-// Owns the world's lifecycle as the extension sees it: image, container, control connection.
-// The views and the status bar render its state; the commands call its methods.
+// Owns the world's lifecycle as the extension sees it: delegates runtime management to SimulatorRuntime
+// (Docker Isaac Sim, Local Python Genesis/MuJoCo/Mock, or Remote Server) and talks Control Protocol v2 over TCP.
 
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
-import { bootCrash, COLD_START_THREADS, ContainerState, Docker, IN_CONTAINER, robotDir, rosEnv, SHADER_CACHE_VOLUME } from "./docker";
-import { checkRobotFolder, checkRoot, real } from "./robot_root";
+import { ContainerState, Docker } from "./docker";
+import { checkRobotFolder, checkRoot } from "./robot_root";
 import { loadRobotFolder } from "./robot_yaml";
+import { createRuntime } from "./runtime/registry";
+import { SessionRegistry } from "./runtime/session_registry";
+import { SimulatorRuntime } from "./runtime/types";
 import { configProblems, WorldConfig } from "./settings";
+import { WorldProblem } from "./shared/errors";
+import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, World, WorldIR } from "./shared/types";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
-import { loadWorld, locateWorld, wire, World, worldKey } from "./world_file";
+import { loadWorld, locateWorld, wire, worldKey } from "./world_file";
 
 export { checkRoot } from "./robot_root";
+export { WorldProblem };
 
 /** "elsewhere": the world running on this machine is another folder's (another window's): one world at a time. */
-export type Phase = "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed" | "elsewhere";
-
-/** What stops a Start when this window has no world (a folder with world.yaml), or has several: the extension
- *  answers it with "Create a default world here", "Open a folder…", or a pick of the candidates. */
-export class WorldProblem extends Error {
-  constructor(message: string, readonly candidates: string[] = []) {
-    super(message);
-  }
-}
+export type Phase =
+  "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed" | "elsewhere";
 
 export interface ControllerState {
   phase: Phase;
   detail?: string; // what is going on, or why it failed
+  backend: BackendKind;
+  backendLabel: string;
+  usesDocker: boolean;
+  capabilities: BackendCapabilities;
   image: string;
   imagePresent: boolean;
   container: ContainerState;
@@ -46,10 +50,10 @@ export interface ControllerState {
   worldChanged: boolean; // world.yaml changed while the world ran: applied at the next pause
 }
 
-const BOOT_TIMEOUT_MS = 10 * 60 * 1000; // the first start compiles shaders: minutes
-
 export class WorldController extends EventEmitter {
   readonly docker = new Docker();
+  readonly sessions = new SessionRegistry();
+  private runtime: SimulatorRuntime;
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
@@ -58,12 +62,73 @@ export class WorldController extends EventEmitter {
   /** world.yaml picked when several of the window's folders have one (for this session) */
   chosen: string | undefined;
 
-  constructor(private readonly worldDir: string, private readonly out: vscode.OutputChannel,
-              private readonly folders: () => string[] = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath)) {
+  constructor(
+    private readonly worldDir: string,
+    private readonly out: vscode.OutputChannel,
+    private readonly folders: () => string[] = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    runtimeOverride?: SimulatorRuntime,
+  ) {
     super();
     const config = readConfig();
-    this.state = { phase: "unknown", image: config.image, imagePresent: false, container: "none", config,
-      instances: [], participants: { launches: [], refused: [] }, worldCandidates: [], worldChanged: false };
+    this.runtime = runtimeOverride ?? createRuntime(config.backend, this.docker);
+    this.state = {
+      phase: "unknown",
+      backend: this.runtime.kind,
+      backendLabel: this.runtime.label,
+      usesDocker: this.runtime.usesDocker,
+      capabilities: DEFAULT_CAPABILITIES,
+      image: config.image,
+      imagePresent: false,
+      container: "none",
+      config,
+      instances: [],
+      participants: { launches: [], refused: [] },
+      worldCandidates: [],
+      worldChanged: false,
+    };
+  }
+
+  get activeRuntime(): SimulatorRuntime {
+    return this.runtime;
+  }
+
+  get capabilities(): BackendCapabilities {
+    return this.state.status?.capabilities ?? this.state.capabilities;
+  }
+
+  private syncRuntime(config: WorldConfig): SimulatorRuntime {
+    if (this.runtime.kind !== config.backend) {
+      this.runtime.dispose?.();
+      this.runtime = createRuntime(config.backend, this.docker);
+    }
+    return this.runtime;
+  }
+
+  /** Maps a host robot.yaml path to the path readable by the active simulator runtime. */
+  mapRobotYaml(robotName: string, hostRobotYaml: string, hostRobotFolder: string): string {
+    return this.runtime.mapRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
+  }
+
+  /** Compiles a World into a WorldIR with robot, asset, and file paths mapped for the active runtime. */
+  compileWorldIR(world: World, robotsRoot: string, assetsRoot = this.state.config.assetsRoot): WorldIR {
+    return wire(
+      world,
+      (name) => {
+        const folder = path.join(robotsRoot, name);
+        const file = path.join(folder, "robot.yaml");
+        return this.mapRobotYaml(name, file, folder);
+      },
+      (ref) => {
+        const resolved = resolveAsset(ref, world.folder, assetsRoot);
+        return {
+          file: this.runtime.mapAssetPath(resolved.modelPath, resolved.scope, world.folder, assetsRoot),
+          collision: resolved.manifest.collision,
+          static: resolved.manifest.static,
+          mass: resolved.manifest.mass,
+        };
+      },
+      (relOrAbs) => this.runtime.mapSceneFile(relOrAbs, world.folder),
+    ) as unknown as WorldIR;
   }
 
   /** Looks for this window's world (world.yaml at the root of one of its folders). */
@@ -98,61 +163,85 @@ export class WorldController extends EventEmitter {
     this.out.appendLine(text);
   }
 
-  /** Looks at docker again: is the image there, is the container running; reconnects if it is. */
+  /** Inspects the active runtime: availability, image/process state; attaches if already running. */
   async refresh(): Promise<void> {
     const config = readConfig();
-    this.set({ config, image: config.image });
+    const rt = this.syncRuntime(config);
+    this.set({
+      config,
+      backend: rt.kind,
+      backendLabel: rt.label,
+      usesDocker: rt.usesDocker,
+      image: config.image,
+    });
     this.locate();
-    try {
-      await this.docker.version();
-    } catch (e) {
-      this.set({ phase: "failed", detail: (e as Error).message });
+    const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
+    const info = await rt.inspect(config, mine, this.worldDir);
+    if (!info.available) {
+      this.set({ phase: "failed", detail: info.detail, imagePresent: false, container: info.containerState });
       return;
     }
-    const [imagePresent, container] = await Promise.all([
-      this.docker.imageExists(config.image),
-      this.docker.state(config.containerName),
-    ]);
-    this.set({ imagePresent, container });
-    if (container !== "running") this.set({ instances: [], participants: { launches: [], refused: [] } });
+    this.set({ imagePresent: !info.needsPrepare, container: info.containerState });
+    if (!info.running) this.set({ instances: [], participants: { launches: [], refused: [] } });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
-    if (container === "running") {
-      // one world at a time on this machine: a running world of another folder (another window) is not ours to drive
-      const of = await this.docker.worldOf(config.containerName);
-      const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
-      if (of && real(of) !== real(mine)) {
-        this.client?.close();
-        this.client = undefined;
-        this.set({ phase: "elsewhere", status: undefined, instances: [], participants: { launches: [], refused: [] },
-          detail: `the world of ${of} is running (another window's): stop it to start this one` });
-        return;
-      }
+    if (info.elsewhereFolder) {
+      this.client?.close();
+      this.client = undefined;
+      this.set({
+        phase: "elsewhere",
+        status: undefined,
+        instances: [],
+        participants: { launches: [], refused: [] },
+        detail: info.detail,
+      });
+      return;
+    }
+    if (info.running) {
       if (!this.client?.connected) await this.attach(30_000);
       return;
     }
-    this.set({ phase: imagePresent ? "stopped" : "no-image", detail: undefined, status: undefined });
+    this.set({
+      phase: info.needsPrepare ? "no-image" : "stopped",
+      detail: info.detail,
+      status: undefined,
+    });
   }
 
   async pull(): Promise<void> {
-    const image = readConfig().image;
-    this.set({ phase: "pulling", detail: `pulling ${image}` });
+    const config = readConfig();
+    const rt = this.syncRuntime(config);
+    if (!rt.prepare) {
+      this.log(`${rt.label} does not require environment preparation.`);
+      return;
+    }
+    const actionLabel = rt.usesDocker ? `Pulling ${config.image}` : `Installing ${rt.label} environment`;
+    this.set({ phase: "pulling", detail: actionLabel });
     try {
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Pulling ${image}`, cancellable: true },
+        { location: vscode.ProgressLocation.Notification, title: actionLabel, cancellable: true },
         async (progress, token) => {
           const ac = new AbortController();
           token.onCancellationRequested(() => ac.abort());
           let last = 0;
-          await this.docker.pull(image, (p) => {
-            this.log(p.line);
-            if (p.layers) {
-              const pct = Math.floor((100 * p.done) / p.layers);
-              progress.report({ increment: pct - last, message: `${p.done}/${p.layers} layers` });
-              last = pct;
-            }
-          }, ac.signal);
-        });
-      this.log(`pulled ${image}`);
+          await rt.prepare!(
+            config,
+            (p) => {
+              this.log(p.line);
+              if (p.layers) {
+                const pct = Math.floor((100 * p.done) / p.layers);
+                progress.report({
+                  increment: pct - last,
+                  message: rt.usesDocker ? `${p.done}/${p.layers} layers` : p.line,
+                });
+                last = pct;
+              }
+            },
+            ac.signal,
+            this.worldDir,
+          );
+        },
+      );
+      this.log(rt.usesDocker ? `pulled ${config.image}` : `prepared ${rt.label} environment`);
     } catch (e) {
       this.set({ phase: "failed", detail: (e as Error).message });
       throw e;
@@ -166,80 +255,126 @@ export class WorldController extends EventEmitter {
     const config = readConfig();
     const problems = configProblems(config);
     if (problems.length) throw new Error(problems.join("; "));
-    if (!(await this.docker.hasGpuRuntime())) {
-      throw new Error("docker has no nvidia runtime: install the NVIDIA Container Toolkit");
-    }
-    if (!(await this.docker.imageExists(config.image))) {
-      const pick = await vscode.window.showWarningMessage(`The image ${config.image} is not here yet.`, "Pull it");
-      if (pick !== "Pull it") return;
-      await this.pull();
+    const rt = this.syncRuntime(config);
+    await rt.checkPrerequisites(config);
+    if (rt.prepare) {
+      const info = await rt.inspect(config, "", this.worldDir);
+      if (info.needsPrepare) {
+        const prompt = rt.usesDocker
+          ? `The image ${config.image} is not here yet.`
+          : `The ${rt.label} environment is not installed yet (${info.detail ?? "missing packages"}).`;
+        const btn = rt.usesDocker ? "Pull it" : "Install it";
+        const pick = await vscode.window.showWarningMessage(prompt, btn);
+        if (pick !== btn) return;
+        await this.pull();
+      }
     }
     const world = loadWorld(this.worldFile());
     if (config.renderDt && config.renderDt < world.physicsDt) {
-      throw new Error(`fwSim.renderDt (${config.renderDt} s) must be 0 (on demand) or at least the world's physics_dt (${world.physicsDt} s)`);
+      throw new Error(
+        `fwSim.renderDt (${config.renderDt} s) must be 0 (on demand) or at least the world's physics_dt (${world.physicsDt} s)`,
+      );
     }
-    checkRoot(config.robotsRoot);
-    for (const [ns, r] of Object.entries(world.robots)) { // every robot of world.yaml from the robots root, before Isaac
-      const folder = path.join(config.robotsRoot, r.robot);
-      if (!fs.existsSync(path.join(folder, "robot.yaml"))) {
-        throw new Error(`${world.file}: ${ns} is a ${r.robot}, but the robots root ${config.robotsRoot} has no ${r.robot}/robot.yaml`);
+    if (rt.requiresRobotsRoot) {
+      checkRoot(config.robotsRoot);
+      for (const [ns, r] of Object.entries(world.robots)) {
+        const folder = path.join(config.robotsRoot, r.robot);
+        if (!fs.existsSync(path.join(folder, "robot.yaml"))) {
+          throw new Error(
+            `${world.file}: ${ns} is a ${r.robot}, but the robots root ${config.robotsRoot} has no ${r.robot}/robot.yaml`,
+          );
+        }
+        checkRobotFolder(loadRobotFolder(folder), folder, config.robotsRoot);
       }
-      checkRobotFolder(loadRobotFolder(folder), folder, config.robotsRoot);
     }
-    const run_world = { folder: world.folder, json: JSON.stringify(wire(world, (name) => `${robotDir(name)}/robot.yaml`)) };
-    this.set({ phase: "starting", detail: "starting the container", config, started: world, applied: worldKey(world), worldChanged: false });
-    const env = rosEnv(config);
-    this.log(`starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`);
-    let run = config;
-    if (config.cpuThreads < COLD_START_THREADS && !(await this.docker.volumeExists(SHADER_CACHE_VOLUME))) {
-      run = { ...config, cpuThreads: COLD_START_THREADS }; // the shaders compile on these threads, once
-      this.log(`no shader cache yet: this first start compiles the RTX shaders (minutes) on ${COLD_START_THREADS} threads; ` +
-        `later starts use fwSim.cpuThreads (${config.cpuThreads})`);
-    }
+    const worldIR = this.compileWorldIR(world, config.robotsRoot, config.assetsRoot);
+    const runWorld = { folder: world.folder, json: JSON.stringify(worldIR) };
+    this.set({
+      phase: "starting",
+      detail: `starting ${rt.label}`,
+      config,
+      backend: rt.kind,
+      backendLabel: rt.label,
+      usesDocker: rt.usesDocker,
+      started: world,
+      applied: worldKey(world),
+      worldChanged: false,
+    });
     for (let attempt = 1; ; attempt++) {
+      let startInfo;
       try {
-        const since = new Date().toISOString();
-        await this.docker.start(run, this.worldDir, config.robotsRoot, run_world);
-        this.followLog(config.containerName, since);
-        this.set({ container: "running", detail: "Isaac Sim is booting (the first start compiles shaders: minutes)" });
-        await this.attach(BOOT_TIMEOUT_MS);
+        startInfo = await rt.start(config, this.worldDir, config.robotsRoot, runWorld, (line) => this.log(line));
+        if (startInfo.logProcess) {
+          this.logProc?.kill();
+          this.logProc = startInfo.logProcess;
+          startInfo.logProcess.on("close", () => {
+            if (this.logProc === startInfo!.logProcess) this.logProc = undefined;
+          });
+        }
+        this.set({ container: "running", detail: startInfo.detail });
+        await this.attach(startInfo.bootTimeoutMs);
+        const ep = rt.endpoint(config);
+        this.sessions.register({
+          id: world.folder,
+          worldFolder: world.folder,
+          backend: rt.kind,
+          host: ep.host,
+          controlPort: ep.port,
+          viewPort: config.viewPort,
+        });
         return;
       } catch (e) {
-        const crash = (await this.docker.state(config.containerName)) !== "running"
-          ? bootCrash(await this.docker.logTail(config.containerName).catch(() => "")) : undefined;
+        const crash = startInfo?.detectBootCrash ? await startInfo.detectBootCrash() : undefined;
         if (crash && attempt === 1 && !this.stopping) {
-          // seen once in a while on the first start of a day: the GPU driver could not get host memory (it is
-          // fragmented); the next start has worked every time
           this.log(`${crash} (it does so now and then when the host's memory is fragmented); starting it once more`);
           this.set({ detail: `${crash}: starting it once more` });
           continue;
         }
-        const info = await this.docker.exitInfo(config.containerName).catch(() => "");
-        this.set({ phase: "failed", detail: (e as Error).message + (crash ? ` (${crash})` : "") + (info ? ` (container exit: ${info})` : "") });
+        const info = rt.exitInfo ? await rt.exitInfo(config).catch(() => "") : "";
+        this.set({
+          phase: "failed",
+          detail:
+            (e as Error).message +
+            (crash ? ` (${crash})` : "") +
+            (info ? ` (${rt.usesDocker ? "container" : "process"} exit: ${info})` : ""),
+        });
         throw e;
       }
     }
   }
 
-  /** The host folder the running world has at /robots, or undefined. */
+  /** The host folder the running world has as its robots root, or undefined. */
   async mountedRoot(): Promise<string | undefined> {
-    const m = await this.docker.mounts(this.state.config.containerName);
-    return [...m].find(([, d]) => d === IN_CONTAINER.robots)?.[0];
+    return this.runtime.mountedRobotsRoot(this.state.config);
   }
 
   private async attach(timeoutMs: number): Promise<void> {
     const config = this.state.config;
-    if (!this.logProc) this.followLog(config.containerName, new Date().toISOString());
-    const client = new WorldClient("127.0.0.1", config.controlPort);
-    const exited = async () => (await this.docker.state(config.containerName)) !== "running";
+    const rt = this.runtime;
+    if (!this.logProc) {
+      const lp = rt.followLogs(config, (l) => this.out.appendLine(l), new Date().toISOString());
+      if (lp) {
+        this.logProc = lp;
+        lp.on("close", () => {
+          if (this.logProc === lp) this.logProc = undefined;
+        });
+      }
+    }
+    const ep = rt.endpoint(config);
+    const client = new WorldClient(ep.host, ep.port);
     let gone = false;
-    const watch = setInterval(async () => { gone = await exited(); }, 2000);
+    const watch = setInterval(async () => {
+      gone = !(await rt.isRunning(config));
+    }, 2000);
     try {
       await client.connectWithin(timeoutMs, () => gone || this.stopping);
     } finally {
       clearInterval(watch);
     }
-    if (gone) throw new Error("the container stopped while the world was booting; see the fw sim log");
+    if (gone)
+      throw new Error(
+        `the ${rt.usesDocker ? "container" : "server process"} stopped while the world was booting; see the fw sim log`,
+      );
     this.client = client;
     client.on("event", (e: WorldEvent) => this.onEvent(e));
     client.on("close", () => {
@@ -250,50 +385,68 @@ export class WorldController extends EventEmitter {
       }
     });
     const status = await client.status();
-    if (!this.state.started && this.state.worldFile) { // attached to a world started before (another session)
+    if (!this.state.started && this.state.worldFile) {
       try {
         const w = loadWorld(this.state.worldFile);
         this.set({ started: w, applied: worldKey(w) });
-      } catch { /* reported at Start */ }
+      } catch {
+        /* reported at Start */
+      }
     }
-    this.set({ phase: "running", detail: undefined, status, instances: status.instances,
-      participants: { launches: status.launches, refused: status.refused } });
+    this.set({
+      phase: "running",
+      detail: undefined,
+      status,
+      capabilities: status.capabilities ?? DEFAULT_CAPABILITIES,
+      instances: status.instances,
+      participants: { launches: status.launches, refused: status.refused },
+    });
     this.emit("attached", status);
   }
 
   private onEvent(e: WorldEvent) {
-    if (e.event === "log") return; // the container log carries the same line
-    if (e.event === "view") { this.emit("view", e); return; }
+    if (e.event === "log") return; // stdout/container log already carries the same line
+    if (e.event === "view") {
+      this.emit("view", e);
+      return;
+    }
     if (e.event === "world") this.set({ world: e.world, instances: e.instances });
     if (e.event === "participants") this.set({ participants: { launches: e.launches, refused: e.refused } });
     if ((e.event === "reset" || e.event === "start") && this.state.status) {
-      this.set({ status: { ...this.state.status, epoch: e.epoch, ...(e.event === "start" ? { k: 0, t_ns: 0 } : {}) } });
+      this.set({
+        status: { ...this.state.status, epoch: e.epoch, ...(e.event === "start" ? { k: 0, t_ns: 0 } : {}) },
+      });
     }
     if (e.event === "tick" && this.state.status) {
       this.set({ status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused } });
     }
   }
 
-  private followLog(name: string, since: string) {
-    this.logProc?.kill();
-    this.logProc = this.docker.follow(name, (l) => this.out.appendLine(l), since);
-    this.logProc.on("close", () => { this.logProc = undefined; });
-  }
-
   async stop(): Promise<void> {
-    const name = this.state.config.containerName;
+    const config = this.state.config;
+    const rt = this.runtime;
     this.stopping = true;
     this.set({ phase: "stopping", detail: "stopping the world" });
     try {
-      if (this.client?.connected) await this.client.request("quit", {}, 3000).catch(() => undefined);
+      if (this.client?.connected && rt.kind !== "remote") {
+        await this.client.request("quit", {}, 3000).catch(() => undefined);
+      }
       this.client?.close();
       this.client = undefined;
-      await this.docker.stop(name, 15);
-      this.log(`stopped ${name}`);
+      await rt.stop(config);
+      if (this.state.worldFile) this.sessions.unregister(path.dirname(this.state.worldFile));
+      this.log(`stopped ${rt.usesDocker ? config.containerName : rt.label}`);
     } finally {
       this.stopping = false;
-      this.logProc?.kill();
-      this.set({ phase: "unknown", status: undefined, world: undefined, instances: [], participants: { launches: [], refused: [] } });
+      if (rt.usesDocker) this.logProc?.kill();
+      this.logProc = undefined;
+      this.set({
+        phase: "unknown",
+        status: undefined,
+        world: undefined,
+        instances: [],
+        participants: { launches: [], refused: [] },
+      });
       await this.refresh();
     }
   }
@@ -305,12 +458,13 @@ export class WorldController extends EventEmitter {
   async request(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000) {
     if (!this.client?.connected) throw new Error("the world is not running");
     const r = await this.client.request<WorldStatus>(cmd, fields, timeoutMs);
-    if ((r as any).mode) this.set({ status: r });
+    if ("mode" in r && r.mode) this.set({ status: r, capabilities: r.capabilities ?? this.state.capabilities });
     return r;
   }
 
   dispose() {
     this.client?.close();
     this.logProc?.kill();
+    this.runtime.dispose?.();
   }
 }

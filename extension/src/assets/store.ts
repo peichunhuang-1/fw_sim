@@ -1,0 +1,207 @@
+// Dual-scope Asset Library discovery and resolution (Project scope overrides Global scope).
+// Zero vscode dependencies.
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { parse } from "yaml";
+import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
+import { AssetScope, CollisionMode, Vec3, World, WorldLibraryDecl, WorldObject } from "../shared/types";
+import { isFiniteNumber, isPlainObject } from "../shared/validation";
+import { AssetManifest, InstalledAsset, InstalledLibrary, LibraryManifest, ResolvedAsset } from "./types";
+
+export function defaultAssetsRoot(home = os.homedir()): string {
+  return process.env.FW_SIM_ASSETS_ROOT || path.join(home, ".local", "share", "fw_sim", "libraries");
+}
+
+export function effectiveAssetsRoot(configuredRoot: string, home = os.homedir()): string {
+  return configuredRoot.trim() ? configuredRoot : defaultAssetsRoot(home);
+}
+
+export function projectLibrariesDir(worldFolder: string): string {
+  return path.join(worldFolder, "libraries");
+}
+
+export function scopeRootDir(scope: AssetScope, worldFolder: string | undefined, globalRoot: string): string {
+  if (scope === "project") {
+    if (!worldFolder) throw new Error("a world folder must be open to use project-scope libraries");
+    return projectLibrariesDir(worldFolder);
+  }
+  return effectiveAssetsRoot(globalRoot);
+}
+
+function readYamlSafe(file: string): Record<string, unknown> | undefined {
+  if (!fs.existsSync(file)) return undefined;
+  try {
+    const doc = parse(fs.readFileSync(file, "utf8"));
+    return isPlainObject(doc) ? doc : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findFirstModel(dir: string): string | undefined {
+  if (!fs.existsSync(dir)) return undefined;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const lower = entry.name.toLowerCase();
+    if (ASSET_MODEL_SUFFIXES.some((s) => lower.endsWith(s))) {
+      return entry.name;
+    }
+  }
+  return undefined;
+}
+
+function loadAsset(libName: string, scope: AssetScope, assetId: string, assetDir: string): InstalledAsset | undefined {
+  const raw = readYamlSafe(path.join(assetDir, "asset.yaml"));
+  const relModel = typeof raw?.model === "string" ? raw.model : findFirstModel(assetDir);
+  if (!relModel) return undefined;
+  const modelPath = path.resolve(assetDir, relModel);
+  if (!fs.existsSync(modelPath)) return undefined;
+  const thumb = path.join(assetDir, "thumbnail.png");
+  const rawBbox = raw?.bbox;
+  const bbox: Vec3 | undefined =
+    Array.isArray(rawBbox) && rawBbox.length === 3 && rawBbox.every(isFiniteNumber)
+      ? [rawBbox[0], rawBbox[1], rawBbox[2]]
+      : undefined;
+  const manifest: AssetManifest = {
+    id: assetId,
+    name: typeof raw?.name === "string" && raw.name ? raw.name : assetId,
+    category: typeof raw?.category === "string" && raw.category ? raw.category : "general",
+    tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
+    model: relModel,
+    ...(bbox ? { bbox } : {}),
+    up_axis: raw?.up_axis === "Y" ? "Y" : "Z",
+    static: typeof raw?.static === "boolean" ? raw.static : true,
+    ...(isFiniteNumber(raw?.mass) && raw.mass > 0 ? { mass: raw.mass } : {}),
+    ...(raw?.collision !== undefined ? { collision: raw.collision as CollisionMode } : {}),
+    ...(fs.existsSync(thumb) ? { thumbnail: thumb } : {}),
+  };
+  return {
+    ref: `${libName}/${assetId}`,
+    library: libName,
+    scope,
+    assetDir,
+    modelPath,
+    manifest,
+  };
+}
+
+function scanScope(rootDir: string, scope: AssetScope): InstalledLibrary[] {
+  if (!fs.existsSync(rootDir)) return [];
+  const out: InstalledLibrary[] = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith(".")) continue;
+    const libDir = path.join(rootDir, entry.name);
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(libDir);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) continue;
+    const isSymlink = entry.isSymbolicLink();
+    const isGit = fs.existsSync(path.join(libDir, ".git"));
+    const raw = readYamlSafe(path.join(libDir, "library.yaml"));
+    const libName = typeof raw?.name === "string" && raw.name ? raw.name : entry.name;
+    const manifest: LibraryManifest = {
+      fw_asset_lib: typeof raw?.fw_asset_lib === "number" ? raw.fw_asset_lib : 1,
+      name: libName,
+      ...(typeof raw?.version === "string" ? { version: raw.version } : {}),
+      ...(typeof raw?.description === "string" ? { description: raw.description } : {}),
+      ...(typeof raw?.author === "string" ? { author: raw.author } : {}),
+      ...(typeof raw?.license === "string" ? { license: raw.license } : {}),
+      tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
+    };
+    const assets: InstalledAsset[] = [];
+    const assetsRoot = path.join(libDir, "assets");
+    if (fs.existsSync(assetsRoot) && fs.statSync(assetsRoot).isDirectory()) {
+      for (const aEntry of fs
+        .readdirSync(assetsRoot, { withFileTypes: true })
+        .sort((a, b) => a.name.localeCompare(b.name))) {
+        if (aEntry.name.startsWith(".")) continue;
+        const aDir = path.join(assetsRoot, aEntry.name);
+        if (!fs.existsSync(aDir) || !fs.statSync(aDir).isDirectory()) continue;
+        const loaded = loadAsset(libName, scope, aEntry.name, aDir);
+        if (loaded) assets.push(loaded);
+      }
+    }
+    out.push({ name: libName, scope, dir: libDir, isSymlink, isGit, manifest, assets });
+  }
+  return out;
+}
+
+/** Lists all installed libraries across project scope (first) and global scope (second). */
+export function listLibraries(worldFolder: string | undefined, globalRoot: string): InstalledLibrary[] {
+  const project = worldFolder ? scanScope(projectLibrariesDir(worldFolder), "project") : [];
+  const global = scanScope(effectiveAssetsRoot(globalRoot), "global");
+  return [...project, ...global];
+}
+
+/** Resolves `asset: "<library>/<asset_id>"` checking project scope first, then global scope. */
+export function resolveAsset(ref: string, worldFolder: string | undefined, globalRoot: string): ResolvedAsset {
+  const slash = ref.indexOf("/");
+  if (slash <= 0 || slash === ref.length - 1) {
+    throw new Error(`invalid asset reference ${JSON.stringify(ref)}: expected "<library>/<asset_id>"`);
+  }
+  const libName = ref.slice(0, slash);
+  const assetId = ref.slice(slash + 1);
+  const libs = listLibraries(worldFolder, globalRoot);
+  for (const scope of ["project", "global"] as const) {
+    const lib = libs.find((l) => l.scope === scope && l.name === libName);
+    if (!lib) continue;
+    const asset = lib.assets.find((a) => a.manifest.id === assetId);
+    if (asset) {
+      return {
+        ref,
+        library: lib.name,
+        assetId,
+        scope: lib.scope,
+        libraryDir: lib.dir,
+        assetDir: asset.assetDir,
+        modelPath: asset.modelPath,
+        manifest: asset.manifest,
+      };
+    }
+  }
+  throw new Error(
+    `asset '${ref}' not found in project (${worldFolder ? projectLibrariesDir(worldFolder) : "none"}) ` +
+      `or global (${effectiveAssetsRoot(globalRoot)}) libraries`,
+  );
+}
+
+/** Recursively collects all `asset:` references used in a World's objects (including nested groups). */
+export function collectAssetRefs(objects: Record<string, WorldObject>): string[] {
+  const refs = new Set<string>();
+  const walk = (map: Record<string, WorldObject>) => {
+    for (const o of Object.values(map)) {
+      if (o.asset) refs.add(o.asset);
+      if (o.group) walk(o.group);
+    }
+  };
+  walk(objects);
+  return [...refs].sort();
+}
+
+export interface MissingLibrary {
+  name: string;
+  decl?: WorldLibraryDecl;
+}
+
+/** Finds libraries referenced by `world.libraries` or `world.objects` that are not yet installed. */
+export function findMissingLibraries(
+  world: World,
+  worldFolder: string | undefined,
+  globalRoot: string,
+): MissingLibrary[] {
+  const installed = new Set(listLibraries(worldFolder, globalRoot).map((l) => l.name));
+  const needed = new Set<string>(Object.keys(world.libraries));
+  for (const ref of collectAssetRefs(world.objects)) {
+    const lib = ref.split("/")[0];
+    if (lib) needed.add(lib);
+  }
+  return [...needed]
+    .filter((name) => !installed.has(name))
+    .sort()
+    .map((name) => ({ name, decl: world.libraries[name] }));
+}
