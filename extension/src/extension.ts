@@ -100,7 +100,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
       void ctl.refresh();
-      if (ctl.state.phase === "running") {
+      if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
         void vscode.window
           .showInformationMessage("fw sim: the new settings apply when the world restarts.", "Restart")
           .then((p) => p && vscode.commands.executeCommand("fwSim.restart"));

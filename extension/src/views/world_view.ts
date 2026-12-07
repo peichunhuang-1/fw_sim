@@ -54,6 +54,12 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
         tooltip: s.detail ?? phase,
         contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
       }),
+      new WorldTreeItem("Backend", `${s.backendLabel} · click to switch`, {
+        iconPath: new vscode.ThemeIcon("layers"),
+        command: { command: "fwSim.selectBackend", title: "Select simulator backend" },
+        tooltip: "Click to switch simulator backend (isaac / genesis / mujoco / mock / remote)",
+        contextValue: "world.backend",
+      }),
     );
     if (s.detail)
       top.push(new WorldTreeItem("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
@@ -89,13 +95,7 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
       );
     }
     const env = rosEnv(c);
-    const runtimeItems: WorldTreeItem[] = [
-      new WorldTreeItem("Backend", s.backendLabel, {
-        iconPath: new vscode.ThemeIcon("layers"),
-        command: { command: "fwSim.selectBackend", title: "Select simulator backend" },
-        tooltip: "Click to switch simulator backend (fwSim.backend)",
-      }),
-    ];
+    const runtimeItems: WorldTreeItem[] = [];
     if (s.usesDocker) {
       runtimeItems.push(
         new WorldTreeItem("Image", s.image, {

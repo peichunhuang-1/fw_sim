@@ -116,6 +116,7 @@ export function registerWorldCommands(
   cmd("fwSim.showLog", "log", async () => out.show());
   cmd("fwSim.setRobotsRoot", "robots root", () => actions.setRoot());
   cmd("fwSim.selectBackend", "select backend", async () => {
+    const cfg = vscode.workspace.getConfiguration("fwSim");
     const current = readConfig().backend;
     const items = BACKEND_KINDS.map(
       (k) => `${k} — ${BACKEND_DESCRIPTORS[k].label}${k === current ? " (current)" : ""}`,
@@ -124,19 +125,34 @@ export function registerWorldCommands(
     if (!picked) return;
     const next = picked.split(" — ")[0] as BackendKind;
     if (next === current) return;
-    await vscode.workspace.getConfiguration("fwSim").update("backend", next, vscode.ConfigurationTarget.Global);
-    out.appendLine(`simulator backend set to ${next} (${BACKEND_DESCRIPTORS[next].label})`);
+
+    let shouldRestart = false;
     if (ctl.running) {
-      const yes = await ui.confirm(
-        `Switched backend to ${BACKEND_DESCRIPTORS[next].label}. Stop the current world and restart with ${next}?`,
-        "Restart the world",
+      const choice = await vscode.window.showWarningMessage(
+        `Switch simulator backend from ${current} to ${BACKEND_DESCRIPTORS[next].label}? The running world will be stopped first.`,
+        { modal: true },
+        "Switch & Restart",
+        "Switch & Stop",
       );
-      if (yes) {
-        await ctl.stop();
-        await ctl.start();
-      }
-    } else {
-      await ctl.refresh();
+      if (!choice) return;
+      shouldRestart = choice === "Switch & Restart";
+      await ctl.stop();
+    }
+
+    // Update workspace/folder overrides if present so they never shadow the new Global choice
+    const inspected = cfg.inspect<BackendKind>("backend");
+    if (inspected?.workspaceFolderValue !== undefined) {
+      await cfg.update("backend", next, vscode.ConfigurationTarget.WorkspaceFolder);
+    }
+    if (inspected?.workspaceValue !== undefined) {
+      await cfg.update("backend", next, vscode.ConfigurationTarget.Workspace);
+    }
+    await cfg.update("backend", next, vscode.ConfigurationTarget.Global);
+    out.appendLine(`simulator backend set to ${next} (${BACKEND_DESCRIPTORS[next].label})`);
+
+    await ctl.refresh();
+    if (shouldRestart) {
+      await ctl.start();
     }
   });
   cmd("fwSim.openSettings", "settings", async () => {

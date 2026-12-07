@@ -66,7 +66,7 @@
     "viewsWelcome": [
       {
         "view": "fwSim.world",
-        "contents": "This window has no world yet. A world is a folder with world.yaml at its root: what fw sim builds in Isaac Sim, its objects and its robots.\n[Create a default world here](command:fwSim.createWorld)\n[Open a folder…](command:workbench.action.files.openFolder)",
+        "contents": "This window has no world yet. A world is a folder with world.yaml at its root: what fw sim builds in the simulator, its objects and its robots.\n[Create a default world here](command:fwSim.createWorld)\n[Open a folder…](command:workbench.action.files.openFolder)\n[Select backend…](command:fwSim.selectBackend)",
         "when": "fwSim.world == none"
       },
       {
@@ -324,9 +324,14 @@
           "group": "navigation@4"
         },
         {
-          "command": "fwSim.showLog",
+          "command": "fwSim.selectBackend",
           "when": "view == fwSim.world",
           "group": "navigation@5"
+        },
+        {
+          "command": "fwSim.showLog",
+          "when": "view == fwSim.world",
+          "group": "navigation@6"
         },
         {
           "command": "fwSim.refresh",
@@ -335,11 +340,6 @@
         },
         {
           "command": "fwSim.pullImage",
-          "when": "view == fwSim.world",
-          "group": "1_more"
-        },
-        {
-          "command": "fwSim.selectBackend",
           "when": "view == fwSim.world",
           "group": "1_more"
         },
