@@ -1,8 +1,8 @@
 {
   "name": "fw-sim",
-  "displayName": "fw sim (Isaac Sim world)",
-  "description": "The world side of the fw simulator protocol: Isaac Sim headless in docker, robots imported from their repositories",
-  "version": "0.1.8",
+  "displayName": "fw sim (Multi-Backend Robotics World)",
+  "description": "The world side of the fw simulator protocol: Isaac Sim, Genesis, MuJoCo, and Mock headless worlds with Asset Libraries and Visual World Editor",
+  "version": "0.2.0",
   "publisher": "fw",
   "private": true,
   "engines": {
@@ -18,6 +18,8 @@
   ],
   "activationEvents": [
     "onView:fwSim.world",
+    "onView:fwSim.objects",
+    "onView:fwSim.assets",
     "onView:fwSim.instances",
     "onView:fwSim.launches",
     "onView:fwSim.views",
@@ -38,6 +40,14 @@
         {
           "id": "fwSim.world",
           "name": "World"
+        },
+        {
+          "id": "fwSim.objects",
+          "name": "Objects"
+        },
+        {
+          "id": "fwSim.assets",
+          "name": "Asset Libraries"
         },
         {
           "id": "fwSim.instances",
@@ -61,8 +71,17 @@
       },
       {
         "view": "fwSim.world",
-        "contents": "The Isaac Sim image is not here yet.\n[Pull the image](command:fwSim.pullImage)\n[Settings](command:fwSim.openSettings)",
+        "contents": "The selected simulator environment is not ready yet.\n[Install / Pull environment](command:fwSim.pullImage)\n[Select backend…](command:fwSim.selectBackend)\n[Settings](command:fwSim.openSettings)",
         "when": "fwSim.phase == no-image"
+      },
+      {
+        "view": "fwSim.objects",
+        "contents": "No objects in world.yaml yet.\n[Open World Editor](command:fwSim.openWorldEditor)\n[Place an object…](command:fwSim.placeObject)",
+        "when": "fwSim.world == found"
+      },
+      {
+        "view": "fwSim.assets",
+        "contents": "No asset library installed yet. Libraries can live in Project (<world>/libraries) or Global (~/.local/share/fw_sim/libraries) scope.\n[Install Asset Library…](command:fwSim.installLibrary)\n[Import 3D Asset File…](command:fwSim.importAssetFile)"
       },
       {
         "view": "fwSim.instances",
@@ -81,7 +100,7 @@
     "commands": [
       {
         "command": "fwSim.pullImage",
-        "title": "Pull the Isaac Sim image",
+        "title": "Prepare / Pull simulator environment",
         "category": "fw sim",
         "icon": "$(cloud-download)"
       },
@@ -188,10 +207,88 @@
         "icon": "$(new-file)"
       },
       {
+        "command": "fwSim.selectBackend",
+        "title": "Select simulator backend…",
+        "category": "fw sim",
+        "icon": "$(layers)"
+      },
+      {
         "command": "fwSim.openWorld",
         "title": "Open world.yaml",
         "category": "fw sim",
         "icon": "$(go-to-file)"
+      },
+      {
+        "command": "fwSim.installLibrary",
+        "title": "Install Asset Library…",
+        "category": "fw sim",
+        "icon": "$(library)"
+      },
+      {
+        "command": "fwSim.importAssetFile",
+        "title": "Import 3D Asset File…",
+        "category": "fw sim",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "fwSim.placeObject",
+        "title": "Place Object in World…",
+        "category": "fw sim",
+        "icon": "$(add)"
+      },
+      {
+        "command": "fwSim.removeObject",
+        "title": "Remove Object from World…",
+        "category": "fw sim",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "fwSim.installMissingLibraries",
+        "title": "Install Missing Asset Libraries",
+        "category": "fw sim",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "fwSim.openWorldEditor",
+        "title": "Open Visual World Editor",
+        "category": "fw sim",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "fwSim.focusObjectInEditor",
+        "title": "Focus Object in World Editor",
+        "category": "fw sim",
+        "icon": "$(target)"
+      },
+      {
+        "command": "fwSim.refreshAssets",
+        "title": "Refresh Asset Libraries",
+        "category": "fw sim",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "fwSim.copyLibraryToProject",
+        "title": "Copy Library to Project Scope",
+        "category": "fw sim",
+        "icon": "$(files)"
+      },
+      {
+        "command": "fwSim.promoteLibraryToGlobal",
+        "title": "Promote Library to Global Scope",
+        "category": "fw sim",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "fwSim.updateLibrary",
+        "title": "Update Git Asset Library",
+        "category": "fw sim",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "fwSim.uninstallLibrary",
+        "title": "Uninstall Asset Library",
+        "category": "fw sim",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -242,6 +339,11 @@
           "group": "1_more"
         },
         {
+          "command": "fwSim.selectBackend",
+          "when": "view == fwSim.world",
+          "group": "1_more"
+        },
+        {
           "command": "fwSim.openSettings",
           "when": "view == fwSim.world",
           "group": "1_more"
@@ -260,6 +362,56 @@
           "command": "fwSim.openWorld",
           "when": "view == fwSim.world && fwSim.world == found",
           "group": "navigation@6"
+        },
+        {
+          "command": "fwSim.openWorldEditor",
+          "when": "view == fwSim.world && fwSim.world == found",
+          "group": "navigation@7"
+        },
+        {
+          "command": "fwSim.openWorldEditor",
+          "when": "view == fwSim.objects && fwSim.world == found",
+          "group": "navigation@1"
+        },
+        {
+          "command": "fwSim.placeObject",
+          "when": "view == fwSim.objects && fwSim.world == found",
+          "group": "navigation@2"
+        },
+        {
+          "command": "fwSim.installLibrary",
+          "when": "view == fwSim.assets",
+          "group": "navigation@1"
+        },
+        {
+          "command": "fwSim.importAssetFile",
+          "when": "view == fwSim.assets",
+          "group": "navigation@2"
+        },
+        {
+          "command": "fwSim.refreshAssets",
+          "when": "view == fwSim.assets",
+          "group": "navigation@3"
+        },
+        {
+          "command": "fwSim.placeObject",
+          "when": "view == fwSim.world && fwSim.world == found",
+          "group": "2_assets@1"
+        },
+        {
+          "command": "fwSim.installLibrary",
+          "when": "view == fwSim.world",
+          "group": "2_assets@2"
+        },
+        {
+          "command": "fwSim.importAssetFile",
+          "when": "view == fwSim.world",
+          "group": "2_assets@3"
+        },
+        {
+          "command": "fwSim.installMissingLibraries",
+          "when": "view == fwSim.world && fwSim.world == found",
+          "group": "2_assets@4"
         }
       ],
       "commandPalette": [
@@ -304,12 +456,65 @@
           "command": "fwSim.removeInstance",
           "when": "view == fwSim.instances && viewItem =~ /^fwSim.instance.(placed|saved|foreign)$/",
           "group": "inline"
+        },
+        {
+          "command": "fwSim.focusObjectInEditor",
+          "when": "view == fwSim.objects && viewItem == fwSim.object.root",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.removeObject",
+          "when": "view == fwSim.objects && viewItem == fwSim.object.root",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.copyLibraryToProject",
+          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.global/",
+          "group": "1_scope@1"
+        },
+        {
+          "command": "fwSim.promoteLibraryToGlobal",
+          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.project/",
+          "group": "1_scope@1"
+        },
+        {
+          "command": "fwSim.updateLibrary",
+          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.(project|global).git$/",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.uninstallLibrary",
+          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library./",
+          "group": "inline@2"
         }
       ]
     },
     "configuration": {
       "title": "fw sim",
       "properties": {
+        "fwSim.backend": {
+          "type": "string",
+          "enum": [
+            "isaac",
+            "genesis",
+            "mujoco",
+            "mock",
+            "remote"
+          ],
+          "default": "isaac",
+          "description": "Simulator backend and runtime provider: isaac (Docker), genesis / mujoco / mock (local Python), or remote (connect to an external fw_world server)."
+        },
+        "fwSim.pythonPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Python executable used by local backends (genesis, mujoco, mock). Empty: auto-detect .venv or python3."
+        },
+        "fwSim.remoteHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Hostname or IP address of the remote fw_world server when fwSim.backend is 'remote'."
+        },
         "fwSim.image": {
           "type": "string",
           "default": "nvcr.io/nvidia/isaac-sim:6.1.0",
@@ -321,6 +526,12 @@
           "default": "",
           "scope": "machine",
           "description": "The folder on this machine that holds your robot repositories, one folder per robot named as its robot.yaml's name (<root>/franka/robot.yaml with name: franka). Required: the world mounts it read-only at /robots when it starts, and fw mounts the same folder, so set the same folder in both windows. Only robots under it can be imported; an edit shows after Reload. A change takes effect when the world restarts. Set it with \"fw sim: Set the robots root\"."
+        },
+        "fwSim.assetsRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "Global Asset Libraries root folder. Empty: ~/.local/share/fw_sim/libraries. Project-scope libraries under <world>/libraries override global libraries with the same name."
         },
         "fwSim.containerName": {
           "type": "string",
@@ -406,19 +617,30 @@
   "scripts": {
     "build": "node esbuild.mjs",
     "typecheck": "tsc -p .",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js",
+    "lint": "eslint src test",
+    "format": "prettier --write src test",
+    "format:check": "prettier --check src test",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js dist/test/auto_pause.test.js dist/test/runtime.test.js dist/test/env_manager.test.js dist/test/assets.test.js dist/test/editor.test.js",
+    "test:mock-e2e": "node esbuild.mjs && node --test dist/test/mock_e2e.test.js",
+    "test:mujoco-e2e": "node esbuild.mjs && node --test dist/test/mujoco_e2e.test.js",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"viewPort\":47840,\"rosDomainId\":79,\"renderDt\":0}' node dist/test/e2e.js",
     "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license"
   },
   "devDependencies": {
+    "@eslint/js": "^9.17.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "^22.10.0",
     "@types/vscode": "^1.90.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.24.0",
+    "eslint": "^9.17.0",
+    "eslint-config-prettier": "^10.0.1",
     "mocha": "^12.0.3",
-    "typescript": "^5.7.0"
+    "prettier": "^3.4.2",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.19.0"
   },
   "dependencies": {
     "yaml": "^2.9.1"

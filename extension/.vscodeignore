@@ -5,6 +5,8 @@ dist/test/**
 **/*.map
 tsconfig.json
 esbuild.mjs
+eslint.config.mjs
+.prettierrc
 .vscode/**
 .vscode-test/**
 extension/**

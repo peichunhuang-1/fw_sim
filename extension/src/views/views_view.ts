@@ -5,64 +5,75 @@ import * as vscode from "vscode";
 import { Viewers } from "../viewer";
 import { WorldController } from "../world_controller";
 import { describeView, loadWorld, WorldView } from "../world_file";
+import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
-export class ViewItem extends vscode.TreeItem {
-  constructor(label: string, readonly view: string, opts: Partial<vscode.TreeItem> = {}) {
-    super(label, vscode.TreeItemCollapsibleState.None);
-    Object.assign(this, opts);
+export class ViewItem extends BaseTreeItem<ViewItem> {
+  constructor(
+    label: string,
+    readonly view: string,
+    opts: Partial<vscode.TreeItem> = {},
+  ) {
+    super(label, opts);
     this.command = { command: "fwSim.openView", title: "Open the view", arguments: [view] };
   }
 }
 
-export class ViewsView implements vscode.TreeDataProvider<ViewItem> {
-  private changed = new vscode.EventEmitter<void>();
-  readonly onDidChangeTreeData = this.changed.event;
+export class ViewsView extends ReactiveTreeProvider<ViewItem> {
   private cache: { file: string; views: Record<string, WorldView> } | undefined;
 
-  constructor(private readonly ctl: WorldController, private readonly viewers: Viewers) {
-    ctl.on("change", () => this.changed.fire());
-    viewers.on("change", () => this.changed.fire());
+  constructor(
+    private readonly ctl: WorldController,
+    private readonly viewers: Viewers,
+  ) {
+    super();
+    ctl.on("change", () => this.fire());
+    viewers.on("change", () => this.fire());
   }
 
   /** Called when world.yaml changed. */
-  reload() {
+  reload(): void {
     this.cache = undefined;
-    this.changed.fire();
+    this.fire();
   }
 
   private views(): Record<string, WorldView> {
     const file = this.ctl.state.worldFile;
     if (!file) return {};
     if (this.cache?.file !== file) {
-      try { this.cache = { file, views: loadWorld(file).views }; } catch { return this.cache?.views ?? {}; }
+      try {
+        this.cache = { file, views: loadWorld(file).views };
+      } catch {
+        return this.cache?.views ?? {};
+      }
     }
     return this.cache.views;
   }
 
-  getTreeItem(i: ViewItem) {
-    return i;
-  }
-
   getChildren(): ViewItem[] {
-    const open = (n: string) => (this.viewers.panels.get(n)?.streaming ? " · showing" : this.viewers.panels.has(n) ? " · panel open" : "");
+    const open = (n: string) =>
+      this.viewers.panels.get(n)?.streaming ? " · showing" : this.viewers.panels.has(n) ? " · panel open" : "";
     const out: ViewItem[] = [];
     for (const [name, v] of Object.entries(this.views())) {
-      out.push(new ViewItem(name, name, {
-        description: describeView(v) + open(name),
-        tooltip: `world.yaml's view ${name}: ${describeView(v)}, fov ${v.fov}°\nRendered only while its panel shows it.`,
-        iconPath: new vscode.ThemeIcon("device-camera-video"),
-        contextValue: "fwSim.view.world",
-      }));
+      out.push(
+        new ViewItem(name, name, {
+          description: describeView(v) + open(name),
+          tooltip: `world.yaml's view ${name}: ${describeView(v)}, fov ${v.fov}°\nRendered only while its panel shows it.`,
+          iconPath: new vscode.ThemeIcon("device-camera-video"),
+          contextValue: "fwSim.view.world",
+        }),
+      );
     }
     for (const inst of this.ctl.state.instances) {
       for (const [cam, c] of Object.entries(inst.cameras ?? {})) {
         const name = `${inst.ns}/${cam}`;
-        out.push(new ViewItem(name, name, {
-          description: `${c.kind} ${c.width}×${c.height}${c.rate ? ` · ${c.rate} Hz` : ""}${open(name)}`,
-          tooltip: `${inst.ns}'s ${c.kind} ${cam}: the frames it publishes, no render of its own${c.kind === "depth" ? " (in false colour, near blue, far red)" : ""}`,
-          iconPath: new vscode.ThemeIcon("device-camera"),
-          contextValue: "fwSim.view.camera",
-        }));
+        out.push(
+          new ViewItem(name, name, {
+            description: `${c.kind} ${c.width}×${c.height}${c.rate ? ` · ${c.rate} Hz` : ""}${open(name)}`,
+            tooltip: `${inst.ns}'s ${c.kind} ${cam}: the frames it publishes, no render of its own${c.kind === "depth" ? " (in false colour, near blue, far red)" : ""}`,
+            iconPath: new vscode.ThemeIcon("device-camera"),
+            contextValue: "fwSim.view.camera",
+          }),
+        );
       }
     }
     return out;

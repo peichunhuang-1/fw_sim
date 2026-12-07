@@ -3,13 +3,18 @@
 
 import * as vscode from "vscode";
 import { Robots } from "../robots";
-import { WorldController } from "../world_controller";
 import { InstanceSummary } from "../world_client";
+import { WorldController } from "../world_controller";
+import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
-export class InstanceItem extends vscode.TreeItem {
-  constructor(label: string, opts: Partial<vscode.TreeItem> = {}, readonly children: InstanceItem[] = [], readonly ns?: string) {
-    super(label, children.length ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-    Object.assign(this, opts);
+export class InstanceItem extends BaseTreeItem<InstanceItem> {
+  constructor(
+    label: string,
+    opts: Partial<vscode.TreeItem> = {},
+    children: InstanceItem[] = [],
+    readonly ns?: string,
+  ) {
+    super(label, opts, children, vscode.TreeItemCollapsibleState.Collapsed);
   }
 }
 
@@ -18,28 +23,36 @@ function resources(inst: InstanceSummary): InstanceItem[] {
   for (const what of ["sensors", "actuators", "truth"] as const) {
     const built = new Set(inst.built[what]);
     const topic = (n: string) => inst.topics?.[what]?.[n] ?? "";
-    const kids = inst.declared[what].map((n) => new InstanceItem(n, {
-      description: built.has(n) ? topic(n) : "not built yet",
-      iconPath: new vscode.ThemeIcon(built.has(n) ? "check" : "circle-outline"),
-      tooltip: built.has(n) ? `${topic(n)} (fw can bind it)` : "declared in robot.yaml; the world does not build it yet, so fw cannot bind it",
-    }));
+    const kids = inst.declared[what].map(
+      (n) =>
+        new InstanceItem(n, {
+          description: built.has(n) ? topic(n) : "not built yet",
+          iconPath: new vscode.ThemeIcon(built.has(n) ? "check" : "circle-outline"),
+          tooltip: built.has(n)
+            ? `${topic(n)} (fw can bind it)`
+            : "declared in robot.yaml; the world does not build it yet, so fw cannot bind it",
+        }),
+    );
     if (kids.length) {
-      out.push(new InstanceItem(what, { description: `${built.size}/${kids.length} built`, iconPath: new vscode.ThemeIcon("symbol-field") }, kids));
+      out.push(
+        new InstanceItem(
+          what,
+          { description: `${built.size}/${kids.length} built`, iconPath: new vscode.ThemeIcon("symbol-field") },
+          kids,
+        ),
+      );
     }
   }
   return out;
 }
 
-export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
-  private changed = new vscode.EventEmitter<void>();
-  readonly onDidChangeTreeData = this.changed.event;
-
-  constructor(private readonly ctl: WorldController, private readonly robots: Robots) {
-    ctl.on("change", () => this.changed.fire());
-  }
-
-  getTreeItem(i: InstanceItem) {
-    return i;
+export class InstancesView extends ReactiveTreeProvider<InstanceItem> {
+  constructor(
+    private readonly ctl: WorldController,
+    private readonly robots: Robots,
+  ) {
+    super();
+    ctl.on("change", () => this.fire());
   }
 
   getChildren(i?: InstanceItem): InstanceItem[] {
@@ -51,27 +64,52 @@ export class InstancesView implements vscode.TreeDataProvider<InstanceItem> {
       const inst = live.get(s.ns);
       live.delete(s.ns);
       const state = inst ? "in the world" : running ? "not placed (see the log)" : "placed when the world starts";
-      const item = new InstanceItem(s.ns, {
-        description: `${inst?.robot ?? ""} · ${state}`.replace(/^ · /, ""),
-        tooltip: `${s.folder}\n${state}`,
-        iconPath: new vscode.ThemeIcon(inst ? "robot" : "circle-slash"),
-        contextValue: inst ? "fwSim.instance.placed" : "fwSim.instance.saved",
-      }, [new InstanceItem("folder", {
-        description: s.folder + (inst ? " · mounted" : ""),
-        tooltip: inst ? `in the robots root, mounted read-only at ${inst.path.replace(/\/[^/]*$/, "")}: Reload places what is in the folder now` : undefined,
-        iconPath: new vscode.ThemeIcon("folder"),
-      }), ...(inst ? resources(inst) : [])], s.ns);
+      const item = new InstanceItem(
+        s.ns,
+        {
+          description: `${inst?.robot ?? ""} · ${state}`.replace(/^ · /, ""),
+          tooltip: `${s.folder}\n${state}`,
+          iconPath: new vscode.ThemeIcon(inst ? "robot" : "circle-slash"),
+          contextValue: inst ? "fwSim.instance.placed" : "fwSim.instance.saved",
+        },
+        [
+          new InstanceItem("folder", {
+            description: s.folder + (inst ? " · mounted" : ""),
+            tooltip: inst
+              ? `in the robots root, mounted read-only at ${inst.path.replace(/\/[^/]*$/, "")}: Reload places what is in the folder now`
+              : undefined,
+            iconPath: new vscode.ThemeIcon("folder"),
+          }),
+          ...(inst ? resources(inst) : []),
+        ],
+        s.ns,
+      );
       item.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
       out.push(item);
     }
-    for (const inst of live.values()) { // placed by someone else (another window, a script, a test)
-      out.push(new InstanceItem(inst.ns, {
-        description: `${inst.robot} · placed by someone else, not in world.yaml`,
-        tooltip: `${inst.ns} is in the world but not in world.yaml, so it is gone after the world restarts.\n` +
-          `Built from ${inst.path} (inside the world).\nKeep: write it into world.yaml. Remove: take it out of the world.`,
-        iconPath: new vscode.ThemeIcon("warning"),
-        contextValue: "fwSim.instance.foreign",
-      }, [new InstanceItem("robot.yaml in the world", { description: inst.path, iconPath: new vscode.ThemeIcon("file") }), ...resources(inst)], inst.ns));
+    for (const inst of live.values()) {
+      // placed by someone else (another window, a script, a test)
+      out.push(
+        new InstanceItem(
+          inst.ns,
+          {
+            description: `${inst.robot} · placed by someone else, not in world.yaml`,
+            tooltip:
+              `${inst.ns} is in the world but not in world.yaml, so it is gone after the world restarts.\n` +
+              `Built from ${inst.path} (inside the world).\nKeep: write it into world.yaml. Remove: take it out of the world.`,
+            iconPath: new vscode.ThemeIcon("warning"),
+            contextValue: "fwSim.instance.foreign",
+          },
+          [
+            new InstanceItem("robot.yaml in the world", {
+              description: inst.path,
+              iconPath: new vscode.ThemeIcon("file"),
+            }),
+            ...resources(inst),
+          ],
+          inst.ns,
+        ),
+      );
     }
     return out;
   }

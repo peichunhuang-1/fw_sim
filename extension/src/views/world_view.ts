@@ -2,13 +2,20 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
+import { formatSeconds, secs } from "../shared/format";
 import { ControllerState, WorldController } from "../world_controller";
+import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
-class Item extends vscode.TreeItem {
-  constructor(label: string, description?: string, opts: Partial<vscode.TreeItem> = {}, readonly children: Item[] = []) {
-    super(label, children.length ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
-    this.description = description;
-    Object.assign(this, opts);
+export { secs };
+
+class WorldTreeItem extends BaseTreeItem<WorldTreeItem> {
+  constructor(
+    label: string,
+    description?: string,
+    opts: Partial<vscode.TreeItem> = {},
+    children: WorldTreeItem[] = [],
+  ) {
+    super(label, { description, ...opts }, children, vscode.TreeItemCollapsibleState.Expanded);
   }
 }
 
@@ -24,60 +31,99 @@ const PHASE: Record<ControllerState["phase"], [string, string]> = {
   elsewhere: ["another folder's world is running", "warning"],
 };
 
-export function secs(t_ns: number): string {
-  return `${(t_ns / 1e9).toFixed(3)} s`;
-}
-
-export class WorldView implements vscode.TreeDataProvider<Item> {
-  private changed = new vscode.EventEmitter<void>();
-  readonly onDidChangeTreeData = this.changed.event;
-
+export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
   constructor(private readonly ctl: WorldController) {
-    ctl.on("change", () => this.changed.fire());
+    super();
+    ctl.on("change", () => this.fire());
   }
 
-  getTreeItem(i: Item) {
-    return i;
-  }
-
-  getChildren(i?: Item): Item[] {
+  getChildren(i?: WorldTreeItem): WorldTreeItem[] {
     if (i) return i.children;
     const s = this.ctl.state;
     const c = s.config;
     // no world in this window: nothing, so the view's welcome (create one, open a folder) shows
     if (!s.worldFile && !["running", "starting", "stopping", "elsewhere"].includes(s.phase)) return [];
     const [label, icon] = PHASE[s.phase];
-    const top: Item[] = [];
-    let phase = label;
-    if (s.phase === "running" && s.status?.paused) phase = "paused";
-    top.push(new Item("World", phase, {
-      iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
-      tooltip: s.detail ?? phase,
-      contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
-    }));
-    if (s.detail) top.push(new Item("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
+    const top: WorldTreeItem[] = [];
+    let phase = s.phase === "running" && s.status?.paused ? "paused" : label;
+    if (!s.usesDocker && s.phase === "no-image") phase = "not installed: prepare environment";
+    if (!s.usesDocker && s.phase === "pulling") phase = "installing environment";
+    top.push(
+      new WorldTreeItem("World", phase, {
+        iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
+        tooltip: s.detail ?? phase,
+        contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
+      }),
+    );
+    if (s.detail)
+      top.push(new WorldTreeItem("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
     if (s.worldFile) {
-      top.push(new Item("world.yaml", s.worldFile + (s.worldChanged ? " · changed: applies at the next pause" : ""), {
-        iconPath: new vscode.ThemeIcon(s.worldChanged ? "diff-modified" : "file"),
-        command: { command: "fwSim.openWorld", title: "Open world.yaml" },
-        tooltip: s.worldChanged ? "world.yaml changed while the world runs: the change applies when you pause it" : "this window's world",
-      }));
+      top.push(
+        new WorldTreeItem("world.yaml", s.worldFile + (s.worldChanged ? " · changed: applies at the next pause" : ""), {
+          iconPath: new vscode.ThemeIcon(s.worldChanged ? "diff-modified" : "file"),
+          command: { command: "fwSim.openWorld", title: "Open world.yaml" },
+          tooltip: s.worldChanged
+            ? "world.yaml changed while the world runs: the change applies when you pause it"
+            : "this window's world",
+        }),
+      );
     }
     if (s.status) {
       const st = s.status;
-      top.push(new Item("Time", `${secs(st.t_ns)} · step ${st.k} · epoch ${st.epoch}`, { iconPath: new vscode.ThemeIcon("clock") }));
-      top.push(new Item("Speed", `${st.rtf.toFixed(2)}× realtime (target ${st.rtf_target || "max"})`, { iconPath: new vscode.ThemeIcon("dashboard") }));
-      top.push(new Item("Mode", `${st.mode} · physics ${st.physics_dt * 1e3} ms · render ${st.render_dt ? `${(st.render_dt * 1e3).toFixed(1)} ms` : "on demand"}`, { iconPath: new vscode.ThemeIcon("settings") }));
+      top.push(
+        new WorldTreeItem("Time", `${formatSeconds(st.t_ns)} · step ${st.k} · epoch ${st.epoch}`, {
+          iconPath: new vscode.ThemeIcon("clock"),
+        }),
+      );
+      top.push(
+        new WorldTreeItem("Speed", `${st.rtf.toFixed(2)}× realtime (target ${st.rtf_target || "max"})`, {
+          iconPath: new vscode.ThemeIcon("dashboard"),
+        }),
+      );
+      top.push(
+        new WorldTreeItem(
+          "Mode",
+          `${st.mode} · physics ${st.physics_dt * 1e3} ms · render ${st.render_dt ? `${(st.render_dt * 1e3).toFixed(1)} ms` : "on demand"}`,
+          { iconPath: new vscode.ThemeIcon("settings") },
+        ),
+      );
     }
     const env = rosEnv(c);
-    top.push(new Item("Environment", undefined, { iconPath: new vscode.ThemeIcon("server-environment") }, [
-      new Item("Image", s.image, { iconPath: new vscode.ThemeIcon(s.imagePresent ? "check" : "cloud-download"), tooltip: s.imagePresent ? "present" : "not pulled" }),
-      new Item("Container", `${c.containerName} (${s.container})`, { iconPath: new vscode.ThemeIcon("vm") }),
-      new Item("ROS_DOMAIN_ID", env.ROS_DOMAIN_ID),
-      new Item("RMW", env.RMW_IMPLEMENTATION),
-      ...(env.ROS_DISCOVERY_SERVER ? [new Item("Discovery server", env.ROS_DISCOVERY_SERVER)] : []),
-      new Item("Control port", String(c.controlPort)),
-    ]));
+    const runtimeItems: WorldTreeItem[] = [
+      new WorldTreeItem("Backend", s.backendLabel, {
+        iconPath: new vscode.ThemeIcon("layers"),
+        command: { command: "fwSim.selectBackend", title: "Select simulator backend" },
+        tooltip: "Click to switch simulator backend (fwSim.backend)",
+      }),
+    ];
+    if (s.usesDocker) {
+      runtimeItems.push(
+        new WorldTreeItem("Image", s.image, {
+          iconPath: new vscode.ThemeIcon(s.imagePresent ? "check" : "cloud-download"),
+          tooltip: s.imagePresent ? "present" : "not pulled",
+        }),
+        new WorldTreeItem("Container", `${c.containerName} (${s.container})`, { iconPath: new vscode.ThemeIcon("vm") }),
+      );
+    } else if (s.backend === "remote") {
+      runtimeItems.push(
+        new WorldTreeItem("Remote host", `${c.remoteHost}:${c.controlPort}`, {
+          iconPath: new vscode.ThemeIcon("remote"),
+        }),
+      );
+    } else {
+      runtimeItems.push(
+        new WorldTreeItem("Python", c.pythonPath || "auto-detect", { iconPath: new vscode.ThemeIcon("terminal") }),
+      );
+    }
+    top.push(
+      new WorldTreeItem("Environment", undefined, { iconPath: new vscode.ThemeIcon("server-environment") }, [
+        ...runtimeItems,
+        new WorldTreeItem("ROS_DOMAIN_ID", env.ROS_DOMAIN_ID),
+        new WorldTreeItem("RMW", env.RMW_IMPLEMENTATION),
+        ...(env.ROS_DISCOVERY_SERVER ? [new WorldTreeItem("Discovery server", env.ROS_DISCOVERY_SERVER)] : []),
+        new WorldTreeItem("Control port", String(c.controlPort)),
+      ]),
+    );
     return top;
   }
 }
