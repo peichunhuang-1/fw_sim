@@ -19,6 +19,7 @@ import {
 import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
 
 const LOCAL_BOOT_TIMEOUT_MS = 60_000;
+const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000; // first launch compiles Metal/CUDA kernels (~1-2 min)
 
 export function resolvePythonBin(
   config: WorldConfig,
@@ -172,8 +173,11 @@ export class LocalProcessRuntime implements SimulatorRuntime {
     });
 
     return {
-      detail: `${this.label} is starting…`,
-      bootTimeoutMs: LOCAL_BOOT_TIMEOUT_MS,
+      detail:
+        this.kind === "genesis"
+          ? `${this.label} is starting (first launch compiles GPU kernels: ~1-2 min)…`
+          : `${this.label} is starting…`,
+      bootTimeoutMs: this.kind === "genesis" ? GENESIS_BOOT_TIMEOUT_MS : LOCAL_BOOT_TIMEOUT_MS,
       logProcess: proc,
     };
   }

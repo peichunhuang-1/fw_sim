@@ -242,9 +242,12 @@ class GenesisBackend(SceneBackedSimBackend):
             for jname in sorted(all_joints):
                 try:
                     jnt = entity.get_joint(jname)
-                    if jnt is not None and getattr(jnt, "dof_idx_local", None) is not None:
-                        idx = jnt.dof_idx_local
-                        dof_map[jname] = int(idx[0] if isinstance(idx, (list, tuple, np.ndarray)) else idx)
+                    if jnt is not None:
+                        idx = getattr(jnt, "dofs_idx_local", None)
+                        if idx is None:
+                            idx = getattr(jnt, "dof_idx_local", None)
+                        if idx is not None and (not hasattr(idx, "__len__") or len(idx) > 0):
+                            dof_map[jname] = int(idx[0] if isinstance(idx, (list, tuple, np.ndarray)) else idx)
                 except Exception:
                     continue
             self._robot_dofs[ns] = dof_map

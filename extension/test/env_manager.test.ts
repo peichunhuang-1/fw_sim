@@ -7,7 +7,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { backendContainerRunArgs } from "../src/docker";
-import { checkBackendImports, managedPythonPath, requirementsFile } from "../src/runtime/env_manager";
+import {
+  checkBackendImports,
+  findSuitablePython,
+  managedPythonPath,
+  minPythonVersion,
+  requirementsFile,
+  versionAtLeast,
+} from "../src/runtime/env_manager";
 import { LocalProcessRuntime, resolvePythonBin } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
 
@@ -79,4 +86,17 @@ test("backendContainerRunArgs configures lightweight MuJoCo (CPU) and Genesis (G
   });
   assert.ok(genArgs.includes("--gpus"));
   assert.ok(genArgs.includes("fw-sim-genesis:humble"));
+});
+
+test("minPythonVersion and findSuitablePython require Python 3.12+ for Genesis on macOS", async () => {
+  assert.deepEqual(minPythonVersion("genesis", "darwin"), [3, 12]);
+  assert.deepEqual(minPythonVersion("genesis", "linux"), [3, 10]);
+  assert.deepEqual(minPythonVersion("mujoco", "darwin"), [3, 10]);
+  assert.equal(versionAtLeast([3, 12], [3, 12]), true);
+  assert.equal(versionAtLeast([3, 9], [3, 12]), false);
+
+  const found = await findSuitablePython("genesis");
+  if (found) {
+    assert.equal(versionAtLeast(found.version, minPythonVersion("genesis")), true);
+  }
 });
