@@ -92,7 +92,7 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(missing, []);
   });
 
-  test("no world: the World section shows its hints; Create a default world here writes this window's world.yaml", async () => {
+  test("no world: the World section's hover says so; Create a default world here writes this window's world.yaml", async () => {
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     const file = path.join(ws, "world.yaml");
     assert.ok(!fs.existsSync(file), "the test workspace starts without a world");
@@ -109,8 +109,10 @@ suite("fw sim in VS Code", () => {
       sections.map((i: vscode.TreeItem) => i.label),
       ["World", "Objects", "Asset Libraries", "Robots", "Views", "fw launches"],
     );
-    const hints = api.sidebar.getChildren(sections[0]);
-    assert.ok(hints.some((i: vscode.TreeItem) => i.command?.command === "fwSim.createWorld"));
+    // what a section has to say is text in its header's hover, apart from its buttons
+    assert.ok(api.sidebar.notes("world").some((n: { text: string }) => /No world/.test(n.text)));
+    const tip = api.sidebar.getTreeItem(sections[0]).tooltip as vscode.MarkdownString;
+    assert.ok(/No world/.test(tip.value) && !/command:/.test(tip.value), tip.value);
     await vscode.commands.executeCommand("fwSim.createWorld");
     assert.ok(fs.existsSync(file) && /^fw_world: 1$/m.test(fs.readFileSync(file, "utf8")), "a default world.yaml");
     assert.strictEqual(api.ctl.state.worldFile, file);
@@ -314,6 +316,12 @@ suite("fw sim in VS Code", () => {
     );
     ch.panel.dispose();
     assert.deepStrictEqual(await closedInWorld(), []);
+
+    // Remove (the item's trash button): out of world.yaml and the list
+    const item = api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1");
+    await vscode.commands.executeCommand("fwSim.removeView", item);
+    assert.doesNotMatch(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1:/);
+    assert.ok(!labels(api.views.views.getChildren()).some((l) => l.startsWith("chase_r1")));
   });
 
   test("fw launches: a box that said hello, and one the world refused with its reason", async () => {

@@ -1,4 +1,4 @@
-// Spectator view commands: open existing view panels and add new views to world.yaml.
+// Spectator view commands: open existing view panels, add views to world.yaml and remove them.
 
 import * as vscode from "vscode";
 import { FOLLOW_OFFSET, NAME, NAME_RULE, VIEW_FOV } from "../shared/constants";
@@ -59,5 +59,21 @@ export function registerViewCommands(
     viewsView.reload();
     if (ctl.running) await ctl.request("set_views", { views: loadWorld(file).views });
     viewers.open(name);
+  });
+
+  // world.yaml's views only: a robot's camera is its robot.yaml's, and goes with the robot
+  cmd("fwSim.removeView", "remove view", async (arg?: unknown) => {
+    const file = ctl.worldFile();
+    const typed = arg as string | { view: string } | undefined;
+    const name =
+      (typeof typed === "string" ? typed : typed?.view) ??
+      (await ui.pick(Object.keys(loadWorld(file).views), "The view to remove from world.yaml"));
+    if (!name) return;
+    if (!loadWorld(file).views[name]) throw new Error(`${name} is not one of world.yaml's views`);
+    viewers.panels.get(name)?.panel.dispose();
+    setEntry(file, "views", name, undefined);
+    out.appendLine(`world.yaml: view ${name} removed`);
+    viewsView.reload();
+    if (ctl.running) await ctl.request("set_views", { views: loadWorld(file).views });
   });
 }

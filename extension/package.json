@@ -230,6 +230,12 @@
         "title": "Uninstall Asset Library",
         "category": "fw sim",
         "icon": "$(trash)"
+      },
+      {
+        "command": "fwSim.removeView",
+        "title": "Remove the view from world.yaml",
+        "category": "fw sim",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -333,6 +339,16 @@
           "command": "fwSim.addView",
           "when": "view == fwSim.sidebar && fwSim.world == found",
           "group": "3_robots@2"
+        },
+        {
+          "command": "workbench.action.files.openFolder",
+          "when": "view == fwSim.sidebar && fwSim.world == none",
+          "group": "1_world@0"
+        },
+        {
+          "command": "fwSim.createWorld",
+          "when": "view == fwSim.sidebar && fwSim.world == none",
+          "group": "1_world@0"
         }
       ],
       "commandPalette": [
@@ -361,7 +377,7 @@
         {
           "command": "fwSim.openView",
           "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.view\\./",
-          "group": "inline"
+          "group": "inline@1"
         },
         {
           "command": "fwSim.keepInstance",
@@ -452,6 +468,21 @@
           "command": "fwSim.addView",
           "when": "view == fwSim.sidebar && viewItem == fwSim.section.views && fwSim.world == found",
           "group": "inline@1"
+        },
+        {
+          "command": "fwSim.createWorld",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.world && fwSim.world == none",
+          "group": "inline@0"
+        },
+        {
+          "command": "fwSim.pullImage",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.world && fwSim.phase == no-image",
+          "group": "inline@0"
+        },
+        {
+          "command": "fwSim.removeView",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.view.world",
+          "group": "inline@2"
         }
       ]
     },

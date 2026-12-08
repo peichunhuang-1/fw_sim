@@ -61,8 +61,7 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
         contextValue: "world.backend",
       }),
     );
-    if (s.detail)
-      top.push(new WorldTreeItem("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
+    // s.detail is a note in the World section's header (sidebar_view.ts)
     if (s.worldFile) {
       top.push(
         new WorldTreeItem("world.yaml", s.worldFile + (s.worldChanged ? " · changed: applies at the next pause" : ""), {

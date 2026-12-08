@@ -45,12 +45,21 @@ export function activate(ctx: vscode.ExtensionContext) {
   };
   // one tree for all six: one scrollbar, and a section opens in place (sidebar_view.ts)
   const sidebar = new SidebarView(ctl, views);
+  const sidebarTree = vscode.window.createTreeView("fwSim.sidebar", {
+    treeDataProvider: sidebar,
+    showCollapseAll: true,
+  });
   editor.setChangeHook(() => {
     views.objects.reload();
     views.assets.reload();
   });
   ctx.subscriptions.push(
-    vscode.window.createTreeView("fwSim.sidebar", { treeDataProvider: sidebar, showCollapseAll: true }),
+    sidebarTree,
+    sidebar,
+    vscode.window.registerFileDecorationProvider(sidebar),
+    sidebar.onDidChangeProblems((n) => {
+      sidebarTree.badge = n ? { value: n, tooltip: `fw sim: ${n} warning(s) or error(s)` } : undefined;
+    }),
     { dispose: () => viewers.dispose() },
     { dispose: () => editor.dispose() },
   );
@@ -98,6 +107,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
       void ctl.refresh();
+      views.assets.reload(); // the global libraries' folder may have moved
       if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
         void vscode.window
           .showInformationMessage("fw sim: the new settings apply when the world restarts.", "Restart")

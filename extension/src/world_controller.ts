@@ -135,7 +135,15 @@ export class WorldController extends EventEmitter {
   /** Looks for this window's world (world.yaml at the root of one of its folders). */
   locate(): string | undefined {
     const r = locateWorld(this.folders(), this.chosen);
-    this.set({ worldFile: r.file, worldProblem: r.problem, worldCandidates: r.candidates });
+    const s = this.state;
+    // only on a change: the views ask for the world while they list, and a change makes them list again
+    if (
+      s.worldFile !== r.file ||
+      s.worldProblem !== r.problem ||
+      JSON.stringify(s.worldCandidates) !== JSON.stringify(r.candidates)
+    ) {
+      this.set({ worldFile: r.file, worldProblem: r.problem, worldCandidates: r.candidates });
+    }
     return r.file;
   }
 
