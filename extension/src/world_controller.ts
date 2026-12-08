@@ -16,6 +16,7 @@ import { SessionRegistry } from "./runtime/session_registry";
 import { SimulatorRuntime } from "./runtime/types";
 import { configProblems, WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
+import { stripAnsi } from "./shared/streams";
 import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, World, WorldIR } from "./shared/types";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 import { loadWorld, locateWorld, wire, worldKey } from "./world_file";
@@ -160,7 +161,7 @@ export class WorldController extends EventEmitter {
   }
 
   log(text: string) {
-    this.out.appendLine(text);
+    this.out.appendLine(stripAnsi(text));
   }
 
   /** Inspects the active runtime: availability, image/process state; attaches if already running. */
@@ -352,7 +353,7 @@ export class WorldController extends EventEmitter {
     const config = this.state.config;
     const rt = this.runtime;
     if (!this.logProc) {
-      const lp = rt.followLogs(config, (l) => this.out.appendLine(l), new Date().toISOString());
+      const lp = rt.followLogs(config, (l) => this.log(l), new Date().toISOString());
       if (lp) {
         this.logProc = lp;
         lp.on("close", () => {

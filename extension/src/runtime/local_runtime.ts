@@ -143,6 +143,7 @@ export class LocalProcessRuntime implements SimulatorRuntime {
     const args = localProcessArgs(config, this.kind, this.noRos);
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      NO_COLOR: "1",
       ...config.env,
       PYTHONPATH: process.env.PYTHONPATH ? `${worldDir}${path.delimiter}${process.env.PYTHONPATH}` : worldDir,
       FW_SIM_WORLD: world.json,

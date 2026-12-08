@@ -128,7 +128,10 @@ class GenesisBackend(SceneBackedSimBackend):
         gs: Any = self._gs
         if not _GS_INITIALIZED:
             backend = self._resolve_device_backend(gs)
-            gs.init(backend=backend)
+            try:
+                gs.init(backend=backend, theme="raw")
+            except TypeError:
+                gs.init(backend=backend)
             _GS_INITIALIZED = True
         return gs
 

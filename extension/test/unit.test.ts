@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { bootCrash, CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
 import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
+import { createLineSplitter, stripAnsi } from "../src/shared/streams";
 
 const config: WorldConfig = {
   ...DEFAULTS,
@@ -157,4 +158,16 @@ test("bootCrash: Isaac's crash while starting is told apart from other exits", (
     undefined,
   );
   assert.equal(bootCrash("[fw_sim t=0.000s k=0 epoch=0] world 'fw_sim' up\n"), undefined);
+});
+
+test("stripAnsi & createLineSplitter clean ANSI color codes from process output", () => {
+  const esc = String.fromCharCode(0x1b);
+  const raw = `${esc}[38;5;159m[Genesis] [INFO] Building scene ${esc}[38;5;121m${esc}[3m<31ef029>${esc}[0m${esc}[38;5;159m...${esc}[0m`;
+  assert.equal(stripAnsi(raw), "[Genesis] [INFO] Building scene <31ef029>...");
+
+  const lines: string[] = [];
+  const s = createLineSplitter((l) => lines.push(l), true);
+  s.feed(`${raw}\n${esc}[0m   \nplain line`);
+  s.flush();
+  assert.deepEqual(lines, ["[Genesis] [INFO] Building scene <31ef029>...", "plain line"]);
 });

@@ -153,10 +153,12 @@ def _make_fake_genesis():
     gs.metal = "metal"
     gs.gpu = "gpu"
     gs.init_calls = []
+    gs.init_kwargs = []
     gs.scenes = []
 
-    def _init(backend=None):
+    def _init(backend=None, **kwargs):
         gs.init_calls.append(backend)
+        gs.init_kwargs.append({"backend": backend, **kwargs})
 
     def _scene(**kwargs):
         s = _FakeScene(**kwargs)
@@ -211,6 +213,7 @@ class GenesisBackendTest(unittest.TestCase):
 
         b.startup(self._world_ir())
         self.assertEqual(self.gs.init_calls, ["cpu"])
+        self.assertEqual(self.gs.init_kwargs[0].get("theme"), "raw")
         self.assertEqual(len(self.gs.scenes), 1)
         scene = self.gs.scenes[0]
         self.assertTrue(scene.built)
