@@ -11,10 +11,11 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 from fw_world import protocol
-from fw_world.backends.mujoco.backend import MuJoCoBackend
+from fw_world.backends.mujoco.backend import MuJoCoBackend, configure_headless_gl
 
 ROVER_YAML = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml"))
 
+configure_headless_gl()
 try:
     import mujoco  # noqa: F401  # pyright: ignore[reportMissingImports]
 
@@ -128,6 +129,41 @@ class MuJoCoBackendRealTest(unittest.TestCase):
         self.assertEqual(frame.rgb.dtype, np.uint8)
         self.assertGreater(int(frame.rgb.max()), 0, "rendered image should not be all black")
         b.shutdown()
+
+
+class ConfigureHeadlessGLTest(unittest.TestCase):
+    def test_selects_egl_or_osmesa_on_headless_linux_and_respects_override(self):
+        from unittest import mock
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("fw_world.backends.mujoco.backend.sys.platform", "linux"),
+            mock.patch("fw_world.backends.mujoco.backend.ctypes.util.find_library", side_effect=lambda n: "libEGL.so.1" if n == "EGL" else None),
+        ):
+            self.assertEqual(configure_headless_gl(), "egl")
+            self.assertEqual(os.environ.get("MUJOCO_GL"), "egl")
+
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("fw_world.backends.mujoco.backend.sys.platform", "linux"),
+            mock.patch("fw_world.backends.mujoco.backend.ctypes.util.find_library", side_effect=lambda n: "libOSMesa.so" if n == "OSMesa" else None),
+        ):
+            self.assertEqual(configure_headless_gl(), "osmesa")
+            self.assertEqual(os.environ.get("MUJOCO_GL"), "osmesa")
+
+        with (
+            mock.patch.dict(os.environ, {"MUJOCO_GL": "glfw"}, clear=True),
+            mock.patch("fw_world.backends.mujoco.backend.sys.platform", "linux"),
+        ):
+            self.assertEqual(configure_headless_gl(), "glfw")
+            self.assertEqual(os.environ.get("MUJOCO_GL"), "glfw")
+
+        with (
+            mock.patch.dict(os.environ, {"DISPLAY": ":0"}, clear=True),
+            mock.patch("fw_world.backends.mujoco.backend.sys.platform", "linux"),
+        ):
+            self.assertIsNone(configure_headless_gl())
+            self.assertNotIn("MUJOCO_GL", os.environ)
 
 
 if __name__ == "__main__":

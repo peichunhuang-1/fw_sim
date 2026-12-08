@@ -11,7 +11,10 @@ Key design points:
 
 from __future__ import annotations
 
+import ctypes.util
 import math
+import os
+import sys
 from typing import Any
 
 import numpy as np
@@ -45,6 +48,30 @@ DEFAULT_GAINS = {
 }
 
 
+def configure_headless_gl() -> str | None:
+    """Configure `MUJOCO_GL` for headless Linux before importing `mujoco`.
+
+    On Linux without `DISPLAY`/`WAYLAND_DISPLAY` (e.g. SSH, Remote VS Code, containers), MuJoCo's
+    default GLFW backend fails because X11 has no display. Prefer hardware/Mesa `egl`, falling back
+    to `osmesa` when `libEGL` is unavailable. Respects any explicit `MUJOCO_GL` set by the user.
+    """
+    existing = os.environ.get("MUJOCO_GL", "").strip()
+    if existing:
+        return existing
+    if not sys.platform.startswith("linux"):
+        return None
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    if ctypes.util.find_library("EGL"):
+        choice = "egl"
+    elif ctypes.util.find_library("OSMesa"):
+        choice = "osmesa"
+    else:
+        choice = "egl"
+    os.environ["MUJOCO_GL"] = choice
+    return choice
+
+
 class MuJoCoBackend(SceneBackedSimBackend):
     """SimBackend powered by Google DeepMind MuJoCo (`mujoco` >= 3.2)."""
 
@@ -71,6 +98,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _ensure_mj(self) -> Any:
         if self._mj is None:
+            configure_headless_gl()
             try:
                 import mujoco  # pyright: ignore[reportMissingImports]
             except ImportError as e:
@@ -499,6 +527,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
         key = (int(width), int(height))
         renderer = self._renderers.get(key)
         if renderer is None:
+            if key[0] > self._model.vis.global_.offwidth:
+                self._model.vis.global_.offwidth = key[0]
+            if key[1] > self._model.vis.global_.offheight:
+                self._model.vis.global_.offheight = key[1]
             renderer = mj.Renderer(self._model, height=key[1], width=key[0])
             self._renderers[key] = renderer
 

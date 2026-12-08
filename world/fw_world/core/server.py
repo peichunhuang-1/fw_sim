@@ -237,7 +237,12 @@ class GenericWorldServer:
         srv = FrameStreamServer("127.0.0.1", self._allocate_view_port())
         ov = _OpenHttpView(name, kind, w, h, srv)
         self.open_views[name] = ov
-        self._push_view_frame(ov, time.monotonic())
+        try:
+            self._push_view_frame(ov, time.monotonic())
+        except Exception:
+            self.open_views.pop(name, None)
+            srv.close()
+            raise
         return {"url": srv.url, "transport": "mjpeg_http", "width": w, "height": h, "kind": kind}
 
     def _close_view(self, name: str, why: str = "closed") -> None:
