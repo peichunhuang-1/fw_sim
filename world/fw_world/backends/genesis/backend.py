@@ -161,6 +161,10 @@ class GenesisBackend(SceneBackedSimBackend):
             "sim_options": gs.options.SimOptions(dt=dt, gravity=(0.0, 0.0, -9.81)),
             "show_viewer": False,
         }
+        if hasattr(gs.options, "ProfilingOptions"):
+            scene_kwargs["profiling_options"] = gs.options.ProfilingOptions(show_FPS=False)
+        else:
+            scene_kwargs["show_FPS"] = False
         renderer = self._make_renderer(gs)
         if renderer is not None:
             scene_kwargs["renderer"] = renderer

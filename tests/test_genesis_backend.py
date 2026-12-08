@@ -165,7 +165,10 @@ def _make_fake_genesis():
 
     gs.init = _init
     gs.Scene = _scene
-    gs.options = types.SimpleNamespace(SimOptions=lambda **kw: kw)
+    gs.options = types.SimpleNamespace(
+        SimOptions=lambda **kw: kw,
+        ProfilingOptions=lambda **kw: kw,
+    )
     gs.renderers = types.SimpleNamespace(Rasterizer=lambda: "rasterizer", RayTracer=lambda: "raytracer")
     gs.morphs = types.SimpleNamespace(
         Plane=lambda **kw: {"kind": "plane", **kw},
@@ -211,6 +214,7 @@ class GenesisBackendTest(unittest.TestCase):
         self.assertEqual(len(self.gs.scenes), 1)
         scene = self.gs.scenes[0]
         self.assertTrue(scene.built)
+        self.assertEqual(scene.kwargs.get("profiling_options"), {"show_FPS": False})
         kinds = [e.morph["kind"] for e in scene.entities]
         self.assertEqual(kinds, ["plane", "box", "urdf"])
 
