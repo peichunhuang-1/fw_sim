@@ -46,7 +46,7 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   statsEl.addEventListener("click", () => {
     detail = !detail;
     vscode.setState({ ...(vscode.getState() || {}), detail });
-    statsEl.classList.toggle("open", !!(cfg && detail));
+    renderStats(); // at once, with the last second's numbers: not at the next tick
   });
   let dec = null, cfg = null, waitKey = true, decoded = 0, errors = 0, shown = 0, lastShown = performance.now(), size = "";
   function configure() {
@@ -100,9 +100,9 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     if (s !== size) { size = s; vscode.postMessage({ type: "size", width: Math.round(document.body.clientWidth * r), height: Math.round(document.body.clientHeight * r) }); }
   };
   new ResizeObserver(report).observe(document.body);
-  setInterval(() => {
-    const now = performance.now(), fps = shown * 1000 / (now - lastShown);
-    shown = 0; lastShown = now;
+  let lastFps = 0; // the fps over the last second (renderStats between ticks)
+  function renderStats() {
+    const now = performance.now(), fps = lastFps;
     // closed: the fps shown here; open (a click): made in the world → received by the extension → shown here, so
     // where the rate falls is where the time goes
     let text = cfg ? fps.toFixed(0) + " fps" : "";
@@ -117,7 +117,13 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     }
     statsEl.textContent = text;
     statsEl.classList.toggle("open", !!(cfg && detail));
-    vscode.postMessage({ type: "stats", decoded, fps, errors, queue: dec ? dec.decodeQueueSize : 0 });
+  }
+  setInterval(() => {
+    const now = performance.now();
+    lastFps = shown * 1000 / (now - lastShown);
+    shown = 0; lastShown = now;
+    renderStats();
+    vscode.postMessage({ type: "stats", decoded, fps: lastFps, errors, queue: dec ? dec.decodeQueueSize : 0 });
   }, 1000);
   // a free view: orbit about look_at, pan, zoom; the pose goes to the world, the picture follows
   const MOVE_MS = 33;
