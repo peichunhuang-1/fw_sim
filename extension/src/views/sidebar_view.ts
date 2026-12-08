@@ -66,6 +66,8 @@ export class SidebarView implements vscode.TreeDataProvider<vscode.TreeItem> {
   readonly sections: SectionItem[];
   /** Which section an item a provider returned belongs to, to ask that provider for its children. */
   private readonly owner = new WeakMap<vscode.TreeItem, SectionItem>();
+  /** Each section's signature() when it was last refreshed. */
+  private readonly shown = new Map<SectionItem, string>();
 
   constructor(ctl: WorldController, p: Record<SectionKey, Provider>) {
     const found = () => !!ctl.state.worldFile;
@@ -180,9 +182,35 @@ export class SidebarView implements vscode.TreeDataProvider<vscode.TreeItem> {
       },
     ];
     this.sections = specs.map((s) => new SectionItem(s));
+    // The world's tick comes every second, paused too, and every provider fires on it. A refresh shows the view's
+    // progress line, so a section is refreshed only when what it shows changed.
     for (const section of this.sections) {
-      section.spec.provider.onDidChangeTreeData(() => this.changed.fire(section));
+      section.spec.provider.onDidChangeTreeData(() => {
+        const sig = this.signature(section);
+        if (sig === this.shown.get(section)) return;
+        this.shown.set(section, sig);
+        this.changed.fire(section);
+      });
     }
+  }
+
+  /** What a section shows, its header's description and every item under it, as one string. */
+  private signature(section: SectionItem): string {
+    const parts: string[] = [];
+    const walk = (items: vscode.TreeItem[], depth: number) => {
+      for (const i of items) {
+        const icon = i.iconPath instanceof vscode.ThemeIcon ? i.iconPath.id : "";
+        const tip = typeof i.tooltip === "string" ? i.tooltip : "";
+        parts.push(
+          JSON.stringify([depth, i.label, i.description, icon, i.contextValue, tip, i.collapsibleState, i.command]),
+        );
+        if (!(i instanceof HintItem) && i.collapsibleState) walk(section.spec.provider.getChildren(i), depth + 1);
+      }
+    };
+    const kids = this.safeChildren(section);
+    parts.push(section.spec.describe(kids));
+    walk(kids.length ? kids : section.spec.hints().map((h) => new HintItem(h)), 0);
+    return parts.join("\n");
   }
 
   section(key: SectionKey): SectionItem {

@@ -2,7 +2,7 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
-import { formatSeconds, secs } from "../shared/format";
+import { secs } from "../shared/format";
 import { ControllerState, WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
@@ -76,15 +76,16 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     }
     if (s.status) {
       const st = s.status;
+      // the live clock and speed are the status bar's: here they would refresh the tree every second
       top.push(
-        new WorldTreeItem("Time", `${formatSeconds(st.t_ns)} · step ${st.k} · epoch ${st.epoch}`, {
-          iconPath: new vscode.ThemeIcon("clock"),
-        }),
-      );
-      top.push(
-        new WorldTreeItem("Speed", `${st.rtf.toFixed(2)}× realtime (target ${st.rtf_target || "max"})`, {
-          iconPath: new vscode.ThemeIcon("dashboard"),
-        }),
+        new WorldTreeItem(
+          "Time",
+          `epoch ${st.epoch} · target ${st.rtf_target ? `${st.rtf_target}×` : "max"} realtime · live in the status bar`,
+          {
+            iconPath: new vscode.ThemeIcon("clock"),
+            tooltip: "The simulated time and the speed are shown live in the status bar (bottom left).",
+          },
+        ),
       );
       top.push(
         new WorldTreeItem(
