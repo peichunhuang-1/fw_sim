@@ -236,6 +236,12 @@
         "title": "Remove the view from world.yaml",
         "category": "fw sim",
         "icon": "$(trash)"
+      },
+      {
+        "command": "fwSim.editView",
+        "title": "Edit the view…",
+        "category": "fw sim",
+        "icon": "$(edit)"
       }
     ],
     "menus": {
@@ -481,6 +487,11 @@
         },
         {
           "command": "fwSim.removeView",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.view.world",
+          "group": "inline@3"
+        },
+        {
+          "command": "fwSim.editView",
           "when": "view == fwSim.sidebar && viewItem == fwSim.view.world",
           "group": "inline@2"
         }

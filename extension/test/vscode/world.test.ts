@@ -317,6 +317,16 @@ suite("fw sim in VS Code", () => {
     ch.panel.dispose();
     assert.deepStrictEqual(await closedInWorld(), []);
 
+    // Edit (the item's pencil): one change after another, until Escape
+    const answers = ["Mode: yaw", "full", "Field of view: 70°", undefined];
+    api.ui.pick = async () => answers.shift();
+    api.ui.ask = async () => "90";
+    await vscode.commands.executeCommand(
+      "fwSim.editView",
+      api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1"),
+    );
+    assert.match(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1: \{ follow: r1, mode: full,.*fov: 90/);
+
     // Remove (the item's trash button): out of world.yaml and the list
     const item = api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1");
     await vscode.commands.executeCommand("fwSim.removeView", item);

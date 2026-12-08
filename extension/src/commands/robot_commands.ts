@@ -7,6 +7,7 @@ import { NAME, ROBOT_NAME_RULE } from "../shared/constants";
 import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
 import { InstanceItem } from "../views/instances_view";
 import { WorldController } from "../world_controller";
+import { loadWorld } from "../world_file";
 
 export function registerRobotCommands(
   ctx: vscode.ExtensionContext,
@@ -62,7 +63,20 @@ export function registerRobotCommands(
 
   cmd("fwSim.removeInstance", "remove robot", async (arg?: unknown) => {
     const ns = await nsOf(arg as InstanceItem | undefined);
-    if (ns) await robots.remove(ns);
+    if (!ns) return;
+    await robots.remove(ns);
+    // world.yaml's views that follow it would follow nothing now
+    const following = Object.entries(loadWorld(ctl.worldFile()).views)
+      .filter(([, v]) => "follow" in v && v.follow === ns)
+      .map(([n]) => n);
+    if (!following.length) return;
+    const yes = following.length === 1 ? "Remove the view" : "Remove the views";
+    const pick = await ui.confirm(
+      `${ns} is removed. world.yaml's ${following.length === 1 ? "view" : "views"} ${following.join(", ")} ${following.length === 1 ? "follows" : "follow"} it: remove ${following.length === 1 ? "it" : "them"} too?`,
+      yes,
+    );
+    if (pick !== yes) return;
+    for (const n of following) await vscode.commands.executeCommand("fwSim.removeView", n);
   });
 
   cmd("fwSim.keepInstance", "keep robot", async (arg?: unknown) => {
