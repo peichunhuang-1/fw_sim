@@ -380,6 +380,8 @@ class Open:
         self.opened = self.seen = now  # when it opened; when a client was last there
         self.pushed = 0.0  # when a frame of its own last went out (monotonic)
         self.moved = 0.0  # when move_view last moved it (monotonic)
+        self.frames = 0  # new frames pushed in this measurement window (take_stats)
+        self.dropped0 = 0  # the stream's dropped count at the window's start
 
 
 class Views:
@@ -393,6 +395,8 @@ class Views:
         self.open = {}  # name -> Open
         self.pacer = Pacer()
         self.last_render = 0.0  # monotonic: the world's last render of any kind
+        self.render_t0 = 0.0  # perf_counter at before_render
+        self.render_s, self.renders = 0.0, 0  # this measurement window's renders with a view open (take_stats)
         self.next_idle = self.next_check = 0.0
         self.wp = self.device = self.kernels = self.lut = None
 
@@ -566,6 +570,7 @@ class Views:
 
     def before_render(self):
         """The following views where their frames are now (the coming render's scene)."""
+        self.render_t0 = time.perf_counter()
         for v in self.spectators():
             line = self.guarded(v, "placing it", v.source.place, self.frame_of, self.world.t_ns)
             if line:
@@ -586,6 +591,8 @@ class Views:
     def on_render(self, now):
         """After any render: every open view of world.yaml's has a new frame (FPS_MAX at most)."""
         self.last_render = now
+        self.render_s += time.perf_counter() - self.render_t0
+        self.renders += 1
         pushed = []
         for v in self.spectators():
             if now - v.pushed < 0.9 / FPS_MAX:
@@ -613,6 +620,7 @@ class Views:
         for v, i in pushed:
             v.stream.push(i, now)
             v.pushed = now
+            v.frames += 1
 
     def idle(self):
         """Not stepping, and nothing it waits for minds a render: paused, or lockstep with no fw launch."""
@@ -654,6 +662,19 @@ class Views:
             self.world.render()
             for v in self.spectators():
                 v.source.dirty = False
+
+    def take_stats(self, window_s):
+        """Where an open view's frames go in the world over the window (the world's tick): new frames per second, the
+        ms of a render (every render product: the views' and the cameras'), and the frames the encoder dropped. The
+        encoding is NVENC's, off this thread: encode_ms None. The viewer panel sets these beside its own fps."""
+        render_ms = round(1e3 * self.render_s / self.renders, 1) if self.renders else 0.0
+        self.render_s, self.renders = 0.0, 0
+        out = {}
+        for name, v in self.open.items():
+            out[name] = {"fps": round(v.frames / window_s, 1) if window_s > 0 else 0.0, "render_ms": render_ms,
+                         "encode_ms": None, "kib": None, "dropped": v.stream.dropped - v.dropped0}
+            v.frames, v.dropped0 = 0, v.stream.dropped
+        return out
 
     def pace(self, rtf, target):
         if self.spectators() and self.world.mode == "realtime" and not self.world.paused:

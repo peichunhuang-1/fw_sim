@@ -4,6 +4,9 @@
 //   {type: "au", data: Uint8Array, key, ts}             an access unit (Annex B)
 //   {type: "status", text, live}                        what the panel says over the picture (live: the picture moves)
 //   {type: "camera", camera: {position, look_at, fov} | null}  a free view's pose: the mouse moves it (null: it does not)
+//   {type: "worldStats", fps, render_ms, encode_ms, kib, dropped, recv, kibps}  once a second: frames made in the
+//                                                       world and their cost, and received by the extension (KiB/s:
+//                                                       what goes on to this page, over the network with VS Code remote)
 // and to it: {type: "ready"}, {type: "size", width, height} (device pixels, on resize), {type: "stats", decoded, fps,
 // errors, queue} once a second, {type: "move", position, look_at} (at most every MOVE_MS while the mouse moves a free
 // view) or {type: "move", reset: true} (double-click: back to world.yaml's pose).
@@ -22,17 +25,29 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   canvas.pixelated { image-rendering: pixelated; }
   canvas.idle { opacity: 0.45; }
   #status { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #ddd; text-shadow: 0 0 4px #000; }
-  #stats { position: absolute; right: 6px; bottom: 4px; color: #aaa; text-shadow: 0 0 3px #000; }
-  #hint { position: absolute; left: 6px; bottom: 4px; color: #aaa; text-shadow: 0 0 3px #000; display: none; }
+  #stats { position: absolute; right: 6px; bottom: 4px; color: #aaa; text-shadow: 0 0 3px #000; cursor: pointer;
+    white-space: pre; max-width: calc(100% - 12px); overflow: hidden; user-select: none; }
+  #stats.open { background: rgba(0, 0, 0, 0.55); padding: 4px 6px; border-radius: 3px; text-shadow: none;
+    font-family: var(--vscode-editor-font-family, monospace); font-size: 11px; }
+  #hint { position: absolute; left: 6px; top: 4px; right: 6px; color: #ccc; text-shadow: 0 0 3px #000; opacity: 0;
+    transition: opacity 0.6s; pointer-events: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #hint.on { opacity: 1; }
   body.free canvas { cursor: grab; }
   body.free.dragging canvas { cursor: grabbing; }
 </style></head>
-<body><canvas id="c" width="640" height="360"></canvas><div id="status">waiting for the world…</div><div id="stats"></div><div id="hint">drag: orbit · right/Shift drag: pan · wheel: zoom · double-click: reset</div>
+<body><canvas id="c" width="640" height="360"></canvas><div id="status">waiting for the world…</div><div id="stats" title="Click: where the frames go (world → received → shown)"></div><div id="hint"></div>
 <script nonce="${nonce}">
 (() => {
   const vscode = acquireVsCodeApi();
   const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
   const statusEl = document.getElementById("status"), statsEl = document.getElementById("stats");
+  let world = null, worldAt = 0; // the world's last worldStats
+  let detail = !!(vscode.getState() || {}).detail; // the stats opened (a click), kept while the panel is
+  statsEl.addEventListener("click", () => {
+    detail = !detail;
+    vscode.setState({ ...(vscode.getState() || {}), detail });
+    statsEl.classList.toggle("open", !!(cfg && detail));
+  });
   let dec = null, cfg = null, waitKey = true, decoded = 0, errors = 0, shown = 0, lastShown = performance.now(), size = "";
   function configure() {
     if (dec) { try { dec.close(); } catch (e) {} }
@@ -88,12 +103,27 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   setInterval(() => {
     const now = performance.now(), fps = shown * 1000 / (now - lastShown);
     shown = 0; lastShown = now;
-    statsEl.textContent = cfg ? cfg.width + "×" + cfg.height + " · " + fps.toFixed(1) + " fps" : "";
+    // closed: the fps shown here; open (a click): made in the world → received by the extension → shown here, so
+    // where the rate falls is where the time goes
+    let text = cfg ? fps.toFixed(0) + " fps" : "";
+    if (cfg && detail) {
+      text = "shown     " + fps.toFixed(1) + " fps · " + cfg.width + "×" + cfg.height;
+      if (world && now - worldAt < 3000) {
+        const cost = world.encode_ms != null ? " + encode " + world.encode_ms + " ms (" + world.kib + " KiB)" : "";
+        text = "world     " + world.fps.toFixed(1) + " fps · render " + world.render_ms + " ms" + cost +
+          (world.dropped ? " · " + world.dropped + " dropped" : "") + "\\n" +
+          "received  " + world.recv.toFixed(1) + " fps · " + world.kibps + " KiB/s\\n" + text;
+      }
+    }
+    statsEl.textContent = text;
+    statsEl.classList.toggle("open", !!(cfg && detail));
     vscode.postMessage({ type: "stats", decoded, fps, errors, queue: dec ? dec.decodeQueueSize : 0 });
   }, 1000);
   // a free view: orbit about look_at, pan, zoom; the pose goes to the world, the picture follows
   const MOVE_MS = 33;
+  const HINT = "drag: orbit · right/Shift drag: pan · wheel: zoom · double-click: back to world.yaml's";
   const hintEl = document.getElementById("hint");
+  let hinted = false, hintTimer = null; // the hint shows for a few seconds once a page, then as the canvas' tooltip
   let cam = null, grab = null, lastMove = 0, moveTimer = null;
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -162,12 +192,22 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   });
   canvas.addEventListener("contextmenu", (ev) => { if (cam) ev.preventDefault(); });
   window.addEventListener("message", (ev) => {
+    if (ev.data.type === "worldStats") { world = ev.data; worldAt = performance.now(); return; }
     if (ev.data.type !== "camera") return;
     const c = ev.data.camera;
     cam = c && c.position ? { position: c.position.slice(), look_at: c.look_at.slice(), fov: c.fov } : null;
     if (!cam) grab = null;
     document.body.classList.toggle("free", !!cam);
-    hintEl.style.display = cam ? "block" : "none";
+    canvas.title = cam ? HINT : "";
+    if (cam && !hinted) {
+      hinted = true;
+      hintEl.textContent = HINT;
+      hintEl.classList.add("on");
+      hintTimer = setTimeout(() => hintEl.classList.remove("on"), 3000);
+    } else if (!cam) {
+      if (hintTimer) clearTimeout(hintTimer);
+      hintEl.classList.remove("on");
+    }
   });
 
   report();

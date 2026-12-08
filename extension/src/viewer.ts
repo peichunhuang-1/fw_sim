@@ -13,6 +13,7 @@ import { RtspClient } from "./rtsp";
 import { StreamTransportKind } from "./shared/types";
 import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
+import type { ViewFrameStats } from "./world_client";
 import type { WorldController } from "./world_controller";
 
 /** Where a view of world.yaml's is now (open_view's camera, move_view's reply). */
@@ -56,6 +57,8 @@ export class ViewerPanel {
   private nextMove: MoveRequest | undefined; // the latest move asked for meanwhile
   stats: ViewerStats = { decoded: 0, fps: 0, errors: 0, queue: 0 };
   aus = 0; // access units passed to the page
+  bytes = 0; // their bytes: what goes to the page (over the network, with VS Code remote)
+  private ausAt: [number, number, number] = [0, 0, Date.now()]; // aus, bytes and when, at the world's last stats
   disposed = false;
 
   constructor(
@@ -90,6 +93,22 @@ export class ViewerPanel {
       this.panel.webview.cspSource,
       this.name,
     );
+  }
+
+  /** The world's side of a frame beside the panel's: made in the world, received here, shown on the page. */
+  worldStats(s: ViewFrameStats | undefined) {
+    const now = Date.now();
+    const dt = Math.max(1, now - this.ausAt[2]) / 1000;
+    const recv = (this.aus - this.ausAt[0]) / dt;
+    const kibps = (this.bytes - this.ausAt[1]) / 1024 / dt;
+    this.ausAt = [this.aus, this.bytes, now];
+    if (!this.ready || !s || !this.client) return;
+    void this.panel.webview.postMessage({
+      type: "worldStats",
+      ...s,
+      recv: Math.round(recv * 10) / 10,
+      kibps: Math.round(kibps),
+    });
   }
 
   /** The page's camera: where the view is (free ones take the mouse). */
@@ -217,6 +236,7 @@ export class ViewerPanel {
         });
         httpClient.on("frame", (f: ImageFrame) => {
           this.aus++;
+          this.bytes += f.data.length;
           void this.panel.webview.postMessage({ type: "frame", mime: f.mime, data: f.data });
         });
         httpClient.on("close", (why?: string) => {
@@ -247,6 +267,7 @@ export class ViewerPanel {
         rtspClient.on("codec", configure); // from DESCRIBE, before any access unit
         rtspClient.on("au", (au) => {
           this.aus++;
+          this.bytes += au.data.length;
           void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
         });
         rtspClient.on("close", (why?: string) => {
@@ -330,6 +351,9 @@ export class Viewers extends EventEmitter {
     super();
     ctl.on("change", () => {
       for (const p of this.panels.values()) p.sync();
+    });
+    ctl.on("viewStats", (stats: Record<string, ViewFrameStats>) => {
+      for (const p of this.panels.values()) p.worldStats(stats[p.name]);
     });
     ctl.on("cameras", (cameras: Record<string, ViewCamera>) => {
       for (const p of this.panels.values()) if (p.streaming) p.camera(cameras[p.name]);

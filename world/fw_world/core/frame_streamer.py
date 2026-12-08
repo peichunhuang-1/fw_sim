@@ -104,12 +104,14 @@ class FrameStreamServer:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/stream"
 
-    def push_rgb(self, rgb: np.ndarray) -> None:
+    def push_rgb(self, rgb: np.ndarray) -> int:
+        """Encodes and serves `rgb`; returns the PNG's size in bytes."""
         png = encode_png(rgb)
         with self._cond:
             self._latest = png
             self._seq += 1
             self._cond.notify_all()
+        return len(png)
 
     def close(self) -> None:
         with self._cond:

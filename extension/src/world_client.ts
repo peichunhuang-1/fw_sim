@@ -79,11 +79,22 @@ export interface WorldStatus extends Participants {
   view_fps?: number; // the rate the views render at in realtime (they give way to the simulation)
 }
 
+/** Where an open view's frames go in the world over the last second: frames made per second, the ms rendering one,
+ *  and (the generic server: Genesis, MuJoCo, mock) encoding it as PNG and its size; Isaac encodes on the GPU (NVENC,
+ *  null) and says how many frames its encoder dropped. */
+export interface ViewFrameStats {
+  fps: number;
+  render_ms: number;
+  encode_ms: number | null;
+  kib: number | null;
+  dropped?: number;
+}
+
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
   | ({ event: "participants" } & Participants)
-  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean }
+  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean; views?: Record<string, ViewFrameStats> }
   | { event: "reset" | "start"; epoch: number }
   | { event: "view"; name: string; open: boolean; why?: string };
 

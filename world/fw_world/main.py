@@ -854,7 +854,7 @@ class WorldServer:
             self.views.pace(self.rtf, self.args.rtf)
             self.control.broadcast({"event": "tick", "k": self.k, "t_ns": self.t_ns, "rtf": round(self.rtf, 3),
                                     "paused": self.paused, "step_ms": round(self.step_ms, 3),
-                                    "render_ms": round(self.render_ms, 2)})
+                                    "render_ms": round(self.render_ms, 2), "views": self.views.take_stats(now - start)})
 
     def run(self):
         self.publish_world()

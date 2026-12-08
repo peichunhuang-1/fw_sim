@@ -70,6 +70,23 @@ class _OpenHttpView:
         self.last_push = 0.0
         self.dirty = True  # paused: something it shows changed since its last frame
         self.moved = 0.0  # when move_view last moved it (monotonic)
+        # this measurement window (measure): frames made, the time rendering and encoding them, their bytes
+        self.frames = 0
+        self.render_s = 0.0
+        self.encode_s = 0.0
+        self.bytes = 0
+
+    def take_stats(self, window_s: float) -> dict[str, float]:
+        """Where a frame's time goes in the world, over the window: the viewer panel sets it beside its own fps."""
+        n = self.frames
+        out = {
+            "fps": round(n / window_s, 1) if window_s > 0 else 0.0,
+            "render_ms": round(1e3 * self.render_s / n, 1) if n else 0.0,
+            "encode_ms": round(1e3 * self.encode_s / n, 1) if n else 0.0,
+            "kib": round(self.bytes / n / 1024) if n else 0,
+        }
+        self.frames, self.render_s, self.encode_s, self.bytes = 0, 0.0, 0.0, 0
+        return out
 
 
 class GenericWorldServer:
@@ -333,12 +350,17 @@ class GenericWorldServer:
                 if ov.name in self.views_spec
                 else {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
             )
+        t0 = time.perf_counter()
         state = self.backend.export_state(self.t_ns)
         self.backend.apply_state(state)
         frame = self.backend.render_view(spec, ov.width, ov.height, self.t_ns)
+        t1 = time.perf_counter()
         ov.dirty = False
         if frame is not None:
-            ov.server.push_rgb(frame.rgb)
+            ov.bytes += ov.server.push_rgb(frame.rgb)
+            ov.frames += 1
+            ov.render_s += t1 - t0
+            ov.encode_s += time.perf_counter() - t1
             ov.last_push = now
 
     def _tick_views(self, now: float) -> None:
@@ -531,6 +553,7 @@ class GenericWorldServer:
             self.render_ms = self.cost.render_ms()
             self.renders_per_s = self.cost.renders / (now - start)
             self.cost.reset()
+            views = {n: ov.take_stats(now - start) for n, ov in self.open_views.items()}
             self.control.broadcast(
                 {
                     "event": "tick",
@@ -540,6 +563,7 @@ class GenericWorldServer:
                     "paused": self.paused,
                     "step_ms": round(self.step_ms, 3),
                     "render_ms": round(self.render_ms, 2),
+                    "views": views,
                 }
             )
 

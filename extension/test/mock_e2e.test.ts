@@ -100,6 +100,10 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
     const idle0 = n;
     await sleep(1000);
     assert.ok(n - idle0 <= 1, `paused and still: expected no frames, got ${n - idle0}`);
+    const ticks: { fps: number; render_ms: number; encode_ms: number; kib: number }[] = [];
+    client.on("event", (e: { event: string; views?: Record<string, (typeof ticks)[number]> }) => {
+      if (e.event === "tick" && e.views?.orbit) ticks.push(e.views.orbit);
+    });
     const drag0 = n;
     for (let i = 0; i < 20; i++) {
       const a = (i / 20) * Math.PI;
@@ -112,6 +116,9 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
     }
     await sleep(400);
     assert.ok(n - drag0 >= 8, `dragging: expected a frame per move or so, got ${n - drag0}`);
+    const busy = ticks.find((t) => t.fps > 0);
+    assert.ok(busy && busy.kib > 0 && busy.encode_ms > 0, `the tick's view stats: ${JSON.stringify(ticks)}`);
+    console.log("mock view stats while dragging:", JSON.stringify(ticks));
     const after = n;
     await sleep(800);
     assert.ok(n - after <= 1, `stopped: expected no frames, got ${n - after}`);
