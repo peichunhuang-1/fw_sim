@@ -48,6 +48,22 @@ class ViewSpec(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, says, msg=d):
                 protocol.view_spec("x", d)
 
+    def test_free(self):
+        f = protocol.view_spec("orbit", {"position": [0, 0, 10], "free": True})
+        self.assertTrue(f["free"])
+        self.assertFalse(protocol.view_spec("top", {"position": [0, 0, 10]})["free"])
+        with self.assertRaisesRegex(ValueError, "free is for a fixed view"):
+            protocol.view_spec("x", {"follow": "r1", "free": True})
+        with self.assertRaisesRegex(ValueError, "free must be true or false"):
+            protocol.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
+        move = protocol.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
+        self.assertEqual(move, {"position": [1.0, 2.0, 3.0], "look_at": [0.0, 0.0, 0.0]})
+        self.assertIsNone(protocol.view_move(f, "orbit", {"reset": True}))
+        with self.assertRaisesRegex(ValueError, "not free"):
+            protocol.view_move(protocol.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
+        with self.assertRaisesRegex(ValueError, "no view"):
+            protocol.view_move(None, "gone", {"reset": True})
+
     def test_in_the_world(self):
         w = protocol.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
         self.assertEqual(w["views"]["top"]["position"], [0.0, 0.0, 9.0])

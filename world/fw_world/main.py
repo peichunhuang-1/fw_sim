@@ -568,6 +568,8 @@ class WorldServer:
         if cmd == "close_view":
             self.views.close_view(req["name"])
             return {}
+        if cmd == "move_view":  # a free view moved by the viewer panel's mouse: running or not
+            return self.views.move_view(req["name"], req)
         if cmd == "set_views":  # world.yaml's views changed: they are no simulation, so running or not
             self.views.set_specs({n: self.protocol.view_spec(n, v) for n, v in (req.get("views") or {}).items()})
             return self.views.describe()

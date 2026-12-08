@@ -139,6 +139,66 @@ class MockBackendTest(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_generic_server_free_view_moves_and_paused_renders(self):
+        """A free view moves with move_view (not written to the spec); paused, views render only when something
+        changed, and every DRAG_EVERY_S while the mouse moves one."""
+        from fw_world.core import server as core
+
+        b = MockBackend()
+        d = self._world_ir()
+        d["views"]["orbit"] = protocol.view_spec("orbit", {"position": [5, 0, 2], "free": True})
+        rendered: list[dict] = []
+        orig_render = b.render_view
+
+        def spy_render(spec, width, height, t_ns):
+            rendered.append(dict(spec))
+            return orig_render(spec, width, height, t_ns)
+
+        b.render_view = spy_render  # type: ignore[method-assign]
+        srv = core.GenericWorldServer(b, d, port=0, view_port=0, use_ros=False, paused=True)
+        try:
+            reply = srv._open_view("orbit", 64, 48)
+            self.assertEqual(reply["camera"]["free"], True)
+            self.assertEqual(reply["camera"]["position"], [5.0, 0.0, 2.0])
+            ov = srv.open_views["orbit"]
+            n = len(rendered)
+
+            # paused and nothing changed: no renders at all
+            for _ in range(5):
+                srv._tick_views(ov.last_push + 10.0)
+            self.assertEqual(len(rendered), n)
+
+            # moved: renders at the drag period, where the mouse put it; the spec stays world.yaml's
+            moved = srv.handle({"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]})
+            self.assertEqual(moved["position"], [0.0, 5.0, 2.0])
+            self.assertEqual(srv.views_spec["orbit"]["position"], [5.0, 0.0, 2.0])
+            now = ov.moved
+            srv._tick_views(now + core.DRAG_EVERY_S)
+            self.assertEqual(len(rendered), n + 1)
+            self.assertEqual(rendered[-1]["position"], [0.0, 5.0, 2.0])
+            self.assertEqual(rendered[-1]["look_at"], [0.0, 0.0, 1.0])
+            srv._tick_views(now + core.DRAG_EVERY_S + 1.0)
+            self.assertEqual(len(rendered), n + 1)  # clean again
+
+            # a scene change marks it dirty; a status request does not
+            srv.handle({"cmd": "status"})
+            self.assertFalse(ov.dirty)
+            srv.handle({"cmd": "update_object_pose", "name": "wall", "position": [3, 0, 0.5]})
+            self.assertTrue(ov.dirty)
+
+            # kept across a reopen, dropped when world.yaml changes the view, and a fixed view refuses moves
+            self.assertEqual(srv._open_view("orbit", 64, 48)["camera"]["position"], [0.0, 5.0, 2.0])
+            r = srv.handle({"cmd": "set_views", "views": {"orbit": {"position": [5, 0, 3], "free": True}}})
+            self.assertEqual(r["cameras"]["orbit"]["position"], [5.0, 0.0, 3.0])
+            srv.handle({"cmd": "move_view", "name": "orbit", "position": [1, 1, 1], "look_at": [0, 0, 0]})
+            srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})
+            self.assertEqual(srv._view_spec("orbit")["position"], [5.0, 0.0, 3.0])
+            srv.handle({"cmd": "set_views", "views": {"overview": {"position": [-4, -4, 3]}}})
+            with self.assertRaisesRegex(ValueError, "not free"):
+                srv.handle({"cmd": "move_view", "name": "overview", "position": [0, 0, 1], "look_at": [0, 0, 0]})
+        finally:
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

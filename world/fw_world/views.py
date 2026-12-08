@@ -26,7 +26,8 @@ When a view renders (WorldServer):
   between their renders: a render between two of a camera's changes what the camera reads next (V2), so the views
   see the cameras' renders and the images are what they are without a view.
 - paused, or lockstep with no fw launch (it does not step): when a view opens or changes, twice (the second render's
-  frame is the current scene, V6).
+  frame is the current scene, V6), at most every IDLE_EVERY_S; nothing at all while nothing changes. A free view the
+  mouse is moving (move_view) renders once every DRAG_EVERY_S instead (a frame behind), and twice once it stops.
 Nothing here is published on ROS or listed in /fw_sim/world (V5): the views are the extension's.
 """
 
@@ -48,6 +49,8 @@ LOCKSTEP_FPS, LOCKSTEP_FPS_MIN = 15.0, 5.0  # Hz of simulated time
 KEEPALIVE_S = 1.0  # the last frame again after this long without a new one
 ORPHAN_S = 20.0  # a view nobody has watched for this long closes (a panel gone without a word: VS Code closed)
 IDLE_EVERY_S = 0.2  # paused: renders for a changed view at most this often
+DRAG_EVERY_S = 1.0 / 30.0  # paused: renders for a free view the mouse moves (move_view)
+DRAG_HOLD_S = 0.25  # a free view moved this recently is still being moved
 SIZES = ((640, 360), (960, 540), (1280, 720))  # a spectator's sizes; the extension picks one by its panel's size
 APERTURE = 20.955  # mm, a USD camera's horizontal aperture (focal length from the fov)
 VIEWS_PRIM = "/World/fw_sim_views"
@@ -376,6 +379,7 @@ class Open:
         self.name, self.source, self.stream = name, source, stream
         self.opened = self.seen = now  # when it opened; when a client was last there
         self.pushed = 0.0  # when a frame of its own last went out (monotonic)
+        self.moved = 0.0  # when move_view last moved it (monotonic)
 
 
 class Views:
@@ -385,6 +389,7 @@ class Views:
     def __init__(self, world, base_port, specs):
         self.world, self.base_port = world, base_port
         self.specs = dict(specs)  # name -> protocol.view_spec
+        self.moves = {}  # name -> {position, look_at}: a free view where the mouse put it (move_view), not world.yaml
         self.open = {}  # name -> Open
         self.pacer = Pacer()
         self.last_render = 0.0  # monotonic: the world's last render of any kind
@@ -397,19 +402,49 @@ class Views:
         return {"views": self.specs,
                 "open_views": {n: {"url": v.stream.url, "kind": v.source.kind, "width": v.stream.w, "height": v.stream.h,
                                    "sent": v.stream.sent, "dropped": v.stream.dropped} for n, v in sorted(self.open.items())},
-                "view_fps": round(self.pacer.fps, 1)}
+                "view_fps": round(self.pacer.fps, 1),
+                "cameras": {n: self.pose_of(n) for n, s in sorted(self.specs.items()) if s.get("free")}}
+
+    def spec(self, name):
+        """View `name` as it is now: world.yaml's, where the mouse moved it if it is free."""
+        return {**self.specs[name], **self.moves.get(name, {})}
 
     def set_specs(self, specs):
-        """world.yaml's views changed: they are no simulation, so they change at once, running or not."""
-        self.specs = dict(specs)
+        """world.yaml's views changed: they are no simulation, so they change at once, running or not. A free view
+        whose spec changed goes back to world.yaml's pose."""
+        old, self.specs = self.specs, dict(specs)
+        for name in list(self.moves):
+            if old.get(name) != self.specs.get(name):
+                del self.moves[name]
         for name in list(self.open):
             v = self.open[name]
             if v.source.kind != "view":
                 continue
             if name not in self.specs:
                 self.shut(name, "it is no longer in world.yaml")
-            elif self.specs[name] != v.source.spec:
-                v.source.respec(self.specs[name])
+            elif self.spec(name) != v.source.spec:
+                v.source.respec(self.spec(name))
+
+    def move_view(self, name, req):
+        """A free view moved by the viewer panel's mouse ({position, look_at}, or {reset: true}): kept until the world
+        stops or world.yaml changes the view, never written back."""
+        from . import protocol
+
+        move = protocol.view_move(self.specs.get(name), name, req)
+        if move is None:
+            self.moves.pop(name, None)
+        else:
+            self.moves[name] = move
+        v = self.open.get(name)
+        if v is not None:
+            v.source.spec = self.spec(name)  # the same fov: no respec (it resets the smoother, a focal length write)
+            v.source.dirty = True
+            v.moved = time.monotonic()
+        return {"name": name, **self.pose_of(name)}
+
+    def pose_of(self, name):
+        s = self.spec(name)
+        return {"free": bool(s.get("free")), "position": s.get("position"), "look_at": s["look_at"], "fov": s["fov"]}
 
     def open_view(self, name, width=None, height=None):
         """Opens view `name` (world.yaml's, or "<instance>/<camera>") for a panel; a spectator at width x height (one
@@ -441,7 +476,7 @@ class Views:
                 raise ValueError(f"no view {name!r} in world.yaml (it has: {', '.join(sorted(self.specs)) or 'none'})")
             if size not in SIZES:
                 raise ValueError(f"a view is {', '.join(f'{w}x{h}' for w, h in SIZES)}, not {size[0]}x{size[1]}")
-            source = Spectator(name, self.specs[name], size, stage)
+            source = Spectator(name, self.spec(name), size, stage)
         port = next((p for p in range(self.base_port, self.base_port + VIEW_PORTS)
                      if p not in {v.stream.port for v in self.open.values()} and port_free(p)), None)
         if port is None:
@@ -464,8 +499,9 @@ class Views:
         return self.reply(v)
 
     def reply(self, v):
-        return {"name": v.name, "url": v.stream.url, "port": v.stream.port, "mount": MOUNT, "kind": v.source.kind,
-                "width": v.stream.w, "height": v.stream.h}
+        r = {"name": v.name, "url": v.stream.url, "port": v.stream.port, "mount": MOUNT, "kind": v.source.kind,
+             "width": v.stream.w, "height": v.stream.h}
+        return {**r, "camera": self.pose_of(v.name)} if v.source.kind == "view" else r
 
     def close_view(self, name):
         if name in self.open:
@@ -600,7 +636,17 @@ class Views:
         for v in self.open.values():
             if now - v.stream.pushed_at > KEEPALIVE_S:
                 v.stream.again(now)
-        if now >= self.next_idle and self.idle() and any(v.source.dirty for v in self.spectators()):
+        dirty = [v for v in self.spectators() if v.source.dirty]
+        if not dirty or not self.idle():
+            return
+        if any(now - v.moved < DRAG_HOLD_S for v in dirty):
+            # the mouse is moving a free view: one render (its frame is a step behind, V6), and the view stays dirty
+            # for the two renders that show where it stopped
+            if now >= self.next_idle:
+                self.next_idle = now + DRAG_EVERY_S
+                self.world.render()
+            return
+        if now >= self.next_idle:
             self.next_idle = now + IDLE_EVERY_S
             self.world.render()
             for v in self.spectators():

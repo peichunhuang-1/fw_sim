@@ -19,6 +19,12 @@ from .interfaces import SimBackend
 from .ros_bridge import CoreRosBridge
 
 VIEW_PORTS = 8
+VIEW_EVERY_S = 1.0 / 15.0  # running: an open view's render period
+IDLE_EVERY_S = 0.2  # paused: a view renders only when something changed, at most this often
+DRAG_EVERY_S = 1.0 / 30.0  # paused: a free view the mouse moves (move_view) renders this often
+DRAG_HOLD_S = 0.25  # a free view moved this recently is still being moved
+# commands that change nothing a view shows: the others make every open view render again while paused
+_VIEW_NEUTRAL = {"capabilities", "status", "pose", "open_view", "close_view", "move_view", "quit"}
 
 
 class NullRosIO:
@@ -62,6 +68,8 @@ class _OpenHttpView:
         self.height = height
         self.server = server
         self.last_push = 0.0
+        self.dirty = True  # paused: something it shows changed since its last frame
+        self.moved = 0.0  # when move_view last moved it (monotonic)
 
 
 class GenericWorldServer:
@@ -111,6 +119,8 @@ class GenericWorldServer:
         self.renders_per_s = 0.0
 
         self.views_spec: dict[str, Any] = dict(world_ir.get("views") or {})
+        # free views where the mouse put them (move_view): kept until the world stops or world.yaml changes the view
+        self.view_moves: dict[str, dict[str, Any]] = {}
         self.open_views: dict[str, _OpenHttpView] = {}
 
         self.backend.startup(world_ir)
@@ -203,6 +213,8 @@ class GenericWorldServer:
 
     def finish_reset(self, announce: bool = True) -> None:
         self.backend.reset()
+        for ov in self.open_views.values():
+            ov.dirty = True
         if self.ros_bridge is not None:
             self.ros_bridge.reset(self.epoch)
         self.gate.reset()
@@ -238,6 +250,35 @@ class GenericWorldServer:
                     return ns, info
         return None
 
+    def _view_spec(self, name: str) -> dict[str, Any]:
+        return {**self.views_spec[name], **self.view_moves.get(name, {})}
+
+    def _set_view_specs(self, specs: dict[str, Any]) -> None:
+        """world.yaml's views changed: a free view whose spec changed goes back to world.yaml's pose."""
+        old, self.views_spec = self.views_spec, dict(specs)
+        for name in list(self.view_moves):
+            if old.get(name) != self.views_spec.get(name):
+                del self.view_moves[name]
+        for ov in self.open_views.values():
+            ov.dirty = True
+
+    def _view_camera(self, name: str) -> dict[str, Any]:
+        s = self._view_spec(name)
+        return {"free": bool(s.get("free")), "position": s.get("position"), "look_at": s["look_at"], "fov": s["fov"]}
+
+    def _move_view(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        """A free view moved by the viewer panel's mouse ({position, look_at}, or {reset: true}); never written back."""
+        move = protocol.view_move(self.views_spec.get(name), name, req)
+        if move is None:
+            self.view_moves.pop(name, None)
+        else:
+            self.view_moves[name] = move
+        ov = self.open_views.get(name)
+        if ov is not None:
+            ov.dirty = True
+            ov.moved = time.monotonic()
+        return {"name": name, **self._view_camera(name)}
+
     def _open_view(self, name: str, width: int | None, height: int | None) -> dict[str, Any]:
         if name in self.open_views:
             self._close_view(name, "opened again")
@@ -262,7 +303,8 @@ class GenericWorldServer:
             self.open_views.pop(name, None)
             srv.close()
             raise
-        return {"url": srv.url, "transport": "mjpeg_http", "width": w, "height": h, "kind": kind}
+        reply = {"url": srv.url, "transport": "mjpeg_http", "width": w, "height": h, "kind": kind}
+        return {**reply, "camera": self._view_camera(name)} if kind == "view" else reply
 
     def _close_view(self, name: str, why: str = "closed") -> None:
         ov = self.open_views.pop(name, None)
@@ -286,23 +328,31 @@ class GenericWorldServer:
                 "fov": float(cam_info.get("fov") or 70.0),
             }
         else:
-            spec = self.views_spec.get(ov.name) or {
-                "position": [-4.0, -4.0, 3.0],
-                "look_at": [0.0, 0.0, 0.5],
-                "fov": 70.0,
-            }
+            spec = (
+                self._view_spec(ov.name)
+                if ov.name in self.views_spec
+                else {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
+            )
         state = self.backend.export_state(self.t_ns)
         self.backend.apply_state(state)
         frame = self.backend.render_view(spec, ov.width, ov.height, self.t_ns)
+        ov.dirty = False
         if frame is not None:
             ov.server.push_rgb(frame.rgb)
             ov.last_push = now
 
     def _tick_views(self, now: float) -> None:
+        """Running: every view at VIEW_EVERY_S. Paused: a view renders only when something it shows changed (nothing
+        at all while nothing does), at IDLE_EVERY_S, or DRAG_EVERY_S while the mouse moves it."""
         if not self.open_views:
             return
-        period = 1.0 / 15.0 if not self.paused else 0.5
         for ov in list(self.open_views.values()):
+            if not self.paused:
+                period = VIEW_EVERY_S
+            elif not ov.dirty:
+                continue
+            else:
+                period = DRAG_EVERY_S if now - ov.moved < DRAG_HOLD_S else IDLE_EVERY_S
             if now - ov.last_push >= period:
                 t0 = time.perf_counter()
                 self._push_view_frame(ov, now)
@@ -355,6 +405,13 @@ class GenericWorldServer:
         }
 
     def handle(self, req: dict[str, Any]) -> dict[str, Any]:
+        reply = self._handle(req)
+        if req.get("cmd") not in _VIEW_NEUTRAL:
+            for ov in self.open_views.values():
+                ov.dirty = True
+        return reply
+
+    def _handle(self, req: dict[str, Any]) -> dict[str, Any]:
         cmd = req.get("cmd")
         if cmd == "capabilities":
             return self.capabilities_reply()
@@ -425,7 +482,7 @@ class GenericWorldServer:
         if cmd == "reload_world":
             new_ir = protocol.world_spec(req["world"])
             self.world_ir = new_ir
-            self.views_spec = dict(new_ir.get("views") or {})
+            self._set_view_specs(new_ir.get("views") or {})
             self.backend.reload_world(new_ir)
             self.publish_world()
             return self.status()
@@ -435,8 +492,12 @@ class GenericWorldServer:
             self._close_view(req["name"])
             return {}
         if cmd == "set_views":
-            self.views_spec = {n: protocol.view_spec(n, v) for n, v in (req.get("views") or {}).items()}
-            return {"views": self.views_spec}
+            self._set_view_specs({n: protocol.view_spec(n, v) for n, v in (req.get("views") or {}).items()})
+            # where the free views are now: world.yaml's pose again for one whose spec changed
+            cameras = {n: self._view_camera(n) for n, s in self.views_spec.items() if s.get("free")}
+            return {"views": self.views_spec, "cameras": cameras}
+        if cmd == "move_view":
+            return self._move_view(req["name"], req)
         if cmd == "pose":
             pose = self.backend.link_pose(req["ns"], req.get("link"))
             if pose is None:

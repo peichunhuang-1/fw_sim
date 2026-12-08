@@ -46,9 +46,10 @@ export interface WorldRobot {
 
 export type ViewMode = (typeof VIEW_MODES)[number];
 
-/** A spectator camera of the world's (the Views panel; world/fw_world/views.py). */
+/** A spectator camera of the world's (the Views panel; world/fw_world/views.py). A fixed one with free: the viewer
+ *  panel moves it with the mouse while the world runs (move_view), and world.yaml keeps its starting pose. */
 export type WorldView =
-  | { position: Vec3; look_at: Vec3; fov: number }
+  | { position: Vec3; look_at: Vec3; fov: number; free?: boolean }
   | { follow: string; link?: string; mode: ViewMode; offset: Vec3; look_at: Vec3; smooth: number; fov: number };
 
 export interface World {

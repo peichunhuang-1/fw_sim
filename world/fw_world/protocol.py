@@ -259,17 +259,20 @@ VIEW_DEFAULTS = {
 
 
 def view_spec(name: str, v: Any) -> dict[str, Any]:
-    """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at} in the world, or
+    """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at, free} in the world
+    (free: true, the viewer panel moves it with the mouse: move_view, never written back to world.yaml), or
     following a robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw),
     offset, look_at (in the followed frame), smooth (s)}; fov (horizontal, degrees) either way. The extension checks
     it first (world_file.ts); this guards the shape."""
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
-    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "follow": None}
+    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "follow": None, "free": False}
     for k in v:
-        if k not in ("position", "follow", *VIEW_DEFAULTS):
-            raise ValueError(f"views.{name}: unknown key {k} (known: position, follow, {', '.join(VIEW_DEFAULTS)})")
+        if k not in ("position", "follow", "free", *VIEW_DEFAULTS):
+            raise ValueError(
+                f"views.{name}: unknown key {k} (known: position, follow, free, {', '.join(VIEW_DEFAULTS)})"
+            )
     out["look_at"] = parse_vec3(v.get("look_at", VIEW_DEFAULTS["look_at"]), f"views.{name}.look_at")
     out["fov"] = v.get("fov", VIEW_DEFAULTS["fov"])
     if not _number(out["fov"]) or not 1 <= out["fov"] <= 170:
@@ -280,7 +283,12 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
             if k in v:
                 raise ValueError(f"views.{name}: {k} is for a view that follows a robot (follow:), not a fixed one")
         out["position"] = parse_vec3(v["position"], f"views.{name}.position")
+        if not isinstance(v.get("free", False), bool):
+            raise ValueError(f"views.{name}.free must be true or false, got {v.get('free')!r}")
+        out["free"] = v.get("free", False)
         return out
+    if "free" in v:
+        raise ValueError(f"views.{name}: free is for a fixed view (position:), not one that follows a robot")
     if not isinstance(v["follow"], str) or not NAME.match(v["follow"]):
         raise ValueError(f"views.{name}.follow must be an instance's name, got {v['follow']!r}")
     out["follow"] = v["follow"]
@@ -295,6 +303,21 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
         raise ValueError(f"views.{name}.smooth must be seconds of at least 0, got {v.get('smooth')!r}")
     out["smooth"] = float(v.get("smooth", 0.0))
     return out
+
+
+def view_move(spec: dict[str, Any] | None, name: str, req: dict[str, Any]) -> dict[str, Any] | None:
+    """move_view's {position, look_at} for free view `name` (spec: its view_spec), checked; None: {reset: true}, back
+    to world.yaml's pose."""
+    if spec is None:
+        raise ValueError(f"no view {name!r} in world.yaml")
+    if not spec.get("free"):
+        raise ValueError(f"view {name} is not free (free: true in world.yaml): the mouse does not move it")
+    if req.get("reset"):
+        return None
+    return {
+        "position": parse_vec3(req.get("position"), f"move_view {name}: position"),
+        "look_at": parse_vec3(req.get("look_at"), f"move_view {name}: look_at"),
+    }
 
 
 def check_hardware(section, path="robot.yaml"):

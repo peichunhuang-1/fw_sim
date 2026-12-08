@@ -468,6 +468,9 @@ export class WorldController extends EventEmitter {
     if (!this.client?.connected) throw new Error("the world is not running");
     const r = await this.client.request<WorldStatus>(cmd, fields, timeoutMs);
     if ("mode" in r && r.mode) this.set({ status: r, capabilities: r.capabilities ?? this.state.capabilities });
+    // where the free views are once world.yaml's views changed: a changed one is back at world.yaml's pose
+    const cameras = (r as { cameras?: unknown }).cameras;
+    if (cmd === "set_views" && cameras) this.emit("cameras", cameras);
     return r;
   }
 

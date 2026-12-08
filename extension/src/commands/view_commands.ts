@@ -36,10 +36,11 @@ export function registerViewCommands(
     const file = ctl.worldFile();
     const w = loadWorld(file);
     const fixed = "Fixed, looking at the origin";
+    const free = "Free: moved with the mouse in its panel";
     const robotsIn = [...new Set([...Object.keys(w.robots), ...ctl.state.instances.map((i) => i.ns)])].sort();
     const none = "Follow a robot… (no robot in this world yet)";
     const how = await ui.pick(
-      [fixed, ...(robotsIn.length ? robotsIn.map((ns) => `Follow ${ns}`) : [none])],
+      [fixed, free, ...(robotsIn.length ? robotsIn.map((ns) => `Follow ${ns}`) : [none])],
       "A new view of world.yaml's",
     );
     if (!how) return;
@@ -49,7 +50,7 @@ export function registerViewCommands(
       );
       return;
     }
-    const follow = how === fixed ? undefined : how.slice("Follow ".length);
+    const follow = how === fixed || how === free ? undefined : how.slice("Follow ".length);
     let n = 1;
     const base = follow ? `chase_${follow}` : "view";
     while (w.views[`${base}${n === 1 && follow ? "" : n}`]) n++;
@@ -63,9 +64,10 @@ export function registerViewCommands(
     // every key written out, so world.yaml shows what there is to edit
     const view: ViewSpec = follow
       ? { follow, mode: "yaw", offset: FOLLOW_OFFSET, look_at: [0, 0, 0], smooth: 0.3, fov: VIEW_FOV }
-      : { position: [-4, -4, 3], look_at: [0, 0, 0.5], fov: VIEW_FOV };
+      : { position: [-4, -4, 3], look_at: [0, 0, 0.5], fov: VIEW_FOV, ...(how === free ? { free: true } : {}) };
     setEntry(file, "views", name, view);
-    out.appendLine(`world.yaml: view ${name}, ${follow ? `following ${follow}` : "fixed"} (edit it there)`);
+    const what = follow ? `following ${follow}` : how === free ? "free (drag in its panel to move it)" : "fixed";
+    out.appendLine(`world.yaml: view ${name}, ${what} (edit it there)`);
     viewsView.reload();
     if (ctl.running) await ctl.request("set_views", { views: loadWorld(file).views });
     viewers.open(name);
@@ -167,7 +169,14 @@ export function registerViewCommands(
           },
         ],
         [
-          `Position: (${fmt(v.position)})`,
+          v.free ? "Free: stop moving it with the mouse" : "Fixed: move it with the mouse instead (free)",
+          async () => {
+            const { free: _, ...rest } = v;
+            return v.free ? rest : { ...rest, free: true };
+          },
+        ],
+        [
+          `Position: (${fmt(v.position)})${v.free ? " (where it starts)" : ""}`,
           async () => {
             const t = await askVec(`Where ${name} is`, v.position);
             return t ? { ...v, position: parseVec(t)! } : undefined;

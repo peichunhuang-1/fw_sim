@@ -2,7 +2,8 @@
 // streamed from the world over RTSP (rtsp.ts; world/fw_world/views.py) and decoded there (viewer_page.ts). A view is
 // open in the world only while its panel is visible: the world renders it only while it is open, so a hidden or
 // closed panel closes it, and showing the panel again opens it again. The panel waits while the world is not running
-// and opens the view once it is.
+// and opens the view once it is. A free view (world.yaml's free: true) is moved by the mouse on the panel: the page
+// sends where to, this passes it on (move_view), one request at a time, the latest only.
 
 import * as crypto from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -14,13 +15,22 @@ import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
 import type { WorldController } from "./world_controller";
 
+/** Where a view of world.yaml's is now (open_view's camera, move_view's reply). */
+export interface ViewCamera {
+  free: boolean;
+  position: [number, number, number] | null;
+  look_at: [number, number, number];
+  fov: number;
+}
 interface OpenView {
   url: string;
   transport?: StreamTransportKind;
   width: number;
   height: number;
   kind: string;
+  camera?: ViewCamera;
 }
+type MoveRequest = { position: number[]; look_at: number[] } | { reset: true };
 type StreamClient = RtspClient | MjpegClient;
 export interface ViewerStats {
   decoded: number;
@@ -42,6 +52,8 @@ export class ViewerPanel {
   private retry: NodeJS.Timeout | undefined;
   private resize: NodeJS.Timeout | undefined;
   private said = "";
+  private moving = false; // a move_view in flight
+  private nextMove: MoveRequest | undefined; // the latest move asked for meanwhile
   stats: ViewerStats = { decoded: 0, fps: 0, errors: 0, queue: 0 };
   aus = 0; // access units passed to the page
   disposed = false;
@@ -80,7 +92,42 @@ export class ViewerPanel {
     );
   }
 
-  private message(m: { type: string; width?: number; text?: string } & Partial<ViewerStats>) {
+  /** The page's camera: where the view is (free ones take the mouse). */
+  camera(c: ViewCamera | undefined) {
+    if (this.ready) void this.panel.webview.postMessage({ type: "camera", camera: c?.free ? c : null });
+  }
+
+  private move(req: MoveRequest) {
+    if (this.moving) {
+      this.nextMove = req;
+      return;
+    }
+    if (!this.client || !this.ctl.running) return;
+    this.moving = true;
+    this.ctl
+      .request("move_view", { name: this.name, ...req }, 2000)
+      .then((r) => {
+        if ("reset" in req) this.camera(r as unknown as ViewCamera);
+      })
+      .catch((e: Error) => this.log(`view ${this.name}: moving it: ${e.message}`))
+      .finally(() => {
+        this.moving = false;
+        const next = this.nextMove;
+        this.nextMove = undefined;
+        if (next) this.move(next);
+      });
+  }
+
+  private message(
+    m: {
+      type: string;
+      width?: number;
+      text?: string;
+      position?: number[];
+      look_at?: number[];
+      reset?: boolean;
+    } & Partial<ViewerStats>,
+  ) {
     if (m.type === "ready") {
       this.ready = true;
       this.said = "";
@@ -103,6 +150,9 @@ export class ViewerPanel {
       this.stats = { decoded: m.decoded ?? 0, fps: m.fps ?? 0, errors: m.errors ?? 0, queue: m.queue ?? 0 };
     } else if (m.type === "error") {
       this.log(`view ${this.name}: the decoder: ${m.text}`);
+    } else if (m.type === "move") {
+      if (m.reset) this.move({ reset: true });
+      else if (m.position && m.look_at) this.move({ position: m.position, look_at: m.look_at });
     }
   }
 
@@ -153,6 +203,7 @@ export class ViewerPanel {
         isCamera(this.name) ? { name: this.name } : { name: this.name, width: size[0], height: size[1] },
       )) as unknown as OpenView;
       this.open = [r.width, r.height];
+      this.camera(r.camera);
       const useHttp = r.transport === "mjpeg_http" || r.url.startsWith("http://") || r.url.startsWith("https://");
       if (useHttp) {
         const httpClient = new MjpegClient(r.url);
@@ -279,6 +330,9 @@ export class Viewers extends EventEmitter {
     super();
     ctl.on("change", () => {
       for (const p of this.panels.values()) p.sync();
+    });
+    ctl.on("cameras", (cameras: Record<string, ViewCamera>) => {
+      for (const p of this.panels.values()) if (p.streaming) p.camera(cameras[p.name]);
     });
     ctl.on("view", (e: { name: string; open: boolean; why?: string }) => {
       if (!e.open && !/^opened again at |^closed$/.test(e.why ?? ""))

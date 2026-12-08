@@ -309,13 +309,13 @@ export function checkWorld(d: unknown, file: string): World {
 function checkView(v: unknown, where: string): WorldView {
   if (!isPlainObject(v) || "position" in v === "follow" in v) {
     throw new WorldError(
-      `${where} must be { position: [x, y, z], look_at: [x, y, z] } (fixed) or { follow: <instance>, ... } (following a robot)`,
+      `${where} must be { position: [x, y, z], look_at: [x, y, z], free?: true } (fixed, or free: moved with the mouse) or { follow: <instance>, ... } (following a robot)`,
     );
   }
   for (const k of Object.keys(v)) {
-    if (!["position", "follow", "look_at", "fov", ...FOLLOW_ONLY].includes(k)) {
+    if (!["position", "follow", "free", "look_at", "fov", ...FOLLOW_ONLY].includes(k)) {
       throw new WorldError(
-        `${where}: unknown key ${k} (known: position, follow, look_at, fov, ${FOLLOW_ONLY.join(", ")})`,
+        `${where}: unknown key ${k} (known: position, follow, free, look_at, fov, ${FOLLOW_ONLY.join(", ")})`,
       );
     }
   }
@@ -331,7 +331,13 @@ function checkView(v: unknown, where: string): WorldView {
         `${where}: ${extra.join(", ")} is for a view that follows a robot (follow:), not a fixed one`,
       );
     }
-    return { position: vec(v.position, `${where}.position`), look_at, fov };
+    if (v.free !== undefined && typeof v.free !== "boolean") {
+      throw new WorldError(`${where}.free must be true or false, got ${formatValue(v.free)}`);
+    }
+    return { position: vec(v.position, `${where}.position`), look_at, fov, ...(v.free ? { free: true } : {}) };
+  }
+  if ("free" in v) {
+    throw new WorldError(`${where}: free is for a fixed view (position:), not one that follows a robot`);
   }
   if (typeof v.follow !== "string" || !NAME.test(v.follow)) {
     throw new WorldError(`${where}.follow must be an instance's name, got ${formatValue(v.follow)}`);
@@ -358,11 +364,11 @@ function checkView(v: unknown, where: string): WorldView {
   };
 }
 
-/** What a view is, in a few words: "fixed at (-4, -4, 3)", "follows r1 (yaw)". */
+/** What a view is, in a few words: "fixed at (-4, -4, 3)", "free from (5, 0, 2)", "follows r1 (yaw)". */
 export function describeView(v: WorldView): string {
   return "follow" in v
     ? `follows ${v.follow}${v.link ? `'s ${v.link}` : ""} (${v.mode})`
-    : `fixed at (${v.position.join(", ")})`;
+    : `${v.free ? "free from" : "fixed at"} (${v.position.join(", ")})`;
 }
 
 export function loadWorld(file: string): World {
@@ -413,6 +419,8 @@ objects:                    # primitives (box/cylinder/sphere/plane), asset: "<l
 robots:                     # <instance>: { robot: <robot.yaml's name>, position: [x, y, z], yaw: <degrees> }
 views:                      # spectator cameras (the Views panel); they change at once, running or not:
                             #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+                            #     free: true too: the view's panel moves it with the mouse (drag: orbit, right or
+                            #     Shift drag: pan, wheel: zoom, double-click: back here); not written back here
                             #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
                             #     following a robot (mode: yaw level, full rides along, world position only; offset and
                             #     look_at in its frame; smooth in s); fov: <horizontal degrees> on either (70)

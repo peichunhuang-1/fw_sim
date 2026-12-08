@@ -3,8 +3,10 @@
 //   {type: "stream", codec, width, height, pixelated}  a new stream: (re)configure the decoder, wait for a key frame
 //   {type: "au", data: Uint8Array, key, ts}             an access unit (Annex B)
 //   {type: "status", text, live}                        what the panel says over the picture (live: the picture moves)
+//   {type: "camera", camera: {position, look_at, fov} | null}  a free view's pose: the mouse moves it (null: it does not)
 // and to it: {type: "ready"}, {type: "size", width, height} (device pixels, on resize), {type: "stats", decoded, fps,
-// errors, queue} once a second.
+// errors, queue} once a second, {type: "move", position, look_at} (at most every MOVE_MS while the mouse moves a free
+// view) or {type: "move", reset: true} (double-click: back to world.yaml's pose).
 
 export function viewerPage(nonce: string, cspSource: string, title: string): string {
   const esc = (s: string) =>
@@ -21,8 +23,11 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   canvas.idle { opacity: 0.45; }
   #status { position: absolute; left: 0; right: 0; top: 45%; text-align: center; color: #ddd; text-shadow: 0 0 4px #000; }
   #stats { position: absolute; right: 6px; bottom: 4px; color: #aaa; text-shadow: 0 0 3px #000; }
+  #hint { position: absolute; left: 6px; bottom: 4px; color: #aaa; text-shadow: 0 0 3px #000; display: none; }
+  body.free canvas { cursor: grab; }
+  body.free.dragging canvas { cursor: grabbing; }
 </style></head>
-<body><canvas id="c" width="640" height="360"></canvas><div id="status">waiting for the world…</div><div id="stats"></div>
+<body><canvas id="c" width="640" height="360"></canvas><div id="status">waiting for the world…</div><div id="stats"></div><div id="hint">drag: orbit · right/Shift drag: pan · wheel: zoom · double-click: reset</div>
 <script nonce="${nonce}">
 (() => {
   const vscode = acquireVsCodeApi();
@@ -86,6 +91,85 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     statsEl.textContent = cfg ? cfg.width + "×" + cfg.height + " · " + fps.toFixed(1) + " fps" : "";
     vscode.postMessage({ type: "stats", decoded, fps, errors, queue: dec ? dec.decodeQueueSize : 0 });
   }, 1000);
+  // a free view: orbit about look_at, pan, zoom; the pose goes to the world, the picture follows
+  const MOVE_MS = 33;
+  const hintEl = document.getElementById("hint");
+  let cam = null, grab = null, lastMove = 0, moveTimer = null;
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const norm = (a) => { const l = len(a) || 1; return mul(a, 1 / l); };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const round = (a) => a.map((x) => Math.round(x * 1e4) / 1e4);
+  function sendMove() {
+    moveTimer = null;
+    lastMove = performance.now();
+    vscode.postMessage({ type: "move", position: round(cam.position), look_at: round(cam.look_at) });
+  }
+  function moved() {
+    if (moveTimer) return;
+    const wait = MOVE_MS - (performance.now() - lastMove);
+    if (wait <= 0) sendMove(); else moveTimer = setTimeout(sendMove, wait);
+  }
+  function orbit(dx, dy) {
+    const d = sub(cam.position, cam.look_at), r = len(d) || 1;
+    const yaw = Math.atan2(d[1], d[0]) - dx * 0.005;
+    const pitch = Math.max(-1.5, Math.min(1.5, Math.asin(Math.max(-1, Math.min(1, d[2] / r))) + dy * 0.005));
+    cam.position = add(cam.look_at, [r * Math.cos(pitch) * Math.cos(yaw), r * Math.cos(pitch) * Math.sin(yaw), r * Math.sin(pitch)]);
+  }
+  function pan(dx, dy) {
+    const f = norm(sub(cam.look_at, cam.position));
+    let right = cross(f, [0, 0, 1]);
+    if (len(right) < 1e-6) right = [0, -1, 0]; // looking straight down or up
+    right = norm(right);
+    const up = cross(right, f);
+    const k = len(sub(cam.position, cam.look_at)) * 2 * Math.tan((cam.fov * Math.PI) / 360) / Math.max(1, document.body.clientWidth);
+    const t = add(mul(right, -dx * k), mul(up, dy * k));
+    cam.position = add(cam.position, t);
+    cam.look_at = add(cam.look_at, t);
+  }
+  canvas.addEventListener("mousedown", (ev) => {
+    if (!cam) return;
+    ev.preventDefault();
+    grab = { x: ev.clientX, y: ev.clientY, pan: ev.button === 2 || ev.button === 1 || ev.shiftKey };
+    document.body.classList.add("dragging");
+  });
+  window.addEventListener("mousemove", (ev) => {
+    if (!grab || !cam) return;
+    const dx = ev.clientX - grab.x, dy = ev.clientY - grab.y;
+    grab.x = ev.clientX; grab.y = ev.clientY;
+    if (grab.pan) pan(dx, dy); else orbit(dx, dy);
+    moved();
+  });
+  window.addEventListener("mouseup", () => {
+    grab = null;
+    document.body.classList.remove("dragging");
+  });
+  canvas.addEventListener("wheel", (ev) => {
+    if (!cam) return;
+    ev.preventDefault();
+    const d = sub(cam.position, cam.look_at), r = len(d) || 1;
+    const r2 = Math.max(0.1, Math.min(500, r * Math.exp(ev.deltaY * 0.001)));
+    cam.position = add(cam.look_at, mul(d, r2 / r));
+    moved();
+  }, { passive: false });
+  canvas.addEventListener("dblclick", (ev) => {
+    if (!cam) return;
+    ev.preventDefault();
+    if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
+    vscode.postMessage({ type: "move", reset: true });
+  });
+  canvas.addEventListener("contextmenu", (ev) => { if (cam) ev.preventDefault(); });
+  window.addEventListener("message", (ev) => {
+    if (ev.data.type !== "camera") return;
+    const c = ev.data.camera;
+    cam = c && c.position ? { position: c.position.slice(), look_at: c.look_at.slice(), fov: c.fov } : null;
+    if (!cam) grab = null;
+    document.body.classList.toggle("free", !!cam);
+    hintEl.style.display = cam ? "block" : "none";
+  });
+
   report();
   vscode.postMessage({ type: "ready" });
 })();
