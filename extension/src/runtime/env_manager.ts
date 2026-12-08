@@ -120,6 +120,16 @@ export async function probePythonVersion(bin: string): Promise<[number, number] 
   }
 }
 
+/** Checks whether a Python binary has a usable `pip` module (partial or uv-created venvs may omit it). */
+export async function probePythonHasPip(bin: string): Promise<boolean> {
+  try {
+    const r = await execStreaming(bin, ["-m", "pip", "--version"]);
+    return r.code === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Finds a host Python meeting `minPythonVersion(backend)` (scanning Homebrew/Framework/PATH locations). */
 export async function findSuitablePython(
   backend: LocalBackendKind,
@@ -194,6 +204,7 @@ export async function installBackendEnv(
   signal?: AbortSignal,
   envsRoot = defaultEnvsRoot(),
   basePython?: string,
+  uvBinOverride?: string | null,
 ): Promise<string> {
   const req = requirementsFile(worldDir, backend);
   if (!fs.existsSync(req)) {
@@ -204,42 +215,54 @@ export async function installBackendEnv(
   fs.mkdirSync(path.dirname(envDir), { recursive: true });
 
   const min = minPythonVersion(backend);
-  const uvBin = await findUvBinary();
+  const uvBin = uvBinOverride === undefined ? await findUvBinary() : (uvBinOverride ?? undefined);
   const emit = (done: number, line: string) => onProgress({ layers: 3, done, line });
 
-  // Recreate existing venv if its Python version is too old (e.g. accidental macOS 3.9 venv)
+  // Recreate existing venv if its Python is unusable/too old, or missing pip when installing without uv
+  // (e.g. a prior `python -m venv` failed in ensurepip after creating bin/python, or a uv venv without pip).
   if (fs.existsSync(py)) {
     const existingVer = await probePythonVersion(py);
     if (!existingVer || !versionAtLeast(existingVer, min)) {
       emit(0, `recreating ${backend} environment (existing Python < ${min.join(".")})…`);
       fs.rmSync(envDir, { recursive: true, force: true });
+    } else if (!uvBin && !(await probePythonHasPip(py))) {
+      emit(0, `recreating ${backend} environment (existing venv is missing pip)…`);
+      fs.rmSync(envDir, { recursive: true, force: true });
     }
+  } else if (fs.existsSync(envDir)) {
+    fs.rmSync(envDir, { recursive: true, force: true });
   }
 
   if (!fs.existsSync(py)) {
-    if (uvBin) {
-      emit(0, `creating isolated ${backend} Python ${PREFERRED_PYTHON_MINOR} environment via uv at ${envDir}…`);
-      const r = await execStreaming(
-        uvBin,
-        ["venv", "--python", PREFERRED_PYTHON_MINOR, envDir],
-        (l) => emit(0, l),
-        signal,
-      );
-      if (signal?.aborted) throw new Error("installation cancelled");
-      if (r.code !== 0) throw new Error(`creating venv via uv failed: ${(r.stderr || r.stdout).trim()}`);
-    } else {
-      const found = await findSuitablePython(backend, basePython);
-      if (!found) {
-        const hint =
-          process.platform === "darwin"
-            ? "Install uv ('brew install uv') or Python 3.12 ('brew install python@3.12'), then retry."
-            : "Install uv (https://docs.astral.sh/uv/) or Python 3.12, then retry.";
-        throw new Error(`no Python >= ${min.join(".")} found for ${backend}. ${hint}`);
+    try {
+      if (uvBin) {
+        emit(0, `creating isolated ${backend} Python ${PREFERRED_PYTHON_MINOR} environment via uv at ${envDir}…`);
+        const r = await execStreaming(
+          uvBin,
+          ["venv", "--python", PREFERRED_PYTHON_MINOR, envDir],
+          (l) => emit(0, l),
+          signal,
+        );
+        if (signal?.aborted) throw new Error("installation cancelled");
+        if (r.code !== 0) throw new Error(`creating venv via uv failed: ${(r.stderr || r.stdout).trim()}`);
+      } else {
+        const found = await findSuitablePython(backend, basePython);
+        if (!found) {
+          const hint =
+            process.platform === "darwin"
+              ? "Install uv ('brew install uv') or Python 3.12 ('brew install python@3.12'), then retry."
+              : "Install uv (https://docs.astral.sh/uv/) or Python 3.12, then retry.";
+          throw new Error(`no Python >= ${min.join(".")} found for ${backend}. ${hint}`);
+        }
+        emit(0, `creating isolated ${backend} environment at ${envDir} (${found.bin} ${found.version.join(".")})…`);
+        const r = await execStreaming(found.bin, ["-m", "venv", envDir], (l) => emit(0, l), signal);
+        if (signal?.aborted) throw new Error("installation cancelled");
+        if (r.code !== 0) throw new Error(`creating venv failed: ${(r.stderr || r.stdout).trim()}`);
       }
-      emit(0, `creating isolated ${backend} environment at ${envDir} (${found.bin} ${found.version.join(".")})…`);
-      const r = await execStreaming(found.bin, ["-m", "venv", envDir], (l) => emit(0, l), signal);
-      if (signal?.aborted) throw new Error("installation cancelled");
-      if (r.code !== 0) throw new Error(`creating venv failed: ${(r.stderr || r.stdout).trim()}`);
+    } catch (e) {
+      // Remove any half-created venv (e.g. Debian/Ubuntu `python -m venv` creates bin/python before ensurepip fails)
+      fs.rmSync(envDir, { recursive: true, force: true });
+      throw e;
     }
   }
 
