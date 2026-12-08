@@ -227,13 +227,32 @@ class GenericWorldServer:
                 return p
         return 0  # fallback to OS ephemeral port if configured block is full
 
+    def _camera_info(self, name: str) -> tuple[str, dict[str, Any]] | None:
+        if "/" not in name:
+            return None
+        ns, cam = name.split("/", 1)
+        for inst in self.backend.instances_summary():
+            if inst.get("ns") == ns:
+                info = (inst.get("cameras") or {}).get(cam)
+                if info is not None:
+                    return ns, info
+        return None
+
     def _open_view(self, name: str, width: int | None, height: int | None) -> dict[str, Any]:
         if name in self.open_views:
             self._close_view(name, "opened again")
         kind = "camera" if "/" in name else "view"
-        if kind == "view" and name not in self.views_spec:
-            raise ValueError(f"unknown view {name!r}")
-        w, h = int(width or 640), int(height or 360)
+        cam_info: dict[str, Any] | None = None
+        if kind == "view":
+            if name not in self.views_spec:
+                raise ValueError(f"unknown view {name!r}")
+        else:
+            found = self._camera_info(name)
+            if found is None:
+                raise ValueError(f"unknown camera {name!r}")
+            cam_info = found[1]
+        w = int(width or (cam_info.get("width") if cam_info else None) or 640)
+        h = int(height or (cam_info.get("height") if cam_info else None) or 360)
         srv = FrameStreamServer("127.0.0.1", self._allocate_view_port())
         ov = _OpenHttpView(name, kind, w, h, srv)
         self.open_views[name] = ov
@@ -253,7 +272,25 @@ class GenericWorldServer:
         self.control.broadcast({"event": "view", "name": name, "open": False, "why": why})
 
     def _push_view_frame(self, ov: _OpenHttpView, now: float) -> None:
-        spec = self.views_spec.get(ov.name) or {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
+        if ov.kind == "camera":
+            found = self._camera_info(ov.name)
+            if found is None:
+                return
+            ns, cam_info = found
+            spec: dict[str, Any] = {
+                "follow": ns,
+                "link": cam_info.get("frame"),
+                "mode": "full",
+                "offset": [0.0, 0.0, 0.0],
+                "look_at": [1.0, 0.0, 0.0],
+                "fov": float(cam_info.get("fov") or 70.0),
+            }
+        else:
+            spec = self.views_spec.get(ov.name) or {
+                "position": [-4.0, -4.0, 3.0],
+                "look_at": [0.0, 0.0, 0.5],
+                "fov": 70.0,
+            }
         state = self.backend.export_state(self.t_ns)
         self.backend.apply_state(state)
         frame = self.backend.render_view(spec, ov.width, ov.height, self.t_ns)

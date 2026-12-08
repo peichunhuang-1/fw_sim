@@ -76,6 +76,8 @@ class _MockRobot:
                     "width": int(e.get("width", 640)),
                     "height": int(e.get("height", 480)),
                     "rate": e.get("rate"),
+                    **({"frame": e["frame"]} if e.get("frame") else {}),
+                    **({"fov": e["fov"]} if e.get("fov") is not None else {}),
                 }
                 for n, e in sorted(r["sensors"].items())
                 if n in sensors and e["kind"] in ("camera", "depth")

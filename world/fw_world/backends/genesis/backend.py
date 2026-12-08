@@ -22,6 +22,7 @@ from ...core.asset_cache import prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
 from ..base import (
     SceneBackedSimBackend,
+    configure_headless_gl as _configure_headless_gl_var,
     euler_deg_to_wxyz,
     flatten_objects,
     quat_wxyz_to_xyzw,
@@ -47,6 +48,11 @@ DEFAULT_GAINS = {
 _GS_INITIALIZED = False
 
 
+def configure_headless_gl() -> str | None:
+    """Configure `PYOPENGL_PLATFORM` for headless Linux before importing `genesis`."""
+    return _configure_headless_gl_var("PYOPENGL_PLATFORM")
+
+
 def _to_numpy(val: Any) -> np.ndarray:
     """Convert a Genesis tensor / torch tensor / array-like to a 1D or ND float numpy array."""
     if hasattr(val, "detach"):
@@ -56,6 +62,25 @@ def _to_numpy(val: Any) -> np.ndarray:
     if hasattr(val, "numpy"):
         val = val.numpy()
     return np.asarray(val, dtype=float)
+
+
+def _to_rgb_uint8(val: Any) -> np.ndarray:
+    """Convert a rendered image (numpy array or CPU/GPU tensor, float or uint8) to HxWx3 uint8."""
+    if hasattr(val, "detach"):
+        val = val.detach()
+    if hasattr(val, "cpu"):
+        val = val.cpu()
+    if hasattr(val, "numpy"):
+        val = val.numpy()
+    arr = np.asarray(val)
+    if arr.ndim == 4:
+        arr = arr[0]
+    if np.issubdtype(arr.dtype, np.floating) and arr.size and float(arr.max()) <= 1.0:
+        arr = np.clip(arr * 255.0, 0.0, 255.0)
+    arr = np.asarray(arr, dtype=np.uint8)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        arr = arr[:, :, :3]
+    return arr
 
 
 class GenesisBackend(SceneBackedSimBackend):
@@ -91,6 +116,7 @@ class GenesisBackend(SceneBackedSimBackend):
     def _ensure_gs(self) -> Any:
         global _GS_INITIALIZED
         if self._gs is None:
+            configure_headless_gl()
             try:
                 gs_mod = importlib.import_module("genesis")
             except ImportError as e:
@@ -392,7 +418,10 @@ class GenesisBackend(SceneBackedSimBackend):
         if entity is None:
             return None
         if link and hasattr(entity, "get_link"):
-            lk = entity.get_link(link)
+            try:
+                lk = entity.get_link(link)
+            except Exception:
+                lk = None
             if lk is not None and hasattr(lk, "get_pos"):
                 return _to_numpy(lk.get_pos()).reshape(-1)[:3], np.asarray(
                     quat_wxyz_to_xyzw(_to_numpy(lk.get_quat()).reshape(-1)), dtype=float
@@ -417,7 +446,4 @@ class GenesisBackend(SceneBackedSimBackend):
         rgb = out[0] if isinstance(out, tuple) else out
         if rgb is None:
             return None
-        arr = np.asarray(rgb, dtype=np.uint8)
-        if arr.ndim == 3 and arr.shape[2] == 4:
-            arr = arr[:, :, :3]
-        return ViewFrame(rgb=arr, t_ns=t_ns)
+        return ViewFrame(rgb=_to_rgb_uint8(rgb), t_ns=t_ns)

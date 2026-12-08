@@ -109,6 +109,36 @@ class MockBackendTest(unittest.TestCase):
         self.assertEqual(b.objects_spec(), {})
         b.shutdown()
 
+    def test_generic_server_resolves_robot_camera_views(self):
+        from fw_world.core.server import GenericWorldServer
+
+        b = MockBackend()
+        ir = self._world_ir()
+        recorded: list[tuple[dict, int, int]] = []
+        orig_render = b.render_view
+
+        def spy_render(spec, width, height, t_ns):
+            recorded.append((dict(spec), width, height))
+            return orig_render(spec, width, height, t_ns)
+
+        b.render_view = spy_render  # type: ignore[method-assign]
+        srv = GenericWorldServer(b, ir, port=0, view_port=0, use_ros=False)
+        try:
+            reply = srv._open_view("r1/front", None, None)
+            self.assertEqual(reply["kind"], "camera")
+            self.assertEqual(reply["width"], 64)
+            self.assertEqual(reply["height"], 48)
+            self.assertEqual(len(recorded), 1)
+            spec, w, h = recorded[0]
+            self.assertEqual((w, h), (64, 48))
+            self.assertEqual(spec["follow"], "r1")
+            self.assertEqual(spec["link"], "cam_link")
+            self.assertEqual(spec["mode"], "full")
+            with self.assertRaises(ValueError):
+                srv._open_view("r1/nonexistent", None, None)
+        finally:
+            srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

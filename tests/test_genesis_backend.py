@@ -275,6 +275,62 @@ class GenesisBackendTest(unittest.TestCase):
         f_follow = b.render_view(ir["views"]["chase"], 640, 360, 20)
         self.assertIsNotNone(f_follow)
 
+    def test_headless_gl_gpu_tensor_render_and_missing_link_fallback(self):
+        from unittest import mock
+
+        # Headless Linux selects PYOPENGL_PLATFORM=egl / osmesa without overriding explicit values
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch("fw_world.backends.base.sys.platform", "linux"),
+            mock.patch(
+                "fw_world.backends.base.ctypes.util.find_library",
+                side_effect=lambda n: "libEGL.so.1" if n == "EGL" else None,
+            ),
+        ):
+            self.assertEqual(genesis_mod.configure_headless_gl(), "egl")
+            self.assertEqual(os.environ.get("PYOPENGL_PLATFORM"), "egl")
+
+        with (
+            mock.patch.dict(os.environ, {"PYOPENGL_PLATFORM": "osmesa"}, clear=True),
+            mock.patch("fw_world.backends.base.sys.platform", "linux"),
+        ):
+            self.assertEqual(genesis_mod.configure_headless_gl(), "osmesa")
+
+        # GPU-style batched float RGBA tensor converts cleanly to HxWx3 uint8
+        class _FakeCudaTensor:
+            def __init__(self, arr: np.ndarray) -> None:
+                self._arr = arr
+
+            def detach(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return self._arr
+
+            def __array__(self, *args, **kwargs):
+                raise TypeError("can't convert cuda:0 device type tensor to numpy")
+
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        ir = self._world_ir()
+        b.startup(ir)
+        raw = np.full((1, 48, 64, 4), (0.5, 0.25, 1.0, 1.0), dtype=np.float32)
+        b._view_cam.render = lambda rgb=True: (_FakeCudaTensor(raw), None, None, None)
+        frame = b.render_view(ir["views"]["overview"], 64, 48, 30)
+        self.assertIsNotNone(frame)
+        assert frame is not None
+        self.assertEqual(frame.rgb.shape, (48, 64, 3))
+        self.assertEqual(frame.rgb.dtype, np.uint8)
+        self.assertEqual(int(frame.rgb[0, 0, 2]), 255)
+
+        # Missing link that raises ValueError in entity.get_link falls back to root pose
+        rover_ent = self.gs.scenes[0].entities[2]
+        rover_ent.get_link = lambda _name: (_ for _ in ()).throw(ValueError("unknown link"))
+        pose = b.link_pose("r1", "nonexistent_cam_link")
+        self.assertIsNotNone(pose)
+
 
 if __name__ == "__main__":
     unittest.main()

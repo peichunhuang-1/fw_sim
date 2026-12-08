@@ -8,13 +8,40 @@ identical API semantics, error messages, and code style.
 from __future__ import annotations
 
 import copy
+import ctypes.util
 import math
+import os
+import sys
 from abc import abstractmethod
 from typing import Any
 
 from .. import protocol
 from ..common import parse_vec3
 from ..core.interfaces import SceneState, SimBackend
+
+
+def configure_headless_gl(env_var: str) -> str | None:
+    """Configure an offscreen OpenGL env var (`MUJOCO_GL` or `PYOPENGL_PLATFORM`) on headless Linux.
+
+    On Linux without `DISPLAY`/`WAYLAND_DISPLAY` (SSH, Remote VS Code, containers), default X11/GLFW
+    or pyglet contexts fail. Prefer `egl` when `libEGL` is available, falling back to `osmesa` when
+    `libOSMesa` is available. Always respects any explicit value already set in `os.environ`.
+    """
+    existing = os.environ.get(env_var, "").strip()
+    if existing:
+        return existing
+    if not sys.platform.startswith("linux"):
+        return None
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        return None
+    if ctypes.util.find_library("EGL"):
+        choice = "egl"
+    elif ctypes.util.find_library("OSMesa"):
+        choice = "osmesa"
+    else:
+        choice = "egl"
+    os.environ[env_var] = choice
+    return choice
 
 
 def quat_wxyz_to_xyzw(q: Any) -> list[float]:
@@ -275,6 +302,8 @@ class SceneBackedSimBackend(SimBackend):
                             "width": int(e.get("width", 640)),
                             "height": int(e.get("height", 480)),
                             "rate": e.get("rate"),
+                            **({"frame": e["frame"]} if e.get("frame") else {}),
+                            **({"fov": e["fov"]} if e.get("fov") is not None else {}),
                         }
                         for n, e in sorted(r["sensors"].items())
                         if n in built_s and e["kind"] in ("camera", "depth")
