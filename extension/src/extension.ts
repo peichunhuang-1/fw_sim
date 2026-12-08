@@ -18,6 +18,7 @@ import { AssetsView } from "./views/assets_view";
 import { InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { ObjectsView } from "./views/objects_view";
+import { SidebarView } from "./views/sidebar_view";
 import { ViewsView } from "./views/views_view";
 import { WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
@@ -42,17 +43,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     launches: new LaunchesView(ctl),
     views: new ViewsView(ctl, viewers),
   };
+  // one tree for all six: one scrollbar, and a section opens in place (sidebar_view.ts)
+  const sidebar = new SidebarView(ctl, views);
   editor.setChangeHook(() => {
     views.objects.reload();
     views.assets.reload();
   });
   ctx.subscriptions.push(
-    vscode.window.registerTreeDataProvider("fwSim.world", views.world),
-    vscode.window.registerTreeDataProvider("fwSim.objects", views.objects),
-    vscode.window.registerTreeDataProvider("fwSim.assets", views.assets),
-    vscode.window.registerTreeDataProvider("fwSim.instances", views.instances),
-    vscode.window.registerTreeDataProvider("fwSim.views", views.views),
-    vscode.window.registerTreeDataProvider("fwSim.launches", views.launches),
+    vscode.window.createTreeView("fwSim.sidebar", { treeDataProvider: sidebar, showCollapseAll: true }),
     { dispose: () => viewers.dispose() },
     { dispose: () => editor.dispose() },
   );
@@ -112,7 +110,7 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it.
   if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") {
-    return { ctl, robots, views, viewers, editor, bar, ui };
+    return { ctl, robots, views, sidebar, viewers, editor, bar, ui };
   }
   return undefined;
 }

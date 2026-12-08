@@ -92,7 +92,7 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(missing, []);
   });
 
-  test("no world: the World view shows its welcome; Create a default world here writes this window's world.yaml", async () => {
+  test("no world: the World section shows its hints; Create a default world here writes this window's world.yaml", async () => {
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     const file = path.join(ws, "world.yaml");
     assert.ok(!fs.existsSync(file), "the test workspace starts without a world");
@@ -103,6 +103,14 @@ suite("fw sim in VS Code", () => {
       30_000,
     );
     assert.deepStrictEqual(api.views.world.getChildren(), [], "no items: the view's welcome shows");
+    // the sidebar is one tree: six sections, and a section with nothing shows its hints (here: create a world)
+    const sections = api.sidebar.getChildren();
+    assert.deepStrictEqual(
+      sections.map((i: vscode.TreeItem) => i.label),
+      ["World", "Objects", "Asset Libraries", "Robots", "Views", "fw launches"],
+    );
+    const hints = api.sidebar.getChildren(sections[0]);
+    assert.ok(hints.some((i: vscode.TreeItem) => i.command?.command === "fwSim.createWorld"));
     await vscode.commands.executeCommand("fwSim.createWorld");
     assert.ok(fs.existsSync(file) && /^fw_world: 1$/m.test(fs.readFileSync(file, "utf8")), "a default world.yaml");
     assert.strictEqual(api.ctl.state.worldFile, file);

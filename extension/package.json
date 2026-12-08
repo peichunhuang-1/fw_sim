@@ -17,12 +17,7 @@
     "workspace"
   ],
   "activationEvents": [
-    "onView:fwSim.world",
-    "onView:fwSim.objects",
-    "onView:fwSim.assets",
-    "onView:fwSim.instances",
-    "onView:fwSim.launches",
-    "onView:fwSim.views",
+    "onView:fwSim.sidebar",
     "workspaceContains:world.yaml"
   ],
   "contributes": {
@@ -38,65 +33,11 @@
     "views": {
       "fwSim": [
         {
-          "id": "fwSim.world",
-          "name": "World"
-        },
-        {
-          "id": "fwSim.objects",
-          "name": "Objects"
-        },
-        {
-          "id": "fwSim.assets",
-          "name": "Asset Libraries"
-        },
-        {
-          "id": "fwSim.instances",
-          "name": "Robots"
-        },
-        {
-          "id": "fwSim.views",
-          "name": "Views"
-        },
-        {
-          "id": "fwSim.launches",
-          "name": "fw launches"
+          "id": "fwSim.sidebar",
+          "name": "fw sim"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "fwSim.world",
-        "contents": "This window has no world yet. A world is a folder with world.yaml at its root: what fw sim builds in the simulator, its objects and its robots.\n[Create a default world here](command:fwSim.createWorld)\n[Open a folder…](command:workbench.action.files.openFolder)\n[Select backend…](command:fwSim.selectBackend)",
-        "when": "fwSim.world == none"
-      },
-      {
-        "view": "fwSim.world",
-        "contents": "The selected simulator environment is not ready yet.\n[Install / Pull environment](command:fwSim.pullImage)\n[Select backend…](command:fwSim.selectBackend)\n[Settings](command:fwSim.openSettings)",
-        "when": "fwSim.phase == no-image"
-      },
-      {
-        "view": "fwSim.objects",
-        "contents": "No objects in world.yaml yet.\n[Open World Editor](command:fwSim.openWorldEditor)\n[Place an object…](command:fwSim.placeObject)",
-        "when": "fwSim.world == found"
-      },
-      {
-        "view": "fwSim.assets",
-        "contents": "No asset library installed yet. Libraries can live in Project (<world>/libraries) or Global (~/.local/share/fw_sim/libraries) scope.\n[Install Asset Library…](command:fwSim.installLibrary)\n[Import 3D Asset File…](command:fwSim.importAssetFile)"
-      },
-      {
-        "view": "fwSim.instances",
-        "contents": "No robot imported yet.\n[Import a robot…](command:fwSim.addRobot)\nA robot is a folder with robot.yaml at its root."
-      },
-      {
-        "view": "fwSim.views",
-        "contents": "No view yet. A view is a spectator camera of world.yaml's (fixed, or following a robot) or a robot's camera; it is rendered only while its panel shows it.\n[Add a view…](command:fwSim.addView)",
-        "when": "fwSim.world == found"
-      },
-      {
-        "view": "fwSim.launches",
-        "contents": "No fw launch has connected. Launch a graph with --target sim; its boxes appear here when they say hello."
-      }
-    ],
     "commands": [
       {
         "command": "fwSim.pullImage",
@@ -295,123 +236,103 @@
       "view/title": [
         {
           "command": "fwSim.start",
-          "when": "view == fwSim.world && fwSim.phase =~ /^(stopped|failed|no-image)$/",
+          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(stopped|failed|no-image)$/",
           "group": "navigation@1"
         },
         {
           "command": "fwSim.pause",
-          "when": "view == fwSim.world && fwSim.phase == running && !fwSim.paused",
+          "when": "view == fwSim.sidebar && fwSim.phase == running && !fwSim.paused",
           "group": "navigation@2"
         },
         {
           "command": "fwSim.resume",
-          "when": "view == fwSim.world && fwSim.phase == running && fwSim.paused",
+          "when": "view == fwSim.sidebar && fwSim.phase == running && fwSim.paused",
           "group": "navigation@2"
         },
         {
           "command": "fwSim.reset",
-          "when": "view == fwSim.world && fwSim.phase == running",
-          "group": "navigation@2"
+          "when": "view == fwSim.sidebar && fwSim.phase == running",
+          "group": "navigation@3"
         },
         {
           "command": "fwSim.restart",
-          "when": "view == fwSim.world && fwSim.phase == running",
-          "group": "navigation@3"
-        },
-        {
-          "command": "fwSim.stop",
-          "when": "view == fwSim.world && fwSim.phase =~ /^(running|starting|failed)$/",
+          "when": "view == fwSim.sidebar && fwSim.phase == running",
           "group": "navigation@4"
         },
         {
-          "command": "fwSim.selectBackend",
-          "when": "view == fwSim.world",
+          "command": "fwSim.stop",
+          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(running|starting|failed)$/",
           "group": "navigation@5"
         },
         {
-          "command": "fwSim.showLog",
-          "when": "view == fwSim.world",
-          "group": "navigation@6"
-        },
-        {
-          "command": "fwSim.refresh",
-          "when": "view == fwSim.world",
-          "group": "1_more"
-        },
-        {
-          "command": "fwSim.pullImage",
-          "when": "view == fwSim.world",
-          "group": "1_more"
-        },
-        {
-          "command": "fwSim.openSettings",
-          "when": "view == fwSim.world",
-          "group": "1_more"
-        },
-        {
-          "command": "fwSim.addRobot",
-          "when": "view == fwSim.instances",
-          "group": "navigation"
-        },
-        {
-          "command": "fwSim.addView",
-          "when": "view == fwSim.views && fwSim.world == found",
-          "group": "navigation"
-        },
-        {
-          "command": "fwSim.openWorld",
-          "when": "view == fwSim.world && fwSim.world == found",
-          "group": "navigation@6"
-        },
-        {
           "command": "fwSim.openWorldEditor",
-          "when": "view == fwSim.world && fwSim.world == found",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "navigation@6"
+        },
+        {
+          "command": "fwSim.showLog",
+          "when": "view == fwSim.sidebar",
           "group": "navigation@7"
         },
         {
-          "command": "fwSim.openWorldEditor",
-          "when": "view == fwSim.objects && fwSim.world == found",
-          "group": "navigation@1"
+          "command": "fwSim.openWorld",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "1_world@1"
+        },
+        {
+          "command": "fwSim.selectBackend",
+          "when": "view == fwSim.sidebar",
+          "group": "1_world@2"
+        },
+        {
+          "command": "fwSim.pullImage",
+          "when": "view == fwSim.sidebar",
+          "group": "1_world@3"
+        },
+        {
+          "command": "fwSim.refresh",
+          "when": "view == fwSim.sidebar",
+          "group": "1_world@4"
+        },
+        {
+          "command": "fwSim.openSettings",
+          "when": "view == fwSim.sidebar",
+          "group": "1_world@5"
         },
         {
           "command": "fwSim.placeObject",
-          "when": "view == fwSim.objects && fwSim.world == found",
-          "group": "navigation@2"
-        },
-        {
-          "command": "fwSim.installLibrary",
-          "when": "view == fwSim.assets",
-          "group": "navigation@1"
-        },
-        {
-          "command": "fwSim.importAssetFile",
-          "when": "view == fwSim.assets",
-          "group": "navigation@2"
-        },
-        {
-          "command": "fwSim.refreshAssets",
-          "when": "view == fwSim.assets",
-          "group": "navigation@3"
-        },
-        {
-          "command": "fwSim.placeObject",
-          "when": "view == fwSim.world && fwSim.world == found",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
           "group": "2_assets@1"
         },
         {
           "command": "fwSim.installLibrary",
-          "when": "view == fwSim.world",
+          "when": "view == fwSim.sidebar",
           "group": "2_assets@2"
         },
         {
           "command": "fwSim.importAssetFile",
-          "when": "view == fwSim.world",
+          "when": "view == fwSim.sidebar",
           "group": "2_assets@3"
         },
         {
           "command": "fwSim.installMissingLibraries",
-          "when": "view == fwSim.world && fwSim.world == found",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
           "group": "2_assets@4"
+        },
+        {
+          "command": "fwSim.refreshAssets",
+          "when": "view == fwSim.sidebar",
+          "group": "2_assets@5"
+        },
+        {
+          "command": "fwSim.addRobot",
+          "when": "view == fwSim.sidebar",
+          "group": "3_robots@1"
+        },
+        {
+          "command": "fwSim.addView",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "3_robots@2"
         }
       ],
       "commandPalette": [
@@ -439,53 +360,98 @@
       "view/item/context": [
         {
           "command": "fwSim.openView",
-          "when": "view == fwSim.views",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.view\\./",
           "group": "inline"
         },
         {
           "command": "fwSim.keepInstance",
-          "when": "view == fwSim.instances && viewItem == fwSim.instance.foreign",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.instance.foreign",
           "group": "inline"
         },
         {
           "command": "fwSim.reloadInstance",
-          "when": "view == fwSim.instances && viewItem == fwSim.instance.placed",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.instance.placed",
           "group": "inline"
         },
         {
           "command": "fwSim.removeInstance",
-          "when": "view == fwSim.instances && viewItem =~ /^fwSim.instance.(placed|saved|foreign)$/",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.instance.(placed|saved|foreign)$/",
           "group": "inline"
         },
         {
           "command": "fwSim.focusObjectInEditor",
-          "when": "view == fwSim.objects && viewItem == fwSim.object.root",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
           "group": "inline@1"
         },
         {
           "command": "fwSim.removeObject",
-          "when": "view == fwSim.objects && viewItem == fwSim.object.root",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
           "group": "inline@2"
         },
         {
           "command": "fwSim.copyLibraryToProject",
-          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.global/",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library.global/",
           "group": "1_scope@1"
         },
         {
           "command": "fwSim.promoteLibraryToGlobal",
-          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.project/",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library.project/",
           "group": "1_scope@1"
         },
         {
           "command": "fwSim.updateLibrary",
-          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library.(project|global).git$/",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library.(project|global).git$/",
           "group": "inline@1"
         },
         {
           "command": "fwSim.uninstallLibrary",
-          "when": "view == fwSim.assets && viewItem =~ /^fwSim.library./",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library./",
           "group": "inline@2"
+        },
+        {
+          "command": "fwSim.openWorld",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.world && fwSim.world == found",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.selectBackend",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.world",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.openWorldEditor",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.objects && fwSim.world == found",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.placeObject",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.objects && fwSim.world == found",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.installLibrary",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.assets",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.importAssetFile",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.assets",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.refreshAssets",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.assets",
+          "group": "inline@3"
+        },
+        {
+          "command": "fwSim.addRobot",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.instances",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.addView",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.views && fwSim.world == found",
+          "group": "inline@1"
         }
       ]
     },
