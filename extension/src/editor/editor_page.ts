@@ -937,7 +937,20 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   window.addEventListener("message", (ev) => {
     const m = ev.data;
     if (m.type === "snapshot") {
+      const prev = state;
       state = m.snapshot;
+      // Keep the pose being dragged: the snapshot holds the pose on disk, not the one under the mouse.
+      if (prev && drag && (drag.type === "move" || drag.type === "rotate")) {
+        const coll = drag.kind === "object" ? "objects" : "robots";
+        const live = prev[coll][drag.name], next = state[coll][drag.name];
+        if (live && next) {
+          next.position = live.position;
+          next.yaw = live.yaw;
+        }
+      }
+      const prevSel = prev && selected
+        ? JSON.stringify(prev[selected.kind === "object" ? "objects" : "robots"][selected.name])
+        : undefined;
       if (m.select) selected = m.select;
       if (selected) {
         const exists = selected.kind === "object" ? !!state.objects[selected.name] : !!state.robots[selected.name];
@@ -945,7 +958,13 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       }
       updateToolbar();
       renderPalette();
-      renderInspector();
+      // Rebuilding the inspector drops the field being typed in: skip it while one has focus
+      // and the selected entry did not change.
+      const editing = inspectorEl.contains(document.activeElement) && document.activeElement !== inspectorEl;
+      const selNow = selected
+        ? JSON.stringify(state[selected.kind === "object" ? "objects" : "robots"][selected.name])
+        : undefined;
+      if (!(editing && !m.select && selNow === prevSel)) renderInspector();
       draw();
     } else if (m.type === "focusObject" && state && state.objects[m.name]) {
       const o = state.objects[m.name];

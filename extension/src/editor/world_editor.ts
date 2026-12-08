@@ -44,13 +44,31 @@ export class WorldEditor {
   private readonly history = new EditorHistory(50);
   private pendingFocus: string | undefined;
   private onSceneChanged: (() => void) | undefined;
+  /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
+  private shownKey: string | undefined;
 
   constructor(
     private readonly ctl: WorldController,
     private readonly robots: Robots,
     private readonly out: vscode.OutputChannel,
   ) {
-    ctl.on("change", () => this.pushSnapshot());
+    // The controller emits "change" on every sim tick, even while paused: push a snapshot only
+    // when something the editor shows changed, or each tick would reset drags and inspector inputs.
+    ctl.on("change", () => {
+      if (this.controllerKey() !== this.shownKey) this.pushSnapshot();
+    });
+  }
+
+  private controllerKey(): string {
+    const caps = this.ctl.capabilities;
+    return JSON.stringify([
+      this.ctl.state.worldFile,
+      this.ctl.running,
+      !!this.ctl.state.status?.paused,
+      this.ctl.state.backend,
+      caps.hot_edit_pose,
+      caps.hot_edit_topology,
+    ]);
   }
 
   setChangeHook(fn: () => void): void {
@@ -99,6 +117,7 @@ export class WorldEditor {
     if (!this.panel || !this.ready) return;
     const worldFile = this.ctl.state.worldFile;
     if (!worldFile) return;
+    this.shownKey = this.controllerKey();
     try {
       const world = loadWorld(worldFile);
       const caps = this.ctl.capabilities;
