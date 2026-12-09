@@ -48,6 +48,9 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     let phase = s.phase === "running" && s.status?.paused ? "paused" : label;
     if (!s.usesDocker && s.phase === "no-image") phase = "not installed: prepare environment";
     if (!s.usesDocker && s.phase === "pulling") phase = "installing environment";
+    const built = s.usesDocker && s.backend !== "isaac"; // MuJoCo / Genesis: an image built here, not pulled
+    if (built && s.phase === "no-image") phase = "no image: build it first";
+    if (built && s.phase === "pulling") phase = "building the image";
     top.push(
       new WorldTreeItem("World", phase, {
         iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
@@ -100,7 +103,7 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
       runtimeItems.push(
         new WorldTreeItem("Image", s.image, {
           iconPath: new vscode.ThemeIcon(s.imagePresent ? "check" : "cloud-download"),
-          tooltip: s.imagePresent ? "present" : "not pulled",
+          tooltip: s.imagePresent ? "present" : s.backend === "isaac" ? "not pulled" : "not built",
         }),
         new WorldTreeItem("Container", `${c.containerName} (${s.container})`, { iconPath: new vscode.ThemeIcon("vm") }),
       );

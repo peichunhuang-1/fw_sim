@@ -53,7 +53,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 
 ## 啟動與停止
 
-1. 如果 World 顯示 *no image*，先按 **Pull the image**。
+1. 如果 World 顯示 *no image*，先按 **Pull the image**。後端是 MuJoCo 或 Genesis（`fwSim.backend`）時，image 是在本機 build 的（裡面有 ROS 2 Humble，主機不用裝 ROS），第一次要幾分鐘；目前只支援 Ubuntu。
 2. 先設定 robots 資料夾（見「放機器人」）：命令面板執行 **fw sim: Set the robots root…**，選放機器人 repo 的資料夾。沒設定的話 Start 和匯入都會被擋下，並提示你設定。
 3. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
 4. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
@@ -179,7 +179,7 @@ robots:
 
 | 現象 | 原因與處理 |
 |---|---|
-| fw 說找不到 `/fw_sim/world` | `ROS_DOMAIN_ID` 或 RMW 兩邊不同；或世界還沒到 *running*。 |
+| fw 說找不到 `/fw_sim/world` | `ROS_DOMAIN_ID` 或 RMW 兩邊不同；或世界還沒到 *running*；或世界跑在沒有 `rclpy` 的本機 Python（log 有 `rclpy not found`），沒有上 ROS。 |
 | fw 說實例不存在，或資源沒建 | 看 Robots 裡的實例名稱，以及資源是否已建好。 |
 | fw launches 出現 *refused* | 展開它就能看到原因，例如 mode、ns 或 ros_distro 不符。 |
 | 第一次 Start 很久、CPU 滿載 | 正在編譯 shader，只會發生一次。 |

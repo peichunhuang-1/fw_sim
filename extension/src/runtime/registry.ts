@@ -2,15 +2,18 @@
 
 import { Docker } from "../docker";
 import { BackendKind } from "../shared/types";
-import { DockerIsaacRuntime } from "./docker_runtime";
+import { DockerBackendRuntime, DockerIsaacRuntime } from "./docker_runtime";
 import { LocalProcessRuntime } from "./local_runtime";
 import { RemoteRuntime } from "./remote_runtime";
 import { SimulatorRuntime } from "./types";
 
 export const BACKEND_DESCRIPTORS: Record<BackendKind, { label: string; description: string }> = {
   isaac: { label: "Isaac Sim (Docker)", description: "NVIDIA Isaac Sim headless in Docker (GPU)" },
-  genesis: { label: "Genesis (Local Python)", description: "Genesis physics & rendering engine (local Python)" },
-  mujoco: { label: "MuJoCo (Local Python)", description: "MuJoCo rigid-body physics & renderer (local Python)" },
+  genesis: {
+    label: "Genesis (Docker)",
+    description: "Genesis physics & rendering engine in Docker with ROS 2 Humble (GPU)",
+  },
+  mujoco: { label: "MuJoCo (Docker)", description: "MuJoCo rigid-body physics & renderer in Docker with ROS 2 Humble" },
   mock: { label: "Mock (Local Headless)", description: "Lightweight pure-Python kinematic backend (no GPU/Docker)" },
   remote: { label: "Remote Server", description: "Connect to an existing remote fw_world server" },
 };
@@ -21,6 +24,7 @@ export function createRuntime(kind: BackendKind, docker = new Docker(), noRos = 
       return new DockerIsaacRuntime(docker);
     case "genesis":
     case "mujoco":
+      return new DockerBackendRuntime(kind, docker);
     case "mock":
       return new LocalProcessRuntime(kind, noRos);
     case "remote":

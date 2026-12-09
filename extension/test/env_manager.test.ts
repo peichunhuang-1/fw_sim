@@ -83,6 +83,17 @@ test("backendContainerRunArgs configures lightweight MuJoCo (CPU) and Genesis (G
   assert.ok(!mjArgs.includes("--gpus"));
   assert.ok(mjArgs.includes("fw-sim-mujoco:humble"));
   assert.ok(!mjArgs.some((a) => a.startsWith("LD_LIBRARY_PATH=")));
+  assert.ok(mjArgs.includes("ROS_DOMAIN_ID=0"));
+  assert.ok(mjArgs.some((a) => a.includes("target=/robots")));
+  const withAssets = backendContainerRunArgs({ ...DEFAULTS, assetsRoot: "/data/libs" }, "img", "/ext/dist/world", {
+    world: { folder: "/w", json: "{}" },
+    volumes: { fw_sim_cache_genesis: "/root/.cache" },
+    hostEnv: {},
+  });
+  assert.ok(withAssets.some((a) => a.includes("target=/assets/global")));
+  assert.ok(withAssets.some((a) => a.includes("target=/scene")));
+  assert.ok(withAssets.includes("fw_sim_cache_genesis:/root/.cache:rw"));
+  assert.ok(withAssets.indexOf("img") > withAssets.indexOf("FW_SIM_WORLD={}"));
 
   const genArgs = backendContainerRunArgs(DEFAULTS, "fw-sim-genesis:humble", "/ext/dist/world", {
     gpu: true,

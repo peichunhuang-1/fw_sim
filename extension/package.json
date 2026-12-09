@@ -510,13 +510,13 @@
             "remote"
           ],
           "default": "isaac",
-          "description": "Simulator backend and runtime provider: isaac (Docker), genesis / mujoco / mock (local Python), or remote (connect to an external fw_world server)."
+          "description": "Simulator backend and runtime provider: isaac, genesis or mujoco (Docker, with ROS 2 Humble: Ubuntu only), mock (local Python, no ROS), or remote (connect to an external fw_world server). The genesis and mujoco images are built here on first start."
         },
         "fwSim.pythonPath": {
           "type": "string",
           "default": "",
           "scope": "machine",
-          "description": "Python executable used by local backends (genesis, mujoco, mock). Empty: auto-detect .venv or python3."
+          "description": "Python executable used by the local mock backend. Empty: auto-detect .venv or python3."
         },
         "fwSim.remoteHost": {
           "type": "string",

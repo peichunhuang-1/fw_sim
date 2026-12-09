@@ -1,4 +1,4 @@
-// The extension host bundle, the unit tests, and a copy of the world server (mounted into the container)
+// The extension host bundle, the unit tests, a copy of the world server (mounted into the container) and the backend images' Dockerfiles
 import * as esbuild from "esbuild";
 import { cpSync, rmSync } from "node:fs";
 
@@ -11,3 +11,6 @@ await esbuild.build({ ...node, entryPoints: ["test/vscode/run.ts", "test/vscode/
 await esbuild.build({ ...node, external: [], alias: { vscode: "./test/vscode_stub.ts" }, entryPoints: ["test/e2e.ts"], outfile: "dist/test/e2e.js" });
 rmSync("dist/world", { recursive: true, force: true });
 cpSync("../world", "dist/world", { recursive: true, filter: (p) => !p.includes("__pycache__") });
+// the MuJoCo / Genesis images' Dockerfiles: the extension builds them on Prepare, with dist/world as the context
+rmSync("dist/docker", { recursive: true, force: true });
+for (const kind of ["mujoco", "genesis"]) cpSync(`../docker/Dockerfile.${kind}`, `dist/docker/Dockerfile.${kind}`);

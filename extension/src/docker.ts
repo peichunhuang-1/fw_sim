@@ -1,4 +1,4 @@
-// The docker side of the world: pull the Isaac Sim image, run the world server in a container with
+// The docker side of the world: pull the Isaac Sim image or build a backend's, run the world server in a container with
 // the robots root mounted read-only, stop it, follow its log. Talks to the docker CLI; nothing here
 // imports vscode, so the argument building is unit-tested (test/unit.test.ts).
 
@@ -176,7 +176,13 @@ export function backendContainerRunArgs(
   c: WorldConfig,
   image: string,
   worldDir: string,
-  opts: { gpu?: boolean; root?: string; world?: WorldRun; hostEnv?: NodeJS.ProcessEnv } = {},
+  opts: {
+    gpu?: boolean;
+    root?: string;
+    world?: WorldRun;
+    hostEnv?: NodeJS.ProcessEnv;
+    volumes?: Record<string, string>; // named volume -> path in the container
+  } = {},
 ): string[] {
   const env: Record<string, string> = {
     PYTHONPATH: IN_CONTAINER.world,
@@ -199,6 +205,7 @@ export function backendContainerRunArgs(
     "-v",
     `${worldDir}:${IN_CONTAINER.world}:ro`,
     ...rootMount(opts.root ?? ""),
+    ...assetsMount(c.assetsRoot),
     ...(opts.world
       ? [
           "--mount",
@@ -209,6 +216,7 @@ export function backendContainerRunArgs(
       : []),
   ];
   if (opts.world) env.FW_SIM_WORLD = opts.world.json;
+  for (const [vol, p] of Object.entries(opts.volumes ?? {})) args.push("-v", `${vol}:${p}:rw`);
   for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
   args.push(...c.extraDockerArgs);
   args.push(
@@ -241,6 +249,21 @@ export interface PullProgress {
   layers: number;
   done: number;
   line: string;
+}
+
+/** Follows `docker build --progress=plain` output and counts the Dockerfile's finished steps ("#7 [3/6] RUN ..."). */
+export class BuildTracker {
+  private step = 0;
+  private steps = 0;
+
+  feed(line: string): PullProgress {
+    const m = /^#\d+ \[(?:[\w-]+ )?(\d+)\/(\d+)\]/.exec(line.trim());
+    if (m) {
+      this.step = Math.max(this.step, Number(m[1]) - 1);
+      this.steps = Number(m[2]);
+    }
+    return { layers: this.steps, done: this.step, line: line.trim() };
+  }
 }
 
 /** Follows `docker pull` output (not a TTY: one line per layer event) and counts finished layers. */
@@ -323,6 +346,22 @@ export class Docker {
     if (r.code !== 0) throw new Error(`docker pull ${image}: ${(r.stderr || r.stdout).trim().split("\n").pop()}`);
   }
 
+  /** Builds `tag` from `dockerfile` with `context` as the build context. */
+  async build(
+    tag: string,
+    dockerfile: string,
+    context: string,
+    onLine: (line: string) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const r = await this.run(["build", "--progress=plain", "-f", dockerfile, "-t", tag, context], onLine, signal);
+    if (signal?.aborted) throw new Error("build cancelled");
+    if (r.code !== 0) {
+      const tail = (r.stderr || r.stdout).trim().split("\n").slice(-3).join(" | ");
+      throw new Error(`docker build ${tag}: ${tail}`);
+    }
+  }
+
   async state(name: string): Promise<ContainerState> {
     const r = await this.run(["container", "inspect", "--format", "{{.State.Status}}", name]);
     return r.code === 0 ? (r.stdout.trim() as ContainerState) : "none";
@@ -332,6 +371,12 @@ export class Docker {
     if ((await this.state(c.containerName)) !== "none") await this.remove(c.containerName);
     await this.ok(prepareArgs(c.image), "preparing the cache volumes");
     return this.ok(runArgs(c, worldDir, process.env, root, world), "docker run");
+  }
+
+  /** Runs a world container from `docker run` arguments, after removing any container of the same name. */
+  async runWorld(name: string, args: string[]): Promise<string> {
+    if ((await this.state(name)) !== "none") await this.remove(name);
+    return this.ok(args, "docker run");
   }
 
   /** The world's folder a container was started with (its WORLD_LABEL), or "" (none, or started without one). */

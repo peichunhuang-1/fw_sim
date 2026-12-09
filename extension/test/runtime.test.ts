@@ -2,7 +2,11 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { BuildTracker } from "../src/docker";
+import { backendImage, DockerBackendRuntime, DockerIsaacRuntime, dockerfileOf } from "../src/runtime/docker_runtime";
 import { localProcessArgs, LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { createRuntime } from "../src/runtime/registry";
 import { RemoteRuntime } from "../src/runtime/remote_runtime";
@@ -53,6 +57,56 @@ test("createRuntime returns matching runtime for every BackendKind", () => {
     const rt = createRuntime(kind);
     assert.equal(rt.kind, kind);
   }
+  // MuJoCo and Genesis run in Docker with ROS 2 Humble: without ROS on the host the world would join no DDS graph
+  for (const kind of ["genesis", "mujoco"] as const) {
+    const rt = createRuntime(kind);
+    assert.equal(rt.usesDocker, true);
+    assert.equal(rt.prepareVerb, "build");
+  }
+});
+
+test("DockerBackendRuntime maps paths as Isaac does: /robots, /scene, /assets/global", () => {
+  const rt = new DockerBackendRuntime("mujoco");
+  assert.equal(
+    rt.mapRobotYaml("diffbot", "/data/robots/diffbot/robot.yaml", "/data/robots/diffbot"),
+    "/robots/diffbot/robot.yaml",
+  );
+  assert.equal(rt.mapSceneFile("./meshes/wall.obj", "/w"), "/scene/meshes/wall.obj");
+  assert.equal(rt.mapAssetPath("/g/lib/a/m.obj", "global", "/w", "/g"), "/assets/global/lib/a/m.obj");
+});
+
+test("backendImage is tagged by its Dockerfile and requirements: a change to either asks for a new build", () => {
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-img-"));
+  try {
+    const worldDir = path.join(dist, "world");
+    fs.mkdirSync(path.join(worldDir, "requirements"), { recursive: true });
+    fs.mkdirSync(path.join(dist, "docker"));
+    fs.writeFileSync(dockerfileOf("mujoco", worldDir), "FROM ros:humble-ros-base\n");
+    fs.writeFileSync(path.join(worldDir, "requirements", "base.txt"), "numpy\n");
+    fs.writeFileSync(path.join(worldDir, "requirements", "mujoco.txt"), "mujoco>=3.2\n");
+    const a = backendImage("mujoco", worldDir);
+    assert.match(a, /^fw-sim-mujoco:humble-[0-9a-f]{12}$/);
+    assert.equal(backendImage("mujoco", worldDir), a);
+    fs.writeFileSync(path.join(worldDir, "requirements", "mujoco.txt"), "mujoco>=3.3\n");
+    assert.notEqual(backendImage("mujoco", worldDir), a);
+    assert.notEqual(backendImage("genesis", worldDir).split(":")[0], a.split(":")[0]);
+  } finally {
+    fs.rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+test("BuildTracker counts the Dockerfile's steps from docker build --progress=plain", () => {
+  const t = new BuildTracker();
+  assert.deepEqual(t.feed("#1 [internal] load build definition from Dockerfile.mujoco"), {
+    layers: 0,
+    done: 0,
+    line: "#1 [internal] load build definition from Dockerfile.mujoco",
+  });
+  assert.equal(t.feed("#5 [2/4] RUN apt-get update").done, 1);
+  const p = t.feed("#7 [4/4] RUN pip3 install");
+  assert.equal(p.layers, 4);
+  assert.equal(p.done, 3);
+  assert.equal(t.feed("#5 0.512 Get:1 http://archive.ubuntu.com").done, 3);
 });
 
 test("SessionRegistry allocates non-overlapping control and view port blocks", () => {

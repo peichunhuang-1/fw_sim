@@ -33,6 +33,12 @@ export interface SimulatorRuntime {
   readonly usesDocker: boolean;
   readonly requiresRobotsRoot: boolean;
 
+  /** Docker runtimes: how prepare() gets the image (pull it, or build it here). */
+  readonly prepareVerb?: "pull" | "build";
+
+  /** Docker runtimes: the image the world runs in. `worldDir` is the world server's code (dist/world). */
+  image?(config: WorldConfig, worldDir?: string): string;
+
   endpoint(config: WorldConfig): RuntimeEndpoint;
 
   /** Maps a host robot.yaml path to the path the backend process can open. */

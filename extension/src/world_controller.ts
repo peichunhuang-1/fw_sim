@@ -78,7 +78,7 @@ export class WorldController extends EventEmitter {
       backendLabel: this.runtime.label,
       usesDocker: this.runtime.usesDocker,
       capabilities: DEFAULT_CAPABILITIES,
-      image: config.image,
+      image: this.runtime.image?.(config, worldDir) ?? config.image,
       imagePresent: false,
       container: "none",
       config,
@@ -181,7 +181,7 @@ export class WorldController extends EventEmitter {
       backend: rt.kind,
       backendLabel: rt.label,
       usesDocker: rt.usesDocker,
-      image: config.image,
+      image: rt.image?.(config, this.worldDir) ?? config.image,
     });
     this.locate();
     const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
@@ -223,7 +223,11 @@ export class WorldController extends EventEmitter {
       this.log(`${rt.label} does not require environment preparation.`);
       return;
     }
-    const actionLabel = rt.usesDocker ? `Pulling ${config.image}` : `Installing ${rt.label} environment`;
+    const image = rt.image?.(config, this.worldDir) ?? config.image;
+    const building = rt.prepareVerb === "build";
+    const actionLabel = rt.usesDocker
+      ? `${building ? "Building" : "Pulling"} ${image}`
+      : `Installing ${rt.label} environment`;
     this.set({ phase: "pulling", detail: actionLabel });
     try {
       await vscode.window.withProgress(
@@ -240,7 +244,7 @@ export class WorldController extends EventEmitter {
                 const pct = Math.floor((100 * p.done) / p.layers);
                 progress.report({
                   increment: pct - last,
-                  message: rt.usesDocker ? `${p.done}/${p.layers} layers` : p.line,
+                  message: rt.usesDocker ? `${p.done}/${p.layers} ${building ? "steps" : "layers"}` : p.line,
                 });
                 last = pct;
               }
@@ -250,7 +254,7 @@ export class WorldController extends EventEmitter {
           );
         },
       );
-      this.log(rt.usesDocker ? `pulled ${config.image}` : `prepared ${rt.label} environment`);
+      this.log(rt.usesDocker ? `${building ? "built" : "pulled"} ${image}` : `prepared ${rt.label} environment`);
     } catch (e) {
       this.set({ phase: "failed", detail: (e as Error).message });
       throw e;
@@ -269,10 +273,13 @@ export class WorldController extends EventEmitter {
     if (rt.prepare) {
       const info = await rt.inspect(config, "", this.worldDir);
       if (info.needsPrepare) {
+        const building = rt.prepareVerb === "build";
         const prompt = rt.usesDocker
-          ? `The image ${config.image} is not here yet.`
+          ? building
+            ? `The ${rt.label} image is not built yet (the first build takes a few minutes).`
+            : `The image ${config.image} is not here yet.`
           : `The ${rt.label} environment is not installed yet (${info.detail ?? "missing packages"}).`;
-        const btn = rt.usesDocker ? "Pull it" : "Install it";
+        const btn = rt.usesDocker ? (building ? "Build it" : "Pull it") : "Install it";
         const pick = await vscode.window.showWarningMessage(prompt, btn);
         if (pick !== btn) return;
         await this.pull();
