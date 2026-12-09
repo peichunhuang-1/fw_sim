@@ -48,6 +48,8 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     vscode.setState({ ...(vscode.getState() || {}), detail });
     renderStats(); // at once, with the last second's numbers: not at the next tick
   });
+  const SKIP_QUEUE = 60; // access units waiting in the decoder: behind by about 2 s
+  let skipped = 0, lastSkipped = 0; // access units thrown away waiting for a key frame (all, and in the last second)
   let dec = null, cfg = null, waitKey = true, decoded = 0, errors = 0, shown = 0, lastShown = performance.now(), size = "";
   function configure() {
     if (dec) { try { dec.close(); } catch (e) {} }
@@ -85,8 +87,11 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
       }).catch((e) => { errors++; vscode.postMessage({ type: "error", text: String(e) }); });
     } else if (m.type === "au") {
       if (!dec || dec.state !== "configured") return;
-      if (waitKey && !m.key) return;
-      if (!m.key && dec.decodeQueueSize > 4) { waitKey = true; return; } // behind: skip to the next key frame
+      if (waitKey && !m.key) { skipped++; return; }
+      // far behind (the decoder stuck): skip to the next key frame. Not sooner: a delta frame needs the one before, so
+      // a skip loses every frame up to the next key frame (seconds apart), and over VS Code remote the frames come in
+      // bursts that fill the queue for a moment and drain at once
+      if (!m.key && dec.decodeQueueSize > SKIP_QUEUE) { waitKey = true; skipped++; return; }
       waitKey = false;
       const data = m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data);
       dec.decode(new EncodedVideoChunk({ type: m.key ? "key" : "delta", timestamp: m.ts, data }));
@@ -107,7 +112,8 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     // where the rate falls is where the time goes
     let text = cfg ? fps.toFixed(0) + " fps" : "";
     if (cfg && detail) {
-      text = "shown     " + fps.toFixed(1) + " fps · " + cfg.width + "×" + cfg.height;
+      text = "shown     " + fps.toFixed(1) + " fps · " + cfg.width + "×" + cfg.height +
+        (lastSkipped ? " · " + lastSkipped + " skipped" : "");
       if (world && now - worldAt < 3000) {
         const cost = world.encode_ms != null ? " + encode " + world.encode_ms + " ms (" + world.kib + " KiB)" : "";
         text = "world     " + world.fps.toFixed(1) + " fps · render " + world.render_ms + " ms" + cost +
@@ -121,6 +127,7 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   setInterval(() => {
     const now = performance.now();
     lastFps = shown * 1000 / (now - lastShown);
+    lastSkipped = skipped; skipped = 0;
     shown = 0; lastShown = now;
     renderStats();
     vscode.postMessage({ type: "stats", decoded, fps: lastFps, errors, queue: dec ? dec.decodeQueueSize : 0 });
