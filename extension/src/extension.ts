@@ -5,6 +5,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { registerAssetCommands } from "./commands/asset_commands";
+import { registerAuthoringCommands } from "./commands/authoring_commands";
 import { registerRobotCommands } from "./commands/robot_commands";
 import { registerViewCommands } from "./commands/view_commands";
 import { createWorldActions, registerWorldCommands } from "./commands/world_commands";
@@ -22,6 +23,7 @@ import { SidebarView } from "./views/sidebar_view";
 import { ViewsView } from "./views/views_view";
 import { WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
+import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
 
 export { ui };
@@ -49,13 +51,22 @@ export function activate(ctx: vscode.ExtensionContext) {
     treeDataProvider: sidebar,
     showCollapseAll: true,
   });
+  const problems = new WorldProblems();
+  const refreshWorldUi = () => {
+    problems.update(ctl.state.worldFile, ctl.state.backend);
+    views.objects.reload();
+    views.assets.reload();
+    editor.reload();
+  };
   editor.setChangeHook(() => {
+    problems.update(ctl.state.worldFile, ctl.state.backend);
     views.objects.reload();
     views.assets.reload();
   });
   ctx.subscriptions.push(
     sidebarTree,
     sidebar,
+    ...Object.values(views),
     vscode.window.registerFileDecorationProvider(sidebar),
     sidebar.onDidChangeProblems((n) => {
       sidebarTree.badge = n ? { value: n, tooltip: `fw sim: ${n} warning(s) or error(s)` } : undefined;
@@ -64,17 +75,38 @@ export function activate(ctx: vscode.ExtensionContext) {
     { dispose: () => editor.dispose() },
   );
 
-  ctl.on("attached", async () => {
+  ctl.on("attached", () => {
     const missing = robots.missing();
     for (const m of missing) out.appendLine(`world.yaml's ${m} is not in the world (see the log above)`);
     if (missing.length) {
-      const pick = await vscode.window.showWarningMessage(
-        `fw sim: ${missing.length} robot(s) of world.yaml are not in the world: ${missing[0]}`,
-        "Show log",
-      );
-      if (pick) out.show(true);
+      void ui
+        .warn(`fw sim: ${missing.length} robot(s) of world.yaml are not in the world: ${missing[0]}`, "Show log")
+        .then(
+          (pick) => {
+            if (pick) out.show(true);
+          },
+          () => {
+            /* ignore dismissed/disposed warning */
+          },
+        );
     }
   });
+
+  // world.yaml's problems (overlaps, walls, missing assets...) in the Problems panel, kept in step with the file
+  let checked: string | undefined; // the world file and the backend last checked (its models are checked for it)
+  ctl.on("change", () => {
+    const key = `${ctl.state.worldFile}|${ctl.state.backend}`;
+    if (key !== checked) {
+      checked = key;
+      problems.update(ctl.state.worldFile, ctl.state.backend);
+    }
+  });
+  ctx.subscriptions.push(
+    problems,
+    vscode.workspace.onDidSaveTextDocument((d) => {
+      if (d.uri.fsPath === ctl.state.worldFile) problems.update(d.uri.fsPath);
+    }),
+  );
 
   const bar = createStatusBar(ctl);
   ctx.subscriptions.push(bar);
@@ -88,11 +120,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     ctl,
     robots,
     viewsView: views.views,
-    onWorldChanged: () => {
-      views.objects.reload();
-      views.assets.reload();
-      editor.reload();
-    },
+    onWorldChanged: refreshWorldUi,
     out,
     run,
   });
@@ -101,22 +129,27 @@ export function activate(ctx: vscode.ExtensionContext) {
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
   registerViewCommands(ctx, ctl, views.views, viewers, out, run);
-  registerAssetCommands(ctx, ctl, robots, views.objects, views.assets, editor, out, run);
+  registerAssetCommands(ctx, ctl, robots, refreshWorldUi, editor, out, run);
+  registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
 
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
-      void ctl.refresh();
+      void ctl.refresh().catch(() => {});
       views.assets.reload(); // the global libraries' folder may have moved
       if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
-        void vscode.window
-          .showInformationMessage("fw sim: the new settings apply when the world restarts.", "Restart")
-          .then((p) => p && vscode.commands.executeCommand("fwSim.restart"));
+        void ui.info("fw sim: the new settings apply when the world restarts.", "Restart").then(
+          (p) => p && vscode.commands.executeCommand("fwSim.restart"),
+          () => {},
+        );
       }
     }),
   );
 
-  void ctl.refresh().then(offerLegacy);
+  void ctl
+    .refresh()
+    .then(offerLegacy)
+    .catch(() => {});
 
   // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it.
   if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") {

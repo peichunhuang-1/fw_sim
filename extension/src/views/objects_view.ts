@@ -75,12 +75,17 @@ function buildItem(name: string, obj: WorldObject, isTopLevel: boolean): ObjectI
 
 export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {
   private cache: { file: string; objects: Record<string, WorldObject> } | undefined;
+  private lastWorldFile: string | undefined;
 
   constructor(private readonly ctl: WorldController) {
     super();
+    this.lastWorldFile = ctl.state.worldFile;
     ctl.on("change", () => {
-      this.cache = undefined;
-      this.fire();
+      if (ctl.state.worldFile !== this.lastWorldFile) {
+        this.lastWorldFile = ctl.state.worldFile;
+        this.cache = undefined;
+        this.fire();
+      }
     });
   }
 

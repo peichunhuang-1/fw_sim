@@ -113,7 +113,14 @@ suite("fw sim in VS Code", () => {
     assert.ok(api.sidebar.notes("world").some((n: { text: string }) => /No world/.test(n.text)));
     const tip = api.sidebar.getTreeItem(sections[0]).tooltip as vscode.MarkdownString;
     assert.ok(/No world/.test(tip.value) && !/command:/.test(tip.value), tip.value);
+    // it asks blank or a template (room, street, warehouse): blank
+    let offered: string[] = [];
+    api.ui.pickItem = async (items: vscode.QuickPickItem[]) => {
+      offered = items.map((i) => i.label);
+      return items.find((i) => i.label === "Blank");
+    };
     await vscode.commands.executeCommand("fwSim.createWorld");
+    assert.deepStrictEqual(offered, ["Blank", "room", "street", "warehouse"]);
     assert.ok(fs.existsSync(file) && /^fw_world: 1$/m.test(fs.readFileSync(file, "utf8")), "a default world.yaml");
     assert.strictEqual(api.ctl.state.worldFile, file);
     assert.ok(labels(api.views.world.getChildren()).includes(`world.yaml = ${file}`));

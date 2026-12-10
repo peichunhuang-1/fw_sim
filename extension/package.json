@@ -143,7 +143,7 @@
       },
       {
         "command": "fwSim.createWorld",
-        "title": "Create a default world here",
+        "title": "Create a world here (blank or from a template)…",
         "category": "fw sim",
         "icon": "$(new-file)"
       },
@@ -242,6 +242,48 @@
         "title": "Edit the view…",
         "category": "fw sim",
         "icon": "$(edit)"
+      },
+      {
+        "command": "fwSim.checkWorld",
+        "title": "Check World (overlaps, walls, missing assets)",
+        "category": "fw sim",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "fwSim.renderWorld",
+        "title": "Draw World as a Picture…",
+        "category": "fw sim",
+        "icon": "$(device-camera)"
+      },
+      {
+        "command": "fwSim.testWorld",
+        "title": "Load-Test World in a Simulator…",
+        "category": "fw sim",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "fwSim.importAssetPack",
+        "title": "Import an Asset Kit (Kenney…)…",
+        "category": "fw sim",
+        "icon": "$(package)"
+      },
+      {
+        "command": "fwSim.upgradeLibrary",
+        "title": "Upgrade Asset Library for Every Backend…",
+        "category": "fw sim",
+        "icon": "$(arrow-up)"
+      },
+      {
+        "command": "fwSim.fetchPolyHaven",
+        "title": "Get a Model from Poly Haven…",
+        "category": "fw sim",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "fwSim.setupMcp",
+        "title": "Set Up the fw-sim MCP Server for AI Assistants",
+        "category": "fw sim",
+        "icon": "$(sparkle)"
       }
     ],
     "menus": {
@@ -273,7 +315,7 @@
         },
         {
           "command": "fwSim.stop",
-          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(running|starting|failed)$/",
+          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(running|starting|failed|elsewhere)$/",
           "group": "navigation@5"
         },
         {
@@ -355,6 +397,41 @@
           "command": "fwSim.createWorld",
           "when": "view == fwSim.sidebar && fwSim.world == none",
           "group": "1_world@0"
+        },
+        {
+          "command": "fwSim.checkWorld",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "1_world@6"
+        },
+        {
+          "command": "fwSim.renderWorld",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "1_world@7"
+        },
+        {
+          "command": "fwSim.testWorld",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "1_world@8"
+        },
+        {
+          "command": "fwSim.importAssetPack",
+          "when": "view == fwSim.sidebar",
+          "group": "2_assets@3"
+        },
+        {
+          "command": "fwSim.fetchPolyHaven",
+          "when": "view == fwSim.sidebar",
+          "group": "2_assets@3"
+        },
+        {
+          "command": "fwSim.upgradeLibrary",
+          "when": "view == fwSim.sidebar",
+          "group": "2_assets@6"
+        },
+        {
+          "command": "fwSim.setupMcp",
+          "when": "view == fwSim.sidebar",
+          "group": "4_ai@1"
         }
       ],
       "commandPalette": [
@@ -377,6 +454,18 @@
         {
           "command": "fwSim.keepInstance",
           "when": "false"
+        },
+        {
+          "command": "fwSim.checkWorld",
+          "when": "fwSim.world == found"
+        },
+        {
+          "command": "fwSim.renderWorld",
+          "when": "fwSim.world == found"
+        },
+        {
+          "command": "fwSim.testWorld",
+          "when": "fwSim.world == found"
         }
       ],
       "view/item/context": [
@@ -624,11 +713,11 @@
   },
   "scripts": {
     "build": "node esbuild.mjs",
-    "typecheck": "tsc -p .",
+    "typecheck": "tsc -p . && tsc -p tsconfig.webview.json",
     "lint": "eslint src test",
     "format": "prettier --write src test",
     "format:check": "prettier --check src test",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js dist/test/auto_pause.test.js dist/test/runtime.test.js dist/test/env_manager.test.js dist/test/assets.test.js dist/test/editor.test.js",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js dist/test/auto_pause.test.js dist/test/runtime.test.js dist/test/env_manager.test.js dist/test/assets.test.js dist/test/editor.test.js dist/test/layout.test.js dist/test/authoring.test.js dist/test/mock_e2e.test.js",
     "test:mock-e2e": "node esbuild.mjs && node --test dist/test/mock_e2e.test.js",
     "test:mujoco-e2e": "node esbuild.mjs && node --test dist/test/mujoco_e2e.test.js",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",

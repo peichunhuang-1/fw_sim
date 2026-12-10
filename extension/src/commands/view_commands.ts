@@ -3,11 +3,12 @@
 import * as vscode from "vscode";
 import { FOLLOW_OFFSET, NAME, NAME_RULE, VIEW_FOV, VIEW_MODES } from "../shared/constants";
 import { Vec3, ViewMode, WorldView as ViewSpec } from "../shared/types";
-import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
+import { CommandRunner, ui } from "../ui/dialogs";
 import { Viewers } from "../viewer";
 import { ViewsView } from "../views/views_view";
 import { WorldController } from "../world_controller";
 import { loadWorld, setEntry } from "../world_file";
+import { makeCommandRegistrar, parseVec3Input } from "./common";
 
 export function registerViewCommands(
   ctx: vscode.ExtensionContext,
@@ -17,8 +18,7 @@ export function registerViewCommands(
   out: vscode.OutputChannel,
   run: CommandRunner,
 ): void {
-  const cmd = (id: string, what: string, f: CommandHandler) =>
-    ctx.subscriptions.push(vscode.commands.registerCommand(id, run(what, f)));
+  const cmd = makeCommandRegistrar(ctx, run);
 
   cmd("fwSim.openView", "view", async (arg?: unknown) => {
     const typed = arg as string | { view: string } | undefined;
@@ -45,7 +45,7 @@ export function registerViewCommands(
     );
     if (!how) return;
     if (how === none) {
-      void vscode.window.showInformationMessage(
+      void ui.info(
         "fw sim: a view can follow a robot of this world. Import a robot first (Robots, +), then add the view.",
       );
       return;
@@ -74,13 +74,7 @@ export function registerViewCommands(
   });
 
   const fmt = (v: number[]) => v.join(", ");
-  const parseVec = (text: string): Vec3 | undefined => {
-    const n = text
-      .split(/[\s,]+/)
-      .filter(Boolean)
-      .map(Number);
-    return n.length === 3 && n.every(Number.isFinite) ? (n as Vec3) : undefined;
-  };
+  const parseVec = parseVec3Input;
   const askVec = (title: string, v: Vec3) =>
     ui.ask({
       title,
@@ -95,101 +89,109 @@ export function registerViewCommands(
       validateInput: (t) => (Number.isFinite(Number(t)) ? ok(Number(t)) : "a number"),
     });
 
+  const buildFollowFields = (
+    name: string,
+    v: Extract<ViewSpec, { follow: string }>,
+    robotsIn: string[],
+  ): Array<[string, () => Promise<ViewSpec | undefined>]> => [
+    [
+      `Follow: ${v.follow}`,
+      async () => {
+        const fixed = "Fixed (stop following)";
+        const to = await ui.pick([...robotsIn.filter((ns) => ns !== v.follow), fixed], `What ${name} follows`);
+        if (!to) return undefined;
+        if (to === fixed) return { position: [-4, -4, 3], look_at: v.look_at, fov: v.fov };
+        return { ...v, follow: to, link: undefined };
+      },
+    ],
+    [
+      `Link: ${v.link ?? "(the robot's base)"}`,
+      async () => {
+        const t = await ui.ask({
+          title: `The link of ${v.follow} that ${name} follows`,
+          value: v.link ?? "",
+          prompt: "empty: the robot's base",
+        });
+        return t === undefined ? undefined : { ...v, link: t.trim() || undefined };
+      },
+    ],
+    [
+      `Mode: ${v.mode}`,
+      async () => {
+        const m = await ui.pick(
+          [...VIEW_MODES],
+          `How ${name} turns with ${v.follow} (full: all of it; yaw: its heading; world: not at all)`,
+        );
+        return m ? { ...v, mode: m as ViewMode } : undefined;
+      },
+    ],
+    [
+      `Offset: (${fmt(v.offset)})`,
+      async () => {
+        const t = await askVec(`Where ${name} is, from ${v.follow}`, v.offset);
+        const parsed = t ? parseVec(t) : undefined;
+        return parsed ? { ...v, offset: parsed } : undefined;
+      },
+    ],
+    [
+      `Smooth: ${v.smooth} s`,
+      async () => {
+        const t = await askNumber(`How slowly ${name} catches up, in seconds (0: at once)`, v.smooth, (n) =>
+          n >= 0 ? undefined : "at least 0",
+        );
+        return t ? { ...v, smooth: Number(t) } : undefined;
+      },
+    ],
+  ];
+
+  const buildFixedFields = (
+    name: string,
+    v: Extract<ViewSpec, { position: Vec3 }>,
+    robotsIn: string[],
+  ): Array<[string, () => Promise<ViewSpec | undefined>]> => [
+    [
+      "Fixed: follow a robot instead",
+      async () => {
+        if (!robotsIn.length) {
+          void ui.info("fw sim: no robot in this world yet to follow. Import one first.");
+          return undefined;
+        }
+        const to = await ui.pick(robotsIn, `What ${name} follows`);
+        return to
+          ? { follow: to, mode: "yaw", offset: FOLLOW_OFFSET, look_at: [0, 0, 0], smooth: 0.3, fov: v.fov }
+          : undefined;
+      },
+    ],
+    [
+      v.free ? "Free: stop moving it with the mouse" : "Fixed: move it with the mouse instead (free)",
+      async () => {
+        const { free: _, ...rest } = v;
+        return v.free ? rest : { ...rest, free: true };
+      },
+    ],
+    [
+      `Position: (${fmt(v.position)})${v.free ? " (where it starts)" : ""}`,
+      async () => {
+        const t = await askVec(`Where ${name} is`, v.position);
+        const parsed = t ? parseVec(t) : undefined;
+        return parsed ? { ...v, position: parsed } : undefined;
+      },
+    ],
+  ];
+
   /** One change to view `name`'s spec, picked from what it has; undefined when nothing was picked. */
   async function editOnce(file: string, name: string): Promise<ViewSpec | undefined> {
     const w = loadWorld(file);
     const v = w.views[name];
     const robotsIn = [...new Set([...Object.keys(w.robots), ...ctl.state.instances.map((i) => i.ns)])].sort();
-    const fields: [string, () => Promise<ViewSpec | undefined>][] = [];
-    if ("follow" in v) {
-      fields.push(
-        [
-          `Follow: ${v.follow}`,
-          async () => {
-            const fixed = "Fixed (stop following)";
-            const to = await ui.pick([...robotsIn.filter((ns) => ns !== v.follow), fixed], `What ${name} follows`);
-            if (!to) return undefined;
-            if (to === fixed) return { position: [-4, -4, 3], look_at: v.look_at, fov: v.fov };
-            return { ...v, follow: to, link: undefined };
-          },
-        ],
-        [
-          `Link: ${v.link ?? "(the robot's base)"}`,
-          async () => {
-            const t = await ui.ask({
-              title: `The link of ${v.follow} that ${name} follows`,
-              value: v.link ?? "",
-              prompt: "empty: the robot's base",
-            });
-            return t === undefined ? undefined : { ...v, link: t.trim() || undefined };
-          },
-        ],
-        [
-          `Mode: ${v.mode}`,
-          async () => {
-            const m = await ui.pick(
-              [...VIEW_MODES],
-              `How ${name} turns with ${v.follow} (full: all of it; yaw: its heading; world: not at all)`,
-            );
-            return m ? { ...v, mode: m as ViewMode } : undefined;
-          },
-        ],
-        [
-          `Offset: (${fmt(v.offset)})`,
-          async () => {
-            const t = await askVec(`Where ${name} is, from ${v.follow}`, v.offset);
-            return t ? { ...v, offset: parseVec(t)! } : undefined;
-          },
-        ],
-        [
-          `Smooth: ${v.smooth} s`,
-          async () => {
-            const t = await askNumber(`How slowly ${name} catches up, in seconds (0: at once)`, v.smooth, (n) =>
-              n >= 0 ? undefined : "at least 0",
-            );
-            return t ? { ...v, smooth: Number(t) } : undefined;
-          },
-        ],
-      );
-    } else {
-      fields.push(
-        [
-          "Fixed: follow a robot instead",
-          async () => {
-            if (!robotsIn.length) {
-              void vscode.window.showInformationMessage(
-                "fw sim: no robot in this world yet to follow. Import one first.",
-              );
-              return undefined;
-            }
-            const to = await ui.pick(robotsIn, `What ${name} follows`);
-            return to
-              ? { follow: to, mode: "yaw", offset: FOLLOW_OFFSET, look_at: [0, 0, 0], smooth: 0.3, fov: v.fov }
-              : undefined;
-          },
-        ],
-        [
-          v.free ? "Free: stop moving it with the mouse" : "Fixed: move it with the mouse instead (free)",
-          async () => {
-            const { free: _, ...rest } = v;
-            return v.free ? rest : { ...rest, free: true };
-          },
-        ],
-        [
-          `Position: (${fmt(v.position)})${v.free ? " (where it starts)" : ""}`,
-          async () => {
-            const t = await askVec(`Where ${name} is`, v.position);
-            return t ? { ...v, position: parseVec(t)! } : undefined;
-          },
-        ],
-      );
-    }
-    fields.push(
+    const fields: Array<[string, () => Promise<ViewSpec | undefined>]> = [
+      ...("follow" in v ? buildFollowFields(name, v, robotsIn) : buildFixedFields(name, v, robotsIn)),
       [
         `Look at: (${fmt(v.look_at)})`,
         async () => {
           const t = await askVec(`What ${name} looks at${"follow" in v ? `, from ${v.follow}` : ""}`, v.look_at);
-          return t ? { ...v, look_at: parseVec(t)! } : undefined;
+          const parsed = t ? parseVec(t) : undefined;
+          return parsed ? { ...v, look_at: parsed } : undefined;
         },
       ],
       [
@@ -201,7 +203,7 @@ export function registerViewCommands(
           return t ? { ...v, fov: Number(t) } : undefined;
         },
       ],
-    );
+    ];
     const openYaml = "Open world.yaml…";
     const which = await ui.pick([...fields.map(([l]) => l), openYaml], `Edit the view ${name}`);
     if (!which) return undefined;
@@ -215,7 +217,8 @@ export function registerViewCommands(
       await vscode.window.showTextDocument(doc, { selection: new vscode.Range(at, at) });
       return undefined;
     }
-    const spec = await fields.find(([l]) => l === which)![1]();
+    const chosen = fields.find(([l]) => l === which);
+    const spec = chosen ? await chosen[1]() : undefined;
     // an undefined key is not written (link of the robot's base)
     return spec ? (JSON.parse(JSON.stringify(spec)) as ViewSpec) : undefined;
   }

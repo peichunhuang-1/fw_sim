@@ -9,9 +9,11 @@ import { BACKEND_KINDS } from "../settings";
 import { WORLD_FILE } from "../shared/constants";
 import { WorldProblem } from "../shared/errors";
 import { BackendKind } from "../shared/types";
-import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
+import { CommandRunner, ui } from "../ui/dialogs";
 import { WorldController } from "../world_controller";
+import { copyTemplate, worldTemplates } from "../world/templates";
 import { defaultWorldText } from "../world_file";
+import { makeCommandRegistrar, pickWorkspaceFolder } from "./common";
 
 export interface WorldCommandDeps {
   ctx: vscode.ExtensionContext;
@@ -55,26 +57,34 @@ export function createWorldActions(deps: WorldCommandDeps): {
     return true;
   };
 
-  /** A default world.yaml in one of the window's folders (asked when it has several); opened in the editor. */
+  /** A world.yaml in one of the window's folders (asked when it has several), from a template; opened in the editor. */
   const createWorld = async (): Promise<void> => {
-    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-    if (!folders.length) {
-      throw new WorldProblem("open a folder first: a world is a folder with world.yaml at its root");
-    }
-    const folder = folders.length === 1 ? folders[0] : await ui.pick(folders, "Create the world in");
+    const folder = await pickWorkspaceFolder(
+      "Create the world in",
+      () => new WorldProblem("open a folder first: a world is a folder with world.yaml at its root"),
+    );
     if (!folder) return;
     const file = path.join(folder, WORLD_FILE);
     if (!fs.existsSync(file)) {
-      fs.writeFileSync(
-        file,
-        defaultWorldText(
-          path
-            .basename(folder)
-            .toLowerCase()
-            .replace(/[^a-z0-9_]+/g, "_") || "world",
-        ),
-      );
-      out.appendLine(`created ${file}`);
+      const templates = worldTemplates(path.join(deps.ctx.extensionPath, "dist", "world"));
+      const pick = templates.length
+        ? await ui.pickItem(
+            [
+              { label: "Blank", description: "a ground plane and nothing on it", dir: "" },
+              ...templates.map((t) => ({ label: t.name, detail: t.description, dir: t.dir })),
+            ],
+            { title: "Start the world from", matchOnDetail: true },
+          )
+        : { label: "Blank", dir: "" };
+      if (!pick) return;
+      const name =
+        path
+          .basename(folder)
+          .toLowerCase()
+          .replace(/[^a-z0-9_]+/g, "_") || "world";
+      if (pick.dir) copyTemplate(pick.dir, folder, name);
+      else fs.writeFileSync(file, defaultWorldText(name));
+      out.appendLine(`created ${file}${pick.dir ? ` from the ${pick.label} template` : ""}`);
     }
     ctl.chosen = file;
     await ctl.refresh();
@@ -92,8 +102,7 @@ export function registerWorldCommands(
   actions: { setRoot: () => Promise<boolean>; createWorld: () => Promise<void> },
   run: CommandRunner,
 ): void {
-  const cmd = (id: string, what: string, f: CommandHandler) =>
-    ctx.subscriptions.push(vscode.commands.registerCommand(id, run(what, f)));
+  const cmd = makeCommandRegistrar(ctx, run);
 
   cmd("fwSim.createWorld", "create world", actions.createWorld);
   cmd("fwSim.openWorld", "open world", async () => {
@@ -104,7 +113,15 @@ export function registerWorldCommands(
     out.show(true);
     await ctl.start();
   });
-  cmd("fwSim.stop", "stop", () => ctl.stop());
+  cmd("fwSim.stop", "stop", async () => {
+    // another folder's world: its window may be closed (a world outlives its window), so this one can stop it
+    if (ctl.state.phase === "elsewhere") {
+      const yes = "Stop it";
+      if ((await ui.confirm(`${ctl.state.detail ?? "another folder's world is running"}. Stop it?`, yes)) !== yes)
+        return;
+    }
+    await ctl.stop();
+  });
   cmd("fwSim.restart", "restart", async () => {
     await ctl.stop();
     await ctl.start();
@@ -118,19 +135,20 @@ export function registerWorldCommands(
   cmd("fwSim.selectBackend", "select backend", async () => {
     const cfg = vscode.workspace.getConfiguration("fwSim");
     const current = readConfig().backend;
-    const items = BACKEND_KINDS.map(
-      (k) => `${k} — ${BACKEND_DESCRIPTORS[k].label}${k === current ? " (current)" : ""}`,
-    );
-    const picked = await ui.pick(items, "Select simulator backend (fwSim.backend)");
+    const items = BACKEND_KINDS.map((backend) => ({
+      backend,
+      label: backend,
+      description: `${BACKEND_DESCRIPTORS[backend].label}${backend === current ? " (current)" : ""}`,
+    }));
+    const picked = await ui.pickItem(items, { title: "Select simulator backend (fwSim.backend)" });
     if (!picked) return;
-    const next = picked.split(" — ")[0] as BackendKind;
+    const next = picked.backend;
     if (next === current) return;
 
     let shouldRestart = false;
     if (ctl.running) {
-      const choice = await vscode.window.showWarningMessage(
+      const choice = await ui.confirmChoice(
         `Switch simulator backend from ${current} to ${BACKEND_DESCRIPTORS[next].label}? The running world will be stopped first.`,
-        { modal: true },
         "Switch & Restart",
         "Switch & Stop",
       );

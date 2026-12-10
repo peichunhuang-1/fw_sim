@@ -2,11 +2,8 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
-import { secs } from "../shared/format";
 import { ControllerState, WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
-
-export { secs };
 
 class WorldTreeItem extends BaseTreeItem<WorldTreeItem> {
   constructor(
@@ -55,13 +52,13 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
       new WorldTreeItem("World", phase, {
         iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
         tooltip: s.detail ?? phase,
-        contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
+        contextValue: `fwSim.world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
       }),
       new WorldTreeItem("Backend", `${s.backendLabel} · click to switch`, {
         iconPath: new vscode.ThemeIcon("layers"),
         command: { command: "fwSim.selectBackend", title: "Select simulator backend" },
         tooltip: "Click to switch simulator backend (isaac / genesis / mujoco / mock / remote)",
-        contextValue: "world.backend",
+        contextValue: "fwSim.world.backend",
       }),
     );
     // s.detail is a note in the World section's header (sidebar_view.ts)

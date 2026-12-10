@@ -14,7 +14,9 @@ export class BaseTreeItem<Child extends BaseTreeItem<Child> = BaseTreeItem<never
   }
 }
 
-export abstract class ReactiveTreeProvider<T extends vscode.TreeItem> implements vscode.TreeDataProvider<T> {
+export abstract class ReactiveTreeProvider<T extends vscode.TreeItem>
+  implements vscode.TreeDataProvider<T>, vscode.Disposable
+{
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
 
@@ -27,4 +29,8 @@ export abstract class ReactiveTreeProvider<T extends vscode.TreeItem> implements
   }
 
   abstract getChildren(element?: T): T[];
+
+  dispose(): void {
+    this.changed.dispose();
+  }
 }

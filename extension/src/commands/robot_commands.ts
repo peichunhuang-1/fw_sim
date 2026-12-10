@@ -4,10 +4,11 @@ import * as vscode from "vscode";
 import { loadRobotFolder, nextNs } from "../robot_yaml";
 import { Robots } from "../robots";
 import { NAME, ROBOT_NAME_RULE } from "../shared/constants";
-import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
+import { CommandRunner, ui } from "../ui/dialogs";
 import { InstanceItem } from "../views/instances_view";
 import { WorldController } from "../world_controller";
 import { loadWorld } from "../world_file";
+import { makeCommandRegistrar } from "./common";
 
 export function registerRobotCommands(
   ctx: vscode.ExtensionContext,
@@ -15,8 +16,7 @@ export function registerRobotCommands(
   robots: Robots,
   run: CommandRunner,
 ): void {
-  const cmd = (id: string, what: string, f: CommandHandler) =>
-    ctx.subscriptions.push(vscode.commands.registerCommand(id, run(what, f)));
+  const cmd = makeCommandRegistrar(ctx, run);
 
   cmd("fwSim.addRobot", "import robot", async () => {
     const root = await robots.root(); // before the dialog: robots come only from the root
