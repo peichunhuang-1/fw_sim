@@ -76,7 +76,8 @@ rtx-transient.dlssg.enabled = false
 # cameras at 20 Hz): Auto costs about 30 ms of GPU per render, so the view held 20 fps, and the cameras' frames
 # reached their annotators about 200 ms late, with one skipped now and then. Quality costs about 16 ms per render,
 # the view runs at 60 fps, and the frames arrive about 30 ms late with none skipped. Sharpness is a little lower
-# (ORB keypoints -6%). Override with --kit-arg=--/rtx/post/dlss/execMode=3.
+# (ORB keypoints -6%). This is the default for any render product: the robots' cameras and the views set their
+# own (fw_world/views_math.py CAMERA_DLSS, VIEW_DLSS).
 rtx.post.dlss.execMode = 2
 rtx.hydra.supportMultiTickRate = true                    # each sensor renders at its own rate
 rtx.rendering.perSensorTickTlas = true

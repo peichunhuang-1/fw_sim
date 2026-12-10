@@ -185,6 +185,17 @@ robot.yaml 的 `camera` 與 `depth` 都是理想的針孔相機（沒有畸變�
   - 只有 panel 開著時才有串流；資料走一條本機 TCP 連線，不會廣播，也不經過網路卡。
   - port 聽在所有介面上，所以同一個區網的人知道 port 也能連上看（只能看，不能控制）。
 
+### Isaac 的 render 成本
+
+Isaac 用 RTX 光線追蹤 render，畫面比 MuJoCo、Genesis 的 OpenGL 光柵化擬真得多，但每一張都貴得多，瓶頸在 GPU。
+
+- 機器人相機與觀眾視角各自的畫質：相機用 DLSS Quality（約 2/3 解析度 render 再放大），觀眾視角用 DLSS Performance（約一半）。觀眾視角是給人看的，開不開、開幾個都不會改變相機的影像。
+  - 實測（room_world、RTX 5070 Ti，960×540 視角加兩台 752×480、20 Hz 相機）：視角 60 fps，相機影像約晚 30 ms 拿到。
+  - 相機改原生解析度會稍微銳利一點，但 GPU 會滿、開始掉幀，對 SLAM 更糟。要改的話是 `world/fw_world/views_math.py` 的 `CAMERA_DLSS`。
+- 相機越多越慢，大致是線性的：每台 752×480 的相機每次 render 約多 4 ms GPU，成本跟像素數成正比。20 Hz 時大約 10 台以後 realtime 跟不上，RTF 會低於 1。
+- 開著觀眾視角時，每次 render 都會把所有相機一起畫（Isaac 沒辦法只畫該拍的那幾台），所以相機多時，視角會被 Pacer 降到 40 或 20 fps。相機本身的 rate 不受影響。
+- panel 詳細資訊裡 Isaac 的 `render N ms CPU` 只是呼叫 render 的 CPU 時間；GPU 是在後面非同步做的，真正的成本要看 `nvidia-smi` 的 GPU 使用率。
+
 ## 在 fw 那邊連進來
 
 在 fw 的視窗，圖的最外層寫：
@@ -231,7 +242,7 @@ robots:
 | 世界停著不動（lockstep） | 上一個 lockstep 的 launch 已經結束，世界停在那一步等下一個；或 launch 的框還沒全部連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
 | 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
-| 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。 |
+| 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。Isaac 上相機多時視角會降 fps，見「Isaac 的 render 成本」。 |
 
 除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
 

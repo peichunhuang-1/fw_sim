@@ -32,6 +32,7 @@ from .views_math import (
     MOUNT,
     ORPHAN_S,
     SIZES,
+    VIEW_DLSS,
     VIEW_PORTS,
     VIEWS_PRIM,
     Pacer,
@@ -42,6 +43,7 @@ from .views_math import (
     port_free,
     realtime_grid_rate,
     safe_look,
+    set_render_quality,
     stream_scale,
     turbo,
     view_pose,
@@ -218,6 +220,7 @@ class Spectator:
         self.smoother = Smoother(spec["smooth"])
         self.respec(spec)
         self.rp = rep.create.render_product(self.path, (self.w, self.h))
+        set_render_quality(stage, self.rp, VIEW_DLSS)
         self.rgb = rep.AnnotatorRegistry.get_annotator("rgb", device="cuda")
         self.rgb.attach([self.rp])
         self.dirty = True

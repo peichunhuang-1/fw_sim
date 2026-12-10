@@ -29,6 +29,9 @@ __all__ = [
     "ORPHAN_S",
     "Pacer",
     "SimRate",
+    "CAMERA_DLSS",
+    "VIEW_DLSS",
+    "set_render_quality",
     "SIZES",
     "Smoother",
     "VIEWS_PRIM",
@@ -197,6 +200,32 @@ class Pacer:
         else:
             self.at_rate += 1
         return self.fps
+
+
+# Isaac's DLSS mode, each render product its own (set_render_quality). Measured on room_world, RTX 5070 Ti, a 960x540
+# view and two 752x480 cameras at 20 Hz:
+#   cameras quality, views performance: views 60 fps, camera frames 30 ms late (max 46), 1 of 2323 skipped
+#   cameras auto (native), views performance: views 40 fps, 46 ms (max 96), 5 of 2306 skipped (the GPU is full)
+#   everything quality: views 56-60 fps, 30 ms
+# Native cameras are sharper (ORB keypoints +7%), but a full GPU drops frames: worse for SLAM than a softer image.
+# The views are for people: performance. Neither changes the other's images (cameras measured the same, views open
+# or not).
+CAMERA_DLSS = "quality"
+VIEW_DLSS = "performance"
+
+
+def set_render_quality(stage: Any, rp: Any, dlss: str) -> None:
+    """RTX's settings for one render product, on its UsdRender.Product prim (OmniRtxSettingsRtAPI_1): `dlss` is its
+    DLSS mode (performance, balanced, quality, auto). Each render product renders with its own, so a view can be
+    cheaper than the robots' cameras without changing their images."""
+    from pxr import Sdf, Usd  # pyright: ignore[reportMissingImports]
+
+    prim = stage.GetPrimAtPath(rp.path)
+    if not prim.IsValid():
+        return
+    with Usd.EditContext(stage, stage.GetSessionLayer()):
+        prim.AddAppliedSchema("OmniRtxSettingsRtAPI_1")
+        prim.CreateAttribute("omni:rtx:post:dlss:execMode", Sdf.ValueTypeNames.Token, custom=False).Set(dlss)
 
 
 class SimRate:

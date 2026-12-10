@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from .views_math import CAMERA_DLSS, set_render_quality
+
 
 class Camera:
     def __init__(self, name: str, entry: dict[str, Any], frame_path: str, stage: Any) -> None:
@@ -57,6 +59,7 @@ class Camera:
         xf.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(m.ExtractRotation().GetQuat()))
         self.prim_path = path
         self.rp = rep.create.render_product(path, (self.w, self.h))
+        set_render_quality(stage, self.rp, CAMERA_DLSS)
         kind = entry["kind"]
         self.annotator = rep.AnnotatorRegistry.get_annotator("rgb" if kind == "camera" else "distance_to_image_plane")
         self.annotator.attach([self.rp])
