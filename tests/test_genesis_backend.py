@@ -339,5 +339,24 @@ class GenesisBackendTest(unittest.TestCase):
         self.assertIsNotNone(pose)
 
 
+class KeptLinksTest(unittest.TestCase):
+    """Genesis merges fixed links: the ones sensors and truth name are kept, or a camera sits at the base."""
+
+    def test_sensor_frames_and_truth(self):
+        robot = {
+            "sensors": {"cam_left": {"frame": "cam_left_link"}, "imu": {"frame": "imu_link"}, "odom": {}},
+            "truth": ["base_link", "cam_left_link"],
+        }
+        self.assertEqual(genesis_mod.kept_links(robot), ["base_link", "cam_left_link", "imu_link"])
+        self.assertEqual(genesis_mod.kept_links({}), [])
+
+    def test_takes(self):
+        def urdf(file, links_to_keep=()):
+            return file
+
+        self.assertTrue(genesis_mod._takes(urdf, "links_to_keep"))
+        self.assertFalse(genesis_mod._takes(urdf, "merge_fixed_links"))
+
+
 if __name__ == "__main__":
     unittest.main()

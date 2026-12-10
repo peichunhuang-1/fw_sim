@@ -11,13 +11,14 @@ Key design points aligned with Genesis architecture:
 from __future__ import annotations
 
 import importlib
+import inspect
+import logging
 import platform
 from typing import Any
 
 import numpy as np
 
 from ... import kinematics as km
-from ... import views as view_math
 from ...core.asset_cache import prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
 from ..base import (
@@ -26,6 +27,7 @@ from ..base import (
     euler_deg_to_wxyz,
     flatten_objects,
     quat_wxyz_to_xyzw,
+    resolve_view_pose,
     yaw_deg_to_wxyz,
 )
 
@@ -37,6 +39,11 @@ GENESIS_CAPABILITIES = BackendCapabilities(
     model_formats=(".urdf", ".xml", ".mjcf", ".obj", ".glb"),
     sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
     particles=True,
+    asset_model_key="genesis",
+    mesh_formats=(".glb", ".gltf", ".obj", ".stl", ".ply"),
+    keeps_colors="MJCF: one rgba per geom (imported assets: a geom per colour); a raw mesh: its materials",
+    keeps_textures="imported assets: baked to face colours (MJCF); a raw mesh: as Genesis's loader reads it",
+    collision_approx="MJCF: its collision geoms; a mesh: convex decomposition (CoACD, convexify=True)",
 )
 
 DEFAULT_GAINS = {
@@ -51,6 +58,9 @@ _GS_INITIALIZED = False
 def configure_headless_gl() -> str | None:
     """Configure `PYOPENGL_PLATFORM` for headless Linux before importing `genesis`."""
     return _configure_headless_gl_var("PYOPENGL_PLATFORM")
+
+
+logger = logging.getLogger(__name__)
 
 
 def _to_numpy(val: Any) -> np.ndarray:
@@ -83,6 +93,19 @@ def _to_rgb_uint8(val: Any) -> np.ndarray:
     return arr
 
 
+
+def kept_links(robot: dict[str, Any]) -> list[str]:
+    """The links a robot's sensors (frame:) and truth name: Genesis must not merge them into their parent."""
+    frames = {str(e["frame"]) for e in (robot.get("sensors") or {}).values() if e.get("frame")}
+    return sorted(frames | {str(t) for t in robot.get("truth") or []})
+
+
+def _takes(f: Any, param: str) -> bool:
+    try:
+        return param in inspect.signature(f).parameters
+    except (TypeError, ValueError):
+        return False
+
 class GenesisBackend(SceneBackedSimBackend):
     """SimBackend powered by Genesis (`genesis-world`)."""
 
@@ -106,6 +129,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._robot_dofs: dict[str, dict[str, int]] = {}  # ns -> {joint_name: dof_idx_local}
         self._view_cam: Any | None = None
         self._view_res: tuple[int, int] = (640, 360)
+        self._missing_links: set[tuple[str, str]] = set()  # (ns, link) asked for but not in the model (said once)
 
     def capabilities(self) -> BackendCapabilities:
         return GENESIS_CAPABILITIES
@@ -157,6 +181,73 @@ class GenesisBackend(SceneBackedSimBackend):
             return renderers.Rasterizer()
         return None
 
+    def _make_object_morph(self, gs: Any, o: dict[str, Any]) -> Any:
+        pos = tuple(o["position"])
+        quat = tuple(o.get("_quat_wxyz") or euler_deg_to_wxyz(o.get("rotation"), o.get("yaw")))
+        fixed = bool(o.get("static", True))
+        collision = o.get("collision", "coacd")
+        has_collision = collision not in (False, "none")
+        scale = o.get("scale")
+
+        if "file" in o:
+            prepared = prepare_genesis_asset(o["file"])
+            if prepared["kind"] == "mjcf":
+                return gs.morphs.MJCF(file=prepared["path"], pos=pos, quat=quat)
+            if prepared["kind"] == "urdf":
+                return gs.morphs.URDF(file=prepared["path"], pos=pos, quat=quat, fixed=fixed)
+            return gs.morphs.Mesh(
+                file=prepared["path"],
+                pos=pos,
+                quat=quat,
+                scale=tuple(scale) if scale else 1.0,
+                fixed=fixed,
+                collision=has_collision,
+                convexify=has_collision and collision != "trimesh",
+                decimate=True,
+            )
+        if "cylinder" in o:
+            s = scale or [1.0, 1.0, 1.0]
+            return gs.morphs.Cylinder(
+                radius=float(o["cylinder"]["radius"]) * max(s[0], s[1]),
+                height=float(o["cylinder"]["height"]) * s[2],
+                pos=pos,
+                quat=quat,
+                fixed=fixed,
+                collision=has_collision,
+            )
+        if "sphere" in o:
+            s = scale or [1.0, 1.0, 1.0]
+            return gs.morphs.Sphere(
+                radius=float(o["sphere"]["radius"]) * max(s),
+                pos=pos,
+                quat=quat,
+                fixed=fixed,
+                collision=has_collision,
+            )
+        if "plane" in o:
+            return gs.morphs.Plane(pos=pos, quat=quat)
+        bx, by, bz = o["box"]
+        s = scale or [1.0, 1.0, 1.0]
+        return gs.morphs.Box(
+            size=(bx * s[0], by * s[1], bz * s[2]),
+            pos=pos,
+            quat=quat,
+            fixed=fixed,
+            collision=has_collision,
+        )
+
+    def _make_robot_morph(self, gs: Any, meta: dict[str, Any]) -> Any:
+        model_path = meta["robot"]["model"]
+        pos = tuple(meta["position"])
+        yaw = float(meta["yaw"])
+        if model_path.lower().endswith((".xml", ".mjcf")):
+            return gs.morphs.MJCF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw))
+        # Genesis merges fixed links into their parent: keep the ones the robot's sensors and truth name
+        # (a camera's frame, imu_link), or their poses would be the base's
+        keep = kept_links(meta["robot"])
+        extra = {"links_to_keep": keep} if keep and _takes(gs.morphs.URDF, "links_to_keep") else {}
+        return gs.morphs.URDF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw), fixed=False, **extra)
+
     def _build_scene(self) -> None:
         gs = self._ensure_gs()
         dt = float(self._world_ir.get("physics_dt", 0.002))
@@ -180,74 +271,10 @@ class GenesisBackend(SceneBackedSimBackend):
 
         if self._world_ir.get("ground", True):
             scene.add_entity(gs.morphs.Plane())
-
         for name, o in flatten_objects(self._objects):
-            pos = tuple(o["position"])
-            quat = tuple(o.get("_quat_wxyz") or euler_deg_to_wxyz(o.get("rotation"), o.get("yaw")))
-            fixed = bool(o.get("static", True))
-            collision = o.get("collision", "coacd")
-            has_collision = collision not in (False, "none")
-            scale = o.get("scale")
-
-            if "file" in o:
-                prepared = prepare_genesis_asset(o["file"])
-                if prepared["kind"] == "mjcf":
-                    morph = gs.morphs.MJCF(file=prepared["path"], pos=pos, quat=quat)
-                elif prepared["kind"] == "urdf":
-                    morph = gs.morphs.URDF(file=prepared["path"], pos=pos, quat=quat, fixed=fixed)
-                else:
-                    morph = gs.morphs.Mesh(
-                        file=prepared["path"],
-                        pos=pos,
-                        quat=quat,
-                        scale=tuple(scale) if scale else 1.0,
-                        fixed=fixed,
-                        collision=has_collision,
-                        convexify=has_collision and collision != "trimesh",
-                        decimate=True,
-                    )
-            elif "cylinder" in o:
-                s = scale or [1.0, 1.0, 1.0]
-                morph = gs.morphs.Cylinder(
-                    radius=float(o["cylinder"]["radius"]) * max(s[0], s[1]),
-                    height=float(o["cylinder"]["height"]) * s[2],
-                    pos=pos,
-                    quat=quat,
-                    fixed=fixed,
-                    collision=has_collision,
-                )
-            elif "sphere" in o:
-                s = scale or [1.0, 1.0, 1.0]
-                morph = gs.morphs.Sphere(
-                    radius=float(o["sphere"]["radius"]) * max(s),
-                    pos=pos,
-                    quat=quat,
-                    fixed=fixed,
-                    collision=has_collision,
-                )
-            elif "plane" in o:
-                morph = gs.morphs.Plane(pos=pos, quat=quat)
-            else:
-                bx, by, bz = o["box"]
-                s = scale or [1.0, 1.0, 1.0]
-                morph = gs.morphs.Box(
-                    size=(bx * s[0], by * s[1], bz * s[2]),
-                    pos=pos,
-                    quat=quat,
-                    fixed=fixed,
-                    collision=has_collision,
-                )
-            self._obj_entities[name] = scene.add_entity(morph)
-
+            self._obj_entities[name] = scene.add_entity(self._make_object_morph(gs, o))
         for ns, meta in self._robots_meta.items():
-            model_path = meta["robot"]["model"]
-            pos = tuple(meta["position"])
-            yaw = float(meta["yaw"])
-            if model_path.lower().endswith((".xml", ".mjcf")):
-                morph = gs.morphs.MJCF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw))
-            else:
-                morph = gs.morphs.URDF(file=model_path, pos=pos, euler=(0.0, 0.0, yaw), fixed=False)
-            self._robot_entities[ns] = scene.add_entity(morph)
+            self._robot_entities[ns] = scene.add_entity(self._make_robot_morph(gs, meta))
 
         # Register offscreen spectator camera before scene.build() (Genesis requirement)
         if hasattr(scene, "add_camera"):
@@ -429,6 +456,9 @@ class GenesisBackend(SceneBackedSimBackend):
                 lk = entity.get_link(link)
             except Exception:
                 lk = None
+                if (ns, link) not in self._missing_links:  # say so once: the pose below is the base's, not the link's
+                    self._missing_links.add((ns, link))
+                    logger.warning("genesis: %s has no link %r (merged away?); using its base's pose", ns, link)
             if lk is not None and hasattr(lk, "get_pos"):
                 return _to_numpy(lk.get_pos()).reshape(-1)[:3], np.asarray(
                     quat_wxyz_to_xyzw(_to_numpy(lk.get_quat()).reshape(-1)), dtype=float
@@ -440,13 +470,10 @@ class GenesisBackend(SceneBackedSimBackend):
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         if self._view_cam is None:
             return None
-        frame = None
-        if view_spec.get("follow"):
-            frame = self.link_pose(view_spec["follow"], view_spec.get("link"))
-            if frame is None:
-                return None
-        eye, target, up, forward = view_math.view_pose(view_spec, frame)
-        eye, target, up = view_math.safe_look(eye, target, up, forward)
+        pose = resolve_view_pose(self, view_spec)
+        if pose is None:
+            return None
+        eye, target, up = pose
         if hasattr(self._view_cam, "set_pose"):
             self._view_cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
         out = self._view_cam.render(rgb=True)

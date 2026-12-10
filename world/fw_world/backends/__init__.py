@@ -1,1 +1,1 @@
-"""Pluggable simulator backends for fw_world (isaac, mock, and upcoming genesis / mujoco)."""
+"""Pluggable simulator backends for fw_world (isaac, genesis, mujoco, mock)."""

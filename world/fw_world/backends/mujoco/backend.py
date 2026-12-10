@@ -17,7 +17,6 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
-from ... import views as view_math
 from ...core.asset_cache import prepare_mujoco_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
 from ..base import (
@@ -25,6 +24,7 @@ from ..base import (
     configure_headless_gl as _configure_headless_gl_var,
     euler_deg_to_wxyz,
     quat_wxyz_to_xyzw,
+    resolve_view_pose,
     rgba_from_spec,
     yaw_deg_to_wxyz,
 )
@@ -37,6 +37,11 @@ MUJOCO_CAPABILITIES = BackendCapabilities(
     model_formats=(".urdf", ".xml", ".mjcf"),
     sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
     particles=False,
+    asset_model_key="mujoco",
+    mesh_formats=(".obj", ".stl", ".glb", ".gltf"),
+    keeps_colors="MJCF: one rgba per geom (imported assets: a geom per colour); a bare mesh: one colour",
+    keeps_textures="no (baked to face colours on import)",
+    collision_approx="MJCF: its collision geoms (box / hull / CoACD parts); a bare mesh: its convex hull",
 )
 
 DEFAULT_GAINS = {
@@ -65,6 +70,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._renderers: dict[tuple[int, int], Any] = {}
         self._obj_body_ids: dict[str, int] = {}
         self._robot_root_bodies: dict[str, int] = {}
+        self._robot_link_bodies: dict[str, dict[str, int]] = {}  # ns -> {link_name: body_id}
         self._robot_free_dofs: dict[str, int | None] = {}
         self._robot_joint_ids: dict[str, dict[str, int]] = {}  # ns -> {joint_name: jnt_id}
         self._robot_actuators: dict[str, dict[tuple[str, str], int]] = {}  # ns -> {(act_name, joint_name): act_id}
@@ -74,6 +80,11 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _prim_prefix(self) -> str:
         return "/MuJoCo"
+
+    def _require_model(self) -> tuple[Any, Any]:
+        if self._model is None or self._data is None:
+            raise RuntimeError("MuJoCoBackend has not been started")
+        return self._model, self._data
 
     def _ensure_mj(self) -> Any:
         if self._mj is None:
@@ -94,6 +105,64 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 r.close()
         self._renderers.clear()
 
+    def _add_ground_plane(self, mj: Any, spec: Any) -> None:
+        tex = spec.add_texture(
+            name="fw_grid_tex",
+            type=mj.mjtTexture.mjTEXTURE_2D,
+            builtin=mj.mjtBuiltin.mjBUILTIN_CHECKER,
+            rgb1=[0.22, 0.25, 0.30],
+            rgb2=[0.28, 0.31, 0.37],
+            width=512,
+            height=512,
+        )
+        mat = spec.add_material(name="fw_grid_mat")
+        mat.textures[mj.mjtTextureRole.mjTEXROLE_RGB] = tex.name
+        mat.texrepeat = [40.0, 40.0]
+        mat.reflectance = 0.05
+        g = spec.worldbody.add_geom(
+            name="fw_ground",
+            type=mj.mjtGeom.mjGEOM_PLANE,
+            size=[50.0, 50.0, 0.1],
+            material="fw_grid_mat",
+        )
+        g.friction = [1.0, 0.005, 0.0001]
+
+    def _add_robot_to_spec(self, mj: Any, spec: Any, ns: str, meta: dict[str, Any]) -> None:
+        robot = meta["robot"]
+        r_spec = mj.MjSpec.from_file(robot["model"])
+        first_body = r_spec.worldbody.first_body()
+        if first_body is not None and not first_body.joints:
+            first_body.add_freejoint(name="root_free")
+        for aname, aentry in robot["actuators"].items():
+            kind = aentry["kind"]
+            if kind not in DEFAULT_GAINS:
+                continue
+            ks, kd = DEFAULT_GAINS[kind]
+            for jname in aentry.get("joints") or []:
+                act = r_spec.add_actuator(name=f"{aname}__{jname}")
+                act.target = jname
+                act.trntype = mj.mjtTrn.mjTRN_JOINT
+                if kind == "joint_velocity":
+                    kv = float(aentry.get("damping", kd))
+                    act.gainprm[0] = kv
+                    act.biastype = mj.mjtBias.mjBIAS_AFFINE
+                    act.biasprm[2] = -kv
+                elif kind == "joint_position":
+                    kp = float(aentry.get("stiffness", ks))
+                    kv = float(aentry.get("damping", kd))
+                    act.gainprm[0] = kp
+                    act.biastype = mj.mjtBias.mjBIAS_AFFINE
+                    act.biasprm[1] = -kp
+                    act.biasprm[2] = -kv
+                else:  # joint_effort (direct motor)
+                    act.gainprm[0] = 1.0
+        frame = spec.worldbody.add_frame(
+            name=f"fw_frame/{ns}",
+            pos=list(meta["position"]),
+            quat=yaw_deg_to_wxyz(float(meta["yaw"])),
+        )
+        spec.attach(r_spec, prefix=f"{ns}/", frame=frame)
+
     def _build_scene(self) -> None:
         mj = self._ensure_mj()
         self._close_renderers()
@@ -102,83 +171,20 @@ class MuJoCoBackend(SceneBackedSimBackend):
         spec.modelname = str(self._world_ir.get("name", "fw_sim"))
         spec.option.timestep = float(self._world_ir.get("physics_dt", 0.002))
         spec.option.gravity = [0.0, 0.0, -9.81]
-        # Ensure offscreen framebuffer can accommodate standard viewer resolutions
         spec.visual.global_.offwidth = max(1280, int(spec.visual.global_.offwidth))
         spec.visual.global_.offheight = max(720, int(spec.visual.global_.offheight))
 
-        # Overhead lighting
         light = spec.worldbody.add_light()
         light.pos = [0.0, 0.0, 8.0]
         light.dir = [0.0, 0.0, -1.0]
         light.diffuse = [0.85, 0.85, 0.85]
 
-        # Ground plane with subtle checkerboard texture
         if self._world_ir.get("ground", True):
-            tex = spec.add_texture(
-                name="fw_grid_tex",
-                type=mj.mjtTexture.mjTEXTURE_2D,
-                builtin=mj.mjtBuiltin.mjBUILTIN_CHECKER,
-                rgb1=[0.22, 0.25, 0.30],
-                rgb2=[0.28, 0.31, 0.37],
-                width=512,
-                height=512,
-            )
-            mat = spec.add_material(name="fw_grid_mat")
-            mat.textures[mj.mjtTextureRole.mjTEXROLE_RGB] = tex.name
-            mat.texrepeat = [40.0, 40.0]
-            mat.reflectance = 0.05
-            g = spec.worldbody.add_geom(
-                name="fw_ground",
-                type=mj.mjtGeom.mjGEOM_PLANE,
-                size=[50.0, 50.0, 0.1],
-                material="fw_grid_mat",
-            )
-            g.friction = [1.0, 0.005, 0.0001]
-
-        # Scene objects (box, cylinder, sphere, plane, file mesh/MJCF, and recursive group)
+            self._add_ground_plane(mj, spec)
         for name, o in self._objects.items():
             self._add_object_to_spec(mj, spec, spec.worldbody, name, o)
-
-        # Robots (URDF or MJCF) attached via namespaced frames
         for ns, meta in self._robots_meta.items():
-            robot = meta["robot"]
-            model_path = robot["model"]
-            r_spec = mj.MjSpec.from_file(model_path)
-            # Strip fixed=False root freejoint handling: add a freejoint on the first child body if none exists
-            first_body = r_spec.worldbody.first_body()
-            if first_body is not None and not first_body.joints:
-                first_body.add_freejoint(name="root_free")
-            # Ensure actuator entries exist for declared joint actuators
-            for aname, aentry in robot["actuators"].items():
-                kind = aentry["kind"]
-                if kind not in DEFAULT_GAINS:
-                    continue
-                ks, kd = DEFAULT_GAINS[kind]
-                for jname in aentry.get("joints") or []:
-                    act = r_spec.add_actuator(name=f"{aname}__{jname}")
-                    act.target = jname
-                    act.trntype = mj.mjtTrn.mjTRN_JOINT
-                    if kind == "joint_velocity":
-                        kv = float(aentry.get("damping", kd))
-                        act.gainprm[0] = kv
-                        act.biastype = mj.mjtBias.mjBIAS_AFFINE
-                        act.biasprm[2] = -kv
-                    elif kind == "joint_position":
-                        kp = float(aentry.get("stiffness", ks))
-                        kv = float(aentry.get("damping", kd))
-                        act.gainprm[0] = kp
-                        act.biastype = mj.mjtBias.mjBIAS_AFFINE
-                        act.biasprm[1] = -kp
-                        act.biasprm[2] = -kv
-                    else:  # joint_effort (direct motor)
-                        act.gainprm[0] = 1.0
-
-            frame = spec.worldbody.add_frame(
-                name=f"fw_frame/{ns}",
-                pos=list(meta["position"]),
-                quat=yaw_deg_to_wxyz(float(meta["yaw"])),
-            )
-            spec.attach(r_spec, prefix=f"{ns}/", frame=frame)
+            self._add_robot_to_spec(mj, spec, ns, meta)
 
         self._model = spec.compile()
         self._data = mj.MjData(self._model)
@@ -273,10 +279,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _index_compiled_model(self) -> None:
         mj = self._ensure_mj()
-        m = self._model
-        assert m is not None
+        m, _ = self._require_model()
         self._obj_body_ids = {}
         self._robot_root_bodies = {}
+        self._robot_link_bodies = {}
         self._robot_free_dofs = {}
         self._robot_joint_ids = {}
         self._robot_actuators = {}
@@ -289,12 +295,15 @@ class MuJoCoBackend(SceneBackedSimBackend):
         for ns, meta in self._robots_meta.items():
             prefix = f"{ns}/"
             root_bid = -1
+            links: dict[str, int] = {}
             for bid in range(1, m.nbody):
                 bname = mj.mj_id2name(m, mj.mjtObj.mjOBJ_BODY, bid) or ""
                 if bname.startswith(prefix):
-                    root_bid = bid
-                    break
+                    if root_bid < 0:
+                        root_bid = bid
+                    links[bname[len(prefix) :]] = int(bid)
             self._robot_root_bodies[ns] = root_bid
+            self._robot_link_bodies[ns] = links
 
             free_dof: int | None = None
             jmap: dict[str, int] = {}
@@ -319,8 +328,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             self._robot_actuators[ns] = amap
 
     def _apply_held_commands(self) -> None:
-        assert self._data is not None and self._model is not None
-        d = self._data
+        _, d = self._require_model()
         for ns, cmds in list(self._held_cmds.items()):
             robot = self._robots_meta[ns]["robot"]
             amap = self._robot_actuators.get(ns, {})
@@ -346,11 +354,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
                             d.ctrl[aid] = float(val)
 
     def step(self, dt: float) -> None:
-        if self._model is None or self._data is None:
-            raise RuntimeError("MuJoCoBackend has not been started")
+        m, d = self._require_model()
         mj = self._ensure_mj()
         self._apply_held_commands()
-        mj.mj_step(self._model, self._data)
+        mj.mj_step(m, d)
 
     def reset(self) -> None:
         self._held_cmds.clear()
@@ -383,9 +390,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._ensure_mj().mj_forward(self._model, self._data)
 
     def export_state(self, t_ns: int) -> SceneState:
-        assert self._model is not None and self._data is not None
-        m, d = self._model, self._data
-        mj = self._ensure_mj()
+        m, d = self._require_model()
 
         obj_poses: dict[str, BodyPose] = {}
         for name, bid in self._obj_body_ids.items():
@@ -412,15 +417,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 jpos[jname] = float(d.qpos[int(m.jnt_qposadr[jid])])
                 jvel[jname] = float(d.qvel[int(m.jnt_dofadr[jid])])
 
-            link_poses: dict[str, BodyPose] = {}
-            prefix = f"{ns}/"
-            for b_idx in range(1, m.nbody):
-                bname = mj.mj_id2name(m, mj.mjtObj.mjOBJ_BODY, b_idx) or ""
-                if bname.startswith(prefix):
-                    link_poses[bname[len(prefix) :]] = BodyPose(
-                        position=d.xpos[b_idx].tolist(),
-                        orientation=quat_wxyz_to_xyzw(d.xquat[b_idx]),
-                    )
+            link_poses = {
+                lname: BodyPose(position=d.xpos[b_idx].tolist(), orientation=quat_wxyz_to_xyzw(d.xquat[b_idx]))
+                for lname, b_idx in self._robot_link_bodies.get(ns, {}).items()
+            }
 
             robots[ns] = RobotState(
                 ns=ns,
@@ -436,10 +436,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
         if self._model is None or self._data is None:
             return None
-        mj = self._ensure_mj()
-        bid = -1
-        if link:
-            bid = mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_BODY, f"{ns}/{link}")
+        bid = self._robot_link_bodies.get(ns, {}).get(link, -1) if link else -1
         if bid < 0:
             bid = self._robot_root_bodies.get(ns, -1)
         if bid < 0:
@@ -450,7 +447,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def cast_lidar(self, origin: list[float], directions: np.ndarray, exclude_body: int = -1) -> np.ndarray:
         """Batch raycast using MuJoCo's native `mj_multiRay`. Returns distances (m; -1 for miss)."""
-        assert self._model is not None and self._data is not None
+        m, d = self._require_model()
         mj = self._ensure_mj()
         dirs = np.ascontiguousarray(directions, dtype=np.float64)
         nray = dirs.shape[0]
@@ -459,49 +456,19 @@ class MuJoCoBackend(SceneBackedSimBackend):
         origin_arr = np.asarray(origin, dtype=np.float64)
         vec_arr = dirs.reshape(-1)
         try:
-            # MuJoCo 3.3+ / 4.x signature includes optional `normal` output buffer
-            mj.mj_multiRay(
-                self._model,
-                self._data,
-                origin_arr,
-                vec_arr,
-                None,
-                True,
-                int(exclude_body),
-                geomid,
-                dist,
-                None,
-                nray,
-                100.0,
-            )
+            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, None, nray, 100.0)
         except TypeError:
-            # Older MuJoCo 3.2 signature without `normal`
-            mj.mj_multiRay(
-                self._model,
-                self._data,
-                origin_arr,
-                vec_arr,
-                None,
-                True,
-                int(exclude_body),
-                geomid,
-                dist,
-                nray,
-                100.0,
-            )
+            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, nray, 100.0)
         return dist
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         if self._model is None or self._data is None:
             return None
         mj = self._ensure_mj()
-        frame = None
-        if view_spec.get("follow"):
-            frame = self.link_pose(view_spec["follow"], view_spec.get("link"))
-            if frame is None:
-                return None
-        eye, target, up, forward = view_math.view_pose(view_spec, frame)
-        eye, target, _ = view_math.safe_look(eye, target, up, forward)
+        pose = resolve_view_pose(self, view_spec)
+        if pose is None:
+            return None
+        eye, target, _ = pose
 
         key = (int(width), int(height))
         renderer = self._renderers.get(key)
@@ -520,7 +487,6 @@ class MuJoCoBackend(SceneBackedSimBackend):
         cam.lookat[:] = target
         cam.distance = max(dist, 0.05)
         horiz = math.hypot(float(diff[0]), float(diff[1]))
-        # MuJoCo free camera azimuth points from eye toward lookat (deg), elevation is negative when looking down
         cam.azimuth = math.degrees(math.atan2(-float(diff[1]), -float(diff[0])))
         cam.elevation = -math.degrees(math.atan2(float(diff[2]), max(horiz, 1e-6)))
 

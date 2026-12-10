@@ -49,11 +49,6 @@ def quat_wxyz_to_xyzw(q: Any) -> list[float]:
     return [float(q[1]), float(q[2]), float(q[3]), float(q[0])]
 
 
-def quat_xyzw_to_wxyz(q: Any) -> list[float]:
-    """Convert fw_sim (x, y, z, w) quaternion to (w, x, y, z) (Genesis / MuJoCo)."""
-    return [float(q[3]), float(q[0]), float(q[1]), float(q[2])]
-
-
 def yaw_deg_to_wxyz(yaw_deg: float) -> list[float]:
     """Convert yaw angle in degrees (about +Z) to (w, x, y, z) unit quaternion."""
     half = math.radians(float(yaw_deg)) * 0.5
@@ -86,6 +81,21 @@ def rotate_vec_wxyz(q: list[float], v: list[float]) -> list[float]:
     ]
 
 
+def quat_wxyz_to_matrix(q: Any) -> Any:
+    """Convert a unit (w, x, y, z) quaternion to a 3x3 rotation matrix (numpy ndarray)."""
+    import numpy as np
+
+    w, x, y, z = (float(c) for c in q)
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=float,
+    )
+
+
 def euler_deg_to_wxyz(rotation_deg: list[float] | None = None, yaw_deg: float | None = None) -> list[float]:
     """Convert XYZ Euler angles (degrees) or yaw (degrees) to (w, x, y, z) unit quaternion."""
     if rotation_deg is not None:
@@ -95,14 +105,6 @@ def euler_deg_to_wxyz(rotation_deg: list[float] | None = None, yaw_deg: float | 
         qz = [math.cos(rz), 0.0, 0.0, math.sin(rz)]
         return quat_mul_wxyz(qz, quat_mul_wxyz(qy, qx))
     return yaw_deg_to_wxyz(float(yaw_deg or 0.0))
-
-
-def object_euler_deg(spec: dict[str, Any]) -> tuple[float, float, float]:
-    """Return (rx, ry, rz) Euler angles in degrees from an object spec."""
-    rot = spec.get("rotation")
-    if rot is not None:
-        return (float(rot[0]), float(rot[1]), float(rot[2]))
-    return (0.0, 0.0, float(spec.get("yaw", 0.0)))
 
 
 def rgba_from_spec(
@@ -170,15 +172,21 @@ def flatten_objects(
 
 def load_robot_for_backend(robot_yaml: str, model_suffixes: tuple[str, ...]) -> dict[str, Any]:
     """Load robot.yaml, accepting backend-specific model suffixes (e.g. .xml/.mjcf) in addition to URDF/USD."""
-    orig = protocol.MODEL_SUFFIXES
-    if set(model_suffixes) <= set(orig):
-        return protocol.load_robot(robot_yaml)
-    # Temporarily extend MODEL_SUFFIXES for backends that natively accept MJCF (.xml/.mjcf)
-    protocol.MODEL_SUFFIXES = tuple(dict.fromkeys((*orig, *model_suffixes)))
-    try:
-        return protocol.load_robot(robot_yaml)
-    finally:
-        protocol.MODEL_SUFFIXES = orig
+    allowed = tuple(dict.fromkeys((*protocol.MODEL_SUFFIXES, *model_suffixes)))
+    return protocol.load_robot(robot_yaml, model_suffixes=allowed)
+
+
+def resolve_view_pose(backend: SimBackend, view_spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
+    """Resolve safe `(eye, target, up)` camera vectors for a fixed or robot-following view spec."""
+    from .. import views as view_math
+
+    frame = None
+    if view_spec.get("follow"):
+        frame = backend.link_pose(view_spec["follow"], view_spec.get("link"))
+        if frame is None:
+            return None
+    eye, target, up, forward = view_math.view_pose(view_spec, frame)
+    return view_math.safe_look(eye, target, up, forward)
 
 
 class SceneBackedSimBackend(SimBackend):
