@@ -9,6 +9,7 @@ import * as vscode from "vscode";
 import { listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
 import { ContainerState, Docker } from "./docker";
+import { ensureLivoxPatterns, LivoxPatternName, missingLivoxPatterns, requiredLivoxPatterns } from "./omniperception";
 import { checkRobotFolder, checkRoot } from "./robot_root";
 import { loadRobotFolder } from "./robot_yaml";
 import { createRuntime } from "./runtime/registry";
@@ -18,7 +19,7 @@ import { configProblems, WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { stripAnsi } from "./shared/streams";
-import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, World, WorldIR } from "./shared/types";
+import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, Robot, World, WorldIR } from "./shared/types";
 import { assetInfos, expandWorld } from "./world/layout";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 import { loadWorld, locateWorld, wire, worldKey } from "./world_file";
@@ -108,6 +109,39 @@ export class WorldController extends EventEmitter {
     return this.runtime;
   }
 
+  /** Downloads any missing OmniPerception Livox scan tables with a cancellable notification progress bar. */
+  async ensureLidarPatterns(patterns: Iterable<LivoxPatternName>): Promise<LivoxPatternName[]> {
+    const missing = missingLivoxPatterns(patterns);
+    if (!missing.length) return [];
+    await vscode.window.withProgress(
+      {
+        location: vscode.ProgressLocation.Notification,
+        title: `Downloading LiDAR scan patterns (${missing.join(", ")})`,
+        cancellable: true,
+      },
+      async (progress, token) => {
+        const ac = new AbortController();
+        const cancelSub = token.onCancellationRequested(() => ac.abort());
+        try {
+          await ensureLivoxPatterns(missing, {
+            signal: ac.signal,
+            onProgress: (pat, done, total) => {
+              this.log(`omniperception: ${done}/${total} ${pat}`);
+              progress.report({ message: `${pat} (${done}/${total})` });
+            },
+          });
+        } finally {
+          cancelSub?.dispose();
+        }
+      },
+    );
+    return missing;
+  }
+
+  /** Ensures any OmniPerception Livox scan tables needed by `robots` are cached on the host once. */
+  async ensureSensorData(robots: Iterable<Robot>): Promise<void> {
+    await this.ensureLidarPatterns(requiredLivoxPatterns(robots));
+  }
   /** Maps a host robot.yaml path to the path readable by the active simulator runtime. */
   mapRobotYaml(robotName: string, hostRobotYaml: string, hostRobotFolder: string): string {
     return this.runtime.mapRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
@@ -322,6 +356,7 @@ export class WorldController extends EventEmitter {
         `fwSim.renderDt (${config.renderDt} s) must be 0 (on demand) or at least the world's physics_dt (${world.physicsDt} s)`,
       );
     }
+    const loadedRobots: Robot[] = [];
     if (rt.requiresRobotsRoot) {
       checkRoot(config.robotsRoot);
       for (const [ns, r] of Object.entries(world.robots)) {
@@ -331,9 +366,17 @@ export class WorldController extends EventEmitter {
             `${world.file}: ${ns} is a ${r.robot}, but the robots root ${config.robotsRoot} has no ${r.robot}/robot.yaml`,
           );
         }
-        checkRobotFolder(loadRobotFolder(folder), folder, config.robotsRoot);
+        const robot = loadRobotFolder(folder);
+        checkRobotFolder(robot, folder, config.robotsRoot);
+        loadedRobots.push(robot);
+      }
+    } else if (config.robotsRoot) {
+      for (const r of Object.values(world.robots)) {
+        const folder = path.join(config.robotsRoot, r.robot);
+        if (fs.existsSync(path.join(folder, "robot.yaml"))) loadedRobots.push(loadRobotFolder(folder));
       }
     }
+    if (loadedRobots.length) await this.ensureSensorData(loadedRobots);
     const worldIR = this.compileWorldIR(world, config.robotsRoot, config.assetsRoot);
     const runWorld = { folder: world.folder, json: JSON.stringify(worldIR) };
     this.set({

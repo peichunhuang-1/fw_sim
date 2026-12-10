@@ -209,9 +209,9 @@ class PhysicsEngine(ABC):
         """robot.yaml's sensor entries (name -> entry) of instance `ns`, or {} when it is not placed."""
         return {}
 
-    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
-        """Ranges (m; inf: nothing within range_max) along `lidar.dirs` (its frame) from robot `ns`'s lidar `name`
-        at the current physics state, or None when this engine cannot cast them."""
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
+        """Ranges (m; inf: nothing within range_max) along `lidar`'s current scan rays (its frame) from robot
+        `ns`'s lidar `name` at the current physics state, or None when this engine cannot cast them."""
         return None
 
 
@@ -233,11 +233,13 @@ class RenderEngine(ABC):
         """Render robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now.
 
         Default: a camera through `render_view` along its frame's +x; depth is not supported (None)."""
+        from .. import protocol
         from .sensor_math import camera_view_spec
 
         if entry["kind"] != "camera":
             return None
-        w, h = int(entry.get("width", 640)), int(entry.get("height", 480))
+        m = protocol.camera_model(entry)
+        w, h = int(m["width"]), int(m["height"])
         frame = self.render_view(camera_view_spec(ns, entry), w, h, t_ns)
         return None if frame is None else SensorFrame("camera", frame.rgb, t_ns)
 

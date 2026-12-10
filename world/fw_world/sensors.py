@@ -251,12 +251,15 @@ class InstanceSensors(WarnOnceMixin):
         self.sent.clear()
         self.last_shot.clear()
         self.rngs.clear()
+        for lidar in self.lidars.values():
+            if hasattr(lidar, "reset"):
+                lidar.reset()
         if epoch is not None:
             self.epoch = epoch
 
     def rng(self, n: str) -> np.random.Generator:
         if n not in self.rngs:
-            seed = int.from_bytes(hashlib.sha256(f"{self.inst.ns}/{n}".encode()).digest()[:8], "little")
+            seed = int.from_bytes(hashlib.sha256(f"{self.epoch}:{self.inst.ns}/{n}".encode()).digest()[:8], "little")
             self.rngs[n] = np.random.default_rng(seed)
         return self.rngs[n]
 
@@ -317,7 +320,7 @@ class InstanceSensors(WarnOnceMixin):
             shot_ns = stamp_of(c.frame_time()) if stamp_of else None
             if shot_ns is None or shot_ns <= self.last_shot.get(n, -1) or (shot_due and not shot_due(n, e, shot_ns)):
                 return None
-            frame_data = c.read()
+            frame_data = c.read(rng=self.rng(n) if kind == "depth" else None)
             if frame_data is None:
                 return None
             self.last_shot[n] = shot_ns
@@ -335,7 +338,7 @@ class InstanceSensors(WarnOnceMixin):
             s = state(frame, False)
             lidar = self.lidars[n]
             t0 = time.perf_counter()
-            ranges = lidar.scan(s.p, s.q, k)
+            ranges = lidar.scan(s.p, s.q, k, rng=self.rng(n))
             self.lidar_cost[0] += time.perf_counter() - t0
             self.lidar_cost[1] += 1
             return laser_msg(stamp, frame, lidar, ranges) if e.get("scan") else cloud_msg(stamp, frame, lidar, ranges)

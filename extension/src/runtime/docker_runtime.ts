@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultAssetsRoot, effectiveAssetsRoot } from "../assets/store";
+import { defaultOmniPerceptionDir } from "../omniperception";
 import {
   backendContainerRunArgs,
   bootCrash,
@@ -30,6 +31,18 @@ const MUJOCO_BOOT_TIMEOUT_MS = 60_000;
 /** The global assets root to mount: the setting, else the default folder when it exists. */
 function withAssetsRoot(c: WorldConfig): WorldConfig {
   return !c.assetsRoot && fs.existsSync(defaultAssetsRoot()) ? { ...c, assetsRoot: defaultAssetsRoot() } : c;
+}
+
+/** Ensures the shared host OmniPerception cache directory exists so bind-mounting it `:ro` into containers also
+ *  exposes scan tables downloaded later (e.g. when a Livox robot is added while paused). */
+function ensureHostOmniPerceptionDir(): string {
+  const dir = defaultOmniPerceptionDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  } catch {
+    return fs.existsSync(dir) ? dir : "";
+  }
 }
 
 /** What every world container shares: the paths it sees (/robots, /scene, /assets/global), one container per
@@ -166,7 +179,7 @@ export class DockerIsaacRuntime extends DockerWorldRuntime {
       );
     }
     const since = new Date().toISOString();
-    await this.docker.start(run, worldDir, robotsRoot, world);
+    await this.docker.start(run, worldDir, robotsRoot, world, ensureHostOmniPerceptionDir());
     const logProcess = this.followLogs(config, onLog, since);
     return {
       detail: "Isaac Sim is booting (the first start compiles shaders: minutes)",
@@ -269,6 +282,7 @@ export class DockerBackendRuntime extends DockerWorldRuntime {
         gpu: useGpu,
         root: robotsRoot,
         world,
+        omniPerceptionDir: ensureHostOmniPerceptionDir(),
         extraEnv,
         volumes: this.kind === "genesis" ? { fw_sim_cache_genesis: "/root/.cache" } : {},
       }),

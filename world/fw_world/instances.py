@@ -50,8 +50,8 @@ class Instance:
             "cameras": {
                 n: {
                     "kind": e["kind"],
-                    "width": int(e.get("width", 640)),
-                    "height": int(e.get("height", 480)),
+                    "width": int(protocol.camera_model(e)["width"]),
+                    "height": int(protocol.camera_model(e)["height"]),
                     "rate": e.get("rate"),
                 }
                 for n, e in sorted(r["sensors"].items())

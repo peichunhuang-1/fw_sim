@@ -20,6 +20,11 @@ export const ui = {
   /** A pick among items with descriptions (a world template). */
   pickItem: <T extends vscode.QuickPickItem>(items: T[], o: vscode.QuickPickOptions): Thenable<T | undefined> =>
     vscode.window.showQuickPick(items, o),
+  /** Multi-select quick pick among items with descriptions. */
+  pickItems: <T extends vscode.QuickPickItem>(
+    items: T[],
+    o: Omit<vscode.QuickPickOptions, "canPickMany">,
+  ): Thenable<T[] | undefined> => vscode.window.showQuickPick(items, { ...o, canPickMany: true }),
   info: (text: string, ...actions: string[]): Thenable<string | undefined> =>
     vscode.window.showInformationMessage(text, ...actions),
   warn: (text: string, ...actions: string[]): Thenable<string | undefined> =>

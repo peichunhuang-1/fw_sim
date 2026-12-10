@@ -4,9 +4,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
+import { defaultOmniPerceptionDir, LIVOX_TABLES, missingLivoxPatterns } from "../omniperception";
 import { BACKEND_DESCRIPTORS } from "../runtime/registry";
 import { BACKEND_KINDS } from "../settings";
-import { WORLD_FILE } from "../shared/constants";
+import { LIVOX_PATTERNS, WORLD_FILE } from "../shared/constants";
 import { WorldProblem } from "../shared/errors";
 import { BackendKind } from "../shared/types";
 import { CommandRunner, ui } from "../ui/dialogs";
@@ -171,6 +172,33 @@ export function registerWorldCommands(
     await ctl.refresh();
     if (shouldRestart) {
       await ctl.start();
+    }
+  });
+  cmd("fwSim.downloadLidarPatterns", "download LiDAR scan patterns", async () => {
+    const cacheDir = defaultOmniPerceptionDir();
+    const missing = new Set(missingLivoxPatterns(LIVOX_PATTERNS, cacheDir));
+    const items = LIVOX_PATTERNS.map((pattern) => {
+      const spec = LIVOX_TABLES[pattern];
+      const mb = (spec.sizeBytes / 1_000_000).toFixed(1);
+      const cached = !missing.has(pattern);
+      return {
+        pattern,
+        label: pattern,
+        description: cached ? `cached (${mb} MB)` : `not downloaded (~${mb} MB)`,
+        detail: spec.filename,
+        picked: !cached,
+      };
+    });
+    const picked = await ui.pickItems(items, {
+      title: `Download OmniPerception LiDAR scan patterns to ${cacheDir}`,
+      placeHolder: "Select Livox scan patterns to download (pre-selected: not yet cached)",
+    });
+    if (!picked || !picked.length) return;
+    const downloaded = await ctl.ensureLidarPatterns(picked.map((p) => p.pattern));
+    if (downloaded.length) {
+      void ui.info(`fw sim: downloaded LiDAR scan pattern(s): ${downloaded.join(", ")}`);
+    } else {
+      void ui.info(`fw sim: selected LiDAR scan pattern(s) are already cached in ${cacheDir}`);
     }
   });
   cmd("fwSim.openSettings", "settings", async () => {

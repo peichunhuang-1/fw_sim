@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
+from ... import protocol
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
@@ -179,13 +180,22 @@ class MockBackend(SceneBackedSimBackend):
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
         """camera: the top-down map; depth: a wall 5 m ahead everywhere (the pipeline, not the picture, is tested)."""
         if entry["kind"] == "depth":
-            w, h = int(entry.get("width", 640)), int(entry.get("height", 480))
+            m = protocol.camera_model(entry)
+            w, h = int(m["width"]), int(m["height"])
             return SensorFrame("depth", np.full((h, w), 5.0, dtype=np.float32), t_ns)
         return super().render_sensor(ns, name, entry, t_ns)
 
-    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
-        """Nothing within range: an empty world for the lidar."""
-        return np.full(lidar.n, np.inf, dtype=np.float32) if ns in self._kin else None
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
+        """Nothing within range: an empty world for the lidar (advances rolling patterns deterministically)."""
+        if ns not in self._kin:
+            return None
+        if hasattr(lidar, "next_cpu_rays"):
+            _, dirs = lidar.next_cpu_rays(rng)
+            pose = self.link_pose(ns)
+            if pose is not None:
+                lidar.last_frame_q = pose[1]
+            return np.full(len(dirs), np.inf, dtype=np.float32)
+        return np.full(lidar.n, np.inf, dtype=np.float32)
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame:
         """Render a crisp top-down synthetic 2D map (1 m grid, cyan boxes, orange robots)."""

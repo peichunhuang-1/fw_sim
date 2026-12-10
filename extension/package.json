@@ -284,6 +284,12 @@
         "title": "Set Up the fw-sim MCP Server for AI Assistants",
         "category": "fw sim",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "fwSim.downloadLidarPatterns",
+        "title": "Download LiDAR Scan Patterns…",
+        "category": "fw sim",
+        "icon": "$(cloud-download)"
       }
     ],
     "menus": {

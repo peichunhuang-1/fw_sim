@@ -22,6 +22,7 @@ IMAGE=nvcr.io/nvidia/isaac-sim:6.1.0
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 ROBOTS=$(cd "${FW_SIM_TEST_ROBOTS:-$HERE/examples}" && pwd)
 WORLD=${FW_SIM_TEST_WORLD:-$HERE/tests/fixtures/world.json}
+OMNI_DIR=${FW_SIM_OMNIPERCEPTION_DIR:-$HOME/.local/share/fw_sim/packages/omniperception}
 VOLS=(fw_sim_cache_main:/isaac-sim/.cache fw_sim_cache_compute:/isaac-sim/.nv/ComputeCache
       fw_sim_cache_logs:/isaac-sim/.nvidia-omniverse/logs fw_sim_cache_config:/isaac-sim/.nvidia-omniverse/config
       fw_sim_cache_data:/isaac-sim/.local/share/ov/data fw_sim_cache_pkg:/isaac-sim/.local/share/ov/pkg
@@ -37,9 +38,10 @@ start)
         # a world just removed may still hold its control port for a moment (host network): wait for it
         for _ in $(seq 40); do ss -ltn 2>/dev/null | grep -q ":$PORT " || break; sleep 0.25; done
         v=(); for x in "${VOLS[@]}"; do v+=(-v "$x:rw"); done
+        omni=(); [ -d "$OMNI_DIR" ] && omni=(-v "$OMNI_DIR:/opt/omniperception:ro")
         docker run --rm -u 0 --entrypoint chown "${v[@]}" $IMAGE -R 1234:1234 $(for x in "${VOLS[@]}"; do echo "${x#*:}"; done) >/dev/null
         docker run -d --name $NAME --gpus all --network host --ipc host --label fw_sim=test \
-            -v "$HERE/world:/fw_sim/world:ro" -v "$ROBOTS:/robots:ro" "${v[@]}" \
+            -v "$HERE/world:/fw_sim/world:ro" -v "$ROBOTS:/robots:ro" "${v[@]}" "${omni[@]}" \
             -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
             -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e ROS_DOMAIN_ID=$DOMAIN \
             -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \

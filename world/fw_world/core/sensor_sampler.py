@@ -8,6 +8,7 @@ image (ViewManager), without rendering it again.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -19,6 +20,10 @@ from .interfaces import SceneState, SensorFrame, SimBackend
 from .sensor_math import camera_k
 
 PERCEPTION = ("camera", "depth", "lidar")
+
+
+def _sensor_seed(epoch: int, ns: str, name: str) -> int:
+    return int.from_bytes(hashlib.sha256(f"{epoch}:{ns}/{name}".encode()).digest()[:8], "little")
 
 
 @dataclass
@@ -56,6 +61,8 @@ class SensorSampler:
         self.sensors: dict[tuple[str, str], PerceptionSensor] = {}
         self.last: dict[tuple[str, str], SensorFrame] = {}
         self._grid: tuple[float, float | None] | None = None  # (dt, grid Hz)
+        self.epoch = 0
+        self.rngs: dict[tuple[str, str], np.random.Generator] = {}
 
     def rebuild(self) -> None:
         from ..perception import Lidar
@@ -78,8 +85,22 @@ class SensorSampler:
                     s.k = camera_k(entry)
                 self.sensors[s.key] = s
 
-    def reset(self) -> None:
+    def reset(self, epoch: int | None = None) -> None:
         self.last.clear()
+        self.rngs.clear()
+        if epoch is not None:
+            self.epoch = epoch
+        for s in self.sensors.values():
+            if s.lidar is not None and hasattr(s.lidar, "reset"):
+                s.lidar.reset()
+
+    def rng(self, ns: str, name: str) -> np.random.Generator:
+        key = (ns, name)
+        gen = self.rngs.get(key)
+        if gen is None:
+            gen = np.random.default_rng(_sensor_seed(self.epoch, ns, name))
+            self.rngs[key] = gen
+        return gen
 
     def grid(self, dt: float) -> float | None:
         """The shared render grid (Hz) of the cameras and depths (the fastest of them), None without any."""
@@ -99,8 +120,23 @@ class SensorSampler:
 
     def render(self, s: PerceptionSensor, t_ns: int) -> SensorFrame | None:
         """Render camera/depth `s` now (the backend's scene must be where it should be) and keep it as its last."""
+        from .sensor_math import apply_depth_noise
+
         frame = self.backend.render_sensor(s.ns, s.name, s.entry, t_ns)
         if frame is not None:
+            if s.kind == "depth":
+                rmin, rmax = protocol.depth_range_bounds(s.entry)
+                rsig, rscale, drop = protocol.depth_noise(s.entry)
+                data = apply_depth_noise(
+                    frame.data,
+                    rmin=rmin,
+                    rmax=rmax,
+                    range_sigma=rsig,
+                    range_scale=rscale,
+                    dropout=drop,
+                    rng=self.rng(s.ns, s.name),
+                )
+                frame = SensorFrame("depth", data, frame.t_ns)
             self.last[s.key] = frame
         return frame
 
@@ -123,8 +159,14 @@ class SensorSampler:
         out: list[Sample] = []
         for s in due:
             if s.kind == "lidar":
-                ranges = self.backend.lidar_ranges(s.ns, s.name, s.lidar)
+                gen = self.rng(s.ns, s.name)
+                try:
+                    ranges = self.backend.lidar_ranges(s.ns, s.name, s.lidar, rng=gen)  # type: ignore[call-arg]
+                except TypeError:
+                    ranges = self.backend.lidar_ranges(s.ns, s.name, s.lidar)
                 if ranges is not None:
+                    if hasattr(s.lidar, "apply_noise"):
+                        ranges = s.lidar.apply_noise(ranges, gen)
                     out.append(Sample(s, t_ns, ranges=ranges))
             else:
                 frame = self.render(s, t_ns)

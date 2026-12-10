@@ -26,6 +26,10 @@ test("contract.yaml: the constants are the world's (protocol.py holds the same)"
   assert.deepEqual(ry.SENSOR_KINDS, t.sensor_kinds);
   assert.deepEqual(ry.ACTUATOR_KINDS, t.actuator_kinds);
   assert.deepEqual(ry.MODEL_SUFFIXES, t.model_suffixes);
+  assert.deepEqual([...ry.LIDAR_PATTERNS], t.lidar_patterns);
+  assert.deepEqual([...ry.LIVOX_PATTERNS], t.livox_patterns);
+  assert.deepEqual([...ry.HEIGHT_ALIGN_MODES], t.height_align_modes);
+  assert.deepEqual([...ry.CAMERA_PRESETS], t.camera_presets);
   assert.deepEqual(ry.UNITS, t.units);
   assert.equal(ry.HW_NAME.source, t.hardware_name);
   assert.deepEqual(GEO_ORIGIN, t.geo_origin);

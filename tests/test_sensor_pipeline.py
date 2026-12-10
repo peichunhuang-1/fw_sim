@@ -147,6 +147,85 @@ class Sampler(unittest.TestCase):
         n = sum(len(self.s.step(k, DT, k, lambda: self.b.export_state(0), wanted=[("r1", "left")])) for k in range(500))
         self.assertEqual(n, 20)
 
+    def test_rolling_livox_advances_and_resets_deterministically(self):
+        from pathlib import Path
+        from fw_world import omniperception_store as store
+
+        with tempfile.TemporaryDirectory() as cache_dir, tempfile.TemporaryDirectory() as rdir:
+            npy = Path(cache_dir) / "scan_mode" / "mid360.npy"
+            npy.parent.mkdir(parents=True, exist_ok=True)
+            theta = np.linspace(-np.pi, np.pi, 60, endpoint=False, dtype=np.float32)
+            phi = np.linspace(-0.1, 0.5, 60, dtype=np.float32)
+            np.save(npy, np.stack([theta, phi], axis=1))
+            os.symlink(os.path.join(ROVER_DIR, "urdf"), os.path.join(rdir, "urdf"))
+            with open(os.path.join(rdir, "robot.yaml"), "w") as f:
+                f.write(
+                    "fw_robot: 1\nname: eyes\nmodel: urdf/rover.urdf\n"
+                    "sensors:\n"
+                    "  mid: { kind: lidar, frame: lidar_link, rate: 10, pattern: mid360, samples: 20, downsample: 2, "
+                    "noise: { range: 0.02, dropout: 0.05 } }\n"
+                    "actuators: { base: { kind: base_twist } }\ntruth: []\n"
+                )
+            old_env = os.environ.get(store.CACHE_ENV)
+            os.environ[store.CACHE_ENV] = cache_dir
+            try:
+                b = MockBackend()
+                b.startup(world_ir(os.path.join(rdir, "robot.yaml")))
+                s = SensorSampler(b)
+                s.rebuild()
+                lidar = s.sensors[("r1", "mid")].lidar
+                self.assertTrue(lidar.is_rolling)
+                self.assertEqual(lidar.n, 10)
+                s.step(50, DT, 100_000_000, lambda: b.export_state(100_000_000))
+                d1 = lidar.last_dirs.copy()
+                s.step(100, DT, 200_000_000, lambda: b.export_state(200_000_000))
+                d2 = lidar.last_dirs.copy()
+                self.assertFalse(np.allclose(d1, d2))
+                s.reset(epoch=0)
+                s.step(50, DT, 100_000_000, lambda: b.export_state(100_000_000))
+                np.testing.assert_allclose(lidar.last_dirs, d1)
+            finally:
+                if old_env is None:
+                    os.environ.pop(store.CACHE_ENV, None)
+                else:
+                    os.environ[store.CACHE_ENV] = old_env
+
+    def test_depth_preset_clamping_and_deterministic_noise(self):
+        with tempfile.TemporaryDirectory() as rdir:
+            os.symlink(os.path.join(ROVER_DIR, "urdf"), os.path.join(rdir, "urdf"))
+            with open(os.path.join(rdir, "robot.yaml"), "w") as f:
+                f.write(
+                    "fw_robot: 1\nname: eyes\nmodel: urdf/rover.urdf\n"
+                    "sensors:\n"
+                    "  d455: { kind: depth, frame: cam_link, rate: 10, preset: d455, "
+                    "noise: { range: 0.05, range_scale: 0.01, dropout: 0.1 } }\n"
+                    "  short: { kind: depth, frame: cam_link, rate: 10, preset: oak_d, range_max: 4.0 }\n"
+                    "actuators: { base: { kind: base_twist } }\ntruth: []\n"
+                )
+            b = MockBackend()
+            b.startup(world_ir(os.path.join(rdir, "robot.yaml")))
+            s = SensorSampler(b)
+            s.rebuild()
+            # Preset sizes resolved via camera_model (480x270, 87 deg / 72 deg)
+            samples = s.step(50, DT, 100_000_000, lambda: b.export_state(100_000_000))
+            by_name = {smp.sensor.name: smp.frame.data for smp in samples if smp.frame is not None}
+            d455 = by_name["d455"]
+            short = by_name["short"]
+            self.assertEqual(d455.shape, (270, 480))
+            self.assertEqual(short.shape, (270, 480))
+            # Mock renders depth = 5.0 m everywhere; `short` has range_max=4.0 -> all inf
+            self.assertTrue(np.isinf(short).all())
+            # `d455` has range_min=0.2, range_max=15.0, sigma = 0.05 + 0.01*5 = 0.10, dropout = 0.1
+            valid = d455[np.isfinite(d455)]
+            self.assertAlmostEqual(1.0 - len(valid) / d455.size, 0.1, delta=0.01)
+            self.assertAlmostEqual(float(valid.mean()), 5.0, delta=0.01)
+            self.assertAlmostEqual(float(valid.std()), 0.10, delta=0.01)
+            # Resetting to epoch 0 reproduces the exact same depth frame bit-for-bit
+            s.reset(epoch=0)
+            again = s.step(50, DT, 100_000_000, lambda: b.export_state(100_000_000))
+            d455_again = next(smp.frame.data for smp in again if smp.sensor.name == "d455" and smp.frame is not None)
+            np.testing.assert_array_equal(d455, d455_again)
+
 
 @unittest.skipUnless(HAS_ROS, "ROS 2 messages not available")
 class RosBridge(unittest.TestCase):

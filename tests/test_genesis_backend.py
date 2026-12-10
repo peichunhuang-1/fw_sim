@@ -422,6 +422,65 @@ class GenesisSensorsTest(unittest.TestCase):
         self.assertTrue(np.isinf(ranges[1:]).all())
         self.assertIsNone(b.lidar_ranges("r1", "nope", lidar))
 
+    def test_genesis_warp_mesh_extraction_and_rayscene_delegation(self):
+        from fw_world.perception import Lidar
+
+        # Verify Genesis entity link mesh & transform extractors (geom init_pos/init_quat + wxyz->xyzw)
+        geom = types.SimpleNamespace(
+            init_verts=np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=np.float32),
+            init_faces=np.array([[0, 1, 2]], dtype=np.int32),
+            init_pos=np.array([0.5, 0.0, 0.0], dtype=np.float32),
+            init_quat=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+        )
+        link = types.SimpleNamespace(idx_local=0, geoms=[geom])
+        ent = types.SimpleNamespace(
+            links=[link],
+            get_links_pos=lambda: np.array([[1.0, 2.0, 3.0]], dtype=np.float32),
+            get_links_quat=lambda: np.array([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32),  # wxyz -> (0,0,1,0) xyzw
+        )
+        parts = genesis_mod._genesis_entity_link_meshes(ent)
+        self.assertEqual(len(parts), 1)
+        np.testing.assert_allclose(parts[0][0][0], [0.5, 0.0, 0.0])
+        tf = genesis_mod._genesis_link_transforms(ent)
+        assert tf is not None
+        np.testing.assert_allclose(tf[0], [1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 0.0])
+
+        # Verify GenesisBackend delegates lidar_ranges to _rayscene when present and marks dirty on pose move
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        b.startup(
+            protocol.world_spec(
+                {
+                    "fw_world": 1,
+                    "name": "g",
+                    "objects": {"wall": {"box": [0.2, 4.0, 2.0], "position": [3.0, 0.0, 1.0]}},
+                    "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0.0, 0.0, 0.0], "yaw": 0.0}},
+                }
+            )
+        )
+        calls: list[dict] = []
+
+        class _FakeRayScene:
+            device = "fake:0"
+
+            def move(self, k):
+                calls.append({"move": k})
+
+            def cast(self, rays, p, q, rmin, rmax, own, **kw):
+                calls.append({"own": own, **kw})
+                return np.full(rays.n, 2.5, dtype=np.float32)
+
+        b._rayscene = _FakeRayScene()
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 16, "self_occlusion": True}, "r1", None)
+        lidar.rays = types.SimpleNamespace(n=16)
+        lidar._rays_device = "fake:0"
+        out = b.lidar_ranges("r1", "lidar", lidar)
+        assert out is not None
+        np.testing.assert_allclose(out, 2.5)
+        self.assertTrue(calls[-1]["self_occlusion"])
+
+        b._move_object_in_place("wall", [2.0, 0.0, 1.0])
+        self.assertTrue(b._rayscene_dirty)
+
 
 class KeptLinksTest(unittest.TestCase):
     """Genesis merges fixed links: the ones sensors and truth name are kept, or a camera sits at the base."""

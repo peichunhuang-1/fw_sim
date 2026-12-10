@@ -123,6 +123,66 @@ class Rays(unittest.TestCase):
                 Lidar("lidar", {"kind": "lidar", **e}, "r1", None)
             self.assertIn(says, str(c.exception))
 
+    def test_height_scanner_points_under_pitch_tilt(self):
+        # Robot pitches 30 deg about +Y; yaw-aligned height_scanner casts straight down along world -Z from z=+2
+        L = Lidar(
+            "terrain",
+            {
+                "kind": "lidar",
+                "pattern": "height_scanner",
+                "size": [1.0, 0.01],
+                "resolution": 0.5,
+                "height": 2.0,
+                "align": "yaw",
+            },
+            "r1",
+            None,
+        )
+        pitch = math.radians(30.0)
+        q_pitch = np.array([0.0, math.sin(pitch / 2), 0.0, math.cos(pitch / 2)], dtype=float)
+        # All rays hit ground at distance 2.0 -> world hit points lie at z = 0 relative to sensor height 0
+        ranges = np.full(L.n, 2.0, dtype=np.float32)
+        pts_sensor = L.ranges_to_points(ranges, frame_q=q_pitch)
+        # Rotating sensor-frame points back to world with q_pitch must recover z = 0 exactly
+        from fw_world.core.sensor_math import rotate_many
+
+        pts_world = rotate_many(q_pitch, pts_sensor)
+        np.testing.assert_allclose(pts_world[:, 2], 0.0, atol=1e-5)
+        np.testing.assert_allclose(pts_world[:, 0], L.origins[:, 0], atol=1e-5)
+
+    def test_lidar_noise_determinism_and_stats(self):
+        L = Lidar(
+            "lidar",
+            {
+                "kind": "lidar",
+                "samples": 4000,
+                "range_min": 0.1,
+                "range_max": 50.0,
+                "noise": {"range": 0.05, "range_scale": 0.01, "angle": 0.5, "dropout": 0.1},
+            },
+            "r1",
+            None,
+        )
+        raw = np.full(L.n, 10.0, dtype=np.float32)
+        r1 = L.apply_noise(raw, np.random.default_rng(1234))
+        r2 = L.apply_noise(raw, np.random.default_rng(1234))
+        np.testing.assert_array_equal(r1, r2)
+        valid = r1[np.isfinite(r1)]
+        drop_rate = 1.0 - len(valid) / len(r1)
+        self.assertAlmostEqual(drop_rate, 0.1, delta=0.03)
+        # expected sigma = 0.05 + 0.01 * 10.0 = 0.15
+        self.assertAlmostEqual(float(valid.mean()), 10.0, delta=0.03)
+        self.assertAlmostEqual(float(valid.std()), 0.15, delta=0.03)
+
+        # Angular perturbation preserves unit length and shifts directions
+        _, d1 = L.next_cpu_rays(np.random.default_rng(7))
+        _, d2 = L.next_cpu_rays(np.random.default_rng(7))
+        np.testing.assert_allclose(d1, d2)
+        np.testing.assert_allclose(np.linalg.norm(d1, axis=1), 1.0, atol=1e-5)
+        angles_deg = np.degrees(np.arccos(np.clip((d1 * L.dirs).sum(axis=1), -1.0, 1.0)))
+        self.assertGreater(float(angles_deg.mean()), 0.2)
+        self.assertLess(float(angles_deg.mean()), 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

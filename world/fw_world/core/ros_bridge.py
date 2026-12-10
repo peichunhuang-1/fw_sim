@@ -126,7 +126,7 @@ class CoreRosBridge:
         self.received.clear()
         self.odom_origins.clear()
         self.rngs.clear()
-        self.sampler.reset()
+        self.sampler.reset(epoch)
 
     def publish_step(self, state: SceneState, k: int, dt: float) -> None:
         """Publish due sensors (proprioceptive, then camera / depth / lidar) and truth from `state`."""

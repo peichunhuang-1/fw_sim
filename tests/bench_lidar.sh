@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A lidar scan's cost (status lidar_ms: the rays cast on the GPU and the robots' meshes moved, wall ms) and the
-# messages' (publish_ms a step) for lidars of 1 x 360, 16 x 360 and 32 x 1024 rays and for 8 robots with 16 x 360,
+# messages' (publish_ms a step) for lidars of 1 x 360, 16 x 360, 32 x 1024, Livox Mid-360 (20k rolling rays),
+# height_scanner (41 x 41 = 1681 parallel rays), and 8 robots with 16 x 360,
 # in a test world of its own (tests/test_world.sh) with a robots root of this script's own: the example rover with only
 # that lidar, base_twist and truth, and a wall 2.9 m ahead.
 #
@@ -22,7 +23,13 @@ YAML
 mk l1 "samples: 360"
 mk l16 "channels: 16, samples: 360"
 mk l32 "channels: 32, samples: 1024"
+mk m360 "pattern: mid360"
+mk hs "pattern: height_scanner, size: [4.0, 4.0], resolution: 0.1"
 chmod -R o+rX "$ROOT"
+OMNI_DIR=${FW_SIM_OMNIPERCEPTION_DIR:-$HOME/.local/share/fw_sim/packages/omniperception}
+if [ ! -s "$OMNI_DIR/scan_mode/mid360.npy" ]; then
+  PYTHONPATH="$HERE/../world" python3 -c 'from fw_world.omniperception_store import fetch_livox_table; fetch_livox_table("mid360")'
+fi
 trap '"$HERE/test_world.sh" stop >/dev/null; rm -rf "$ROOT"' EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@"; }
 # the world it opens with: N of robot $1 side by side, 1 m apart, and the objects $3 (JSON), as the extension sends a
@@ -40,4 +47,4 @@ run() {  # robot count
   v=$(for _ in 1 2 3 4 5; do ctl status | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["lidar_ms"], d["rtf"], d["publish_ms"])'; sleep 1; done)
   echo "$v" | awk -v r=$1 -v n=$2 '{l+=$1; f+=$2; p+=$3; k++} END {printf "%-4s x %d: one scan %.3f ms, publish %.3f ms a step, rtf %.2f\n", r, n, l/k, p/k, f/k}'
 }
-run l1 1; run l16 1; run l32 1; run l16 8
+run l1 1; run l16 1; run l32 1; run m360 1; run hs 1; run l16 8

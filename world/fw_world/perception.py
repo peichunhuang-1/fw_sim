@@ -69,16 +69,25 @@ class Camera:
         self.last: Any = None
         self.shot: int | None = None
 
-    def read(self) -> tuple[str, int, bytes] | None:
+    def read(self, rng: np.random.Generator | None = None) -> tuple[str, int, bytes] | None:
         """The last rendered frame: (encoding, row step, bytes), or None while nothing is rendered yet."""
         data = self.annotator.get_data()
         if data is None or not hasattr(data, "shape") or data.size == 0:
             return None
-        self.last = data
         if self.entry["kind"] == "camera":
+            self.last = data
             img = np.ascontiguousarray(data[:, :, :3], dtype=np.uint8)
             return "rgb8", self.w * 3, img.tobytes()
-        img = np.ascontiguousarray(data, dtype=np.float32)
+        from . import protocol
+        from .core.sensor_math import apply_depth_noise
+
+        rmin, rmax = protocol.depth_range_bounds(self.entry)
+        rsig, rscale, drop = protocol.depth_noise(self.entry)
+        img = np.ascontiguousarray(
+            apply_depth_noise(data, rmin=rmin, rmax=rmax, range_sigma=rsig, range_scale=rscale, dropout=drop, rng=rng),
+            dtype=np.float32,
+        )
+        self.last = img
         return "32FC1", self.w * 4, img.tobytes()
 
     def frame_time(self) -> float | None:
@@ -98,38 +107,179 @@ class Camera:
 
 
 class Lidar:
-    def __init__(self, name: str, entry: dict[str, Any], ns: str, scene: Callable[[], Any] | None) -> None:
+    def __init__(
+        self,
+        name: str,
+        entry: dict[str, Any],
+        ns: str,
+        scene: Callable[[], Any] | None,
+        *,
+        auto_fetch: bool = True,
+        cache_dir: str | None = None,
+    ) -> None:
+        from . import protocol
+        from .lidar_patterns import GridOriginPattern, RollingRayPattern, StaticRayPattern, build_lidar_pattern
+
         self.name, self.entry, self.ns, self.scene = name, entry, ns, scene
-        self.n_ring = int(entry.get("samples", 360))
-        self.channels = int(entry.get("channels", 1))
-        if self.n_ring < 1 or self.channels < 1:
-            raise ValueError(f"samples {self.n_ring} and channels {self.channels} must be at least 1")
-        if entry.get("scan") and self.channels != 1:
-            raise ValueError(f"scan: true is a LaserScan, one ring: channels must be 1, not {self.channels}")
-        fov = math.radians(float(entry.get("fov", 360)))
-        vfov = math.radians(float(entry.get("vertical_fov", 30 if self.channels > 1 else 0)))
-        self.rmin, self.rmax = float(entry.get("range_min", 0.1)), float(entry.get("range_max", 30.0))
+        self.pattern_name = protocol.lidar_pattern_name(entry)
+        self.rmin, self.rmax = protocol.lidar_range_bounds(entry)
         if not 0 <= self.rmin < self.rmax:
             raise ValueError(f"range_min {self.rmin} and range_max {self.rmax}: need 0 <= range_min < range_max")
-        full = fov >= 2 * math.pi - 1e-9
-        step = fov / self.n_ring if full else fov / max(1, self.n_ring - 1)
-        self.angle_min, self.angle_inc = (-math.pi if full else -fov / 2), step
-        a = self.angle_min + step * np.arange(self.n_ring)
-        el = np.linspace(-vfov / 2, vfov / 2, self.channels) if self.channels > 1 else np.zeros(1)
-        ce, se = np.cos(el)[:, None], np.sin(el)[:, None]
-        self.dirs = np.stack(
-            [ce * np.cos(a), ce * np.sin(a), np.broadcast_to(se, (self.channels, self.n_ring))], axis=2
-        ).reshape(-1, 3)
-        self.n = len(self.dirs)
+        self.self_occlusion = bool(entry.get("self_occlusion", False))
+        self.noise_range, self.noise_range_scale, self.noise_angle_deg, self.noise_dropout = protocol.lidar_noise(entry)
+        self.pattern = build_lidar_pattern(entry, auto_fetch=auto_fetch, cache_dir=cache_dir)
+        self.n = self.pattern.n
+        if isinstance(self.pattern, StaticRayPattern):
+            self.n_ring = self.pattern.n_ring
+            self.channels = self.pattern.channels
+            self.angle_min = self.pattern.angle_min
+            self.angle_inc = self.pattern.angle_inc
+        else:
+            self.n_ring = self.n
+            self.channels = 1
+            self.angle_min = -math.pi
+            self.angle_inc = 0.0
+        self.is_rolling = isinstance(self.pattern, RollingRayPattern)
+        self.is_height_scanner = isinstance(self.pattern, GridOriginPattern)
+        self.align = self.pattern.align
         self.rays: Any = None
+        self.last_dirs: np.ndarray | None = None
+        self.last_origins: np.ndarray | None = None
+        self.last_frame_q: np.ndarray | None = None
 
-    def scan(self, p: np.ndarray, q: np.ndarray, k: int) -> np.ndarray:
-        """Ranges (inf: nothing within range_max) along every ray, from a frame at world pose (p, q) at step k."""
+    @property
+    def dirs(self) -> np.ndarray:
+        """Current scan's unit ray directions `(N, 3)` in the sensor/aligned frame."""
+        return self.pattern.dirs
+
+    @property
+    def origins(self) -> np.ndarray | None:
+        """Per-ray local origins `(N, 3)` for `height_scanner`, or None when rays start at `(0, 0, 0)`."""
+        return self.pattern.origins
+
+    def reset(self) -> None:
+        """Reset deterministic pattern state (e.g. Livox rolling cursor) on world reset."""
+        self.pattern.reset()
+        self.last_dirs = None
+        self.last_origins = None
+        self.last_frame_q = None
+
+    def next_cpu_rays(self, rng: np.random.Generator | None = None) -> tuple[np.ndarray | None, np.ndarray]:
+        """Advance rolling pattern (if any), apply optional angular noise, and return `(origins_or_None, dirs)`."""
+        from .core.sensor_math import perturb_ray_dirs
+        from .lidar_patterns import RollingRayPattern
+
+        if isinstance(self.pattern, RollingRayPattern):
+            offset, _, _ = self.pattern.next_window()
+            dirs = self.pattern.slice_dirs(offset)
+            origins = None
+        else:
+            dirs = self.pattern.dirs
+            origins = self.pattern.origins
+        if self.noise_angle_deg > 0.0 and rng is not None:
+            dirs = perturb_ray_dirs(dirs, self.noise_angle_deg, rng)
+        self.last_origins = origins
+        self.last_dirs = dirs
+        return origins, dirs
+
+    def apply_noise(self, ranges: np.ndarray, rng: np.random.Generator | None = None) -> np.ndarray:
+        """Apply configured range Gaussian noise and random dropout to raw ray ranges."""
+        from .core.sensor_math import apply_lidar_noise
+
+        return apply_lidar_noise(
+            ranges,
+            self.rmin,
+            self.rmax,
+            range_sigma=self.noise_range,
+            range_scale=self.noise_range_scale,
+            dropout=self.noise_dropout,
+            rng=rng,
+        )
+
+    def ranges_to_points(
+        self,
+        ranges: np.ndarray,
+        frame_q: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Convert finite hit ranges `(N,)` to `(K, 3)` float32 points in the sensor's `frame_id` coordinates."""
+        from .core.sensor_math import align_quat, inverse_rotate_many, rotate_many
+
+        hit = np.isfinite(ranges)
+        dirs = self.last_dirs if self.last_dirs is not None else self.dirs
+        origins = self.last_origins if self.last_origins is not None else self.origins
+        if not hit.any():
+            return np.zeros((0, 3), dtype=np.float32)
+        if origins is None:
+            return (dirs[hit] * ranges[hit, None]).astype(np.float32)
+        pts = (origins[hit] + dirs[hit] * ranges[hit, None]).astype(np.float32)
+        q = frame_q if frame_q is not None else self.last_frame_q
+        if self.align != "full" and q is not None:
+            q_align = align_quat(q, self.align)
+            pts = inverse_rotate_many(q, rotate_many(q_align, pts)).astype(np.float32)
+        return np.ascontiguousarray(pts, dtype=np.float32)
+
+    def ensure_warp_rays(self, scene: Any) -> Any:
+        """Upload this lidar's ray table once onto `scene`'s Warp device."""
+        from .lidar_patterns import RollingRayPattern
         from .rayscene import Rays
 
-        assert self.scene is not None
-        scene = self.scene()
-        if self.rays is None:
-            self.rays = Rays(scene, self.dirs)
+        if self.rays is None or getattr(self, "_rays_device", None) != getattr(scene, "device", None):
+            if isinstance(self.pattern, RollingRayPattern):
+                self.rays = Rays(scene, self.pattern.table_dirs, n_out=self.n)
+            else:
+                self.rays = Rays(scene, self.pattern.dirs, origins=self.pattern.origins, align=self.align)
+            self._rays_device = getattr(scene, "device", None)
+        return self.rays
+
+    def cast_on_rayscene(
+        self,
+        scene: Any,
+        p: np.ndarray,
+        q: np.ndarray,
+        k: int,
+        *,
+        rng: np.random.Generator | None = None,
+    ) -> np.ndarray:
+        """Cast raw ranges on a Warp `RayScene` (shared by Isaac Sim and Genesis), advancing any rolling pattern."""
+        from .lidar_patterns import RollingRayPattern
+
+        rays = self.ensure_warp_rays(scene)
         scene.move(k)
-        return scene.cast(self.rays, p, q, self.rmin, self.rmax, self.ns)
+        offset = 0
+        stride = 1
+        if isinstance(self.pattern, RollingRayPattern):
+            offset, stride, _ = self.pattern.next_window()
+            self.last_dirs = self.pattern.slice_dirs(offset)
+            self.last_origins = None
+        else:
+            self.last_dirs = self.pattern.dirs
+            self.last_origins = self.pattern.origins
+        self.last_frame_q = np.asarray(q, dtype=float)
+        noise_seed = int(rng.integers(1, 2**31 - 1)) if (rng is not None and self.noise_angle_deg > 0.0) else 0
+        angle_rad = math.radians(self.noise_angle_deg) if noise_seed else 0.0
+        return scene.cast(
+            rays,
+            p,
+            q,
+            self.rmin,
+            self.rmax,
+            self.ns,
+            self_occlusion=self.self_occlusion,
+            offset=offset,
+            stride=stride,
+            angle_sigma=angle_rad,
+            noise_seed=noise_seed,
+        )
+
+    def scan(
+        self,
+        p: np.ndarray,
+        q: np.ndarray,
+        k: int,
+        *,
+        rng: np.random.Generator | None = None,
+    ) -> np.ndarray:
+        """Ranges (inf: nothing within range_max) along every ray, from a frame at world pose (p, q) at step k."""
+        assert self.scene is not None
+        ranges = self.cast_on_rayscene(self.scene(), p, q, k, rng=rng)
+        return self.apply_noise(ranges, rng)

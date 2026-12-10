@@ -301,7 +301,7 @@ class GenericWorldServer:
         self.views.mark_dirty()
         if self.ros_bridge is not None:
             self.ros_bridge.reset(self.epoch)
-        self.sampler.reset()
+        self.sampler.reset(self.epoch)
         self.gate.reset()
         self.k, self.t_ns = 0, 0
         self.rate_window = (time.monotonic(), 0)

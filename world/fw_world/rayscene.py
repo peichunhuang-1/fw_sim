@@ -212,7 +212,7 @@ def _matrix(cache: Any, prim: Any) -> np.ndarray:
 
 
 class RayScene:
-    """The world's collision shapes as warp meshes (see the module's docstring)."""
+    """The world's collision shapes as warp meshes (shared by Isaac Sim and Genesis)."""
 
     def __init__(self, log: Callable[..., None]) -> None:
         import warp as wp  # pyright: ignore[reportMissingImports]
@@ -226,16 +226,44 @@ class RayScene:
         self.ids: Any = None
         self.order: list[str] = []
         self.triangles = 0
+        self.dummy_origins = wp.zeros(1, dtype=wp.vec3, device=self.device)
         from . import raykernels
 
         self.kernels = raykernels
         raykernels.warm_up(self.device)
 
+    def build_meshes(
+        self,
+        static_parts: Sequence[tuple[np.ndarray, np.ndarray]],
+        robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Callable[[], np.ndarray | None]]],
+    ) -> None:
+        """Build Warp BVH meshes from engine-agnostic `(static_parts, robot_specs)`.
+
+        Each entry in `robot_specs` maps an owner key (`ns`, or internal dynamic object key) to
+        `(parts, get_link_transforms)`, where `parts` is a list of `(local_vertices, triangles, link_index)`
+        and `get_link_transforms()` returns `(L, 7)` float32 `[px, py, pz, qx, qy, qz, qw]`.
+        """
+        wp = self.wp
+        v, t = merge(static_parts)
+        self.static = self._mesh(v, t) if len(t) else None
+        self.robots = {}
+        for owner, (parts, get_tf) in robot_specs.items():
+            if parts:
+                self.robots[owner] = _RobotMesh(wp, self.device, parts, get_tf, self.kernels)
+        self.order = sorted(self.robots)
+        ids = ([self.static.id] if self.static is not None else [0]) + [self.robots[ns].mesh.id for ns in self.order]
+        self.ids = wp.array(np.array(ids, dtype=np.uint64), dtype=wp.uint64, device=self.device)
+        self.k = None
+        self.triangles = len(t) + sum(r.triangles for r in self.robots.values())
+        self.log(
+            f"lidar scene: {self.triangles} triangles ({len(t)} static; dynamic "
+            f"{', '.join(f'{ns} {self.robots[ns].triangles}' for ns in self.order) or 'none'}), on {self.device}"
+        )
+
     def build(self, stage: Any, sensors: dict[str, Any]) -> None:
-        """Turn the stage's colliders into meshes. sensors: ns -> InstanceSensors (bound: view, link_paths)."""
+        """Turn a USD stage's colliders into meshes. sensors: ns -> InstanceSensors (bound: view, link_paths)."""
         from pxr import UsdGeom  # pyright: ignore[reportMissingImports]
 
-        wp = self.wp
         cache = UsdGeom.XformCache()
         prims = {ns: s.inst.prim for ns, s in sensors.items()}
         static: list[tuple[np.ndarray, np.ndarray]] = []
@@ -255,21 +283,20 @@ class RayScene:
                 continue
             inv = np.linalg.inv(_matrix(cache, body))
             robot_parts[owner].append((transform(world, inv), t, s.link_paths.index(str(body.GetPath()))))
-        v, t = merge(static)
-        self.static = self._mesh(v, t) if len(t) else None
-        self.robots = {}
+
+        robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Callable[[], np.ndarray | None]]] = {}
         for ns, parts in robot_parts.items():
-            if parts:
-                self.robots[ns] = _RobotMesh(wp, self.device, parts, sensors[ns], self.kernels)
-        self.order = sorted(self.robots)
-        ids = ([self.static.id] if self.static is not None else [0]) + [self.robots[ns].mesh.id for ns in self.order]
-        self.ids = wp.array(np.array(ids, dtype=np.uint64), dtype=wp.uint64, device=self.device)
-        self.k = None
-        self.triangles = len(t) + sum(r.triangles for r in self.robots.values())
-        self.log(
-            f"lidar scene: {self.triangles} triangles ({len(t)} static; robots "
-            f"{', '.join(f'{ns} {self.robots[ns].triangles}' for ns in self.order) or 'none'}), on {self.device}"
-        )
+            if not parts:
+                continue
+            s_obj = sensors[ns]
+
+            def _get_tf(_s: Any = s_obj) -> np.ndarray | None:
+                if _s.view is None:
+                    return None
+                return np.asarray(_s.view.get_link_transforms(), dtype=np.float32)[0]
+
+            robot_specs[ns] = (parts, _get_tf)
+        self.build_meshes(static, robot_specs)
 
     def _mesh(self, v: np.ndarray, t: np.ndarray) -> Any:
         wp = self.wp
@@ -293,15 +320,39 @@ class RayScene:
         rmin: float,
         rmax: float,
         own: str,
+        *,
+        self_occlusion: bool = False,
+        offset: int = 0,
+        stride: int = 1,
+        angle_sigma: float = 0.0,
+        noise_seed: int = 0,
     ) -> np.ndarray:
         wp = self.wp
-        skip = self.order.index(own) + 1 if own in self.robots else -1
+        skip = -1 if self_occlusion else (self.order.index(own) + 1 if own in self.robots else -1)
         pose = wp.transform(wp.vec3(*[float(x) for x in frame_p]), wp.quat(*[float(x) for x in frame_q]))
         wp.launch(
             self.kernels.cast,
             dim=rays.n,
             device=self.device,
-            inputs=[self.ids, 0 if self.static is None else 1, len(self.order), skip, pose, rays.dirs, float(rmin), float(rmax), rays.out],
+            inputs=[
+                self.ids,
+                0 if self.static is None else 1,
+                len(self.order),
+                skip,
+                pose,
+                rays.dirs,
+                rays.table_len,
+                int(offset),
+                int(stride),
+                1 if rays.has_origins else 0,
+                rays.origins,
+                rays.align_mode,
+                float(rmin),
+                float(rmax),
+                float(angle_sigma),
+                int(noise_seed),
+                rays.out,
+            ],
         )
         r: np.ndarray = rays.out.numpy()
         r[r < 0] = np.inf
@@ -309,12 +360,28 @@ class RayScene:
 
 
 class Rays:
-    """A lidar's ray directions in its frame, kept on the device, and its ranges' buffer."""
+    """A lidar's ray table on the Warp device (static, rolling, or multi-origin height_scanner) and its range buffer."""
 
-    def __init__(self, scene: RayScene, dirs: np.ndarray) -> None:
+    def __init__(
+        self,
+        scene: RayScene,
+        dirs: np.ndarray,
+        *,
+        n_out: int | None = None,
+        origins: np.ndarray | None = None,
+        align: str = "full",
+    ) -> None:
         wp = scene.wp
-        self.n = len(dirs)
-        self.dirs = wp.array(np.asarray(dirs, dtype=np.float32), dtype=wp.vec3, device=scene.device)
+        dirs_arr = np.ascontiguousarray(dirs, dtype=np.float32)
+        self.table_len = len(dirs_arr)
+        self.n = int(n_out) if n_out is not None else self.table_len
+        self.dirs = wp.array(dirs_arr, dtype=wp.vec3, device=scene.device)
+        self.has_origins = origins is not None
+        if origins is not None:
+            self.origins = wp.array(np.ascontiguousarray(origins, dtype=np.float32), dtype=wp.vec3, device=scene.device)
+        else:
+            self.origins = scene.dummy_origins
+        self.align_mode = {"full": 0, "yaw": 1, "world": 2}.get(align, 0)
         self.out = wp.empty(self.n, dtype=float, device=scene.device)
 
 
@@ -324,10 +391,10 @@ class _RobotMesh:
         wp: Any,
         device: Any,
         parts: list[tuple[np.ndarray, np.ndarray, int]],
-        sensors: Any,
+        get_link_transforms: Callable[[], np.ndarray | None],
         kernels: Any,
     ) -> None:
-        self.wp, self.sensors = wp, sensors
+        self.wp, self.get_link_transforms = wp, get_link_transforms
         v, t = merge([(lv, lt) for lv, lt, _ in parts])
         link = np.concatenate([np.full(len(lv), li, dtype=np.int32) for lv, _, li in parts])
         self.triangles = len(t)
@@ -341,10 +408,15 @@ class _RobotMesh:
         self.move(kernels)
 
     def move(self, kernels: Any) -> None:
-        if self.sensors.view is None:
+        tf = self.get_link_transforms()
+        if tf is None:
             return
         wp = self.wp
-        tf = np.asarray(self.sensors.view.get_link_transforms(), dtype=np.float32)[0]
-        poses = wp.array(tf, dtype=wp.transform, device=self.device)
-        wp.launch(kernels.place, dim=len(self.local), device=self.device, inputs=[self.local, self.link, poses, self.mesh.points])
+        poses = wp.array(np.ascontiguousarray(tf, dtype=np.float32), dtype=wp.transform, device=self.device)
+        wp.launch(
+            kernels.place,
+            dim=len(self.local),
+            device=self.device,
+            inputs=[self.local, self.link, poses, self.mesh.points],
+        )
         self.mesh.refit()

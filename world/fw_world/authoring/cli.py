@@ -20,6 +20,9 @@
   fw-sim world set <world.yaml> <objects|robots|views|libraries|layout> <name> '<json>'|null
   fw-sim world test <world.yaml> --backend mujoco [--steps 500] [--render out.png] [--docker]
 
+  fw-sim sensor list [--dir DIR]                     list OmniPerception Livox scan tables & cache status
+  fw-sim sensor fetch [mid360|...|all] [--dir DIR]   download pinned Livox scan tables once into shared cache
+
   fw-sim mcp                                         the same tools over MCP (stdio)
 """
 
@@ -332,6 +335,35 @@ def surface(v: str) -> float | str:
     return v if v == "auto" else float(v)
 
 
+def cmd_sensor(args: argparse.Namespace) -> int:
+    from .. import omniperception_store as store
+
+    cache_dir = Path(args.dir).expanduser() if getattr(args, "dir", None) else None
+    if args.action == "list":
+        rows = store.list_scan_modes(cache_dir=cache_dir)
+        lines = [
+            f"cache dir: {cache_dir or store.default_cache_dir()}",
+            f"source:    {store.OMNIPERCEPTION_REPO} @ {store.OMNIPERCEPTION_SHORT_SHA}",
+            f"{'pattern':10s} {'file':14s} {'samples':>8s} {'size':>8s}  status",
+        ]
+        for r in rows:
+            status = f"cached ({r['path']})" if r["cached"] else "not cached"
+            lines.append(f"{r['pattern']:10s} {r['filename']:14s} {r['samples']:8d} {r['size_mb']:6.2f}MB  {status}")
+        emit(args, {"cache_dir": str(cache_dir or store.default_cache_dir()), "patterns": rows}, "\n".join(lines))
+        return 0
+    if args.action == "fetch":
+        wanted = list(store.LIVOX_SPECS) if (not args.patterns or "all" in [p.lower() for p in args.patterns]) else args.patterns
+        fetched: dict[str, str] = {}
+        for name in wanted:
+            key = store.normalize_livox_name(name)
+            path = store.fetch_scan_mode(key, cache_dir=cache_dir, force=bool(args.force))
+            fetched[key] = str(path)
+        lines = [f"{k}: {v}" for k, v in fetched.items()]
+        emit(args, {"ok": True, "fetched": fetched}, "\n".join(lines))
+        return 0
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="fw-sim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--json", action="store_true", help="answer in JSON")
@@ -450,6 +482,15 @@ def build_parser() -> argparse.ArgumentParser:
     ts.add_argument("--docker", action="store_true", help="in a throw-away container (fw_sim's backend image)")
     ts.add_argument("--robots-root", default=os.environ.get("FW_SIM_ROBOTS_ROOT"))
 
+    sn = sub.add_parser("sensor", help="manage external OmniPerception LiDAR scan-table cache")
+    snsub = sn.add_subparsers(dest="action", required=True)
+    sn_ls = snsub.add_parser("list", help="list supported Livox scan tables and their cache status")
+    sn_ls.add_argument("--dir", help="override cache directory (default: ~/.local/share/fw_sim/packages/omniperception)")
+    sn_ft = snsub.add_parser("fetch", help="download pinned Livox scan tables once into the shared cache")
+    sn_ft.add_argument("patterns", nargs="*", help="pattern names (mid360, avia, horizon, hap, mid40, mid70, tele) or 'all'")
+    sn_ft.add_argument("--dir", help="override cache directory")
+    sn_ft.add_argument("--force", action="store_true", help="re-download even if already cached")
+
     sub.add_parser("mcp", help="serve these tools over MCP (stdio)")
     return p
 
@@ -480,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_asset(args)
         if args.group == "world":
             return cmd_world(args)
+        if args.group == "sensor":
+            return cmd_sensor(args)
         if args.group == "mcp":
             from .mcp_server import serve
 

@@ -130,10 +130,27 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 | `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
 | `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用 `world.yaml` 的 `geo_origin` 換算成經緯度 |
 | `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8，水平視角 90°（見下面的「相機的內參」）。stamp 是畫面那一刻的模擬時間 |
-| `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2（只有打到東西的點，在 `lidar_link` 的座標裡）。掃描是那一步的場景，打到的是碰撞形狀（物理碰得到的東西），看不到自己這台機器人。多層：在 robot.yaml 的這一項加 `channels: 16`（層數）與 `vertical_fov: 30`（上下總角度，度）；其他可設的有 `samples`（每圈點數，預設 360）、`fov`（水平角度，預設 360）、`range_min`（0.1 m）、`range_max`（30 m）、`scan: true`（改送 LaserScan，只能一層） |
+| `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2（只有打到東西的點，在 `lidar_link` 的座標裡）。預設 `pattern: grid`；另支援 Livox 非重複滾動掃描、旋轉式型號、Height Scanner、雜訊與自遮擋（見下方「LiDAR 模式、雜訊與自遮擋」） |
 | `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |
 | `base` | base_twist | `/r1/base/cmd` | 直接給車身速度（運動學）；送全 0 會停下並放開，輪子才推得動 |
 | `base_link` | truth | `/r1/truth/base_link` | 每步一次，真值 pose 與速度（`world` → `base_link`） |
+
+### LiDAR 模式、雜訊與自遮擋
+
+> 完整的 `robot.yaml` 設定範例、所有型號參數表、Height Scanner 對齊模式、深度相機預設與離線快取管理，請見 [感測器教學（sensors-guide.md）](./sensors-guide.md)。
+
+`robot.yaml` 的 `kind: lidar` 預設為均勻格線（`pattern: grid`），也整合了 [OmniPerception](https://github.com/aCodeDog/OmniPerception) 的掃描模式與雜訊參數，四個後端語意一致：
+
+- **掃描模式（`pattern:`）**：
+  - `grid`（預設）：均勻球面格線，支援對稱（`fov`、`vertical_fov`）或非對稱（`horizontal_fov_min`/`max`、`vertical_fov_min`/`max`）、`channels`、`samples`、`scan: true`（單層改送 `LaserScan`）。
+  - **Livox 非重複滾動掃描**：`mid360`、`avia`、`horizon`、`hap`、`mid40`、`mid70`、`tele`。每幀沿實測掃描序列滾動推進，Reset 時歸零確保 lockstep 可重現；可用 `downsample: 2` 降低每幀點數。掃描表存放在本機共用快取 `~/.local/share/fw_sim/packages/omniperception`（不進 git／`.vsix`），首次啟動世界或放機器人時會自動下載並驗證 SHA-256（亦可從 VS Code 命令面板執行 **fw sim: Download LiDAR Scan Patterns…**，或手動跑 `fw-sim sensor fetch mid360`／`fw-sim sensor list`），並唯讀掛載至所有容器的 `/opt/omniperception`。
+  - **傳統旋轉式型號**：`hdl64`（Velodyne HDL-64，64 線 -24.9°–2°）、`vlp32`（Velodyne VLP-32 非均勻 32 線）、`os128`（Ouster OS-128）、`bpearl`（RoboSense RS-Bpearl 360°×90° 補盲），皆可用 `samples` 與 `downsample` 覆寫。
+  - **Height Scanner（`pattern: height_scanner`）**：平行向下地形掃描網格，參數有 `size: [lx, ly]`、`resolution`、`offset: [x, y]`、`height`、`direction`、`align: yaw | full | world`（預設 `yaw`，隨航向轉動但不受車身俯仰傾斜影響）。
+- **自遮擋（`self_occlusion:`）**：預設 `false`（光線穿透自己這台機器人）；設為 `true` 時，自身連桿碰撞形狀會遮擋 LiDAR（Isaac、Genesis Warp 與 MuJoCo CPU/Warp 一致生效）。
+- **GPU 加速**：Isaac、Genesis 與 MuJoCo（有 CUDA GPU 且裝有 `warp-lang` 時自動啟用）共用 GPU Warp `RayScene`；MuJoCo 在無 GPU／無 Warp 環境會自動退回原生 CPU `mj_multiRay`。
+- **雜訊模型（`noise:`）**：皆為確定性亂數（同 epoch 可重現）：
+  - `range`：固定高斯測距標準差（m）；`range_scale`：隨距離線性增加的標準差係數（$\sigma = \text{range} + \text{range\_scale} \cdot d$）。
+  - `angle`：射線角度高斯擾動標準差（度）；`dropout`：隨機掉點機率 $[0, 1)$。
 
 ### 相機的內參
 
@@ -145,7 +162,11 @@ robot.yaml 的 `camera` 與 `depth` 都是理想的針孔相機（沒有畸變�
   - `intrinsics: { fx: 458.6, fy: 457.3, cx: 367.2, cy: 248.4 }`：像素為單位，和 CameraInfo 的 K 一樣；`cx`、`cy` 省略時是影像中心。要模擬某一台真的相機，就把它標定出來的 K 寫在這裡。
 - 相機固定在 `frame` 那個 link 上，跟著它一起轉（包括車身傾斜）。link 的 +x 是光軸，+y 是影像的左邊，+z 是上面。
 - 每張影像都會一起發 `<topic>/camera_info`：`K` 就是上面的內參，`D` 全為 0（plumb_bob），`frame_id` 是 `frame`。fw 那邊的 SLAM（例如 ORB-SLAM3）應該從 `camera_info` 讀內參，不要另外寫死一份。
-- depth 是 32FC1，沿光軸的距離（m）；沒打到東西的像素是 inf。
+- depth 是 32FC1，沿光軸的距離（m）；沒打到東西或超出有效測距的像素是 inf。
+- `kind: depth` 另支援硬體預設、測距裁切與確定性雜訊：
+  - `preset: d455`（RealSense D455：480×270、水平視角 87°、預設測距 0.2–15 m）或 `preset: oak_d`（Luxonis OAK-D：480×270、水平視角 72°、預設測距 0.7–12 m）；`width`、`height`、`fov`、`intrinsics`、`range_min`、`range_max` 皆可個別覆寫。
+  - `range_min`、`range_max`：有效深度範圍（m），超出範圍的像素回傳 `inf`。
+  - `noise: { range, range_scale, dropout }`：確定性高斯深度雜訊（$\sigma = \text{range} + \text{range\_scale} \cdot d$）與隨機掉點機率 $[0, 1)$（掉點輸出 `inf`）。
 - 沒有 fw 連進來（沒有 ROS 訂閱者）時，相機一樣按自己的 rate 拍，panel 照樣看得到。
 
 範例 rover 的 robot.yaml 也有 `hardware:`（輪半徑 60 mm、輪距 0.34 m、輪子最高 30 rad/s）。這一段是機器人的硬體參數，由機器人的作者命名，每項有 `value`、`unit`、`doc`：

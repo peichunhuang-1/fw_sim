@@ -3,6 +3,7 @@
 // read-only at /robots. Importing a robot writes it into world.yaml; the world places every robot of world.yaml when
 // it starts. Mutating a running world automatically pauses it with a warning notification first.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
@@ -12,7 +13,7 @@ import { NAME, ROBOT_NAME_RULE } from "./shared/constants";
 import { PauseProblem, RootProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
-import { World, WorldRobot } from "./shared/types";
+import { Robot, World, WorldRobot } from "./shared/types";
 import { ensurePausedForEdit, WarnHandler } from "./world/auto_pause";
 import { syncWorldToRunning } from "./world/world_sync";
 import type { WorldController } from "./world_controller";
@@ -87,6 +88,7 @@ export class Robots {
     const folder = path.join(root, entry.robot);
     const robot = loadRobotFolder(folder);
     checkRobotFolder(robot, folder, root);
+    await this.ctl.ensureSensorData([robot]);
     const yaml = this.ctl.mapRobotYaml(robot.name, robot.file, folder);
     await this.ctl.request("add_instance", { robot_yaml: yaml, ns, position: entry.position, yaw: entry.yaw }, 300_000);
   }
@@ -109,6 +111,7 @@ export class Robots {
       }
     }
     checkRobotFolder(robot, folder, root);
+    await this.ctl.ensureSensorData([robot]);
     await ensurePausedForEdit(this.ctl, `import ${robot.name} (${ns})`, this.warn);
     const entry: WorldRobot = { robot: robot.name, position: freeSpot(w), yaw: 0 };
     if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
@@ -164,6 +167,8 @@ export class Robots {
     if (!entry) throw new Error(`${ns} is not in world.yaml`);
     await ensurePausedForEdit(this.ctl, `reload ${ns}`, this.warn);
     if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
+      const root = await this.root();
+      await this.ctl.ensureSensorData([loadRobotFolder(path.join(root, entry.robot))]);
       await this.apply();
     } else {
       if (this.ctl.state.instances.some((i) => i.ns === ns)) {
@@ -187,11 +192,29 @@ export class Robots {
 
   private async applyNow(): Promise<string[]> {
     const cfg = readConfig();
+    const w = this.world();
+    if (cfg.robotsRoot) {
+      const seen = new Set<string>();
+      const loaded: Robot[] = [];
+      for (const r of Object.values(w.robots)) {
+        if (seen.has(r.robot)) continue;
+        seen.add(r.robot);
+        const folder = path.join(cfg.robotsRoot, r.robot);
+        if (fs.existsSync(path.join(folder, "robot.yaml"))) {
+          try {
+            loaded.push(loadRobotFolder(folder));
+          } catch {
+            // let syncWorldToRunning / server report any malformed robot.yaml
+          }
+        }
+      }
+      if (loaded.length) await this.ctl.ensureSensorData(loaded);
+    }
     return syncWorldToRunning(
       this.ctl,
-      this.world(),
+      w,
       (ns, entry) => this.place(ns, entry),
-      (w) => this.ctl.compileWorldIR(w, cfg.robotsRoot, cfg.assetsRoot),
+      (world) => this.ctl.compileWorldIR(world, cfg.robotsRoot, cfg.assetsRoot),
     );
   }
 

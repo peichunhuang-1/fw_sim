@@ -132,3 +132,117 @@ def rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
         ]
     )
     return np.asarray(v, dtype=float) @ r.T
+
+
+def inverse_rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
+    """Every row of `v` (Nx3) rotated by the inverse of unit quaternion `q` (xyzw)."""
+    x, y, z, w = (float(c) for c in q)
+    return rotate_many((-x, -y, -z, w), v)
+
+
+def yaw_only_quat(q: Sequence[float]) -> np.ndarray:
+    """Extract the yaw-only rotation quaternion (xyzw) from unit quaternion `q` (xyzw)."""
+    x, y, z, w = (float(c) for c in q)
+    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+    return np.array([0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)], dtype=float)
+
+
+def align_quat(q: Sequence[float], align: str) -> np.ndarray:
+    """World rotation quaternion (xyzw) for a height_scanner ray frame (`full`, `yaw`, or `world`)."""
+    if align == "full":
+        return np.asarray(q, dtype=float)
+    if align == "yaw":
+        return yaw_only_quat(q)
+    return np.array([0.0, 0.0, 0.0, 1.0], dtype=float)
+
+
+def perturb_ray_dirs(dirs: np.ndarray, angle_deg: float, rng: np.random.Generator | None) -> np.ndarray:
+    """Perturb unit ray directions `(N, 3)` by isotropic Gaussian angular noise with sigma `angle_deg` (degrees)."""
+    arr = np.asarray(dirs, dtype=np.float32)
+    if angle_deg <= 0.0 or rng is None or len(arr) == 0:
+        return arr
+    sigma = math.radians(float(angle_deg))
+    n = len(arr)
+    ref = np.where(np.abs(arr[:, 2:3]) < 0.9, np.array([[0.0, 0.0, 1.0]], dtype=np.float32), np.array([[1.0, 0.0, 0.0]], dtype=np.float32))
+    u = np.cross(arr, ref)
+    u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-12)
+    v = np.cross(arr, u)
+    du = rng.normal(0.0, sigma, size=(n, 1)).astype(np.float32)
+    dv = rng.normal(0.0, sigma, size=(n, 1)).astype(np.float32)
+    out = arr + du * u + dv * v
+    out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-12)
+    return np.ascontiguousarray(out, dtype=np.float32)
+
+
+def apply_lidar_noise(
+    ranges: np.ndarray,
+    rmin: float,
+    rmax: float,
+    *,
+    range_sigma: float = 0.0,
+    range_scale: float = 0.0,
+    dropout: float = 0.0,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Apply deterministic Gaussian range noise (`sigma = range_sigma + range_scale * d`) and random dropout to `ranges`."""
+    arr = np.asarray(ranges, dtype=np.float32)
+    if rng is None or (range_sigma <= 0.0 and range_scale <= 0.0 and dropout <= 0.0):
+        return arr
+    out = arr.copy()
+    hit = np.isfinite(out)
+    if not hit.any():
+        return out
+    if range_sigma > 0.0 or range_scale > 0.0:
+        d = out[hit]
+        sigma = np.float32(range_sigma) + np.float32(range_scale) * d
+        noisy = d + rng.normal(0.0, 1.0, size=len(d)).astype(np.float32) * sigma
+        noisy[(noisy < rmin) | (noisy > rmax)] = np.inf
+        out[hit] = noisy
+    if dropout > 0.0:
+        hit_now = np.isfinite(out)
+        drop = hit_now & (rng.random(len(out)) < dropout)
+        out[drop] = np.inf
+    return out
+
+
+def apply_depth_noise(
+    depth_m: np.ndarray,
+    *,
+    rmin: float = 0.0,
+    rmax: float | None = None,
+    range_sigma: float = 0.0,
+    range_scale: float = 0.0,
+    dropout: float = 0.0,
+    rng: np.random.Generator | None = None,
+) -> np.ndarray:
+    """Apply range clamping (`[rmin, rmax]`), Gaussian depth noise (`range_sigma + range_scale * d`), and dropout."""
+    arr = np.asarray(depth_m, dtype=np.float32)
+    needs_clamp = rmin > 0.0 or rmax is not None
+    needs_noise = rng is not None and (range_sigma > 0.0 or range_scale > 0.0 or dropout > 0.0)
+    if not needs_clamp and not needs_noise:
+        return arr
+    out = arr.copy()
+    valid = np.isfinite(out) & (out > 0.0)
+    if rmin > 0.0:
+        valid &= out >= rmin
+    if rmax is not None:
+        valid &= out <= rmax
+    out[~valid] = np.inf
+    if needs_noise and valid.any():
+        assert rng is not None
+        if range_sigma > 0.0 or range_scale > 0.0:
+            d = out[valid]
+            sigma = np.float32(range_sigma) + np.float32(range_scale) * d
+            noisy = d + rng.normal(0.0, 1.0, size=len(d)).astype(np.float32) * sigma
+            bad = noisy <= 0.0
+            if rmin > 0.0:
+                bad |= noisy < rmin
+            if rmax is not None:
+                bad |= noisy > rmax
+            noisy[bad] = np.inf
+            out[valid] = noisy
+        if dropout > 0.0:
+            valid_now = np.isfinite(out)
+            drop = valid_now & (rng.random(out.shape) < dropout)
+            out[drop] = np.inf
+    return out

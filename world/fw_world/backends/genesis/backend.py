@@ -11,6 +11,7 @@ Key design points aligned with Genesis architecture:
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import inspect
 import logging
 import platform
@@ -19,10 +20,10 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
+from ... import protocol
 from ...core.asset_cache import prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
-from ... import protocol
-from ...core.sensor_math import camera_view_spec, vertical_fov
+from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...views_math import SIZES as VIEW_SIZES
 from ..base import (
     SceneBackedSimBackend,
@@ -134,7 +135,12 @@ class GenesisBackend(SceneBackedSimBackend):
         self._view_cams: dict[tuple[int, int], Any] = {}
         self._view_res: tuple[int, int] = (640, 360)
         self._sensor_cams: dict[tuple[str, str], Any] = {}  # (ns, camera/depth) -> its own Genesis camera
-        self._lidars: dict[tuple[str, str], Any] = {}  # (ns, lidar) -> gs.sensors.Raycaster on its frame
+        self._lidars: dict[tuple[str, str], Any] = {}  # (ns, lidar) -> fallback gs.sensors.Raycaster on its frame
+        self._rayscene: Any | None = None  # shared GPU Warp RayScene (when warp-lang is installed)
+        self._rayscene_dirty: bool = False
+        self._step_counter: int = 0
+        self._ground_entity: Any | None = None
+        self._warned_lidar: set[tuple[str, str]] = set()
         self._missing_links: set[tuple[str, str]] = set()  # (ns, link) asked for but not in the model (said once)
 
     def capabilities(self) -> BackendCapabilities:
@@ -274,9 +280,13 @@ class GenesisBackend(SceneBackedSimBackend):
         self._obj_entities = {}
         self._robot_entities = {}
         self._robot_dofs = {}
+        self._rayscene = None
+        self._rayscene_dirty = False
+        self._ground_entity = None
+        self._warned_lidar.clear()
 
         if self._world_ir.get("ground", True):
-            scene.add_entity(gs.morphs.Plane())
+            self._ground_entity = scene.add_entity(gs.morphs.Plane())
         for name, o in flatten_objects(self._objects):
             self._obj_entities[name] = scene.add_entity(self._make_object_morph(gs, o))
         for ns, meta in self._robots_meta.items():
@@ -300,11 +310,15 @@ class GenesisBackend(SceneBackedSimBackend):
         else:
             self._view_cam = None
         self._add_sensor_cameras(scene)
-        self._add_lidars(gs, scene)
+        use_warp = self._can_use_warp_lidar()
+        if not use_warp:
+            self._add_lidars(gs, scene)
 
         scene.build()
         self._apply_sensor_intrinsics()
         self._bind_robot_dofs_and_gains()
+        if use_warp and self._built_entries(("lidar",)):
+            self._build_warp_rayscene()
 
     def _built_entries(self, kinds: tuple[str, ...]) -> list[tuple[str, str, dict[str, Any]]]:
         out = []
@@ -348,10 +362,61 @@ class GenesisBackend(SceneBackedSimBackend):
             # the node keeps its camera (pyrender's scene indexes it); only its projection becomes the pinhole's
             node.camera.get_projection_matrix = pinhole.get_projection_matrix
 
+    def _can_use_warp_lidar(self) -> bool:
+        """Use the shared Warp RayScene when `warp-lang` is installed and scene entities expose Genesis link meshes."""
+        if not self._built_entries(("lidar",)):
+            return False
+        if importlib.util.find_spec("warp") is None:
+            return False
+        entities = [*self._robot_entities.values(), *self._obj_entities.values()]
+        return any(hasattr(e, "links") and hasattr(e, "get_links_pos") for e in entities)
+
+    def _build_warp_rayscene(self) -> None:
+        """Build the shared Warp `RayScene` from Genesis entity collision meshes and live link transforms."""
+        from ... import rayscene as rs
+
+        static_parts: list[tuple[np.ndarray, np.ndarray]] = []
+        robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Any]] = {}
+
+        if self._ground_entity is not None:
+            static_parts.append(rs.plane("Z"))
+
+        flat_objs = dict(flatten_objects(self._objects))
+        for name, entity in self._obj_entities.items():
+            o = flat_objs.get(name, {})
+            if o.get("collision") in (False, "none"):
+                continue
+            parts = _genesis_entity_link_meshes(entity)
+            if not parts:
+                continue
+            if o.get("static", True):
+                tf = _genesis_link_transforms(entity)
+                if tf is not None:
+                    for lv, lt, li in parts:
+                        if li < len(tf):
+                            p_w = tf[li, :3]
+                            q_w = tf[li, 3:7]
+                            static_parts.append((rotate_many(q_w, lv) + p_w, lt))
+            else:
+                robot_specs[f"__obj_{name}"] = (parts, lambda e=entity: _genesis_link_transforms(e))
+
+        for ns, entity in self._robot_entities.items():
+            parts = _genesis_entity_link_meshes(entity)
+            if parts:
+                robot_specs[ns] = (parts, lambda e=entity: _genesis_link_transforms(e))
+
+        try:
+            if self._rayscene is None:
+                self._rayscene = rs.RayScene(lambda msg, level="info": getattr(logger, level, logger.info)(msg))
+            self._rayscene.build_meshes(static_parts, robot_specs)
+            self._rayscene_dirty = False
+            self._step_counter += 1
+        except Exception as err:
+            logger.warning("genesis: failed to build Warp RayScene (%s); lidars will fall back if available", err)
+            self._rayscene = None
+
     def _add_lidars(self, gs: Any, scene: Any) -> None:
-        """Each robot lidar as Genesis's own raycaster (gs.sensors.Raycaster) on its frame, casting the rays of
-        fw's lidar entry (perception.Lidar's dirs). It casts every physics step; it does not leave the robot out:
-        give range_min enough to clear the robot's own hull."""
+        """Fallback path when `warp-lang` is unavailable: Genesis's built-in `gs.sensors.Raycaster`."""
         from ...perception import Lidar
 
         self._lidars = {}
@@ -365,6 +430,13 @@ class GenesisBackend(SceneBackedSimBackend):
             if entity is None:
                 continue
             lidar = Lidar(name, e, ns, None)
+            if lidar.is_rolling or lidar.is_height_scanner:
+                logger.warning(
+                    "genesis: %s/%s uses pattern %r, which requires warp-lang on Genesis; using static preview rays",
+                    ns,
+                    name,
+                    lidar.pattern_name,
+                )
             link_idx = 0  # the base
             if e.get("frame"):
                 try:
@@ -384,11 +456,22 @@ class GenesisBackend(SceneBackedSimBackend):
             )
             self._lidars[(ns, name)] = (sensor, lidar)
 
-    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
+        if self._rayscene is not None:
+            if self._rayscene_dirty:
+                self._build_warp_rayscene()
+            entry = self.sensor_entries(ns).get(name) or {}
+            pose = self.link_pose(ns, entry.get("frame"))
+            if pose is None or self._rayscene is None:
+                return None
+            p, q = pose
+            return lidar.cast_on_rayscene(self._rayscene, p, q, self._step_counter, rng=rng)
         found = self._lidars.get((ns, name))
         if found is None:
             return None
         sensor, mine = found
+        if hasattr(lidar, "next_cpu_rays") and getattr(lidar, "is_rolling", False):
+            lidar.next_cpu_rays(None)
         d = _to_numpy(sensor.read().distances).reshape(-1).astype(np.float32)
         if d.size != mine.n:
             return None
@@ -489,6 +572,7 @@ class GenesisBackend(SceneBackedSimBackend):
             raise RuntimeError("GenesisBackend has not been started")
         self._apply_held_commands()
         self._scene.step()
+        self._step_counter += 1
 
     def reset(self) -> None:
         self._held_cmds.clear()
@@ -500,6 +584,7 @@ class GenesisBackend(SceneBackedSimBackend):
                 entity.set_pos(meta["position"])
             if hasattr(entity, "set_quat"):
                 entity.set_quat(yaw_deg_to_wxyz(meta["yaw"]))
+        self._step_counter += 1
 
     def shutdown(self) -> None:
         self._scene = None
@@ -510,6 +595,9 @@ class GenesisBackend(SceneBackedSimBackend):
         self._view_cam = None
         self._sensor_cams.clear()
         self._lidars.clear()
+        self._rayscene = None
+        self._rayscene_dirty = False
+        self._ground_entity = None
 
     def _move_object_in_place(
         self,
@@ -525,6 +613,8 @@ class GenesisBackend(SceneBackedSimBackend):
             entity.set_pos(position)
         if (rotation is not None or yaw is not None) and hasattr(entity, "set_quat"):
             entity.set_quat(euler_deg_to_wxyz(rotation, yaw))
+        if self._rayscene is not None:
+            self._rayscene_dirty = True
 
     def export_state(self, t_ns: int) -> SceneState:
         obj_poses: dict[str, BodyPose] = {}
@@ -612,6 +702,45 @@ class GenesisBackend(SceneBackedSimBackend):
         if rgb is None:
             return None
         return ViewFrame(rgb=_to_rgb_uint8(rgb), t_ns=t_ns)
+
+
+def _genesis_entity_link_meshes(entity: Any) -> list[tuple[np.ndarray, np.ndarray, int]]:
+    """Extract `(local_vertices, triangles, link_idx_local)` for every collision geom of a Genesis `RigidEntity`."""
+    parts: list[tuple[np.ndarray, np.ndarray, int]] = []
+    for idx, lk in enumerate(getattr(entity, "links", ()) or ()):
+        li = int(getattr(lk, "idx_local", idx))
+        for g in getattr(lk, "geoms", ()) or ():
+            verts = getattr(g, "init_verts", None)
+            faces = getattr(g, "init_faces", None)
+            if verts is None or faces is None or len(verts) == 0 or len(faces) == 0:
+                tm = getattr(g, "trimesh", None)
+                if tm is None:
+                    continue
+                verts, faces = tm.vertices, tm.faces
+            v = np.asarray(_to_numpy(verts), dtype=float).reshape(-1, 3)
+            t = np.asarray(_to_numpy(faces), dtype=np.int32).reshape(-1, 3)
+            if len(t) == 0:
+                continue
+            gpos = getattr(g, "init_pos", None)
+            gquat = getattr(g, "init_quat", None)
+            if gquat is not None:
+                v = rotate_many(quat_wxyz_to_xyzw(_to_numpy(gquat).reshape(-1)), v)
+            if gpos is not None:
+                v = v + _to_numpy(gpos).reshape(1, 3)
+            parts.append((v, t, li))
+    return parts
+
+
+def _genesis_link_transforms(entity: Any) -> np.ndarray | None:
+    """Return `(L, 7)` float32 `[px, py, pz, qx, qy, qz, qw]` link transforms for a Genesis `RigidEntity`."""
+    if not hasattr(entity, "get_links_pos") or not hasattr(entity, "get_links_quat"):
+        return None
+    pos = _to_numpy(entity.get_links_pos()).reshape(-1, 3)
+    quat_wxyz = _to_numpy(entity.get_links_quat()).reshape(-1, 4)
+    if len(pos) == 0 or len(pos) != len(quat_wxyz):
+        return None
+    quat_xyzw = np.stack([quat_wxyz[:, 1], quat_wxyz[:, 2], quat_wxyz[:, 3], quat_wxyz[:, 0]], axis=1)
+    return np.ascontiguousarray(np.concatenate([pos, quat_xyzw], axis=1), dtype=np.float32)
 
 
 def _ray_pattern(gs: Any, dirs: np.ndarray) -> Any:

@@ -154,7 +154,8 @@ class ViewManager:
                 raise ValueError(f"unknown camera {name!r}")
             # the sensor's own image, at its own size (the very image it publishes)
             entry = self.sampler.sensors[sensor].entry
-            w, h = int(entry.get("width", 640)), int(entry.get("height", 480))
+            m = protocol.camera_model(entry)
+            w, h = int(m["width"]), int(m["height"])
 
         caps = self._backend.capabilities()
         wants_h264 = "h264_http" in caps.views_stream

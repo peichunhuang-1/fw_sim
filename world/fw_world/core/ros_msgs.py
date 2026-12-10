@@ -181,8 +181,11 @@ def laser_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
 def cloud_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
     cls = _sensor_msg_classes()
     PointField = cls["PointField"]
-    hit = np.isfinite(ranges)
-    pts = (lidar.dirs[hit] * ranges[hit, None]).astype(np.float32)
+    if hasattr(lidar, "ranges_to_points"):
+        pts = lidar.ranges_to_points(ranges)
+    else:
+        hit = np.isfinite(ranges)
+        pts = (lidar.dirs[hit] * ranges[hit, None]).astype(np.float32)
     m = _header(cls["PointCloud2"](), stamp, frame)
     m.height, m.width = 1, len(pts)
     m.fields = [PointField(name=c, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, c in enumerate("xyz")]

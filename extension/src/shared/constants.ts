@@ -30,6 +30,40 @@ export const NAME_RULE = "a name uses only a-z, 0-9 and _";
 export const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps", "custom"];
 export const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
 export const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
+export const LIVOX_PATTERNS = ["mid360", "avia", "horizon", "hap", "mid40", "mid70", "tele"] as const;
+export const LIDAR_PATTERNS = [
+  "grid",
+  ...LIVOX_PATTERNS,
+  "hdl64",
+  "vlp32",
+  "os128",
+  "bpearl",
+  "height_scanner",
+] as const;
+export const HEIGHT_ALIGN_MODES = ["yaw", "full", "world"] as const;
+export const CAMERA_PRESETS = ["d455", "oak_d"] as const;
+export const CAMERA_PRESET_DEFAULTS: Record<
+  (typeof CAMERA_PRESETS)[number],
+  { width: number; height: number; fov: number; range_min: number; range_max: number }
+> = {
+  d455: { width: 480, height: 270, fov: 87.0, range_min: 0.2, range_max: 15.0 },
+  oak_d: { width: 480, height: 270, fov: 72.0, range_min: 0.7, range_max: 12.0 },
+};
+export const LIDAR_DEFAULT_RANGES: Record<string, readonly [number, number]> = {
+  grid: [0.1, 30.0],
+  mid360: [0.1, 70.0],
+  avia: [0.1, 200.0],
+  horizon: [0.1, 200.0],
+  hap: [0.1, 200.0],
+  mid40: [0.1, 200.0],
+  mid70: [0.1, 90.0],
+  tele: [0.1, 200.0],
+  hdl64: [0.5, 120.0],
+  vlp32: [0.4, 100.0],
+  os128: [0.3, 120.0],
+  bpearl: [0.1, 30.0],
+  height_scanner: [0.0, 20.0],
+};
 
 /** D10 hard rule 4: the units a hardware number may carry; "1" is no unit. */
 export const UNITS = [
@@ -62,6 +96,7 @@ export const IN_CONTAINER = {
   robots: ROBOTS_ROOT, // the robots root, mounted read-only: /robots/<name>
   assets: "/assets/global", // global asset libraries, mounted read-only
   scene: "/scene", // the world's folder (its world.yaml and what it refers to), read-only
+  omniperception: "/opt/omniperception", // shared host cache of OmniPerception Livox scan tables, mounted read-only
   isaac: "/isaac-sim",
 };
 

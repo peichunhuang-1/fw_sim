@@ -40,6 +40,11 @@ export function assetsMount(assetsRoot: string): string[] {
   return roMount(assetsRoot, IN_CONTAINER.assets);
 }
 
+/** The read-only bind mount of the host OmniPerception scan-table cache at /opt/omniperception. */
+export function omniPerceptionMount(cacheDir: string): string[] {
+  return roMount(cacheDir, IN_CONTAINER.omniperception);
+}
+
 /** A start with no shader cache yet compiles the RTX shaders on Kit's worker threads: at least this many then. */
 export const COLD_START_THREADS = 8;
 /** The volume that holds the shader cache: absent, the start is a cold one. */
@@ -89,6 +94,7 @@ function buildContainerArgs(
     gpu: boolean;
     root: string;
     world?: WorldRun;
+    omniPerceptionDir?: string;
     volumes?: Record<string, string>;
     env: Record<string, string>;
     preImageArgs?: string[];
@@ -96,7 +102,11 @@ function buildContainerArgs(
     serverArgs: string[];
   },
 ): string[] {
-  const env = opts.world ? { ...opts.env, FW_SIM_WORLD: opts.world.json } : opts.env;
+  const env: Record<string, string> = {
+    ...(opts.omniPerceptionDir ? { FW_SIM_OMNIPERCEPTION_DIR: IN_CONTAINER.omniperception } : {}),
+    ...opts.env,
+    ...(opts.world ? { FW_SIM_WORLD: opts.world.json } : {}),
+  };
   const args = [
     "run",
     "-d",
@@ -114,6 +124,7 @@ function buildContainerArgs(
     `${worldDir}:${IN_CONTAINER.world}:ro`,
     ...rootMount(opts.root),
     ...assetsMount(c.assetsRoot),
+    ...omniPerceptionMount(opts.omniPerceptionDir ?? ""),
     ...(opts.world ? roMount(opts.world.folder, IN_CONTAINER.scene) : []),
   ];
   for (const [vol, target] of Object.entries(opts.volumes ?? {})) args.push("-v", `${vol}:${target}:rw`);
@@ -131,6 +142,7 @@ export function runArgs(
   hostEnv: NodeJS.ProcessEnv = process.env,
   root = "",
   world?: WorldRun,
+  omniPerceptionDir = "",
 ): string[] {
   const env: Record<string, string> = {
     ACCEPT_EULA: "Y",
@@ -145,6 +157,7 @@ export function runArgs(
     gpu: true,
     root,
     world,
+    omniPerceptionDir,
     volumes: CACHE_VOLUMES,
     env,
     preImageArgs: ["--entrypoint", `${IN_CONTAINER.isaac}/python.sh`],
@@ -175,6 +188,7 @@ export function backendContainerRunArgs(
     gpu?: boolean;
     root?: string;
     world?: WorldRun;
+    omniPerceptionDir?: string;
     hostEnv?: NodeJS.ProcessEnv;
     extraEnv?: Record<string, string>; // backend defaults (overridden by fwSim.env)
     volumes?: Record<string, string>; // named volume -> path in the container
@@ -190,6 +204,7 @@ export function backendContainerRunArgs(
     gpu: !!opts.gpu,
     root: opts.root ?? "",
     world: opts.world,
+    omniPerceptionDir: opts.omniPerceptionDir,
     volumes: opts.volumes,
     env,
     image,
@@ -306,10 +321,10 @@ export class Docker {
     return r.code === 0 ? (r.stdout.trim() as ContainerState) : "none";
   }
 
-  async start(c: WorldConfig, worldDir: string, root = "", world?: WorldRun): Promise<string> {
+  async start(c: WorldConfig, worldDir: string, root = "", world?: WorldRun, omniPerceptionDir = ""): Promise<string> {
     if ((await this.state(c.containerName)) !== "none") await this.remove(c.containerName);
     await this.ok(prepareArgs(c.image), "preparing the cache volumes");
-    return this.ok(runArgs(c, worldDir, process.env, root, world), "docker run");
+    return this.ok(runArgs(c, worldDir, process.env, root, world, omniPerceptionDir), "docker run");
   }
 
   /** Runs a world container from `docker run` arguments, after removing any container of the same name. */

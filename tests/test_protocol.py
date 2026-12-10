@@ -85,6 +85,10 @@ class Contract(unittest.TestCase):
         self.assertEqual(list(p.SENSOR_TYPES), t["sensor_kinds"])
         self.assertEqual(list(p.ACTUATOR_TYPES), t["actuator_kinds"])
         self.assertEqual(list(p.MODEL_SUFFIXES), t["model_suffixes"])
+        self.assertEqual(list(p.LIDAR_PATTERNS), t["lidar_patterns"])
+        self.assertEqual(list(p.LIVOX_PATTERNS), t["livox_patterns"])
+        self.assertEqual(list(p.HEIGHT_ALIGN_MODES), t["height_align_modes"])
+        self.assertEqual(list(p.CAMERA_PRESETS), t["camera_presets"])
         self.assertEqual(list(p.UNITS), t["units"])
         self.assertEqual(p.HW_NAME.pattern, t["hardware_name"])
         g = t["geo_origin"]

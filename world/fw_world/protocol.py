@@ -120,13 +120,52 @@ def check_gps(e: dict[str, Any], where: str) -> None:
 
 
 CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FOV = 640, 480, 90.0  # a camera / depth entry without them
+CAMERA_PRESETS: dict[str, dict[str, float | int]] = {
+    "d455": {"width": 480, "height": 270, "fov": 87.0, "range_min": 0.2, "range_max": 15.0},
+    "oak_d": {"width": 480, "height": 270, "fov": 72.0, "range_min": 0.7, "range_max": 12.0},
+}
+DEPTH_NOISE_KEYS: tuple[str, ...] = ("range", "range_scale", "dropout")
+DEPTH_ONLY_KEYS: tuple[str, ...] = ("range_min", "range_max", "noise")
+
+
+def camera_preset(e: dict[str, Any]) -> dict[str, float | int] | None:
+    raw = e.get("preset")
+    if not isinstance(raw, str):
+        return None
+    return CAMERA_PRESETS.get(raw.strip().lower())
+
+
+def depth_range_bounds(e: dict[str, Any]) -> tuple[float, float | None]:
+    """Effective `(range_min, range_max_or_None)` in metres for a depth entry, using its preset defaults when present."""
+    preset = camera_preset(e)
+    dmin = float(preset["range_min"]) if preset is not None else 0.0
+    dmax: float | None = float(preset["range_max"]) if preset is not None else None
+    rmin = float(e["range_min"]) if e.get("range_min") is not None else dmin
+    rmax = float(e["range_max"]) if e.get("range_max") is not None else dmax
+    return rmin, rmax
+
+
+def depth_noise(e: dict[str, Any]) -> tuple[float, float, float]:
+    """`(range_m, range_scale, dropout)` of a depth entry, defaulting to all zeros."""
+    n = e.get("noise") or {}
+    return float(n.get("range", 0.0)), float(n.get("range_scale", 0.0)), float(n.get("dropout", 0.0))
 
 
 def check_camera(e: dict[str, Any], where: str) -> None:
     """A camera or depth entry: an ideal pinhole (no distortion) of width x height px, given either by `fov`
     (horizontal, degrees, square pixels, centred) or by `intrinsics: {fx, fy, cx, cy}` (pixels, as CameraInfo's K:
-    cx, cy default to the image's centre), not both."""
-    for key, default in (("width", CAMERA_WIDTH), ("height", CAMERA_HEIGHT)):
+    cx, cy default to the image's centre), not both. Optional `preset: d455 | oak_d` supplies hardware defaults;
+    `kind: depth` also takes optional `range_min`, `range_max`, and `noise: {range, range_scale, dropout}`."""
+    raw_preset = e.get("preset")
+    preset: dict[str, float | int] | None = None
+    if raw_preset is not None:
+        if not isinstance(raw_preset, str) or raw_preset.strip().lower() not in CAMERA_PRESETS:
+            raise RobotError(f"{where}: preset must be one of {', '.join(CAMERA_PRESETS)}, got {_show(raw_preset)}")
+        preset = CAMERA_PRESETS[raw_preset.strip().lower()]
+
+    dflt_w = int(preset["width"]) if preset is not None else CAMERA_WIDTH
+    dflt_h = int(preset["height"]) if preset is not None else CAMERA_HEIGHT
+    for key, default in (("width", dflt_w), ("height", dflt_h)):
         v = e.get(key, default)
         if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 16384:
             raise RobotError(f"{where}: {key} must be a whole number of pixels in [1, 16384], got {_show(v)}")
@@ -136,28 +175,60 @@ def check_camera(e: dict[str, Any], where: str) -> None:
         if not _number(e["fov"]) or not 1 <= e["fov"] <= 170:
             raise RobotError(f"{where}: fov is the horizontal field of view in degrees [1, 170], got {_show(e['fov'])}")
     k = e.get("intrinsics")
-    if k is None:
+    if k is not None:
+        if not isinstance(k, dict) or set(k) - {"fx", "fy", "cx", "cy"} or not {"fx", "fy"} <= set(k):
+            raise RobotError(f"{where}: intrinsics is {{fx, fy, cx, cy}} in pixels (fx and fy required)")
+        for name in ("fx", "fy"):
+            if not _number(k[name]) or k[name] <= 0:
+                raise RobotError(
+                    f"{where}: intrinsics.{name} must be a focal length > 0 in pixels, got {_show(k[name])}"
+                )
+        for name, size in (("cx", e.get("width", dflt_w)), ("cy", e.get("height", dflt_h))):
+            if name in k and (not _number(k[name]) or not 0 <= k[name] <= size):
+                raise RobotError(f"{where}: intrinsics.{name} must be in [0, {size}] pixels, got {_show(k[name])}")
+
+    if e.get("kind") != "depth":
+        for key in DEPTH_ONLY_KEYS:
+            if key in e and e[key] is not None:
+                raise RobotError(f"{where}: {key} is only for kind: depth")
         return
-    if not isinstance(k, dict) or set(k) - {"fx", "fy", "cx", "cy"} or not {"fx", "fy"} <= set(k):
-        raise RobotError(f"{where}: intrinsics is {{fx, fy, cx, cy}} in pixels (fx and fy required)")
-    for name in ("fx", "fy"):
-        if not _number(k[name]) or k[name] <= 0:
-            raise RobotError(f"{where}: intrinsics.{name} must be a focal length > 0 in pixels, got {_show(k[name])}")
-    for name, size in (("cx", e.get("width", CAMERA_WIDTH)), ("cy", e.get("height", CAMERA_HEIGHT))):
-        if name in k and (not _number(k[name]) or not 0 <= k[name] <= size):
-            raise RobotError(f"{where}: intrinsics.{name} must be in [0, {size}] pixels, got {_show(k[name])}")
+
+    if "range_min" in e and e["range_min"] is not None:
+        if not _number(e["range_min"]) or e["range_min"] < 0:
+            raise RobotError(f"{where}: range_min must be a number >= 0, got {_show(e['range_min'])}")
+    if "range_max" in e and e["range_max"] is not None:
+        if not _number(e["range_max"]) or e["range_max"] <= 0:
+            raise RobotError(f"{where}: range_max must be a number > 0, got {_show(e['range_max'])}")
+    rmin, rmax = depth_range_bounds(e)
+    if rmax is not None and rmin >= rmax:
+        raise RobotError(f"{where}: range_min must be less than range_max")
+
+    if "noise" in e and e["noise"] is not None:
+        noise = e["noise"]
+        if not isinstance(noise, dict) or set(noise) - set(DEPTH_NOISE_KEYS):
+            raise RobotError(f"{where}: noise is {{range, range_scale, dropout}}")
+        for nk, nv in noise.items():
+            if nk == "dropout":
+                if not _number(nv) or not 0 <= nv < 1:
+                    raise RobotError(f"{where}: noise.dropout must be a number in [0, 1)")
+            elif not _number(nv) or nv < 0:
+                raise RobotError(f"{where}: noise.{nk} must be a number >= 0")
 
 
 def camera_model(e: dict[str, Any]) -> dict[str, float]:
     """The pinhole a camera / depth entry describes: width, height (px), fx, fy, cx, cy (px; CameraInfo's K), and
     hfov, vfov (degrees) through the optical axis' sides (as the image's when centred). Every backend renders this."""
-    w, h = int(e.get("width", CAMERA_WIDTH)), int(e.get("height", CAMERA_HEIGHT))
+    preset = camera_preset(e)
+    dflt_w = int(preset["width"]) if preset is not None else CAMERA_WIDTH
+    dflt_h = int(preset["height"]) if preset is not None else CAMERA_HEIGHT
+    dflt_fov = float(preset["fov"]) if preset is not None else CAMERA_FOV
+    w, h = int(e.get("width", dflt_w)), int(e.get("height", dflt_h))
     k = e.get("intrinsics")
     if k is not None:
         fx, fy = float(k["fx"]), float(k["fy"])
         cx, cy = float(k.get("cx", w / 2)), float(k.get("cy", h / 2))
     else:
-        fx = fy = w / 2 / math.tan(math.radians(float(e.get("fov") or CAMERA_FOV)) / 2)
+        fx = fy = w / 2 / math.tan(math.radians(float(e.get("fov") or dflt_fov)) / 2)
         cx, cy = w / 2, h / 2
     return {
         "width": w,
@@ -174,6 +245,179 @@ def camera_model(e: dict[str, Any]) -> dict[str, float]:
 def gps_noise(e: dict[str, Any]) -> tuple[float, float]:
     n = e.get("noise") or {}
     return float(n.get("horizontal", 0.0)), float(n.get("vertical", 0.0))
+
+
+LIDAR_PATTERNS: tuple[str, ...] = (
+    "grid",
+    "mid360",
+    "avia",
+    "horizon",
+    "hap",
+    "mid40",
+    "mid70",
+    "tele",
+    "hdl64",
+    "vlp32",
+    "os128",
+    "bpearl",
+    "height_scanner",
+)
+LIVOX_PATTERNS: tuple[str, ...] = ("mid360", "avia", "horizon", "hap", "mid40", "mid70", "tele")
+HEIGHT_ALIGN_MODES: tuple[str, ...] = ("yaw", "full", "world")
+LIDAR_HEIGHT_KEYS: tuple[str, ...] = ("size", "resolution", "offset", "height", "direction", "align")
+LIDAR_NOISE_KEYS: tuple[str, ...] = ("range", "range_scale", "angle", "dropout")
+LIDAR_DEFAULT_RANGES: dict[str, tuple[float, float]] = {
+    "grid": (0.1, 30.0),
+    "mid360": (0.1, 70.0),
+    "avia": (0.1, 200.0),
+    "horizon": (0.1, 200.0),
+    "hap": (0.1, 200.0),
+    "mid40": (0.1, 200.0),
+    "mid70": (0.1, 90.0),
+    "tele": (0.1, 200.0),
+    "hdl64": (0.5, 120.0),
+    "vlp32": (0.4, 100.0),
+    "os128": (0.3, 120.0),
+    "bpearl": (0.1, 30.0),
+    "height_scanner": (0.0, 20.0),
+}
+
+
+def lidar_pattern_name(e: dict[str, Any]) -> str:
+    raw = e.get("pattern")
+    return "grid" if raw is None else str(raw).strip().lower()
+
+
+def lidar_noise(e: dict[str, Any]) -> tuple[float, float, float, float]:
+    """`(range_m, range_scale, angle_deg, dropout)` of a lidar entry, defaulting to all zeros."""
+    n = e.get("noise") or {}
+    return (
+        float(n.get("range", 0.0)),
+        float(n.get("range_scale", 0.0)),
+        float(n.get("angle", 0.0)),
+        float(n.get("dropout", 0.0)),
+    )
+
+
+def lidar_range_bounds(e: dict[str, Any]) -> tuple[float, float]:
+    """Effective `(range_min, range_max)` in metres for a lidar entry, falling back to its pattern's defaults."""
+    dmin, dmax = LIDAR_DEFAULT_RANGES.get(lidar_pattern_name(e), (0.1, 30.0))
+    rmin = float(e["range_min"]) if e.get("range_min") is not None else dmin
+    rmax = float(e["range_max"]) if e.get("range_max") is not None else dmax
+    return rmin, rmax
+
+
+def check_lidar(e: dict[str, Any], where: str) -> None:
+    """A lidar entry: uniform grid (symmetric or asymmetric FOV), Livox rolling pattern, spinning preset,
+    or height_scanner, with optional `noise` and `self_occlusion`. Checked identically by robot_yaml.ts."""
+    raw_pat = e.get("pattern")
+    if raw_pat is None:
+        pat = "grid"
+    elif not isinstance(raw_pat, str) or raw_pat.strip().lower() not in LIDAR_PATTERNS:
+        raise RobotError(f"{where}: pattern must be one of {', '.join(LIDAR_PATTERNS)}, got {_show(raw_pat)}")
+    else:
+        pat = raw_pat.strip().lower()
+
+    if "scan" in e and e["scan"] is not None and not isinstance(e["scan"], bool):
+        raise RobotError(f"{where}: scan must be true or false, got {_show(e['scan'])}")
+
+    for key in ("samples", "channels", "downsample"):
+        if key in e and e[key] is not None:
+            v = e[key]
+            if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+                raise RobotError(f"{where}: {key} must be a whole number >= 1, got {_show(v)}")
+
+    if e.get("scan"):
+        if pat != "grid":
+            raise RobotError(f"{where}: scan: true (LaserScan) is only for pattern: grid, not {pat}")
+        ch = e.get("channels", 1)
+        if ch != 1:
+            raise RobotError(f"{where}: scan: true is a LaserScan, one ring: channels must be 1, not {_show(ch)}")
+        if e.get("downsample") is not None and e["downsample"] != 1:
+            raise RobotError(f"{where}: scan: true does not support downsample > 1")
+
+    if "range_min" in e and e["range_min"] is not None:
+        v = e["range_min"]
+        if not _number(v) or v < 0:
+            raise RobotError(f"{where}: range_min must be a number >= 0, got {_show(v)}")
+    if "range_max" in e and e["range_max"] is not None:
+        v = e["range_max"]
+        if not _number(v) or v <= 0:
+            raise RobotError(f"{where}: range_max must be a number > 0, got {_show(v)}")
+    dmin, dmax = LIDAR_DEFAULT_RANGES[pat]
+    rmin = float(e["range_min"]) if e.get("range_min") is not None else dmin
+    rmax = float(e["range_max"]) if e.get("range_max") is not None else dmax
+    if rmin >= rmax:
+        raise RobotError(f"{where}: range_min must be less than range_max")
+
+    has_hmin = e.get("horizontal_fov_min") is not None
+    has_hmax = e.get("horizontal_fov_max") is not None
+    if e.get("fov") is not None and (has_hmin or has_hmax):
+        raise RobotError(f"{where}: give fov or horizontal_fov_min/horizontal_fov_max, not both")
+    if has_hmin != has_hmax:
+        raise RobotError(f"{where}: horizontal_fov_min and horizontal_fov_max must be given together")
+    if e.get("fov") is not None:
+        if not _number(e["fov"]) or not 0 < e["fov"] <= 360:
+            raise RobotError(f"{where}: fov must be degrees in (0, 360], got {_show(e['fov'])}")
+    if has_hmin and has_hmax:
+        hmin, hmax = e["horizontal_fov_min"], e["horizontal_fov_max"]
+        if not (_number(hmin) and _number(hmax) and hmin < hmax and hmax - hmin <= 360):
+            raise RobotError(f"{where}: horizontal_fov_min and horizontal_fov_max must satisfy min < max and max - min <= 360")
+
+    has_vmin = e.get("vertical_fov_min") is not None
+    has_vmax = e.get("vertical_fov_max") is not None
+    if e.get("vertical_fov") is not None and (has_vmin or has_vmax):
+        raise RobotError(f"{where}: give vertical_fov or vertical_fov_min/vertical_fov_max, not both")
+    if has_vmin != has_vmax:
+        raise RobotError(f"{where}: vertical_fov_min and vertical_fov_max must be given together")
+    if e.get("vertical_fov") is not None:
+        if not _number(e["vertical_fov"]) or not 0 <= e["vertical_fov"] <= 180:
+            raise RobotError(f"{where}: vertical_fov must be degrees in [0, 180], got {_show(e['vertical_fov'])}")
+    if has_vmin and has_vmax:
+        vmin, vmax = e["vertical_fov_min"], e["vertical_fov_max"]
+        if not (_number(vmin) and _number(vmax) and -90 <= vmin < vmax <= 90):
+            raise RobotError(f"{where}: vertical_fov_min and vertical_fov_max must satisfy -90 <= min < max <= 90")
+
+    if pat != "height_scanner":
+        for k in LIDAR_HEIGHT_KEYS:
+            if k in e and e[k] is not None:
+                raise RobotError(f"{where}: {k} is only for pattern: height_scanner")
+    else:
+        if "size" in e and e["size"] is not None:
+            sz = e["size"]
+            if not (isinstance(sz, list) and len(sz) == 2 and all(_number(x) and x > 0 for x in sz)):
+                raise RobotError(f"{where}: size must be [length, width] (> 0)")
+        if "resolution" in e and e["resolution"] is not None:
+            if not _number(e["resolution"]) or e["resolution"] <= 0:
+                raise RobotError(f"{where}: resolution must be a number > 0")
+        if "offset" in e and e["offset"] is not None:
+            off = e["offset"]
+            if not (isinstance(off, list) and len(off) == 2 and all(_number(x) for x in off)):
+                raise RobotError(f"{where}: offset must be [x, y]")
+        if "height" in e and e["height"] is not None:
+            if not _number(e["height"]):
+                raise RobotError(f"{where}: height must be a number (m)")
+        if "direction" in e and e["direction"] is not None:
+            d = e["direction"]
+            if not (isinstance(d, list) and len(d) == 3 and all(_number(x) for x in d) and sum(x * x for x in d) > 0):
+                raise RobotError(f"{where}: direction must be a non-zero [x, y, z] vector")
+        if "align" in e and e["align"] is not None:
+            if not isinstance(e["align"], str) or e["align"] not in HEIGHT_ALIGN_MODES:
+                raise RobotError(f"{where}: align must be one of {', '.join(HEIGHT_ALIGN_MODES)}, got {_show(e['align'])}")
+
+    if "self_occlusion" in e and e["self_occlusion"] is not None and not isinstance(e["self_occlusion"], bool):
+        raise RobotError(f"{where}: self_occlusion must be true or false, got {_show(e['self_occlusion'])}")
+
+    if "noise" in e and e["noise"] is not None:
+        noise = e["noise"]
+        if not isinstance(noise, dict) or set(noise) - set(LIDAR_NOISE_KEYS):
+            raise RobotError(f"{where}: noise is {{range, range_scale, angle, dropout}}")
+        for k, v in noise.items():
+            if k == "dropout":
+                if not _number(v) or not 0 <= v < 1:
+                    raise RobotError(f"{where}: noise.dropout must be a number in [0, 1)")
+            elif not _number(v) or v < 0:
+                raise RobotError(f"{where}: noise.{k} must be a number >= 0")
 
 
 def check_geo_origin(lat: Any, lon: Any, alt: Any) -> tuple[float, float, float]:
@@ -481,6 +725,8 @@ def check_robot(
                 check_gps(e, where)
             if kind in ("camera", "depth"):
                 check_camera(e, where)
+            if kind == "lidar":
+                check_lidar(e, where)
             out[n] = dict(e)
         return out
 
