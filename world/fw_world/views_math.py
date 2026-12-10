@@ -35,6 +35,7 @@ __all__ = [
     "km",
     "lockstep_period",
     "port_free",
+    "realtime_grid_rate",
     "safe_look",
     "stream_scale",
     "turbo",
@@ -46,12 +47,12 @@ __all__ = [
 VIEW_PORTS = 8  # open views at once: one RTSP server (port) each
 MOUNT = "/fw_sim"
 MIN_SIDE = 256  # the RTSP server's smallest side
-FPS_MIN, FPS_MAX, FPS_START, FPS_UNPACED = 5.0, 30.0, 15.0, 10.0  # realtime; FPS_UNPACED: rtf 0 (as fast as it can)
+FPS_MIN, FPS_MAX, FPS_START, FPS_UNPACED = 5.0, 60.0, 30.0, 15.0  # realtime; FPS_UNPACED: rtf 0 (as fast as it can)
 LOCKSTEP_FPS, LOCKSTEP_FPS_MIN = 15.0, 5.0  # Hz of simulated time
 KEEPALIVE_S = 1.0  # the last frame again after this long without a new one
 ORPHAN_S = 20.0  # a view nobody has watched for this long closes (a panel gone without a word: VS Code closed)
 IDLE_EVERY_S = 0.2  # paused: renders for a changed view at most this often
-DRAG_EVERY_S = 1.0 / 30.0  # paused: renders for a free view the mouse moves (move_view)
+DRAG_EVERY_S = 1.0 / 60.0  # paused: renders for a free view the mouse moves (move_view)
 DRAG_HOLD_S = 0.25  # a free view moved this recently is still being moved
 SIZES = ((640, 360), (960, 540), (1280, 720))  # a spectator's sizes; the extension picks one by its panel's size
 APERTURE = 20.955  # mm, a USD camera's horizontal aperture (focal length from the fov)
@@ -134,9 +135,20 @@ def lockstep_period(dt: float, grid: float | None) -> int | None:
     return max(1, round(1.0 / (LOCKSTEP_FPS * dt)))
 
 
+def realtime_grid_rate(grid: float | None, target_fps: float, rtf_target: float) -> float | None:
+    """Realtime with sensor cameras on a shared `grid` Hz: returns `m * grid` (sim Hz, `m >= 2`) so spectator renders
+    subdivide the camera grid evenly without beating against it or exceeding `target_fps`, or None when spectators
+    should ride purely on the camera grid (`m == 1`, zero extra renders)."""
+    if grid is None or grid <= 0 or rtf_target <= 0:
+        return None
+    wall_grid = grid * rtf_target
+    m = max(1, int(min(target_fps, FPS_MAX) // wall_grid))
+    return m * grid if m > 1 else None
+
+
 class Pacer:
     """The rate the views render at in realtime: they give way to the simulation. Once a second: while the world runs
-    slower than its rtf target, the rate drops by a third (down to FPS_MIN); while it keeps up, it climbs 2 fps a
+    slower than its rtf target, the rate drops by a third (down to FPS_MIN); while it keeps up, it climbs 5 fps a
     second (up to FPS_MAX). rtf 0 (as fast as it can): FPS_UNPACED."""
 
     def __init__(self) -> None:
@@ -147,8 +159,8 @@ class Pacer:
             self.fps = FPS_UNPACED
         elif rtf < 0.95 * target:
             self.fps = max(FPS_MIN, self.fps * 0.7)
-        elif rtf >= 0.98 * target:
-            self.fps = min(FPS_MAX, self.fps + 2.0)
+        elif rtf >= 0.97 * target:
+            self.fps = min(FPS_MAX, self.fps + 5.0)
         return self.fps
 
 

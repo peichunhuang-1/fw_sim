@@ -146,6 +146,30 @@ class Rules(unittest.TestCase):
         self.assertEqual(v.lockstep_period(0.002, 2.0), 33)
         self.assertEqual(v.lockstep_period(0.1, None), 1)
 
+    def test_realtime_grid_rate_subdivides_camera_grid_without_beating(self):
+        # 20 Hz camera grid -> rides 20 Hz at <=39 fps, 40 Hz at 40..59, 60 Hz at 60
+        self.assertIsNone(v.realtime_grid_rate(20.0, 20.0, 1.0))
+        self.assertIsNone(v.realtime_grid_rate(20.0, 35.0, 1.0))
+        self.assertEqual(v.realtime_grid_rate(20.0, 40.0, 1.0), 40.0)
+        self.assertEqual(v.realtime_grid_rate(20.0, 60.0, 1.0), 60.0)
+        # 10 Hz / 15 Hz / 25 Hz / 60 Hz grids
+        self.assertEqual(v.realtime_grid_rate(10.0, 60.0, 1.0), 60.0)
+        self.assertEqual(v.realtime_grid_rate(15.0, 60.0, 1.0), 60.0)
+        self.assertEqual(v.realtime_grid_rate(25.0, 60.0, 1.0), 50.0)
+        self.assertIsNone(v.realtime_grid_rate(60.0, 60.0, 1.0))
+        # No camera grid or unpaced (rtf=0) falls back to wall-clock cadence
+        self.assertIsNone(v.realtime_grid_rate(None, 60.0, 1.0))
+        self.assertIsNone(v.realtime_grid_rate(20.0, 60.0, 0.0))
+        # Every 20 Hz camera render step must also be a 60 Hz subdivided spectator step (zero wasted renders)
+        dt = 0.002
+        rate = v.realtime_grid_rate(20.0, 60.0, 1.0)
+        assert rate is not None
+        cam_steps = {k for k in range(1, 501) if protocol.due(20.0, k, dt)}
+        view_steps = {k for k in range(1, 501) if protocol.due(rate, k, dt)}
+        self.assertEqual(len(cam_steps), 20)
+        self.assertEqual(len(view_steps), 60)
+        self.assertTrue(cam_steps.issubset(view_steps))
+
     def test_pacer_gives_way(self):
         p = v.Pacer()
         self.assertEqual(p.fps, v.FPS_START)

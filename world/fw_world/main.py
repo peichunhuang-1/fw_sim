@@ -832,7 +832,7 @@ class WorldServer:
                 continue
             if self.paused:
                 next_wall = now
-                time.sleep(0.005)
+                time.sleep(0.002)
                 continue
             if self.mode == "lockstep":
                 self.lockstep_tick()

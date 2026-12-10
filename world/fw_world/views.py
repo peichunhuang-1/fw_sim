@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from . import protocol
 from .views_math import (
     APERTURE,
     DRAG_EVERY_S,
@@ -38,6 +39,7 @@ from .views_math import (
     km,
     lockstep_period,
     port_free,
+    realtime_grid_rate,
     safe_look,
     stream_scale,
     turbo,
@@ -74,6 +76,7 @@ __all__ = [
     "km",
     "lockstep_period",
     "port_free",
+    "realtime_grid_rate",
     "safe_look",
     "stream_scale",
     "turbo",
@@ -104,8 +107,10 @@ class Stream:
             self.srv.close()
             raise ValueError(f"the view's RTSP server did not start on port {port}")
         self.bufs = [wp.zeros((h, w, 4), dtype=wp.uint8, device=device) for _ in range(3)]
+        self.events = [wp.Event(device, enable_timing=False) for _ in range(3)]
+        self.hold: list[Any] = [None, None, None]  # keeps temp GPU inputs alive until events[i] completes
         self.cv = threading.Condition()
-        self.pending: int | None = None
+        self.pending: tuple[int, bool] | None = None
         self.busy: set[int] = set()
         self.last: int | None = None
         self.pushed_at = 0.0
@@ -127,13 +132,15 @@ class Stream:
                     return i
         return None
 
-    def push(self, i: int, now: float) -> None:
-        """Buffer i (written, and its writes finished) to the clients."""
+    def push(self, i: int, now: float, *, sync_event: bool = False) -> None:
+        """Buffer i to the clients; when sync_event is True, the worker awaits events[i] before encoding."""
         with self.cv:
             if self.pending is not None:
-                self.busy.discard(self.pending)
+                old_i, _ = self.pending
+                self.busy.discard(old_i)
+                self.hold[old_i] = None
                 self.dropped += 1
-            self.pending, self.last, self.pushed_at = i, i, now
+            self.pending, self.last, self.pushed_at = (i, sync_event), i, now
             self.busy.add(i)
             self.cv.notify()
 
@@ -143,7 +150,7 @@ class Stream:
             self.pushed_at = now
             if self.last is None or self.pending is not None or self.last in self.busy:
                 return
-            self.pending = self.last
+            self.pending = (self.last, False)
             self.busy.add(self.last)
             self.cv.notify()
 
@@ -162,7 +169,11 @@ class Stream:
                     self.cv.wait()
                 if self.closed:
                     return
-                i, self.pending = self.pending, None
+                i, sync_event = self.pending
+                self.pending = None
+            if sync_event:
+                self.wp.synchronize_event(self.events[i])
+            self.hold[i] = None
             t = time.monotonic_ns()
             ok = self.srv.stream_video_cuda_buffer_timed(self.bufs[i].ptr, self.w * 4, self.w, self.h, t, t)
             with self.cv:
@@ -174,6 +185,7 @@ class Stream:
             self.closed = True
             self.cv.notify()
         self.thread.join(timeout=2.0)
+        self.hold = [None, None, None]
         self.srv.stop()
         self.srv.close()
 
@@ -248,6 +260,7 @@ class Spectator:
             return None
         wp = stream.wp
         src = d if isinstance(d, wp.array) else wp.array(d, dtype=wp.uint8, device=stream.bufs[i].device)
+        stream.hold[i] = src
         wp.launch(kernels.rgba, dim=(self.h, self.w), inputs=[src, stream.bufs[i], 1], device=stream.bufs[i].device)
         return i
 
@@ -297,21 +310,25 @@ class CameraView:
             seen = seen[np.isfinite(seen) & (seen > 0)]
             far = float(seen.max()) if seen.size else 10.0
             self.far = far if self.far is None else self.far + 0.2 * (far - self.far)
+            src = wp.array(d, dtype=wp.float32, device=dev)
+            stream.hold[i] = src
             wp.launch(
                 kernels.depth,
                 dim=(self.h, self.w),
                 device=dev,
-                inputs=[wp.array(d, dtype=wp.float32, device=dev), lut, stream.bufs[i], self.s, max(0.5, self.far)],
+                inputs=[src, lut, stream.bufs[i], self.s, max(0.5, self.far)],
             )
         else:
             img = np.ascontiguousarray(c.last, dtype=np.uint8)
             if img.shape[2] == 3:
                 img = np.concatenate([img, np.full(img.shape[:2] + (1,), 255, np.uint8)], axis=2)
+            src = wp.array(img, dtype=wp.uint8, device=dev)
+            stream.hold[i] = src
             wp.launch(
                 kernels.rgba,
                 dim=(self.h, self.w),
                 device=dev,
-                inputs=[wp.array(img, dtype=wp.uint8, device=dev), stream.bufs[i], self.s],
+                inputs=[src, stream.bufs[i], self.s],
             )
         return i
 
@@ -340,6 +357,8 @@ class Views:
         self.open: dict[str, Open] = {}
         self.pacer = Pacer()
         self.last_render = 0.0
+        self.next_render = 0.0
+        self.render_start = 0.0
         self.render_t0 = 0.0
         self.render_s = 0.0
         self.renders = 0
@@ -470,8 +489,8 @@ class Views:
                 device=self.device,
                 inputs=[stream.bufs[i], self.wp.uint8(40), self.wp.uint8(30), self.wp.uint8(30)],
             )
-            self.wp.synchronize_stream(self.wp.get_stream(self.device))
-            stream.push(i, now)
+            self.wp.get_stream(self.device).record_event(stream.events[i])
+            stream.push(i, now, sync_event=True)
         extra = f" ({source.cam.w}x{source.cam.h} x{source.s})" if isinstance(source, CameraView) else ""
         self.world.log(f"view {name} open: {stream.url}, {stream.w}x{stream.h}{extra}")
         return self.reply(v)
@@ -535,7 +554,10 @@ class Views:
         if w.mode == "lockstep":
             period = lockstep_period(w.dt, w.render_grid)
             return period is not None and k % period == 0
-        return now - self.last_render >= 1.0 / self.pacer.fps
+        if w.render_grid and w.args.rtf > 0:
+            rate = realtime_grid_rate(w.render_grid, self.pacer.fps, w.args.rtf)
+            return rate is not None and protocol.due(rate, k, w.dt)
+        return now >= self.next_render
 
     def guarded(self, v: Open, what: str, f: Callable[..., Any], *args: Any) -> Any:
         """f(*args) for view v; a view that fails is closed with the reason, and never stops the world."""
@@ -550,6 +572,7 @@ class Views:
     def before_render(self) -> None:
         """The following views where their frames are now (the coming render's scene)."""
         self.render_t0 = time.perf_counter()
+        self.render_start = time.monotonic()
         for v in self.spectators():
             if not isinstance(v.source, Spectator):
                 continue
@@ -571,17 +594,23 @@ class Views:
 
     def on_render(self, now: float) -> None:
         """After any render: every open view of world.yaml's has a new frame (FPS_MAX at most)."""
-        self.last_render = now
+        start = self.render_start or now
+        self.last_render = start
+        period = 1.0 / self.pacer.fps
+        if self.next_render <= 0.0 or start - self.next_render > 2.0 * period:
+            self.next_render = start + period
+        else:
+            self.next_render += period
         self.render_s += time.perf_counter() - self.render_t0
         self.renders += 1
         pushed: list[tuple[Open, int]] = []
         for v in self.spectators():
-            if now - v.pushed < 0.9 / FPS_MAX:
+            if start - v.pushed < 0.75 / FPS_MAX:
                 continue
             i = self.guarded(v, "its frame", v.source.frame, self.kernels, v.stream)
             if i is not None:
                 pushed.append((v, i))
-        self.send(pushed, now)
+        self.send(pushed, start)
 
     def after_publish(self) -> None:
         """After the sensors published: a robot camera's new frame to its open view."""
@@ -598,9 +627,10 @@ class Views:
         live = [(v, i) for v, i in pushed if v.name in self.open]
         if not live:
             return
-        self.wp.synchronize_stream(self.wp.get_stream(self.device))
+        cu_stream = self.wp.get_stream(self.device)
         for v, i in live:
-            v.stream.push(i, now)
+            cu_stream.record_event(v.stream.events[i])
+            v.stream.push(i, now, sync_event=True)
             v.pushed = now
             v.frames += 1
 
