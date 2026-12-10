@@ -1,0 +1,10 @@
+fw_asset_lib: 1
+name: kenney_city
+version: '1.0'
+description: City Kit (Roads), City Kit (Suburban), Nature Kit
+author: Kenney (www.kenney.nl)
+license: CC0-1.0
+tags:
+- city
+- street
+- outdoor

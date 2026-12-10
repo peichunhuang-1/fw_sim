@@ -1,0 +1,34 @@
+# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in
+# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.
+fw_asset: 2
+name: Rug
+category: decor
+tags:
+- kenney
+- furniture
+model:
+  default: model.glb
+  isaac: model.usdc
+  mujoco: mujoco/model.xml
+  genesis: mujoco/model.xml
+bbox:
+- 3.297
+- 1.932
+- 0.021
+up_axis: Z
+front: -Y
+placement: ground
+surface_height: 0.021
+layer: 1
+static: true
+collision: none
+license: CC0-1.0
+source:
+  text: 'Kenney Furniture Kit: rugRectangle.glb x2.1'
+import:
+  file: src/model.usda
+  sha256: 2d8b7dd46acd28981e9a413ccafcb8ee3caa75197cdc9abf0483601319224c31
+  src_up: Z
+  meters_per_unit: 1.0
+  front: -Y
+  factor: 1.0

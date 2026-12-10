@@ -1,0 +1,32 @@
+# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in
+# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.
+fw_asset: 2
+name: Television
+category: furniture
+tags:
+- kenney
+- furniture
+model:
+  default: model.glb
+  isaac: model.usdc
+  mujoco: mujoco/model.xml
+  genesis: mujoco/model.xml
+bbox:
+- 1.438
+- 0.27
+- 0.955
+up_axis: Z
+front: -Y
+placement: floor
+static: true
+collision: box
+license: CC0-1.0
+source:
+  text: 'Kenney Furniture Kit: televisionModern.glb x2.1'
+import:
+  file: src/model.usda
+  sha256: f7248fad49dfb89ff6fd02cb6f114f1e106614514b2dd50646e20be6f5e8c708
+  src_up: Z
+  meters_per_unit: 1.0
+  front: -Y
+  factor: 1.0

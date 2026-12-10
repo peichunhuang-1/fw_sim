@@ -1,0 +1,14 @@
+<mujoco model="potted_plant">
+  <compiler meshdir="." angle="radian"/>
+  <asset>
+    <mesh name="visual_0" file="visual_0.obj" inertia="shell"/>
+    <mesh name="visual_1" file="visual_1.obj" inertia="shell"/>
+    <mesh name="visual_2" file="visual_2.obj" inertia="shell"/>
+  </asset>
+  <worldbody>
+    <geom name="visual_0" type="mesh" mesh="visual_0" rgba="0.194 0.806 0.581 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_1" type="mesh" mesh="visual_1" rgba="0.677 0.452 0.290 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_2" type="mesh" mesh="visual_2" rgba="0.903 0.613 0.387 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="collision" type="box" size="0.2227 0.2535 0.6867" pos="0 0 0.6867" rgba="1 0 0 0" group="3"/>
+  </worldbody>
+</mujoco>

@@ -1,0 +1,23 @@
+<mujoco model="road_crossing">
+  <compiler meshdir="." angle="radian"/>
+  <asset>
+    <mesh name="visual_0" file="visual_0.obj" inertia="shell"/>
+    <mesh name="visual_1" file="visual_1.obj" inertia="shell"/>
+    <mesh name="visual_2" file="visual_2.obj" inertia="shell"/>
+    <mesh name="visual_3" file="visual_3.obj" inertia="shell"/>
+    <mesh name="visual_4" file="visual_4.obj" inertia="shell"/>
+    <mesh name="visual_5" file="visual_5.obj" inertia="shell"/>
+    <mesh name="visual_6" file="visual_6.obj" inertia="shell"/>
+    <mesh name="visual_7" file="visual_7.obj" inertia="shell"/>
+  </asset>
+  <worldbody>
+    <geom name="visual_0" type="mesh" mesh="visual_0" rgba="0.323 0.323 0.387 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_1" type="mesh" mesh="visual_1" rgba="0.387 0.419 0.516 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_2" type="mesh" mesh="visual_2" rgba="0.484 0.516 0.613 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_3" type="mesh" mesh="visual_3" rgba="0.548 0.581 0.710 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_4" type="mesh" mesh="visual_4" rgba="0.581 0.613 0.710 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_5" type="mesh" mesh="visual_5" rgba="0.645 0.677 0.839 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_6" type="mesh" mesh="visual_6" rgba="0.710 0.742 0.871 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_7" type="mesh" mesh="visual_7" rgba="0.742 0.774 0.935 1" contype="0" conaffinity="0" group="1" density="0"/>
+  </worldbody>
+</mujoco>

@@ -1,0 +1,12 @@
+<mujoco model="fridge">
+  <compiler meshdir="." angle="radian"/>
+  <asset>
+    <mesh name="visual_0" file="visual_0.obj" inertia="shell"/>
+    <mesh name="visual_1" file="visual_1.obj" inertia="shell"/>
+  </asset>
+  <worldbody>
+    <geom name="visual_0" type="mesh" mesh="visual_0" rgba="0.355 0.452 0.452 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_1" type="mesh" mesh="visual_1" rgba="0.935 0.968 0.968 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="collision" type="box" size="0.5460 0.4258 0.9660" pos="0 0 0.9660" rgba="1 0 0 0" group="3"/>
+  </worldbody>
+</mujoco>

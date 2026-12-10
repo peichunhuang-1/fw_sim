@@ -1,0 +1,35 @@
+# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in
+# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.
+fw_asset: 2
+name: Crossroad
+category: road
+tags:
+- kenney
+- city
+model:
+  default: model.glb
+  isaac: model.usdc
+  mujoco: mujoco/model.xml
+  genesis: mujoco/model.xml
+bbox:
+- 8.0
+- 8.0
+- 0.16
+up_axis: Z
+front: -Y
+placement: ground
+surface_height: 0.08
+layer: 2
+static: true
+collision: none
+license: CC0-1.0
+source:
+  text: 'Kenney City Kit (Roads), City Kit (Suburban), Nature Kit: road-crossroad-line.glb
+    x8'
+import:
+  file: src/model.usda
+  sha256: 7a5223eca8a54f2e239641f5d7cb7aa1b92b1b61b7aa839be6e2804ed6987212
+  src_up: Z
+  meters_per_unit: 1.0
+  front: -Y
+  factor: 1.0

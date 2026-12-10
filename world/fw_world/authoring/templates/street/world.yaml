@@ -1,0 +1,72 @@
+# fw sim world (fw_world: 1): what fw_sim builds in the simulator. Edit it while the world is stopped or paused;
+# editing while it runs automatically pauses with a warning. Check it with `fw-sim world check world.yaml` and look
+# at it with `fw-sim world render world.yaml` (spec/conventions.md: Z up, metres, yaw in degrees from +x, counter-
+# clockwise; every asset's front faces -y at yaw 0).
+#
+# A suburban street, 72 m x 56 m: a main road along x (y -4..4), a side street along y, a crossroad at the origin;
+# pavements, lawns, houses, street lights and trees. Models: libraries/kenney_city (Kenney City Kit, CC0; a tile is
+# 8 m). Road tiles are flat ground (placement: ground in their asset.yaml): sunk so their top is just above the
+# floor, without collision; the ground plane carries the robots.
+fw_world: 1
+name: street
+physics_dt: 0.002 # s, one physics step (fw's shortest period must not be shorter)
+geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488 } # where the world's (0, 0, 0) is on Earth (gps)
+ground: true # a ground plane at z = 0
+light: 1500 # the dome light's intensity
+layout:
+  # roads: a tile every 8 m from `from` to `to`; skip: metres along the road left for the crossroad and crossings
+  main_road: { road: { from: [-36, 0], to: [36, 0], tile: kenney_city/road_straight, skip: [[27, 45]] } }
+  side_street: { road: { from: [0, -28], to: [0, 28], tile: kenney_city/road_straight, skip: [[27, 29]] } }
+  # street lights on both kerbs (offset: m left of the road; both: the other side too, turned 180°): the arm,
+  # which reaches +y at yaw 0, goes over the road
+  lights: { along: { path: [[-36, 0], [36, 0]], every: 16, start: 4, offset: 4.5, both: true, yaw: 180, skip: [[30, 42]], asset: kenney_city/light_curved } }
+  # trees behind the pavements, each turned a little more (spin) so they do not all look alike
+  trees_main: { along: { path: [[-36, 0], [36, 0]], every: 8, start: 4, offset: 7.2, both: true, spin: 37, skip: [[21, 51]], asset: kenney_city/tree_large } }
+  trees_side: { along: { path: [[0, -28], [0, 28]], every: 8, start: 8, offset: 6.5, both: true, spin: 53, skip: [[20, 36]], asset: kenney_city/tree_small } }
+objects:
+  # the crossroad and the zebra crossings either side of it
+  crossroad: { asset: kenney_city/road_crossroad_line, position: [0, 0], yaw: 0 }
+  crossing_w: { asset: kenney_city/road_crossing, position: [-8, 0], yaw: 0 }
+  crossing_e: { asset: kenney_city/road_crossing, position: [8, 0], yaw: 0 }
+  # pavements (4 mm, ground layer 1) and lawns (2 mm, layer 0): visual only, the ground plane carries the robot
+  pavement_ne_main: { box: [32, 4, 0.004], position: [20, 6, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  pavement_ne_side: { box: [4, 20, 0.004], position: [6, 18, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  lawn_ne: { box: [28, 20, 0.002], position: [22, 18, 0.001], color: [0.42, 0.62, 0.33], collision: none }
+  pavement_se_main: { box: [32, 4, 0.004], position: [20, -6, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  pavement_se_side: { box: [4, 20, 0.004], position: [6, -18, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  lawn_se: { box: [28, 20, 0.002], position: [22, -18, 0.001], color: [0.42, 0.62, 0.33], collision: none }
+  pavement_nw_main: { box: [32, 4, 0.004], position: [-20, 6, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  pavement_nw_side: { box: [4, 20, 0.004], position: [-6, 18, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  lawn_nw: { box: [28, 20, 0.002], position: [-22, 18, 0.001], color: [0.42, 0.62, 0.33], collision: none }
+  pavement_sw_main: { box: [32, 4, 0.004], position: [-20, -6, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  pavement_sw_side: { box: [4, 20, 0.004], position: [-6, -18, 0.002], color: [0.68, 0.7, 0.75], collision: none }
+  lawn_sw: { box: [28, 20, 0.002], position: [-22, -18, 0.001], color: [0.42, 0.62, 0.33], collision: none }
+  # houses facing the road: the north row at yaw 0 (front -y), the south row at yaw 180 (front +y)
+  house_ne1: { asset: kenney_city/building_type_a, position: [14, 15.5], yaw: 0 }
+  house_ne2: { asset: kenney_city/building_type_e, position: [28, 15.5], yaw: 0 }
+  house_nw1: { asset: kenney_city/building_type_c, position: [-14, 15.5], yaw: 0 }
+  house_nw2: { asset: kenney_city/building_type_h, position: [-28, 15], yaw: 0 }
+  house_se1: { asset: kenney_city/building_type_g, position: [15, -16], yaw: 180 }
+  house_se2: { asset: kenney_city/building_type_k, position: [28, -15.5], yaw: 180 }
+  house_sw1: { asset: kenney_city/building_type_d, position: [-16, -15.5], yaw: 180 }
+  house_sw2: { asset: kenney_city/building_type_f, position: [-30, -17], yaw: 180 }
+  # traffic lights on the crossroad's corners, each facing the traffic coming at it
+  tl_ne: { asset: kenney_city/traffic_light, position: [4.8, 4.8], yaw: 180 }
+  tl_nw: { asset: kenney_city/traffic_light, position: [-4.8, 4.8], yaw: -90 }
+  tl_sw: { asset: kenney_city/traffic_light, position: [-4.8, -4.8], yaw: 0 }
+  tl_se: { asset: kenney_city/traffic_light, position: [4.8, -4.8], yaw: 90 }
+  # street furniture
+  dumpster: { asset: kenney_city/dumpster, position: [-22, -10], yaw: 90 }
+  bush_1: { asset: kenney_city/bush, position: [10.5, -6], yaw: 0 }
+  bush_2: { asset: kenney_city/bush, position: [10.5, -9], yaw: 70 }
+  # loose cones on the road (dynamic: robots can push them)
+  cone_1: { asset: kenney_city/construction_cone, position: [-14, -1.6], mass: 2, static: false }
+  cone_2: { asset: kenney_city/construction_cone, position: [-13, -1.6], mass: 2, static: false }
+  cone_3: { asset: kenney_city/construction_cone, position: [-12, -1.6], mass: 2, static: false }
+robots: {}
+views:
+  # spectator cameras (the Views panel); they change at once, running or not:
+  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+  #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
+  overview: { position: [-30, -34, 24], look_at: [0, 0, 0], fov: 70 }
+  crossroad: { position: [9, -9, 4], look_at: [0, 0, 1], fov: 80 }
