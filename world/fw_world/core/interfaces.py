@@ -16,7 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
-StreamTransport = Literal["rtsp_h264", "mjpeg_http"]
+StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
 
 
 @dataclass(frozen=True)
@@ -198,6 +198,7 @@ class RenderEngine(ABC):
     """Abstract rendering interface consuming `SceneState` (cameras, spectator views)."""
 
     render_backend_name: str = "unknown"
+    needs_render_state: bool = False
 
     @abstractmethod
     def apply_state(self, state: SceneState) -> None:

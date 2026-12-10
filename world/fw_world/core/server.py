@@ -338,6 +338,7 @@ class GenericWorldServer:
             "objects": self.backend.objects_spec(),
             "views": self.views.views_spec,
             "open_views": self.views.status_dict(),
+            "view_fps": round(self.views.pacer.fps, 1),
             **self.participants.snapshot(),
         }
 
@@ -495,6 +496,8 @@ class GenericWorldServer:
             self.render_ms = self.cost.render_ms()
             self.renders_per_s = self.cost.renders / (now - start)
             self.cost.reset()
+            if not self.paused and self.mode == "realtime":
+                self.views.pace(self.rtf, self.rtf_target)
             views = self.views.take_stats(now - start)
             self.control.broadcast(
                 {

@@ -1,4 +1,4 @@
-"""Live HTTP view lifecycle, port allocation, throttling, and free-camera pose tracking for GenericWorldServer."""
+"""Live HTTP view lifecycle, port allocation, adaptive pacing, and free-camera pose tracking for GenericWorldServer."""
 
 from __future__ import annotations
 
@@ -8,14 +8,11 @@ from typing import Any
 
 from .. import protocol
 from ..common import StepMetrics
-from .frame_streamer import FrameStreamServer
+from ..views_math import DRAG_EVERY_S, DRAG_HOLD_S, IDLE_EVERY_S, VIEW_PORTS, Pacer
+from .frame_streamer import FrameStreamServer, h264_available
 from .interfaces import SimBackend
 
-VIEW_PORTS = 8
-VIEW_EVERY_S = 1.0 / 15.0  # running: an open view's render period
-IDLE_EVERY_S = 0.2  # paused: a view renders only when something changed, at most this often
-DRAG_EVERY_S = 1.0 / 30.0  # paused: a free view the mouse moves (move_view) renders this often
-DRAG_HOLD_S = 0.25  # a free view moved this recently is still being moved
+VIEW_EVERY_S = 1.0 / 15.0  # initial running render period (climbs toward 30 fps via Pacer)
 
 
 class OpenHttpView:
@@ -30,24 +27,24 @@ class OpenHttpView:
         self.moved = 0.0  # when move_view last moved it (monotonic)
         self.frames = 0
         self.render_s = 0.0
-        self.encode_s = 0.0
-        self.bytes = 0
 
-    def take_stats(self, window_s: float) -> dict[str, float]:
+    def take_stats(self, window_s: float) -> dict[str, Any]:
         """Where a frame's time goes in the world, over the window: the viewer panel sets it beside its own fps."""
         n = self.frames
-        out = {
+        enc_n, enc_s, enc_bytes, dropped = self.server.take_encode_stats()
+        out: dict[str, Any] = {
             "fps": round(n / window_s, 1) if window_s > 0 else 0.0,
             "render_ms": round(1e3 * self.render_s / n, 1) if n else 0.0,
-            "encode_ms": round(1e3 * self.encode_s / n, 1) if n else 0.0,
-            "kib": round(self.bytes / n / 1024) if n else 0,
+            "encode_ms": round(1e3 * enc_s / enc_n, 1) if enc_n else 0.0,
+            "kib": round(enc_bytes / enc_n / 1024, 1) if enc_n else 0.0,
+            "dropped": dropped,
         }
-        self.frames, self.render_s, self.encode_s, self.bytes = 0, 0.0, 0.0, 0
+        self.frames, self.render_s = 0, 0.0
         return out
 
 
 class ViewManager:
-    """Manages open MJPEG/PNG view streams, free-camera mouse moves, and per-view render cadence."""
+    """Manages open H.264/MJPEG view streams, free-camera mouse moves, and adaptive per-view render cadence."""
 
     def __init__(
         self,
@@ -63,10 +60,16 @@ class ViewManager:
         self.views_spec: dict[str, Any] = dict(views_spec)
         self.view_moves: dict[str, dict[str, Any]] = {}
         self.open_views: dict[str, OpenHttpView] = {}
+        self.pacer = Pacer()
 
     def mark_dirty(self) -> None:
         for ov in self.open_views.values():
             ov.dirty = True
+
+    def pace(self, rtf: float, target: float) -> None:
+        """Adapt view render fps to physics headroom (climbs 15 -> 30 fps when RTF keeps up, yields when behind)."""
+        if self.open_views:
+            self.pacer.update(rtf, target)
 
     def _allocate_port(self) -> int:
         used = {v.server.port for v in self.open_views.values()}
@@ -132,16 +135,36 @@ class ViewManager:
             cam_info = found[1]
         w = int(width or (cam_info.get("width") if cam_info else None) or 640)
         h = int(height or (cam_info.get("height") if cam_info else None) or 360)
-        srv = FrameStreamServer("127.0.0.1", self._allocate_port())
+
+        caps = self._backend.capabilities()
+        wants_h264 = "h264_http" in caps.views_stream
+        transport = "h264_http" if (wants_h264 and h264_available()) else "mjpeg_http"
+        image_format = "auto" if wants_h264 else "png"
+        srv = FrameStreamServer(
+            "127.0.0.1",
+            self._allocate_port(),
+            transport=transport,
+            image_format=image_format,
+        )
         ov = OpenHttpView(name, kind, w, h, srv)
         self.open_views[name] = ov
         try:
-            self.push_frame(ov, time.monotonic(), t_ns)
+            self.push_frame(ov, time.monotonic(), t_ns, sync=True)
         except Exception:
             self.open_views.pop(name, None)
             srv.close()
             raise
-        reply = {"url": srv.url, "transport": "mjpeg_http", "width": w, "height": h, "kind": kind}
+        actual_w = srv.width or w
+        actual_h = srv.height or h
+        reply: dict[str, Any] = {
+            "url": srv.url,
+            "transport": srv.transport,
+            "width": actual_w,
+            "height": actual_h,
+            "kind": kind,
+        }
+        if srv.codec:
+            reply["codec"] = srv.codec
         return {**reply, "camera": self.view_camera(name)} if kind == "view" else reply
 
     def close(self, name: str, why: str = "closed") -> None:
@@ -155,7 +178,7 @@ class ViewManager:
         for name in list(self.open_views):
             self.close(name, why)
 
-    def push_frame(self, ov: OpenHttpView, now: float, t_ns: int) -> None:
+    def push_frame(self, ov: OpenHttpView, now: float, t_ns: int, *, sync: bool = False) -> None:
         if ov.kind == "camera":
             found = self._camera_info(ov.name)
             if found is None:
@@ -176,46 +199,49 @@ class ViewManager:
                 else {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
             )
         t0 = time.perf_counter()
-        state = self._backend.export_state(t_ns)
-        self._backend.apply_state(state)
+        if getattr(self._backend, "needs_render_state", False):
+            state = self._backend.export_state(t_ns)
+            self._backend.apply_state(state)
         frame = self._backend.render_view(spec, ov.width, ov.height, t_ns)
         t1 = time.perf_counter()
         ov.dirty = False
         if frame is not None:
-            ov.bytes += ov.server.push_rgb(frame.rgb)
+            ov.server.push_rgb(frame.rgb, sync=sync)
             ov.frames += 1
             ov.render_s += t1 - t0
-            ov.encode_s += time.perf_counter() - t1
             ov.last_push = now
 
     def tick(self, now: float, *, paused: bool, t_ns: int, cost: StepMetrics) -> None:
-        """Running: every view at VIEW_EVERY_S. Paused: render only when dirty at IDLE_EVERY_S (or DRAG_EVERY_S)."""
+        """Running: pace dynamically (15 -> 30 fps) or 30 fps while dragging. Paused: render only when dirty."""
         if not self.open_views:
             return
         for ov in list(self.open_views.values()):
-            if not paused:
-                period = VIEW_EVERY_S
+            dragging = now - ov.moved < DRAG_HOLD_S
+            if dragging and (not paused or ov.dirty):
+                period = DRAG_EVERY_S
+            elif not paused:
+                period = 1.0 / self.pacer.fps
             elif not ov.dirty:
                 continue
             else:
-                period = DRAG_EVERY_S if now - ov.moved < DRAG_HOLD_S else IDLE_EVERY_S
+                period = IDLE_EVERY_S
             if now - ov.last_push >= period:
                 t0 = time.perf_counter()
                 self.push_frame(ov, now, t_ns)
                 cost.render += time.perf_counter() - t0
                 cost.renders += 1
 
-    def take_stats(self, window_s: float) -> dict[str, dict[str, float]]:
+    def take_stats(self, window_s: float) -> dict[str, dict[str, Any]]:
         return {n: ov.take_stats(window_s) for n, ov in self.open_views.items()}
 
     def status_dict(self) -> dict[str, dict[str, Any]]:
         return {
             n: {
                 "url": v.server.url,
-                "transport": "mjpeg_http",
+                "transport": v.server.transport,
                 "kind": v.kind,
-                "width": v.width,
-                "height": v.height,
+                "width": v.server.width or v.width,
+                "height": v.server.height or v.height,
                 "sent": v.server.sent,
                 "dropped": v.server.dropped,
             }

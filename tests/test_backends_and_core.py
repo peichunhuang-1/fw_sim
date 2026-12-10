@@ -50,6 +50,84 @@ class CoreHelpersTest(unittest.TestCase):
         self.assertIn(b"IDAT", png)
         self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
 
+    def test_parse_sps_codec_handles_3_and_4_byte_start_codes(self):
+        sps = bytes([0x67, 0x4D, 0x40, 0x1F, 0x95, 0x90])
+        pps = bytes([0x68, 0xEB, 0xE3, 0xCB])
+        stream4 = b"\x00\x00\x00\x01" + sps + b"\x00\x00\x00\x01" + pps
+        stream3 = b"\x00\x00\x01" + sps + b"\x00\x00\x01" + pps
+        self.assertEqual(frame_streamer.parse_sps_codec(stream4), "avc1.4d401f")
+        self.assertEqual(frame_streamer.parse_sps_codec(stream3), "avc1.4d401f")
+        self.assertIsNone(frame_streamer.parse_sps_codec(b"\x00\x00\x00\x01\x65\x88\x84"))
+
+    @unittest.skipUnless(frame_streamer.h264_available(), "PyAV libx264 not installed")
+    def test_h264_http_stream_emits_keyframe_for_late_client(self):
+        import urllib.request
+
+        srv = frame_streamer.FrameStreamServer("127.0.0.1", 0, transport="h264_http")
+        try:
+            self.assertEqual(srv.transport, "h264_http")
+            # Push 3 frames (odd size padded to even) so latest packet is a P-frame before client connects
+            img = np.zeros((65, 97, 3), dtype=np.uint8)
+            for i in range(3):
+                img[10:30, 10 + i * 5 : 30 + i * 5] = (200, 100, 40)
+                nbytes = srv.push_rgb(img, sync=True)
+                self.assertGreater(nbytes, 0)
+            self.assertEqual((srv.width, srv.height), (98, 66))
+            self.assertIsNotNone(srv.codec)
+            self.assertTrue((srv.codec or "").startswith("avc1."))
+
+            with urllib.request.urlopen(srv.url, timeout=3.0) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), frame_streamer.H264_MIME)
+                self.assertEqual(resp.headers.get("X-Video-Codec"), srv.codec)
+                hdr = resp.read(frame_streamer.H264_HDR.size)
+                flags, ts_us, length = frame_streamer.H264_HDR.unpack(hdr)
+                payload = resp.read(length)
+                self.assertEqual(flags & frame_streamer.H264_FLAG_KEY, frame_streamer.H264_FLAG_KEY)
+                self.assertGreater(ts_us, 0)
+                self.assertEqual(frame_streamer.parse_sps_codec(payload), srv.codec)
+        finally:
+            srv.close()
+
+    def test_view_manager_pacer_and_skip_export_state(self):
+        from fw_world.core.server import GenericWorldServer
+
+        class _NoExportBackend(MockBackend):
+            needs_render_state = False
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.export_calls = 0
+
+            def export_state(self, t_ns: int):
+                self.export_calls += 1
+                return super().export_state(t_ns)
+
+        b = _NoExportBackend()
+        ir = protocol.world_spec(
+            {
+                "fw_world": 1,
+                "name": "pace_test",
+                "physics_dt": 0.01,
+                "objects": {},
+                "robots": {},
+                "views": {"overview": {"position": [-4, -4, 3], "look_at": [0, 0, 0.5]}},
+            }
+        )
+        srv = GenericWorldServer(b, ir, port=0, view_port=0, use_ros=False, paused=False)
+        try:
+            srv._open_view("overview", 64, 48)
+            self.assertEqual(b.export_calls, 0, "backends with needs_render_state=False must skip export_state")
+            fps0 = srv.views.pacer.fps
+            for _ in range(10):
+                srv.views.pace(1.0, 1.0)
+            self.assertGreater(srv.views.pacer.fps, fps0)
+            self.assertAlmostEqual(srv.views.pacer.fps, 30.0)
+            srv.views.pace(0.5, 1.0)
+            self.assertLess(srv.views.pacer.fps, 30.0)
+        finally:
+            srv.close()
+
 
 class MockBackendTest(unittest.TestCase):
     def _world_ir(self):

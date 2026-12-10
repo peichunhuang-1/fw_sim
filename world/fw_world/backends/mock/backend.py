@@ -62,6 +62,7 @@ class MockBackend(SceneBackedSimBackend):
 
     backend_name = "mock"
     render_backend_name = "mock"
+    needs_render_state = True
 
     def __init__(self) -> None:
         super().__init__()
