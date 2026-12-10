@@ -1,0 +1,21 @@
+# Kenney Furniture Kit (CC0). Download the zip from the page (the site wants a browser), then:
+#   fw-sim asset import-pack kenney_furniture-kit.zip --preset kenney-furniture --world <world> --lib kenney_furniture
+name: kenney-furniture
+title: Kenney Furniture Kit
+url: https://kenney.nl/assets/furniture-kit
+author: Kenney (www.kenney.nl)
+license: CC0-1.0
+tags: [kenney, furniture, indoor]
+glob: "**/*.glb"
+scale: 2.1 # its units to metres: a door 2.1 m, a desk 0.75 m
+up: Y
+front: -Y
+defaults: { category: furniture, placement: floor, collision: box }
+rules:
+  - { match: "^rug", category: decor, placement: ground, layer: 1, collision: none }
+  - { match: "^(floor|wall)(?!_?[Ll]amp)", category: structure }
+  - { match: "^wall", category: structure, placement: wall }
+  - { match: "(?i)(table|^desk(?!_?chair)|cabinet|sink|stove|bookcase)", surface_height: auto }
+  - { match: "^(lamp|light).*Ceiling|ceiling", placement: ceiling, collision: none }
+  - { match: "plant|Plant", category: decor }
+  - { match: "^(computer|laptop|television|radio|speaker|book|cardboard)", category: electronics, placement: on_top }

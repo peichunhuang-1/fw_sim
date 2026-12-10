@@ -1,0 +1,16 @@
+# Kenney City Kit (Roads) (CC0). Tiles are 1 unit = 8 m; road pieces are flat ground (no collision, layered).
+#   fw-sim asset import-pack kenney_city-kit-roads.zip --preset kenney-city-roads --world <world> --lib kenney_city
+name: kenney-city-roads
+title: Kenney City Kit (Roads)
+url: https://kenney.nl/assets/city-kit-roads
+author: Kenney (www.kenney.nl)
+license: CC0-1.0
+tags: [kenney, city, road]
+glob: "**/*.glb"
+scale: 8
+up: Y
+front: -Y
+defaults: { category: street, placement: floor, collision: box }
+rules:
+  - { match: "^(road|tile|bridge-pillar)", category: road, placement: ground, layer: 2, collision: none }
+  - { match: "^(light|sign|traffic|construction)", category: street, collision: box }

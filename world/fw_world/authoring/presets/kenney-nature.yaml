@@ -1,0 +1,17 @@
+# Kenney Nature Kit (CC0). Scale 2.5 as street_world's bushes used (a large bush ~0.9 m); check a few with views.png.
+#   fw-sim asset import-pack kenney_nature-kit.zip --preset kenney-nature --world <world> --lib kenney_nature
+name: kenney-nature
+title: Kenney Nature Kit
+url: https://kenney.nl/assets/nature-kit
+author: Kenney (www.kenney.nl)
+license: CC0-1.0
+tags: [kenney, nature, outdoor]
+glob: "**/*.glb"
+scale: 2.5
+up: Y
+front: -Y
+defaults: { category: nature, placement: floor, collision: convex_hull }
+rules:
+  - { match: "^(ground|path|grass_?(?!large)|cliff_block)", category: ground, placement: ground, layer: 0, collision: none }
+  - { match: "^(rock|stone)", collision: convex_hull }
+  - { match: "^(flower|mushroom|plant_?(small|flat))", collision: none }

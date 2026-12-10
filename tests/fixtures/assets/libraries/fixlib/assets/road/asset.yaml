@@ -1,0 +1,10 @@
+fw_asset: 2
+name: Road
+category: road
+model: { default: model.glb, mujoco: mujoco/model.xml }
+bbox: [8, 8, 0.16]
+front: -Y
+placement: ground
+surface_height: 0.08
+layer: 2
+collision: none
