@@ -6,7 +6,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { resolveAsset } from "./assets/store";
+import { listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
 import { ContainerState, Docker } from "./docker";
 import { checkRobotFolder, checkRoot } from "./robot_root";
@@ -16,10 +16,13 @@ import { SessionRegistry } from "./runtime/session_registry";
 import { SimulatorRuntime } from "./runtime/types";
 import { configProblems, WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
+import { errorMessage } from "./shared/format";
 import { stripAnsi } from "./shared/streams";
 import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, World, WorldIR } from "./shared/types";
+import { assetInfos, expandWorld } from "./world/layout";
 import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
 import { loadWorld, locateWorld, wire, worldKey } from "./world_file";
+import { realPath } from "./shared/paths";
 
 export { checkRoot } from "./robot_root";
 export { WorldProblem };
@@ -112,15 +115,16 @@ export class WorldController extends EventEmitter {
 
   /** Compiles a World into a WorldIR with robot, asset, and file paths mapped for the active runtime. */
   compileWorldIR(world: World, robotsRoot: string, assetsRoot = this.state.config.assetsRoot): WorldIR {
+    const libs = listLibraries(world.folder, assetsRoot);
     return wire(
-      world,
+      expandWorld(world, assetInfos(world.folder, assetsRoot)), // layout: as objects, automatic heights worked out
       (name) => {
         const folder = path.join(robotsRoot, name);
         const file = path.join(folder, "robot.yaml");
         return this.mapRobotYaml(name, file, folder);
       },
       (ref) => {
-        const resolved = resolveAsset(ref, world.folder, assetsRoot);
+        const resolved = resolveAsset(ref, world.folder, assetsRoot, this.runtime.kind, libs); // its model for this backend
         return {
           file: this.runtime.mapAssetPath(resolved.modelPath, resolved.scope, world.folder, assetsRoot),
           collision: resolved.manifest.collision,
@@ -129,7 +133,7 @@ export class WorldController extends EventEmitter {
         };
       },
       (relOrAbs) => this.runtime.mapSceneFile(relOrAbs, world.folder),
-    ) as unknown as WorldIR;
+    );
   }
 
   /** Looks for this window's world (world.yaml at the root of one of its folders). */
@@ -145,6 +149,13 @@ export class WorldController extends EventEmitter {
       this.set({ worldFile: r.file, worldProblem: r.problem, worldCandidates: r.candidates });
     }
     return r.file;
+  }
+
+  /** The world.yaml of `folder` when it is one of this window's and none is picked yet; else undefined. */
+  private ownWorld(folder: string): string | undefined {
+    if (this.chosen) return undefined;
+    const { candidates } = locateWorld(this.folders());
+    return candidates.find((f) => realPath(path.dirname(f)) === realPath(folder));
   }
 
   /** This window's world.yaml; a WorldProblem when it has none (or several, none picked). */
@@ -169,8 +180,14 @@ export class WorldController extends EventEmitter {
   }
 
   log(text: string) {
-    this.out.appendLine(stripAnsi(text));
+    const line = stripAnsi(text);
+    this.out.appendLine(line);
+    this.recent.push(line);
+    if (this.recent.length > 200) this.recent.splice(0, this.recent.length - 200);
   }
+
+  /** The log's last lines (the world server's own output among them): what a crash while booting said. */
+  private readonly recent: string[] = [];
 
   /** Inspects the active runtime: availability, image/process state; attaches if already running. */
   async refresh(): Promise<void> {
@@ -193,6 +210,15 @@ export class WorldController extends EventEmitter {
     this.set({ imagePresent: !info.needsPrepare, container: info.containerState });
     if (!info.running) this.set({ instances: [], participants: { launches: [], refused: [] } });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
+    const ours = info.elsewhereFolder && this.ownWorld(info.elsewhereFolder);
+    if (ours) {
+      // this window's own world (one of its folders), only not the one located: a window reopened before a
+      // world.yaml was picked among several. Take it back rather than call it another window's.
+      this.chosen = ours;
+      this.locate();
+      if (!this.client?.connected) await this.attach(30_000);
+      return;
+    }
     if (info.elsewhereFolder) {
       this.client?.close();
       this.client = undefined;
@@ -219,7 +245,8 @@ export class WorldController extends EventEmitter {
   async pull(): Promise<void> {
     const config = readConfig();
     const rt = this.syncRuntime(config);
-    if (!rt.prepare) {
+    const prepare = rt.prepare?.bind(rt);
+    if (!prepare) {
       this.log(`${rt.label} does not require environment preparation.`);
       return;
     }
@@ -234,29 +261,33 @@ export class WorldController extends EventEmitter {
         { location: vscode.ProgressLocation.Notification, title: actionLabel, cancellable: true },
         async (progress, token) => {
           const ac = new AbortController();
-          token.onCancellationRequested(() => ac.abort());
+          const cancelSub = token.onCancellationRequested(() => ac.abort());
           let last = 0;
-          await rt.prepare!(
-            config,
-            (p) => {
-              this.log(p.line);
-              if (p.layers) {
-                const pct = Math.floor((100 * p.done) / p.layers);
-                progress.report({
-                  increment: pct - last,
-                  message: rt.usesDocker ? `${p.done}/${p.layers} ${building ? "steps" : "layers"}` : p.line,
-                });
-                last = pct;
-              }
-            },
-            ac.signal,
-            this.worldDir,
-          );
+          try {
+            await prepare(
+              config,
+              (p) => {
+                this.log(p.line);
+                if (p.layers) {
+                  const pct = Math.floor((100 * p.done) / p.layers);
+                  progress.report({
+                    increment: pct - last,
+                    message: rt.usesDocker ? `${p.done}/${p.layers} ${building ? "steps" : "layers"}` : p.line,
+                  });
+                  last = pct;
+                }
+              },
+              ac.signal,
+              this.worldDir,
+            );
+          } finally {
+            cancelSub?.dispose();
+          }
         },
       );
       this.log(rt.usesDocker ? `${building ? "built" : "pulled"} ${image}` : `prepared ${rt.label} environment`);
     } catch (e) {
-      this.set({ phase: "failed", detail: (e as Error).message });
+      this.set({ phase: "failed", detail: errorMessage(e) });
       throw e;
     } finally {
       if (this.state.phase === "pulling") this.set({ phase: "unknown" });
@@ -320,11 +351,12 @@ export class WorldController extends EventEmitter {
       let startInfo;
       try {
         startInfo = await rt.start(config, this.worldDir, config.robotsRoot, runWorld, (line) => this.log(line));
-        if (startInfo.logProcess) {
+        const logProc = startInfo.logProcess;
+        if (logProc) {
           this.logProc?.kill();
-          this.logProc = startInfo.logProcess;
-          startInfo.logProcess.on("close", () => {
-            if (this.logProc === startInfo!.logProcess) this.logProc = undefined;
+          this.logProc = logProc;
+          logProc.on("close", () => {
+            if (this.logProc === logProc) this.logProc = undefined;
           });
         }
         this.set({ container: "running", detail: startInfo.detail });
@@ -350,7 +382,7 @@ export class WorldController extends EventEmitter {
         this.set({
           phase: "failed",
           detail:
-            (e as Error).message +
+            errorMessage(e) +
             (crash ? ` (${crash})` : "") +
             (info ? ` (${rt.usesDocker ? "container" : "process"} exit: ${info})` : ""),
         });
@@ -379,18 +411,44 @@ export class WorldController extends EventEmitter {
     const ep = rt.endpoint(config);
     const client = new WorldClient(ep.host, ep.port);
     let gone = false;
-    const watch = setInterval(async () => {
-      gone = !(await rt.isRunning(config));
+    let checking = false;
+    const watch = setInterval(() => {
+      if (checking) return;
+      checking = true;
+      void rt
+        .isRunning(config)
+        .then((running) => {
+          gone = !running;
+        })
+        .catch(() => {
+          /* ignore transient probe failures */
+        })
+        .finally(() => {
+          checking = false;
+        });
     }, 2000);
+    const logFrom = this.recent.length;
     try {
       await client.connectWithin(timeoutMs, () => gone || this.stopping);
+    } catch (e) {
+      // what the server said before it went (its last error line), rather than "did not answer"
+      if (!gone && (await rt.isRunning(config).catch(() => true))) throw e;
+      await new Promise((r) => setTimeout(r, 500)); // its last log lines are still on their way
+      const why = bootError(this.recent.slice(Math.max(0, logFrom - 50)));
+      throw new Error(
+        `the ${rt.usesDocker ? "container" : "server process"} stopped while the world was booting` +
+          (why ? `: ${why}` : "; see the fw sim log"),
+      );
     } finally {
       clearInterval(watch);
     }
-    if (gone)
-      throw new Error(
-        `the ${rt.usesDocker ? "container" : "server process"} stopped while the world was booting; see the fw sim log`,
-      );
+    let status: WorldStatus;
+    try {
+      status = await client.status();
+    } catch (e) {
+      client.close();
+      throw e;
+    }
     this.client = client;
     client.on("event", (e: WorldEvent) => this.onEvent(e));
     client.on("close", () => {
@@ -400,7 +458,6 @@ export class WorldController extends EventEmitter {
         void this.refresh();
       }
     });
-    const status = await client.status();
     if (!this.state.started && this.state.worldFile) {
       try {
         const w = loadWorld(this.state.worldFile);
@@ -472,13 +529,16 @@ export class WorldController extends EventEmitter {
     return this.state.phase === "running" && !!this.client?.connected;
   }
 
-  async request(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000) {
+  async request<T = WorldStatus>(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
     if (!this.client?.connected) throw new Error("the world is not running");
-    const r = await this.client.request<WorldStatus>(cmd, fields, timeoutMs);
-    if ("mode" in r && r.mode) this.set({ status: r, capabilities: r.capabilities ?? this.state.capabilities });
-    // where the free views are once world.yaml's views changed: a changed one is back at world.yaml's pose
-    const cameras = (r as { cameras?: unknown }).cameras;
-    if (cmd === "set_views" && cameras) this.emit("cameras", cameras);
+    const r = await this.client.request<T>(cmd, fields, timeoutMs);
+    if (isWorldStatus(r)) {
+      this.set({ status: r, capabilities: r.capabilities ?? this.state.capabilities });
+    }
+    if (cmd === "set_views" && r && typeof r === "object" && "cameras" in r && r.cameras) {
+      // where the free views are once world.yaml's views changed: a changed one is back at world.yaml's pose
+      this.emit("cameras", r.cameras);
+    }
     return r;
   }
 
@@ -487,4 +547,21 @@ export class WorldController extends EventEmitter {
     this.logProc?.kill();
     this.runtime.dispose?.();
   }
+}
+
+function isWorldStatus(v: unknown): v is WorldStatus {
+  return typeof v === "object" && v !== null && "mode" in v && typeof (v as { mode?: unknown }).mode === "string";
+}
+
+/** The line that says why a world server died while booting: a Python exception's last line, or an error line. */
+export function bootError(lines: string[]): string | undefined {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i].trim();
+    if (/^[A-Za-z_][\w.]*(Error|Exception|Exit|Interrupt)\b.*:/.test(l)) return l;
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i].trim();
+    if (/\[ERROR\]|\berror\b/i.test(l)) return l.length > 300 ? `${l.slice(0, 300)}…` : l;
+  }
+  return undefined;
 }

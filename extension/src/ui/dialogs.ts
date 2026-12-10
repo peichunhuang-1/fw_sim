@@ -9,14 +9,32 @@ import { WorldController } from "../world_controller";
 export const ui = {
   pickFolder: async (o: vscode.OpenDialogOptions): Promise<string | undefined> =>
     (await vscode.window.showOpenDialog(o))?.[0]?.fsPath,
+  pickFile: async (o: vscode.OpenDialogOptions): Promise<string | undefined> =>
+    (await vscode.window.showOpenDialog(o))?.[0]?.fsPath,
   ask: (o: vscode.InputBoxOptions): Thenable<string | undefined> => vscode.window.showInputBox(o),
   confirm: (text: string, yes: string): Thenable<string | undefined> =>
     vscode.window.showWarningMessage(text, { modal: true }, yes),
+  confirmChoice: (text: string, ...choices: string[]): Thenable<string | undefined> =>
+    vscode.window.showWarningMessage(text, { modal: true }, ...choices),
   pick: (items: string[], title: string): Thenable<string | undefined> => vscode.window.showQuickPick(items, { title }),
+  /** A pick among items with descriptions (a world template). */
+  pickItem: <T extends vscode.QuickPickItem>(items: T[], o: vscode.QuickPickOptions): Thenable<T | undefined> =>
+    vscode.window.showQuickPick(items, o),
+  info: (text: string, ...actions: string[]): Thenable<string | undefined> =>
+    vscode.window.showInformationMessage(text, ...actions),
   warn: (text: string, ...actions: string[]): Thenable<string | undefined> =>
     vscode.window.showWarningMessage(text, ...actions),
   error: (text: string, ...actions: string[]): Thenable<string | undefined> =>
     vscode.window.showErrorMessage(text, ...actions),
+  withProgress: <T>(
+    title: string,
+    task: (
+      progress: vscode.Progress<{ message?: string; increment?: number }>,
+      token: vscode.CancellationToken,
+    ) => Thenable<T>,
+    cancellable = false,
+  ): Thenable<T> =>
+    vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable }, task),
 };
 
 export type CommandHandler = (...args: unknown[]) => Promise<unknown>;
@@ -38,6 +56,7 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
       try {
         await f(...args);
       } catch (e) {
+        if (e instanceof vscode.CancellationError) return; // the user said no on the way
         const msg = errorMessage(e);
         out.appendLine(`${what}: ${msg}`);
         const set = "Set robots root…";

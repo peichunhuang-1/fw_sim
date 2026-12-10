@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
 import { ImageFrame, MjpegClient } from "../src/mjpeg";
-import { LocalProcessRuntime } from "../src/runtime/local_runtime";
+import { checkBackendImports } from "../src/runtime/env_manager";
+import { LocalProcessRuntime, resolvePythonBin } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
 import { WorldClient } from "../src/world_client";
 
@@ -14,10 +15,20 @@ const REPO = path.resolve(__dirname, "..", "..", "..");
 const WORLD_DIR = path.join(REPO, "world");
 const ROVER_YAML = path.join(REPO, "examples", "rover", "robot.yaml");
 
-test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no GPU/Docker)", async () => {
+test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no GPU/Docker)", async (t) => {
   const controlPort = 48711;
   const viewPort = 48720;
-  const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort, viewPort, startPaused: true };
+  // FW_SIM_TEST_PYTHON: a Python with world/requirements/mock.txt (scripts/check.sh passes its own)
+  const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
+  const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort, viewPort, startPaused: true, pythonPath };
+  const py = resolvePythonBin(cfg, WORLD_DIR, "mock");
+  const can = await checkBackendImports(py, "mock");
+  if (!can.ok) {
+    t.skip(
+      `${py} cannot import ${can.missing.join(", ")}: set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt`,
+    );
+    return;
+  }
   const rt = new LocalProcessRuntime("mock", true);
   const worldIR = {
     fw_world: 1,

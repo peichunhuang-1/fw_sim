@@ -1,32 +1,12 @@
 // Remote runtime: connects to an already-running fw_world server on another host/port.
 
 import { ChildProcess } from "node:child_process";
-import * as net from "node:net";
-import * as path from "node:path";
 import { effectiveAssetsRoot } from "../assets/store";
-import { IN_CONTAINER, robotDir, WorldRun } from "../docker";
 import { WorldConfig } from "../settings";
-import { AssetScope } from "../shared/types";
+import { probeTcp } from "../shared/net";
+import { mapContainerAssetPath, mapContainerRobotYaml, mapContainerSceneFile } from "../shared/paths";
+import { AssetScope, WorldRun } from "../shared/types";
 import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
-
-function probeTcp(host: string, port: number, timeoutMs = 800): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = net.createConnection({ host, port });
-    const done = (ok: boolean) => {
-      s.destroy();
-      resolve(ok);
-    };
-    const timer = setTimeout(() => done(false), timeoutMs);
-    s.once("connect", () => {
-      clearTimeout(timer);
-      done(!(s.localPort === s.remotePort && s.localAddress === s.remoteAddress));
-    });
-    s.once("error", () => {
-      clearTimeout(timer);
-      done(false);
-    });
-  });
-}
 
 export class RemoteRuntime implements SimulatorRuntime {
   readonly kind = "remote" as const;
@@ -39,22 +19,15 @@ export class RemoteRuntime implements SimulatorRuntime {
   }
 
   mapRobotYaml(robotName: string, hostRobotYaml: string, hostRobotFolder: string): string {
-    return `${robotDir(robotName)}/${path.relative(hostRobotFolder, hostRobotYaml)}`;
+    return mapContainerRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
   }
 
   mapAssetPath(hostPath: string, scope: AssetScope, worldFolder: string, globalAssetsRoot: string): string {
-    const base = scope === "project" ? path.resolve(worldFolder) : path.resolve(effectiveAssetsRoot(globalAssetsRoot));
-    const rel = path.relative(base, path.resolve(hostPath)).split(path.sep).join("/");
-    return `${scope === "project" ? IN_CONTAINER.scene : IN_CONTAINER.assets}/${rel}`;
+    return mapContainerAssetPath(hostPath, scope, worldFolder, effectiveAssetsRoot(globalAssetsRoot));
   }
 
   mapSceneFile(relOrAbsPath: string, worldFolder: string): string {
-    if (path.isAbsolute(relOrAbsPath)) return relOrAbsPath;
-    const rel = path
-      .relative(path.resolve(worldFolder), path.resolve(worldFolder, relOrAbsPath))
-      .split(path.sep)
-      .join("/");
-    return `${IN_CONTAINER.scene}/${rel}`;
+    return mapContainerSceneFile(relOrAbsPath, worldFolder);
   }
 
   async inspect(config: WorldConfig, _myWorldFolder: string): Promise<RuntimeInspection> {

@@ -1,6 +1,7 @@
 // Unit tests for RuntimeProvider implementations, SessionRegistry, and capability-aware WorldSync.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -12,7 +13,7 @@ import { createRuntime } from "../src/runtime/registry";
 import { RemoteRuntime } from "../src/runtime/remote_runtime";
 import { SessionRegistry } from "../src/runtime/session_registry";
 import { DEFAULTS } from "../src/settings";
-import { BackendCapabilities, World, WorldIR } from "../src/shared/types";
+import { BackendCapabilities, DEFAULT_CAPABILITIES, World, WorldIR } from "../src/shared/types";
 import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
 
 test("DockerIsaacRuntime maps robot.yaml to /robots/<name>/robot.yaml", () => {
@@ -181,4 +182,57 @@ test("syncWorldToRunning uses reload_world when backend requires rebuild_on_paus
   );
   assert.deepEqual(calls[0].fields.world, ir);
   assert.match(lines[0], /rebuilt scene/);
+});
+
+test("syncWorldToRunning (in place): a new object is the only change, though the server keeps objects in its own form", async () => {
+  // what the world asks for (the extension's IR: its key order, IR-only keys, cylinder/sphere shorthands) ...
+  const want: Record<string, Record<string, unknown>> = {
+    sofa: {
+      file: "/assets/k/sofa/model.usda",
+      collision: "box",
+      static: true,
+      mass: undefined,
+      position: [1, 2, 0],
+      yaw: 90,
+    },
+    pole: { cylinder: [0.05, 2], position: [0, 0, 1], color: [0.5, 0.5, 0.5] },
+    ball: { sphere: 0.2, position: [3, 0, 0.2] },
+    shelf: {
+      group: { b: { box: [1, 0.3, 0.02], position: [0, 0, 1] }, a: { box: [1, 0.3, 0.02], position: [0, 0, 0.5] } },
+      position: [2, 2, 0],
+    },
+  };
+  // ... as the real server keeps it (protocol.object_spec): the world it was started with
+  const py = process.env.FW_SIM_TEST_PYTHON || "python3";
+  const r = spawnSync(
+    py,
+    [
+      "-c",
+      "import json,sys; sys.path.insert(0, sys.argv[1]); from fw_world import protocol as p; " +
+        "print(json.dumps({n: p.object_spec(n, o) for n, o in json.loads(sys.stdin.read()).items()}))",
+      path.resolve(__dirname, "../../../world"),
+    ],
+    { input: JSON.stringify(want), encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const kept = JSON.parse(r.stdout) as Record<string, unknown>;
+  const calls: string[] = [];
+  const ctl: SyncableWorld = {
+    state: { instances: [] },
+    capabilities: { ...DEFAULT_CAPABILITIES, hot_edit_topology: "in_place" },
+    async request(cmd: string, fields: Record<string, unknown> = {}) {
+      if (cmd === "status") return { objects: kept };
+      calls.push(`${cmd} ${String(fields.name)}`);
+      return {};
+    },
+  };
+  const objects = { ...want, potted_plant: { file: "/assets/k/plant/model.usda", position: [0, 1, 0] } };
+  const world = { objects, robots: {} } as unknown as World;
+  await syncWorldToRunning(
+    ctl,
+    world,
+    async () => {},
+    () => ({ objects }) as unknown as WorldIR,
+  );
+  assert.deepEqual(calls, ["upsert_object potted_plant"]);
 });

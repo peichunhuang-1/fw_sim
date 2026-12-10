@@ -245,7 +245,7 @@ test("runtime asset path mapping + wire() resolution for Docker and Local runtim
     () => ({ file: "/assets/global/office/assets/chair/model.glb", collision: "coacd", static: true }),
     (f) => dockerRt.mapSceneFile(f, "/w"),
   );
-  const objs = wired.objects as Record<string, Record<string, unknown>>;
+  const objs = wired.objects;
   assert.equal(objs.chair.file, "/assets/global/office/assets/chair/model.glb");
   assert.equal(objs.chair.asset, undefined);
   assert.equal(objs.chair.collision, "coacd");

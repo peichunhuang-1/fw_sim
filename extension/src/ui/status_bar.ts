@@ -21,6 +21,11 @@ export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
     void vscode.commands.executeCommand("setContext", "fwSim.world", s.worldFile ? "found" : "none");
   };
   ctl.on("change", paint);
+  const origDispose = bar.dispose.bind(bar);
+  bar.dispose = () => {
+    ctl.off("change", paint);
+    origDispose();
+  };
   paint();
   bar.show();
   return bar;

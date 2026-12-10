@@ -2,9 +2,8 @@
 // Nothing here imports vscode so every runtime can be unit-tested in plain Node.
 
 import { ChildProcess } from "node:child_process";
-import { ContainerState, PullProgress, WorldRun } from "../docker";
 import { WorldConfig } from "../settings";
-import { AssetScope, BackendKind } from "../shared/types";
+import { AssetScope, BackendKind, ContainerState, PullProgress, WorldRun } from "../shared/types";
 
 export interface RuntimeEndpoint {
   host: string;

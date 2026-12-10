@@ -5,10 +5,10 @@
 import { ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { PullProgress, WorldRun } from "../docker";
 import { WorldConfig } from "../settings";
+import { GENESIS_BOOT_TIMEOUT_MS } from "../shared/constants";
 import { createLineSplitter } from "../shared/streams";
-import { AssetScope, BackendKind } from "../shared/types";
+import { AssetScope, BackendKind, PullProgress, WorldRun } from "../shared/types";
 import {
   checkBackendImports,
   defaultEnvsRoot,
@@ -19,7 +19,6 @@ import {
 import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
 
 const LOCAL_BOOT_TIMEOUT_MS = 60_000;
-const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000; // first launch compiles Metal/CUDA kernels (~1-2 min)
 
 export function resolvePythonBin(
   config: WorldConfig,

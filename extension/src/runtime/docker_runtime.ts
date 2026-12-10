@@ -13,26 +13,19 @@ import {
   BuildTracker,
   COLD_START_THREADS,
   Docker,
-  IN_CONTAINER,
-  PullProgress,
-  robotDir,
   rosEnv,
   SHADER_CACHE_VOLUME,
-  WorldRun,
 } from "../docker";
 import { WorldConfig } from "../settings";
-import { realPath } from "../shared/paths";
-import { AssetScope } from "../shared/types";
+import { GENESIS_BOOT_TIMEOUT_MS, IN_CONTAINER } from "../shared/constants";
+import { errorMessage } from "../shared/format";
+import { mapContainerAssetPath, mapContainerRobotYaml, mapContainerSceneFile, realPath } from "../shared/paths";
+import { AssetScope, PullProgress, WorldRun } from "../shared/types";
 import { LocalBackendKind } from "./env_manager";
 import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
 
-function toPosix(p: string): string {
-  return p.split(path.sep).join("/");
-}
-
 const ISAAC_BOOT_TIMEOUT_MS = 10 * 60 * 1000; // first start compiles RTX shaders: minutes
 const MUJOCO_BOOT_TIMEOUT_MS = 60_000;
-const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000; // first launch compiles CUDA kernels (~1-2 min)
 
 /** The global assets root to mount: the setting, else the default folder when it exists. */
 function withAssetsRoot(c: WorldConfig): WorldConfig {
@@ -58,26 +51,15 @@ abstract class DockerWorldRuntime implements SimulatorRuntime {
   }
 
   mapRobotYaml(robotName: string, hostRobotYaml: string, hostRobotFolder: string): string {
-    return `${robotDir(robotName)}/${toPosix(path.relative(hostRobotFolder, hostRobotYaml))}`;
+    return mapContainerRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
   }
 
   mapAssetPath(hostPath: string, scope: AssetScope, worldFolder: string, globalAssetsRoot: string): string {
-    if (scope === "project") {
-      const rel = path.relative(path.resolve(worldFolder), path.resolve(hostPath));
-      return `${IN_CONTAINER.scene}/${toPosix(rel)}`;
-    }
-    const base = effectiveAssetsRoot(globalAssetsRoot);
-    const rel = path.relative(path.resolve(base), path.resolve(hostPath));
-    return `${IN_CONTAINER.assets}/${toPosix(rel)}`;
+    return mapContainerAssetPath(hostPath, scope, worldFolder, effectiveAssetsRoot(globalAssetsRoot));
   }
 
   mapSceneFile(relOrAbsPath: string, worldFolder: string): string {
-    const abs = path.isAbsolute(relOrAbsPath) ? path.resolve(relOrAbsPath) : path.resolve(worldFolder, relOrAbsPath);
-    const rel = path.relative(path.resolve(worldFolder), abs);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-      return `${IN_CONTAINER.scene}/${toPosix(rel)}`;
-    }
-    return relOrAbsPath;
+    return mapContainerSceneFile(relOrAbsPath, worldFolder);
   }
 
   async inspect(config: WorldConfig, myWorldFolder: string, worldDir = ""): Promise<RuntimeInspection> {
@@ -89,7 +71,7 @@ abstract class DockerWorldRuntime implements SimulatorRuntime {
         needsPrepare: false,
         running: false,
         containerState: "none",
-        detail: (e as Error).message,
+        detail: errorMessage(e),
       };
     }
     const [imagePresent, containerState] = await Promise.all([
@@ -105,7 +87,7 @@ abstract class DockerWorldRuntime implements SimulatorRuntime {
           running: false,
           containerState,
           elsewhereFolder: of,
-          detail: `the world of ${of} is running (another window's): stop it to start this one`,
+          detail: `the world of ${of} is running (started from another window, which may be closed): stop it to start this one`,
         };
       }
       return { available: true, needsPrepare: !imagePresent, running: true, containerState };

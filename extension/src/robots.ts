@@ -10,6 +10,7 @@ import { checkRobotFolder, checkRoot } from "./robot_root";
 import { loadRobotFolder, nextNs } from "./robot_yaml";
 import { NAME, ROBOT_NAME_RULE } from "./shared/constants";
 import { PauseProblem, RootProblem } from "./shared/errors";
+import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
 import { World, WorldRobot } from "./shared/types";
 import { ensurePausedForEdit, WarnHandler } from "./world/auto_pause";
@@ -174,7 +175,17 @@ export class Robots {
   }
 
   /** Brings the paused world in line with world.yaml (objects and robots). Delegates to world_sync.ts. */
-  async apply(): Promise<string[]> {
+  apply(): Promise<string[]> {
+    // one at a time: the World Editor applies the world.yaml it writes, and the watcher sees that write and applies
+    // too; two at once both removed the same objects ("no box …"). The later one finds nothing left to change.
+    const next = this.applying.catch(() => undefined).then(() => this.applyNow());
+    this.applying = next;
+    return next;
+  }
+
+  private applying: Promise<unknown> = Promise.resolve();
+
+  private async applyNow(): Promise<string[]> {
     const cfg = readConfig();
     return syncWorldToRunning(
       this.ctl,
@@ -212,7 +223,7 @@ export class Robots {
         this.write(s.ns, { robot: robot.name, position: freeSpot(this.world()), yaw: 0 });
         out.push(`${s.ns} (${robot.name})`);
       } catch (e) {
-        out.push(`${s.ns} (${s.folder}): not added: ${(e as Error).message}`);
+        out.push(`${s.ns} (${s.folder}): not added: ${errorMessage(e)}`);
       }
     }
     await this.memento.update(LEGACY_KEY, undefined);
