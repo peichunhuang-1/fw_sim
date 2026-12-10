@@ -48,6 +48,8 @@ let shown = 0;
 let lastShown = performance.now();
 let lastFps = 0;
 let sizeKey = "";
+let decodingImage = false;
+let pendingImage: { mime?: string; data: Uint8Array | ArrayLike<number> } | null = null;
 
 // Free-camera state
 const MOVE_MS = 33;
@@ -249,11 +251,42 @@ canvas.addEventListener("contextmenu", (ev) => {
   if (cam) ev.preventDefault();
 });
 
+function decodeNextImage(): void {
+  if (decodingImage || !pendingImage || !ctx) return;
+  const next = pendingImage;
+  pendingImage = null;
+  decodingImage = true;
+  const raw = next.data instanceof Uint8Array ? next.data : new Uint8Array(next.data);
+  const copy = new Uint8Array(raw.byteLength);
+  copy.set(raw);
+  const blob = new Blob([copy], { type: next.mime || "image/png" });
+  void createImageBitmap(blob)
+    .then((bmp) => {
+      if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+        canvas.width = bmp.width;
+        canvas.height = bmp.height;
+      }
+      ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      bmp.close();
+      decoded++;
+      shown++;
+    })
+    .catch((err) => {
+      errors++;
+      post({ type: "error", text: String(err) });
+    })
+    .finally(() => {
+      decodingImage = false;
+      if (pendingImage) decodeNextImage();
+    });
+}
+
 // Single unified host -> webview message handler
 window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
   const m = ev.data;
   switch (m.type) {
     case "stream":
+      pendingImage = null;
       cfg = { codec: m.codec, width: m.width, height: m.height, pixelated: m.pixelated };
       if (m.codec === "image") {
         closeDecoder();
@@ -265,25 +298,9 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       }
       return;
     case "frame": {
-      const raw = m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data);
-      const copy = new Uint8Array(raw.byteLength);
-      copy.set(raw);
-      const blob = new Blob([copy], { type: m.mime || "image/png" });
-      void createImageBitmap(blob)
-        .then((bmp) => {
-          if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
-            canvas.width = bmp.width;
-            canvas.height = bmp.height;
-          }
-          ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-          bmp.close();
-          decoded++;
-          shown++;
-        })
-        .catch((err) => {
-          errors++;
-          post({ type: "error", text: String(err) });
-        });
+      if (pendingImage) skipped++;
+      pendingImage = { mime: m.mime, data: m.data };
+      decodeNextImage();
       return;
     }
     case "au": {

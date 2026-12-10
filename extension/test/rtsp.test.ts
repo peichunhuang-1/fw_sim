@@ -3,8 +3,10 @@
 //   npm test
 
 import assert from "node:assert/strict";
+import * as http from "node:http";
 import * as net from "node:net";
 import { test } from "node:test";
+import { extractSpsFromAnnexB, H264HttpClient } from "../src/h264_http";
 import { AccessUnit, codecOf, controlOf, H264Depacketizer, RtspClient, spsOf } from "../src/rtsp";
 import { isCamera, sizeFor } from "../src/view_size";
 
@@ -171,4 +173,52 @@ test("the spectator size follows the panel; a camera's name has its instance", (
     ],
   );
   assert.ok(isCamera("r1/front") && !isCamera("overview"));
+});
+
+test("H264HttpClient parses header codec and length-prefixed Annex B access units across split chunks", async () => {
+  const framePkt = (key: boolean, tsUs: bigint, payload: Buffer): Buffer => {
+    const hdr = Buffer.alloc(13);
+    hdr.writeUInt8(key ? 1 : 0, 0);
+    hdr.writeBigUInt64BE(tsUs, 1);
+    hdr.writeUInt32BE(payload.length, 9);
+    return Buffer.concat([hdr, payload]);
+  };
+  const keyAu = annexB(SPS, nal(8, 3), nal(5, 800));
+  const deltaAu = annexB(nal(1, 120));
+  assert.deepEqual(Buffer.from(extractSpsFromAnnexB(keyAu)!), SPS);
+  assert.equal(codecOf(extractSpsFromAnnexB(keyAu)!), "avc1.4d401e");
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, {
+      "Content-Type": "application/x-fw-h264",
+      "X-Video-Codec": "avc1.4d401e",
+    });
+    const body = Buffer.concat([framePkt(true, 1000n, keyAu), framePkt(false, 34333n, deltaAu)]);
+    // Split at awkward byte boundaries to verify buffering
+    res.write(body.subarray(0, 5));
+    res.write(body.subarray(5, 25));
+    res.write(body.subarray(25));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as net.AddressInfo).port;
+  const client = new H264HttpClient(`http://127.0.0.1:${port}/stream`);
+  try {
+    const codecs: string[] = [];
+    const aus: AccessUnit[] = [];
+    client.on("codec", (c: string) => codecs.push(c));
+    client.on("au", (a: AccessUnit) => aus.push(a));
+    await client.start(3000);
+    for (let i = 0; i < 50 && aus.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(codecs, ["avc1.4d401e"]);
+    assert.equal(aus.length, 2);
+    assert.equal(aus[0].key, true);
+    assert.equal(aus[0].ts, 1000);
+    assert.deepEqual(Buffer.from(aus[0].data), keyAu);
+    assert.equal(aus[1].key, false);
+    assert.equal(aus[1].ts, 34333);
+    assert.deepEqual(Buffer.from(aus[1].data), deltaAu);
+  } finally {
+    client.close();
+    server.close();
+  }
 });

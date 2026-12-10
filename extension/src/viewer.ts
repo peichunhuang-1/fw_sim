@@ -7,8 +7,9 @@
 
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
+import { H264HttpClient } from "./h264_http";
 import { ImageFrame, MjpegClient } from "./mjpeg";
-import { RtspClient } from "./rtsp";
+import { AccessUnit, RtspClient } from "./rtsp";
 import { errorMessage } from "./shared/format";
 import { StreamTransportKind } from "./shared/types";
 import { createNonce } from "./shared/webview_html";
@@ -23,13 +24,14 @@ export type { ViewCamera, ViewerStats };
 interface OpenView {
   url: string;
   transport?: StreamTransportKind;
+  codec?: string;
   width: number;
   height: number;
   kind: string;
   camera?: ViewCamera;
 }
 type MoveRequest = { position: number[]; look_at: number[] } | { reset: true };
-type StreamClient = RtspClient | MjpegClient;
+type StreamClient = RtspClient | H264HttpClient | MjpegClient;
 
 const RETRY_MS = 3000;
 const RESIZE_MS = 1000;
@@ -217,15 +219,59 @@ export class ViewerPanel {
       height: r.height,
       pixelated: isCamera(this.name),
     });
+    // Backpressure over VS Code Remote / Wi-Fi: keep at most one image postMessage in flight, overwriting stale frames
+    let inFlight = false;
+    let pending: ImageFrame | undefined;
+    const flush = (frame: ImageFrame) => {
+      inFlight = true;
+      void Promise.resolve(this.panel.webview.postMessage({ type: "frame", mime: frame.mime, data: frame.data }))
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+          if (this.client === httpClient && pending) {
+            const next = pending;
+            pending = undefined;
+            flush(next);
+          }
+        });
+    };
     httpClient.on("frame", (f: ImageFrame) => {
       this.aus++;
       this.bytes += f.data.length;
-      void this.panel.webview.postMessage({ type: "frame", mime: f.mime, data: f.data });
+      if (inFlight) pending = f;
+      else flush(f);
     });
     this.attachCloseHandler(httpClient);
     this.say("connecting…");
     await httpClient.start();
     return httpClient;
+  }
+
+  private async attachH264HttpStream(r: OpenView): Promise<StreamClient> {
+    const h264Client = new H264HttpClient(r.url);
+    this.client = h264Client;
+    let configured = false;
+    const configure = (codec: string) => {
+      configured = true;
+      void this.panel.webview.postMessage({
+        type: "stream",
+        codec,
+        width: r.width,
+        height: r.height,
+        pixelated: isCamera(this.name),
+      });
+    };
+    h264Client.on("codec", configure);
+    h264Client.on("au", (au: AccessUnit) => {
+      this.aus++;
+      this.bytes += au.data.length;
+      void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
+    });
+    this.attachCloseHandler(h264Client);
+    this.say("connecting…");
+    await h264Client.start();
+    if (!configured) configure(r.codec || "avc1.4d401f");
+    return h264Client;
   }
 
   private async attachRtspStream(r: OpenView): Promise<StreamClient> {
@@ -271,8 +317,13 @@ export class ViewerPanel {
       }
       this.open = [r.width, r.height];
       this.camera(r.camera);
-      const useHttp = r.transport === "mjpeg_http" || r.url.startsWith("http://") || r.url.startsWith("https://");
-      client = useHttp ? await this.attachMjpegStream(r) : await this.attachRtspStream(r);
+      if (r.transport === "h264_http") {
+        client = await this.attachH264HttpStream(r);
+      } else if (r.transport === "mjpeg_http" || r.url.startsWith("http://") || r.url.startsWith("https://")) {
+        client = await this.attachMjpegStream(r);
+      } else {
+        client = await this.attachRtspStream(r);
+      }
       if (gen !== this.startGen || this.disposed || !this.panel.visible || !this.ctl.running) {
         this.stop();
         return;

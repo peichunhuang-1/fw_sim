@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
+import { H264HttpClient } from "../src/h264_http";
 import { ImageFrame, MjpegClient } from "../src/mjpeg";
+import { AccessUnit } from "../src/rtsp";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
 import { WorldClient } from "../src/world_client";
@@ -33,6 +35,7 @@ test("LocalProcessRuntime + real MuJoCoBackend + WorldClient + MjpegClient E2E",
   const logs: string[] = [];
   const client = new WorldClient("127.0.0.1", controlPort);
   let mjpeg: MjpegClient | undefined;
+  let h264: H264HttpClient | undefined;
   try {
     await rt.start(cfg, WORLD_DIR, path.dirname(ROVER_YAML), { folder: REPO, json: JSON.stringify(worldIR) }, (l) =>
       logs.push(l),
@@ -62,22 +65,35 @@ test("LocalProcessRuntime + real MuJoCoBackend + WorldClient + MjpegClient E2E",
     const reloaded = (await client.request("reload_world", { world: updatedIR })) as { instances: unknown[] };
     assert.equal(reloaded.instances.length, 2);
 
-    // Open view and receive a real rendered PNG frame from MuJoCo offscreen GL
+    // Open view and receive a real rendered frame (H.264 when PyAV is installed, else JPEG/PNG fallback)
     const opened = (await client.request("open_view", { name: "overview", width: 160, height: 120 })) as {
       url: string;
       transport: string;
     };
-    assert.equal(opened.transport, "mjpeg_http");
-    mjpeg = new MjpegClient(opened.url);
-    const gotFrame = new Promise<ImageFrame>((resolve) => mjpeg!.once("frame", resolve));
-    await mjpeg.start(5000);
-    const frame = await Promise.race([
-      gotFrame,
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error("no PNG frame from MuJoCo within 5s")), 5000)),
-    ]);
-    assert.equal(frame.mime, "image/png");
-    assert.deepEqual([...frame.data.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    mjpeg.close();
+    if (opened.transport === "h264_http") {
+      h264 = new H264HttpClient(opened.url);
+      const gotAu = new Promise<AccessUnit>((resolve) => h264!.once("au", resolve));
+      await h264.start(5000);
+      const au = await Promise.race([
+        gotAu,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("no H.264 frame from MuJoCo within 5s")), 5000)),
+      ]);
+      assert.equal(au.key, true);
+      assert.ok(au.data.length > 0);
+      h264.close();
+    } else {
+      assert.equal(opened.transport, "mjpeg_http");
+      mjpeg = new MjpegClient(opened.url);
+      const gotFrame = new Promise<ImageFrame>((resolve) => mjpeg!.once("frame", resolve));
+      await mjpeg.start(5000);
+      const frame = await Promise.race([
+        gotFrame,
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error("no image frame from MuJoCo within 5s")), 5000)),
+      ]);
+      assert.ok(frame.mime === "image/png" || frame.mime === "image/jpeg");
+      assert.ok(frame.data.length > 0);
+      mjpeg.close();
+    }
     await client.request("close_view", { name: "overview" });
 
     // Resume, verify physics advances, then quit cleanly
@@ -87,6 +103,7 @@ test("LocalProcessRuntime + real MuJoCoBackend + WorldClient + MjpegClient E2E",
     assert.ok(stepped.k > 0, `expected MuJoCo to step, got k=${stepped.k}`);
     await client.request("quit");
   } finally {
+    h264?.close();
     mjpeg?.close();
     client.close();
     await rt.stop(cfg);

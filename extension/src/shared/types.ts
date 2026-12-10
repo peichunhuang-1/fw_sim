@@ -165,7 +165,7 @@ export type BackendKind = "isaac" | "genesis" | "mujoco" | "mock" | "remote";
 
 export type TopologyEditMode = "in_place" | "rebuild_on_pause" | "restart_required";
 
-export type StreamTransportKind = "rtsp_h264" | "mjpeg_http";
+export type StreamTransportKind = "rtsp_h264" | "h264_http" | "mjpeg_http";
 
 export interface BackendCapabilities {
   lockstep: boolean;
