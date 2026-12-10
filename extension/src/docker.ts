@@ -176,11 +176,13 @@ export function backendContainerRunArgs(
     root?: string;
     world?: WorldRun;
     hostEnv?: NodeJS.ProcessEnv;
+    extraEnv?: Record<string, string>; // backend defaults (overridden by fwSim.env)
     volumes?: Record<string, string>; // named volume -> path in the container
   } = {},
 ): string[] {
   const env: Record<string, string> = {
     PYTHONPATH: IN_CONTAINER.world,
+    ...(opts.extraEnv ?? {}),
     ...rosEnv(c, opts.hostEnv ?? process.env),
   };
   delete env.LD_LIBRARY_PATH; // non-Isaac containers use standard /opt/ros/humble libs

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { BuildTracker } from "../src/docker";
+import { backendContainerRunArgs, BuildTracker } from "../src/docker";
 import { backendImage, DockerBackendRuntime, DockerIsaacRuntime, dockerfileOf } from "../src/runtime/docker_runtime";
 import { localProcessArgs, LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { createRuntime } from "../src/runtime/registry";
@@ -64,6 +64,25 @@ test("createRuntime returns matching runtime for every BackendKind", () => {
     assert.equal(rt.usesDocker, true);
     assert.equal(rt.prepareVerb, "build");
   }
+});
+
+test("backendContainerRunArgs applies extraEnv defaults while letting fwSim.env override them", () => {
+  const args = backendContainerRunArgs(
+    { ...DEFAULTS, env: { MUJOCO_GL: "osmesa" } },
+    "fw-sim-mujoco:humble-abc",
+    "/w",
+    { gpu: true, extraEnv: { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" } },
+  );
+  assert.ok(args.includes("--gpus"));
+  assert.ok(args.includes("NVIDIA_DRIVER_CAPABILITIES=all"));
+  assert.ok(args.includes("MUJOCO_GL=osmesa"));
+  assert.ok(!args.includes("MUJOCO_GL=egl"));
+
+  const gpuDefault = backendContainerRunArgs(DEFAULTS, "fw-sim-mujoco:humble-abc", "/w", {
+    gpu: true,
+    extraEnv: { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" },
+  });
+  assert.ok(gpuDefault.includes("MUJOCO_GL=egl"));
 });
 
 test("DockerBackendRuntime maps paths as Isaac does: /robots, /scene, /assets/global", () => {

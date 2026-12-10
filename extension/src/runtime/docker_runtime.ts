@@ -254,16 +254,22 @@ export class DockerBackendRuntime extends DockerWorldRuntime {
   ): Promise<RuntimeStartInfo> {
     const image = this.image(config, worldDir);
     const env = rosEnv(config);
+    // MuJoCo works on CPU (OSMesa), but renders ~16x faster with GPU EGL when the host has nvidia-container-toolkit
+    const useGpu = this.kind === "genesis" || (await this.docker.hasGpuRuntime());
+    const extraEnv =
+      this.kind === "mujoco" && useGpu ? { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" } : undefined;
+    const glNote = this.kind === "mujoco" ? `, ${useGpu ? "GPU EGL" : "CPU OSMesa"}` : "";
     onLog(
-      `starting ${config.containerName} from ${image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`,
+      `starting ${config.containerName} from ${image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION}${glNote})`,
     );
     const since = new Date().toISOString();
     await this.docker.runWorld(
       config.containerName,
       backendContainerRunArgs(withAssetsRoot(config), image, worldDir, {
-        gpu: this.kind === "genesis",
+        gpu: useGpu,
         root: robotsRoot,
         world,
+        extraEnv,
         volumes: this.kind === "genesis" ? { fw_sim_cache_genesis: "/root/.cache" } : {},
       }),
     );
