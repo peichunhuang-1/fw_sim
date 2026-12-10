@@ -1,7 +1,9 @@
 """rayscene's warp kernels (imported only when a lidar's scene is made: warp is in Isaac, not in the tests' image)."""
 
+from typing import Any
+
 import numpy as np
-import warp as wp
+import warp as wp  # pyright: ignore[reportMissingImports]
 
 
 @wp.kernel
@@ -34,7 +36,7 @@ def cast(ids: wp.array(dtype=wp.uint64), has_static: int, robots: int, skip: int
         out[i] = -1.0
 
 
-def warm_up(device):
+def warm_up(device: Any) -> None:
     """Compile both kernels now (warp compiles at a kernel's first launch: about a second, cached after)."""
     ids = wp.zeros(1, dtype=wp.uint64, device=device)
     dirs = wp.array(np.array([[1.0, 0.0, 0.0]], dtype=np.float32), dtype=wp.vec3, device=device)

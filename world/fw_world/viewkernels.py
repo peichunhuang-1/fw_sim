@@ -1,8 +1,10 @@
 """views' warp kernels (imported only when a view opens: warp is in Isaac, not in the tests' image). Each writes a
 BGRA frame for the RTSP server (omni.kit.livestream.rtsp takes BGRA8 on the GPU), `s` times the source's size."""
 
+from typing import Any
+
 import numpy as np
-import warp as wp
+import warp as wp  # pyright: ignore[reportMissingImports]
 
 
 @wp.kernel
@@ -44,7 +46,7 @@ def fill(dst: wp.array3d(dtype=wp.uint8), b: wp.uint8, g: wp.uint8, r: wp.uint8)
     dst[i, j, 3] = wp.uint8(255)
 
 
-def warm_up(device):
+def warm_up(device: Any) -> None:
     """Compile the kernels now (warp compiles at a kernel's first launch), not at a view's first frame."""
     out = wp.zeros((2, 2, 4), dtype=wp.uint8, device=device)
     wp.launch(rgba, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2, 4), dtype=wp.uint8, device=device), out, 1])
@@ -54,6 +56,6 @@ def warm_up(device):
     wp.synchronize_device(device)
 
 
-def lut(device, colours):
+def lut(device: Any, colours: np.ndarray) -> Any:
     """The false-colour table on the device: colours (256, 3) RGB uint8, stored BGR."""
     return wp.array(np.ascontiguousarray(colours[:, ::-1]), dtype=wp.uint8, device=device)

@@ -21,6 +21,18 @@ genesis = [
   "torch>=2.2",
   "genesis-world>=0.2",
 ]
+authoring = [
+  "trimesh>=4.0",
+  "usd-core>=24.0",
+  "pillow>=10.0",
+  "matplotlib>=3.7",
+  "scipy>=1.10",
+  "mcp>=1.2",
+  "mujoco>=3.2",
+]
+
+[project.scripts]
+fw-sim = "fw_world.authoring.cli:main"
 
 [tool.ruff]
 target-version = "py39"
@@ -46,15 +58,7 @@ line-ending = "lf"
 [tool.pyright]
 pythonVersion = "3.9"
 include = [
-  "world/fw_world/__main__.py",
-  "world/fw_world/common.py",
-  "world/fw_world/control.py",
-  "world/fw_world/coordination.py",
-  "world/fw_world/kinematics.py",
-  "world/fw_world/participants.py",
-  "world/fw_world/protocol.py",
-  "world/fw_world/core",
-  "world/fw_world/backends",
+  "world/fw_world",
 ]
 extraPaths = ["world"]
 typeCheckingMode = "basic"
