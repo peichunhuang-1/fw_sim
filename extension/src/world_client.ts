@@ -86,6 +86,8 @@ export interface WorldStatus extends Participants {
  *  null) and says how many frames its encoder dropped. */
 export interface ViewFrameStats {
   fps: number;
+  /** Its frames per simulated second, measured from their stamps (null: too few to tell, e.g. paused). */
+  sim_hz?: number | null;
   render_ms: number;
   encode_ms: number | null;
   kib: number | null;

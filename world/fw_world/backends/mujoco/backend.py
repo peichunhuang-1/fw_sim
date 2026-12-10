@@ -11,6 +11,7 @@ Key design points:
 
 from __future__ import annotations
 
+import logging
 import math
 from typing import Any
 
@@ -18,7 +19,9 @@ import numpy as np
 
 from ... import kinematics as km
 from ...core.asset_cache import prepare_mujoco_asset
-from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
+from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
+from ... import protocol
+from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
     SceneBackedSimBackend,
     configure_headless_gl as _configure_headless_gl_var,
@@ -28,6 +31,8 @@ from ..base import (
     rgba_from_spec,
     yaw_deg_to_wxyz,
 )
+
+logger = logging.getLogger(__name__)
 
 MUJOCO_CAPABILITIES = BackendCapabilities(
     lockstep=True,
@@ -51,6 +56,16 @@ DEFAULT_GAINS = {
 }
 
 
+# A MuJoCo camera looks along its -z with +y up; a robot camera's frame looks along +x with +z up (REP-103):
+# the camera's axes (x right, y up, z back) in its frame are -y, +z, -x
+_CAM_IN_FRAME = np.array([[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+
+
+def sensor_camera_name(ns: str, sensor: str) -> str:
+    """The compiled model's camera for robot `ns`'s camera / depth `sensor` (MjSpec.attach prefixes it with ns/)."""
+    return f"{ns}/fw_cam__{sensor}"
+
+
 def configure_headless_gl() -> str | None:
     """Configure `MUJOCO_GL` for headless Linux before importing `mujoco`."""
     return _configure_headless_gl_var("MUJOCO_GL")
@@ -67,7 +82,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._mj = mujoco_module
         self._model: Any | None = None
         self._data: Any | None = None
-        self._renderers: dict[tuple[int, int], Any] = {}
+        self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
+        self._default_fovy = 45.0
         self._obj_body_ids: dict[str, int] = {}
         self._robot_root_bodies: dict[str, int] = {}
         self._robot_link_bodies: dict[str, dict[str, int]] = {}  # ns -> {link_name: body_id}
@@ -156,12 +172,45 @@ class MuJoCoBackend(SceneBackedSimBackend):
                     act.biasprm[2] = -kv
                 else:  # joint_effort (direct motor)
                     act.gainprm[0] = 1.0
+        self._add_sensor_cameras(mj, r_spec, meta)
         frame = spec.worldbody.add_frame(
             name=f"fw_frame/{ns}",
             pos=list(meta["position"]),
             quat=yaw_deg_to_wxyz(float(meta["yaw"])),
         )
         spec.attach(r_spec, prefix=f"{ns}/", frame=frame)
+
+    def _add_sensor_cameras(self, mj: Any, r_spec: Any, meta: dict[str, Any]) -> None:
+        """Each camera / depth as a MuJoCo camera fixed on its frame's body, with its intrinsics (protocol.camera_model):
+        it moves exactly as the link does (roll included) and renders the pinhole CameraInfo publishes."""
+        robot = meta["robot"]
+        root = r_spec.worldbody.first_body()
+        for name in meta["built_sensors"]:
+            e = robot["sensors"][name]
+            if e["kind"] not in ("camera", "depth"):
+                continue
+            body = None
+            if e.get("frame"):
+                try:
+                    body = r_spec.body(e["frame"])
+                except Exception:
+                    body = None
+                if body is None:
+                    logger.warning("mujoco: %s has no body %r for %s; the camera sits on its base", meta["ns"], e["frame"], name)
+            if body is None:
+                body = root
+            if body is None:
+                continue
+            m = protocol.camera_model(e)
+            w, h = int(m["width"]), int(m["height"])
+            cam = body.add_camera(name=f"fw_cam__{name}")
+            q = np.zeros(4)
+            mj.mju_mat2Quat(q, _CAM_IN_FRAME.flatten())
+            cam.quat = q
+            cam.resolution = [w, h]
+            cam.sensor_size = [w * 1e-5, h * 1e-5]  # any size: the focal lengths below are in pixels of it
+            cam.focal_pixel = [m["fx"], m["fy"]]
+            cam.principal_pixel = [w / 2 - m["cx"], h / 2 - m["cy"]]  # MuJoCo: the centre minus the principal point
 
     def _build_scene(self) -> None:
         mj = self._ensure_mj()
@@ -189,6 +238,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._model = spec.compile()
         self._data = mj.MjData(self._model)
         mj.mj_forward(self._model, self._data)
+        self._default_fovy = float(self._model.vis.global_.fovy)
         self._index_compiled_model()
 
     def _add_object_to_spec(
@@ -445,8 +495,16 @@ class MuJoCoBackend(SceneBackedSimBackend):
             quat_wxyz_to_xyzw(self._data.xquat[bid]), dtype=float
         )
 
-    def cast_lidar(self, origin: list[float], directions: np.ndarray, exclude_body: int = -1) -> np.ndarray:
+    def cast_lidar(
+        self, origin: list[float], directions: np.ndarray, exclude_body: int = -1, cutoff: float = 100.0
+    ) -> np.ndarray:
         """Batch raycast using MuJoCo's native `mj_multiRay`. Returns distances (m; -1 for miss)."""
+        dist, _ = self._multi_ray(origin, directions, exclude_body, cutoff)
+        return dist
+
+    def _multi_ray(
+        self, origin: Any, directions: np.ndarray, exclude_body: int, cutoff: float
+    ) -> tuple[np.ndarray, np.ndarray]:
         m, d = self._require_model()
         mj = self._ensure_mj()
         dirs = np.ascontiguousarray(directions, dtype=np.float64)
@@ -456,12 +514,70 @@ class MuJoCoBackend(SceneBackedSimBackend):
         origin_arr = np.asarray(origin, dtype=np.float64)
         vec_arr = dirs.reshape(-1)
         try:
-            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, None, nray, 100.0)
+            mj.mj_multiRay(
+                m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, None, nray, float(cutoff)
+            )
         except TypeError:
-            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, nray, 100.0)
-        return dist
+            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, nray, float(cutoff))
+        return dist, geomid
 
-    def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
+    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
+        """`lidar.dirs` cast from the lidar's frame with `mj_multiRay`; a ray that meets the robot itself goes on
+        through it (as Isaac's rayscene leaves the robot out), so a lidar inside its own hull still sees the world."""
+        if self._model is None or self._data is None:
+            return None
+        entry = self.sensor_entries(ns).get(name) or {}
+        pose = self.link_pose(ns, entry.get("frame"))
+        if pose is None:
+            return None
+        p, q = pose
+        dirs = rotate_many(q, lidar.dirs)
+        dist, geomid = self._multi_ray(p, dirs, -1, lidar.rmax)
+        own = set(self._robot_link_bodies.get(ns, {}).values())
+        root = self._robot_root_bodies.get(ns, -1)
+        if root >= 0:
+            own.add(root)
+        if own:
+            body_of = np.asarray(self._model.geom_bodyid)
+            hit = geomid >= 0
+            self_hit = np.zeros(len(dist), dtype=bool)
+            self_hit[hit] = np.isin(body_of[geomid[hit]], list(own))
+            if self_hit.any():
+                mj = self._ensure_mj()
+                gid = np.zeros(1, dtype=np.int32)
+                for i in np.flatnonzero(self_hit):
+                    travelled, body = float(dist[i]), int(body_of[geomid[i]])
+                    dist[i] = -1.0
+                    for _ in range(8):  # through at most 8 of its own bodies
+                        start = p + dirs[i] * (travelled + 1e-4)
+                        r = float(mj.mj_ray(self._model, self._data, start, dirs[i], None, True, body, gid))
+                        if r < 0 or travelled + r > lidar.rmax:
+                            break
+                        travelled += r + 1e-4
+                        body = int(body_of[gid[0]])
+                        if body not in own:
+                            dist[i] = travelled
+                            break
+        ranges = np.where((dist < 0) | (dist < lidar.rmin) | (dist > lidar.rmax), np.inf, dist)
+        return ranges.astype(np.float32)
+
+    def _renderer(self, width: int, height: int, depth: bool) -> Any:
+        assert self._model is not None
+        key = (int(width), int(height), bool(depth))
+        renderer = self._renderers.get(key)
+        if renderer is None:
+            mj = self._ensure_mj()
+            if key[0] > self._model.vis.global_.offwidth:
+                self._model.vis.global_.offwidth = key[0]
+            if key[1] > self._model.vis.global_.offheight:
+                self._model.vis.global_.offheight = key[1]
+            renderer = mj.Renderer(self._model, height=key[1], width=key[0])
+            if depth:
+                renderer.enable_depth_rendering()
+            self._renderers[key] = renderer
+        return renderer
+
+    def _render(self, view_spec: dict[str, Any], width: int, height: int, depth: bool) -> np.ndarray | None:
         if self._model is None or self._data is None:
             return None
         mj = self._ensure_mj()
@@ -469,16 +585,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         if pose is None:
             return None
         eye, target, _ = pose
-
-        key = (int(width), int(height))
-        renderer = self._renderers.get(key)
-        if renderer is None:
-            if key[0] > self._model.vis.global_.offwidth:
-                self._model.vis.global_.offwidth = key[0]
-            if key[1] > self._model.vis.global_.offheight:
-                self._model.vis.global_.offheight = key[1]
-            renderer = mj.Renderer(self._model, height=key[1], width=key[0])
-            self._renderers[key] = renderer
+        renderer = self._renderer(width, height, depth)
 
         cam = mj.MjvCamera()
         cam.type = mj.mjtCamera.mjCAMERA_FREE
@@ -490,10 +597,33 @@ class MuJoCoBackend(SceneBackedSimBackend):
         cam.azimuth = math.degrees(math.atan2(-float(diff[1]), -float(diff[0])))
         cam.elevation = -math.degrees(math.atan2(float(diff[2]), max(horiz, 1e-6)))
 
+        # fovy is the model's (global) vertical fov: set it for every render, as fw's fov is horizontal
         fov = view_spec.get("fov")
-        if fov is not None:
-            self._model.vis.global_.fovy = float(fov)
+        fovy = vertical_fov(float(fov), int(width), int(height)) if fov is not None else self._default_fovy
+        self._model.vis.global_.fovy = fovy
 
         renderer.update_scene(self._data, camera=cam)
-        rgb = np.asarray(renderer.render(), dtype=np.uint8)
-        return ViewFrame(rgb=rgb, t_ns=t_ns)
+        return np.asarray(renderer.render())
+
+    def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
+        img = self._render(view_spec, width, height, depth=False)
+        return None if img is None else ViewFrame(rgb=img.astype(np.uint8, copy=False), t_ns=t_ns)
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        kind = entry["kind"]
+        if kind not in ("camera", "depth") or self._model is None or self._data is None:
+            return None
+        mj = self._ensure_mj()
+        cam_id = mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_CAMERA, sensor_camera_name(ns, name))
+        if cam_id < 0:
+            return None
+        w, h = int(self._model.cam_resolution[cam_id][0]), int(self._model.cam_resolution[cam_id][1])
+        renderer = self._renderer(w, h, depth=kind == "depth")
+        renderer.update_scene(self._data, camera=int(cam_id))
+        img = np.asarray(renderer.render())
+        if kind == "camera":
+            return SensorFrame("camera", img.astype(np.uint8, copy=False), t_ns)
+        far = float(self._model.stat.extent) * float(self._model.vis.map.zfar)
+        d = np.asarray(img, dtype=np.float32)
+        d = np.where((d <= 0) | (d >= 0.999 * far), np.inf, d).astype(np.float32)
+        return SensorFrame("depth", d, t_ns)

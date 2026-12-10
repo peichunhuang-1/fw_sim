@@ -21,15 +21,35 @@ class Camera:
         import omni.replicator.core as rep  # pyright: ignore[reportMissingImports]
         from pxr import Gf, UsdGeom  # pyright: ignore[reportMissingImports]
 
+        from . import protocol
+
         self.name, self.entry = name, entry
-        self.w, self.h = int(entry.get("width", 640)), int(entry.get("height", 480))
-        fov = math.radians(float(entry.get("fov", 90)))
+        pin = protocol.camera_model(entry)
+        self.w, self.h = int(pin["width"]), int(pin["height"])
         path = f"{frame_path}/fw_sim_{name}"
         cam = UsdGeom.Camera.Define(stage, path)
+        # The entry's pinhole (fx, fy, cx, cy in pixels) as USD's film: focal length and horizontal aperture in mm,
+        # the principal point off the image's centre as aperture offsets (the film window moves; x right, y up). RTX
+        # takes the vertical aperture from the horizontal one and the image's aspect (square pixels; measured): with
+        # fx != fy it projects through the OpenCV pinhole lens schema instead (no distortion).
         aperture = 20.955
+        focal = pin["fx"] * aperture / self.w
         cam.CreateHorizontalApertureAttr(aperture)
         cam.CreateVerticalApertureAttr(aperture * self.h / self.w)
-        cam.CreateFocalLengthAttr(aperture / 2 / math.tan(fov / 2))
+        cam.CreateFocalLengthAttr(focal)
+        cam.CreateHorizontalApertureOffsetAttr((self.w / 2 - pin["cx"]) * aperture / self.w)
+        cam.CreateVerticalApertureOffsetAttr((pin["cy"] - self.h / 2) * aperture / self.w)
+        if abs(pin["fx"] - pin["fy"]) > 1e-6 * pin["fx"]:
+            from pxr import Sdf  # pyright: ignore[reportMissingImports]
+
+            prim = cam.GetPrim()
+            prim.AddAppliedSchema("OmniLensDistortionOpenCvPinholeAPI")
+            ns = "omni:lensdistortion:opencvPinhole"
+            lens = {"fx": pin["fx"], "fy": pin["fy"], "cx": pin["cx"], "cy": pin["cy"]}
+            lens.update({k: 0.0 for k in ("k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2", "s1", "s2", "s3", "s4")})
+            for k, v in lens.items():
+                prim.CreateAttribute(f"{ns}:{k}", Sdf.ValueTypeNames.Float, custom=False).Set(float(v))
+            prim.CreateAttribute(f"{ns}:imageSize", Sdf.ValueTypeNames.Int2, custom=False).Set(Gf.Vec2i(self.w, self.h))
         cam.CreateClippingRangeAttr(Gf.Vec2f(0.01, 1000.0))
         m = Gf.Matrix3d(0, -1, 0, 0, 0, 1, -1, 0, 0)
         xf = UsdGeom.Xformable(cam.GetPrim())
@@ -42,8 +62,7 @@ class Camera:
         self.annotator.attach([self.rp])
         self.ref = rep.AnnotatorRegistry.get_annotator("ReferenceTime")
         self.ref.attach([self.rp])
-        f = self.w / 2 / math.tan(fov / 2)
-        self.k = [f, 0.0, self.w / 2, 0.0, f, self.h / 2, 0.0, 0.0, 1.0]
+        self.k = [pin["fx"], 0.0, pin["cx"], 0.0, pin["fy"], pin["cy"], 0.0, 0.0, 1.0]
         self.last: Any = None
         self.shot: int | None = None
 

@@ -94,17 +94,32 @@ class _FakeEntity:
 
 
 class _FakeCamera:
-    def __init__(self, res, pos, lookat, fov, GUI=False) -> None:
+    def __init__(self, res, pos, lookat, fov, GUI=False, near=0.1, far=20.0) -> None:
         self.res = res
+        self.fov, self.near, self.far = fov, near, far
         self.last_pose = (pos, lookat, (0, 0, 1))
 
     def set_pose(self, pos, lookat, up):
         self.last_pose = (pos, lookat, up)
 
-    def render(self, rgb=True):
+    def render(self, rgb=True, depth=False):
         w, h = self.res
-        frame = np.full((h, w, 3), (30, 80, 140), dtype=np.uint8)
-        return (frame, None, None, None)
+        frame = np.full((h, w, 3), (30, 80, 140), dtype=np.uint8) if rgb else None
+        d = None
+        if depth:  # a wall 2 m ahead in the left half; nothing (the far plane) in the right
+            d = np.full((h, w), self.far, dtype=np.float32)
+            d[:, : w // 2] = 2.0
+        return (frame, d, None, None)
+
+
+class _FakeRaycaster:
+    def __init__(self, options: dict) -> None:
+        self.options = options
+        n = len(options["pattern"])
+        self.distances = np.full(n, options["no_hit_value"], dtype=np.float32)
+
+    def read(self):
+        return types.SimpleNamespace(points=None, distances=self.distances)
 
 
 class _FakeScene:
@@ -115,11 +130,13 @@ class _FakeScene:
         self.steps = 0
         self.resets = 0
         self.cameras: list[_FakeCamera] = []
+        self.sensors: list[_FakeRaycaster] = []
 
     def add_entity(self, morph):
         if self.built:
             raise RuntimeError("Scene is already built")
         ent = _FakeEntity(morph)
+        ent.idx = len(self.entities)
         self.entities.append(ent)
         return ent
 
@@ -129,6 +146,13 @@ class _FakeScene:
         cam = _FakeCamera(**kwargs)
         self.cameras.append(cam)
         return cam
+
+    def add_sensor(self, options):
+        if self.built:
+            raise RuntimeError("Scene is already built")
+        sensor = _FakeRaycaster(options)
+        self.sensors.append(sensor)
+        return sensor
 
     def build(self):
         self.built = True
@@ -344,6 +368,59 @@ class GenesisBackendTest(unittest.TestCase):
         rover_ent.get_link = lambda _name: (_ for _ in ()).throw(ValueError("unknown link"))
         pose = b.link_pose("r1", "nonexistent_cam_link")
         self.assertIsNotNone(pose)
+
+
+class GenesisSensorsTest(unittest.TestCase):
+    """Robot cameras / depths get cameras of their own; lidars are Genesis raycasters on their frame."""
+
+    def setUp(self) -> None:
+        genesis_mod._GS_INITIALIZED = False
+        self.gs = _make_fake_genesis()
+        self.gs.sensors = types.SimpleNamespace(Raycaster=lambda **kw: kw)  # Genesis >= 0.3: gs.sensors
+        self._pattern = genesis_mod._ray_pattern
+        genesis_mod._ray_pattern = lambda _gs, dirs: dirs  # the real one needs torch and genesis
+
+    def tearDown(self) -> None:
+        genesis_mod._ray_pattern = self._pattern
+
+    def test_cameras_depth_and_lidar(self):
+        b = GenesisBackend(device="cpu", gs_module=self.gs)
+        b.startup(
+            protocol.world_spec(
+                {
+                    "fw_world": 1,
+                    "name": "g",
+                    "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0.0, 0.0, 0.0], "yaw": 0.0}},
+                }
+            )
+        )
+        scene = self.gs.scenes[-1]
+        cam = b._sensor_cams[("r1", "front")]
+        self.assertEqual(cam.res, (64, 48))
+        self.assertAlmostEqual(cam.fov, 2 * math.degrees(math.atan(48 / 64)), places=6)  # 90 horizontal
+        entry = b.sensor_entries("r1")["front"]
+        rgb = b.render_sensor("r1", "front", entry, 5)
+        assert rgb is not None
+        self.assertEqual((rgb.kind, rgb.data.shape, rgb.t_ns), ("camera", (48, 64, 3), 5))
+
+        b._sensor_cams[("r1", "range")] = cam  # a depth on the same fake camera
+        depth = b.render_sensor("r1", "range", {**entry, "kind": "depth"}, 6)
+        assert depth is not None
+        self.assertEqual(float(depth.data[0, 0]), 2.0)
+        self.assertTrue(np.isinf(depth.data[0, -1]), "the far plane is nothing seen")
+
+        self.assertEqual(len(scene.sensors), 1)
+        ray = scene.sensors[0]
+        self.assertEqual(ray.options["entity_idx"], 1)  # after the ground plane
+        self.assertFalse(ray.options["return_points"])
+        lidar = b._lidars[("r1", "lidar")][1]
+        ray.distances[:] = ray.options["no_hit_value"]
+        ray.distances[0] = 4.0
+        ranges = b.lidar_ranges("r1", "lidar", lidar)
+        assert ranges is not None
+        self.assertEqual(float(ranges[0]), 4.0)
+        self.assertTrue(np.isinf(ranges[1:]).all())
+        self.assertIsNone(b.lidar_ranges("r1", "nope", lidar))
 
 
 class KeptLinksTest(unittest.TestCase):

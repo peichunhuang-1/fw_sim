@@ -119,6 +119,58 @@ def check_gps(e: dict[str, Any], where: str) -> None:
             raise RobotError(f"{where}: noise.{k} must be a number >= 0 (sigma in m)")
 
 
+CAMERA_WIDTH, CAMERA_HEIGHT, CAMERA_FOV = 640, 480, 90.0  # a camera / depth entry without them
+
+
+def check_camera(e: dict[str, Any], where: str) -> None:
+    """A camera or depth entry: an ideal pinhole (no distortion) of width x height px, given either by `fov`
+    (horizontal, degrees, square pixels, centred) or by `intrinsics: {fx, fy, cx, cy}` (pixels, as CameraInfo's K:
+    cx, cy default to the image's centre), not both."""
+    for key, default in (("width", CAMERA_WIDTH), ("height", CAMERA_HEIGHT)):
+        v = e.get(key, default)
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 16384:
+            raise RobotError(f"{where}: {key} must be a whole number of pixels in [1, 16384], got {_show(v)}")
+    if "fov" in e:
+        if "intrinsics" in e:
+            raise RobotError(f"{where}: give fov or intrinsics, not both (intrinsics: {{fx, fy, cx, cy}} decides fov)")
+        if not _number(e["fov"]) or not 1 <= e["fov"] <= 170:
+            raise RobotError(f"{where}: fov is the horizontal field of view in degrees [1, 170], got {_show(e['fov'])}")
+    k = e.get("intrinsics")
+    if k is None:
+        return
+    if not isinstance(k, dict) or set(k) - {"fx", "fy", "cx", "cy"} or not {"fx", "fy"} <= set(k):
+        raise RobotError(f"{where}: intrinsics is {{fx, fy, cx, cy}} in pixels (fx and fy required)")
+    for name in ("fx", "fy"):
+        if not _number(k[name]) or k[name] <= 0:
+            raise RobotError(f"{where}: intrinsics.{name} must be a focal length > 0 in pixels, got {_show(k[name])}")
+    for name, size in (("cx", e.get("width", CAMERA_WIDTH)), ("cy", e.get("height", CAMERA_HEIGHT))):
+        if name in k and (not _number(k[name]) or not 0 <= k[name] <= size):
+            raise RobotError(f"{where}: intrinsics.{name} must be in [0, {size}] pixels, got {_show(k[name])}")
+
+
+def camera_model(e: dict[str, Any]) -> dict[str, float]:
+    """The pinhole a camera / depth entry describes: width, height (px), fx, fy, cx, cy (px; CameraInfo's K), and
+    hfov, vfov (degrees) through the optical axis' sides (as the image's when centred). Every backend renders this."""
+    w, h = int(e.get("width", CAMERA_WIDTH)), int(e.get("height", CAMERA_HEIGHT))
+    k = e.get("intrinsics")
+    if k is not None:
+        fx, fy = float(k["fx"]), float(k["fy"])
+        cx, cy = float(k.get("cx", w / 2)), float(k.get("cy", h / 2))
+    else:
+        fx = fy = w / 2 / math.tan(math.radians(float(e.get("fov") or CAMERA_FOV)) / 2)
+        cx, cy = w / 2, h / 2
+    return {
+        "width": w,
+        "height": h,
+        "fx": fx,
+        "fy": fy,
+        "cx": cx,
+        "cy": cy,
+        "hfov": math.degrees(2 * math.atan(w / 2 / fx)),
+        "vfov": math.degrees(2 * math.atan(h / 2 / fy)),
+    }
+
+
 def gps_noise(e: dict[str, Any]) -> tuple[float, float]:
     n = e.get("noise") or {}
     return float(n.get("horizontal", 0.0)), float(n.get("vertical", 0.0))
@@ -427,6 +479,8 @@ def check_robot(
                 raise RobotError(f"{where}: rate must be a positive number of Hz")
             if kind == "gps":
                 check_gps(e, where)
+            if kind in ("camera", "depth"):
+                check_camera(e, where)
             out[n] = dict(e)
         return out
 

@@ -244,3 +244,38 @@ cases:
   - case: a noise axis that is not horizontal or vertical
     robot: { sensors: { gps: { kind: gps, rate: 5, noise: { up: 1 } } } }
     error: "sensors.gps: noise is {horizontal, vertical} (sigma in m)"
+
+  # camera / depth: an ideal pinhole, by fov or by intrinsics
+  - case: a camera with its defaults (640 x 480, fov 90)
+    robot: { sensors: { cam: { kind: camera, frame: cam_link, rate: 20 } } }
+    expect: { sensors: [cam] }
+  - case: a camera by fov
+    robot: { sensors: { cam: { kind: camera, rate: 20, width: 752, height: 480, fov: 70 } } }
+    expect: { sensors: [cam] }
+  - case: a depth camera by intrinsics
+    robot: { sensors: { d: { kind: depth, rate: 10, width: 752, height: 480, intrinsics: { fx: 458.6, fy: 457.3, cx: 367.2, cy: 248.4 } } } }
+    expect: { sensors: [d] }
+  - case: intrinsics with the centre left out
+    robot: { sensors: { cam: { kind: camera, intrinsics: { fx: 400, fy: 400 } } } }
+    expect: { sensors: [cam] }
+  - case: fov and intrinsics both
+    robot: { sensors: { cam: { kind: camera, fov: 90, intrinsics: { fx: 400, fy: 400 } } } }
+    error: "sensors.cam: give fov or intrinsics, not both"
+  - case: a fov out of range
+    robot: { sensors: { cam: { kind: camera, fov: 180 } } }
+    error: "sensors.cam: fov is the horizontal field of view in degrees [1, 170]"
+  - case: a width that is not whole
+    robot: { sensors: { cam: { kind: camera, width: 64.5 } } }
+    error: "sensors.cam: width must be a whole number of pixels in [1, 16384]"
+  - case: intrinsics without fy
+    robot: { sensors: { cam: { kind: camera, intrinsics: { fx: 400 } } } }
+    error: "sensors.cam: intrinsics is {fx, fy, cx, cy} in pixels (fx and fy required)"
+  - case: intrinsics with an unknown key
+    robot: { sensors: { cam: { kind: camera, intrinsics: { fx: 400, fy: 400, k1: 0.1 } } } }
+    error: "sensors.cam: intrinsics is {fx, fy, cx, cy} in pixels"
+  - case: a focal length that is not > 0
+    robot: { sensors: { cam: { kind: camera, intrinsics: { fx: 0, fy: 400 } } } }
+    error: "sensors.cam: intrinsics.fx must be a focal length > 0 in pixels"
+  - case: a centre outside the image
+    robot: { sensors: { cam: { kind: depth, width: 64, height: 48, intrinsics: { fx: 40, fy: 40, cy: 50 } } } }
+    error: "sensors.cam: intrinsics.cy must be in [0, 48] pixels"

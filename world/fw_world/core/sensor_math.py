@@ -6,7 +6,9 @@ so sensor semantics remain identical regardless of which physics engine runs und
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -63,3 +65,70 @@ def colorize_depth(depth_m: np.ndarray, near_m: float = 0.2, far_m: float = 10.0
     rgb = _TURBO_LUT[idx]
     rgb[~valid] = 0
     return rgb
+
+
+def camera_hfov(entry: dict[str, Any]) -> float:
+    """A camera or depth entry's horizontal field of view (degrees; protocol.camera_model)."""
+    from .. import protocol
+
+    return protocol.camera_model(entry)["hfov"]
+
+
+def vertical_fov(hfov_deg: float, width: int, height: int) -> float:
+    """The vertical field of view (degrees) of a pinhole image `width` x `height` whose horizontal one is `hfov_deg`."""
+    return math.degrees(2.0 * math.atan(height / width * math.tan(math.radians(hfov_deg) / 2.0)))
+
+
+def camera_intrinsics(width: int, height: int, hfov_deg: float) -> list[float]:
+    """Row-major 3x3 K of a square-pixel pinhole camera centred on its image (sensor_msgs/CameraInfo.k)."""
+    f = width / 2.0 / math.tan(math.radians(hfov_deg) / 2.0)
+    return [f, 0.0, width / 2.0, 0.0, f, height / 2.0, 0.0, 0.0, 1.0]
+
+
+def camera_k(entry: dict[str, Any]) -> list[float]:
+    """CameraInfo.k of a camera or depth entry (protocol.camera_model: its fov or its intrinsics)."""
+    from .. import protocol
+
+    m = protocol.camera_model(entry)
+    return [m["fx"], 0.0, m["cx"], 0.0, m["fy"], m["cy"], 0.0, 0.0, 1.0]
+
+
+def camera_view_spec(ns: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """A follow view riding on a camera entry's frame, looking along its +x (REP-103), with its horizontal fov."""
+    return {
+        "follow": ns,
+        "link": entry.get("frame"),
+        "mode": "full",
+        "offset": [0.0, 0.0, 0.0],
+        "look_at": [1.0, 0.0, 0.0],
+        "fov": camera_hfov(entry),
+    }
+
+
+class DepthColorizer:
+    """Depth to false colour for a viewer, from 0 to the far end of what it sees, smoothed (it does not flicker):
+    the same mapping as Isaac's CameraView."""
+
+    def __init__(self) -> None:
+        self.far: float | None = None
+
+    def __call__(self, depth_m: np.ndarray) -> np.ndarray:
+        d = np.asarray(depth_m, dtype=np.float32)
+        seen = d[::4, ::4]
+        seen = seen[np.isfinite(seen) & (seen > 0)]
+        far = float(seen.max()) if seen.size else 10.0
+        self.far = far if self.far is None else self.far + 0.2 * (far - self.far)
+        return colorize_depth(d, near_m=0.0, far_m=max(0.5, self.far))
+
+
+def rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
+    """Every row of `v` (Nx3) rotated by the unit quaternion `q` (xyzw)."""
+    x, y, z, w = (float(c) for c in q)
+    r = np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+    return np.asarray(v, dtype=float) @ r.T

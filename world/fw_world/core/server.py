@@ -18,6 +18,7 @@ from ..coordination import LockstepGate, ResetWait
 from ..participants import Participants
 from .interfaces import SimBackend
 from .ros_bridge import CoreRosBridge
+from .sensor_sampler import SensorSampler
 from .view_manager import DRAG_EVERY_S, DRAG_HOLD_S, IDLE_EVERY_S, VIEW_EVERY_S, VIEW_PORTS, OpenHttpView, ViewManager
 
 __all__ = [
@@ -154,6 +155,8 @@ class GenericWorldServer:
         self.renders_per_s = 0.0
 
         self.backend.startup(world_ir)
+        self.sampler = SensorSampler(self.backend)
+        self.sampler.rebuild()
 
         if cfg.use_ros:
             from ..ros_io import RosIO, data_qos
@@ -165,6 +168,7 @@ class GenericWorldServer:
                 data_qos(),
                 self.geo_origin,
                 on_callback=self.ros.note_callback,
+                sampler=self.sampler,
             )
             self.ros_bridge.rebuild()
         else:
@@ -180,6 +184,7 @@ class GenericWorldServer:
             view_port=cfg.view_port,
             views_spec=dict(world_ir.get("views") or {}),
             broadcast=lambda ev: self.control.broadcast(ev),
+            sampler=self.sampler,
         )
 
     @property
@@ -204,7 +209,15 @@ class GenericWorldServer:
         return self.views.spec_for(name)
 
     def _tick_views(self, now: float) -> None:
-        self.views.tick(now, paused=self.paused, t_ns=self.t_ns, cost=self.cost)
+        self.views.tick(
+            now,
+            paused=self.paused,
+            t_ns=self.t_ns,
+            cost=self.cost,
+            k=self.k,
+            dt=self.dt,
+            rtf_target=self.rtf_target if self.mode == "realtime" else 0.0,
+        )
 
     def log(self, text: str, level: str = "info") -> None:
         line = f"[fw_sim t={self.t_ns / 1e9:.3f}s k={self.k} epoch={self.epoch}] {text}"
@@ -213,7 +226,9 @@ class GenericWorldServer:
 
     def publish_world(self) -> None:
         if self.ros_bridge is not None:
-            self.ros_bridge.rebuild()
+            self.ros_bridge.rebuild()  # rebuilds the sampler too
+        else:
+            self.sampler.rebuild()
         msg = protocol.world_message(
             self.name,
             self.mode,
@@ -286,6 +301,7 @@ class GenericWorldServer:
         self.views.mark_dirty()
         if self.ros_bridge is not None:
             self.ros_bridge.reset(self.epoch)
+        self.sampler.reset()
         self.gate.reset()
         self.k, self.t_ns = 0, 0
         self.rate_window = (time.monotonic(), 0)
@@ -483,6 +499,11 @@ class GenericWorldServer:
         self.t_ns += self.dt_ns
         if self.ros_bridge is not None:
             self.ros_bridge.publish_step(self.backend.export_state(self.t_ns), self.k, self.dt)
+        else:
+            wanted = self.views.wanted_cameras()  # no ROS 2: sample only the cameras a viewer shows
+            if wanted:
+                t_ns = self.t_ns
+                self.sampler.step(self.k, self.dt, t_ns, lambda: self.backend.export_state(t_ns), wanted=wanted)
         self.ros.publish_clock(self.t_ns)
         self.cost.step += t1 - t0
         self.cost.steps += 1
@@ -497,7 +518,7 @@ class GenericWorldServer:
             self.renders_per_s = self.cost.renders / (now - start)
             self.cost.reset()
             if not self.paused and self.mode == "realtime":
-                self.views.pace(self.rtf, self.rtf_target)
+                self.views.pace(self.rtf, self.rtf_target, self.dt)
             views = self.views.take_stats(now - start)
             self.control.broadcast(
                 {
@@ -533,7 +554,7 @@ class GenericWorldServer:
             now = time.monotonic()
             self._prune_participants(now)
             self.measure(now)
-            self.views.tick(now, paused=self.paused, t_ns=self.t_ns, cost=self.cost)
+            self._tick_views(now)
             if self.reset_wait.pending:
                 finished, lines = self.reset_wait.check(self.participants.keys(), self._received_counts(), now)
                 for line in lines:

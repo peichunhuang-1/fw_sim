@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -113,6 +114,58 @@ class MuJoCoBackendRealTest(unittest.TestCase):
         p2, q2 = b.link_pose("r2")
         self.assertAlmostEqual(float(p2[1]), -1.5, places=3)
         self.assertAlmostEqual(float(q2[2]), math.sin(math.pi / 4), places=3)
+        b.shutdown()
+
+    def test_real_lidar_ranges_from_its_frame(self):
+        from fw_world.perception import Lidar
+
+        b = MuJoCoBackend()
+        b.startup(self._world_ir())
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 360, "range_max": 10.0}, "r1", None)
+        ranges = b.lidar_ranges("r1", "lidar", lidar)
+        assert ranges is not None
+        self.assertEqual(ranges.shape, (360,))
+        p, _ = b.link_pose("r1", "lidar_link")
+        ahead = 180  # angle_min is -pi: ray 180 looks along +x, at the wall's face (x = 2.9)
+        self.assertAlmostEqual(float(ranges[ahead]), 2.9 - float(p[0]), places=2)
+        self.assertTrue(np.isinf(ranges[0]), "behind: nothing within range")
+        self.assertGreater(float(np.min(ranges)), 0.3, "the rover itself is left out")
+        # a lidar inside its own body still sees the wall: rays go on through the robot
+        lidar_in = Lidar("lidar", {"kind": "lidar", "samples": 4, "range_min": 0.0}, "r1", None)
+        b._robots_meta["r1"]["robot"]["sensors"]["lidar"] = {**b.sensor_entries("r1")["lidar"], "frame": "base_link"}
+        r_in = b.lidar_ranges("r1", "lidar", lidar_in)
+        assert r_in is not None
+        base, _ = b.link_pose("r1", "base_link")
+        self.assertAlmostEqual(float(r_in[2]), 2.9 - float(base[0]), places=2)  # ray 2 of 4 from -pi: +x
+        b.shutdown()
+
+    def test_real_sensor_camera_and_depth_if_gl_available(self):
+        # the robot's cameras are its own (fixed on their links): a depth one is declared beside the rover's camera
+        with tempfile.TemporaryDirectory() as d:
+            os.symlink(os.path.join(os.path.dirname(ROVER_YAML), "urdf"), os.path.join(d, "urdf"))
+            with open(ROVER_YAML) as f:
+                text = f.read()
+            extra = "  range:  { kind: depth, frame: cam_link, rate: 10, width: 64, height: 48 }\n"
+            text = text.replace("sensors:\n", "sensors:\n" + extra, 1)
+            with open(os.path.join(d, "robot.yaml"), "w") as f:
+                f.write(text)
+            ir = self._world_ir()
+            ir["robots"]["r1"]["robot_yaml"] = os.path.join(d, "robot.yaml")
+            b = MuJoCoBackend()
+            b.startup(ir)
+        cam = {"kind": "camera", "frame": "cam_link", "width": 64, "height": 48}
+        try:
+            rgb = b.render_sensor("r1", "front", cam, 7)
+        except Exception as e:
+            self.skipTest(f"offscreen GL context unavailable in this environment: {e}")
+        assert rgb is not None
+        self.assertEqual((rgb.kind, rgb.data.shape, rgb.data.dtype, rgb.t_ns), ("camera", (48, 64, 3), np.uint8, 7))
+        depth = b.render_sensor("r1", "range", {**cam, "kind": "depth"}, 7)
+        assert depth is not None
+        self.assertEqual((depth.data.shape, depth.data.dtype), ((48, 64), np.float32))
+        p, _ = b.link_pose("r1", "cam_link")
+        centre = float(depth.data[24, 32])  # straight ahead, to the wall's face
+        self.assertAlmostEqual(centre, 2.9 - float(p[0]), delta=0.05)
         b.shutdown()
 
     def test_real_offscreen_rendering_if_gl_available(self):

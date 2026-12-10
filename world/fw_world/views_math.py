@@ -28,6 +28,7 @@ __all__ = [
     "MOUNT",
     "ORPHAN_S",
     "Pacer",
+    "SimRate",
     "SIZES",
     "Smoother",
     "VIEWS_PRIM",
@@ -147,21 +148,82 @@ def realtime_grid_rate(grid: float | None, target_fps: float, rtf_target: float)
 
 
 class Pacer:
-    """The rate the views render at in realtime: they give way to the simulation. Once a second: while the world runs
-    slower than its rtf target, the rate drops by a third (down to FPS_MIN); while it keeps up, it climbs 5 fps a
-    second (up to FPS_MAX). rtf 0 (as fast as it can): FPS_UNPACED."""
+    """The rate the views render at in realtime: they give way to the simulation. Once a second (update):
+    - the world runs slower than its rtf target: the rate drops by a third (on a camera grid, `quantum`: one step of
+      it, 60 -> 40), down to FPS_MIN. If it had only just climbed to that rate (within PROBE_S), the rate was too
+      much: it becomes a ceiling, tried again only after a hold (HOLD_START s, doubling at each failure up to HOLD_MAX),
+      so the views do not climb into it every few seconds and stutter. A rate it had kept for longer fell behind for
+      a moment (a view opened, a shader compiled): it climbs back at once;
+    - it keeps up: the rate climbs 5 fps a second (on a grid: one step of it), up to FPS_MAX; below a ceiling while
+      that is held. Kept up STABLE_S s at the ceiling: forgotten.
+    rtf 0 (as fast as it can): FPS_UNPACED."""
+
+    HOLD_START, HOLD_MAX, STABLE_S, PROBE_S = 10, 120, 30, 3
 
     def __init__(self) -> None:
         self.fps = FPS_START
+        self.ceiling: float | None = None  # the rate it last failed to keep after climbing to it
+        self.hold = 0  # updates left before it tries the ceiling again
+        self.backoff = self.HOLD_START  # the next hold
+        self.kept = 0  # updates in a row it kept up at the ceiling
+        self.at_rate = 0  # updates since the rate last went up
 
-    def update(self, rtf: float, target: float) -> float:
+    def update(self, rtf: float, target: float, quantum: float | None = None) -> float:
         if not target:
             self.fps = FPS_UNPACED
-        elif rtf < 0.95 * target:
-            self.fps = max(FPS_MIN, self.fps * 0.7)
+            return self.fps
+        q = quantum if quantum and quantum > 0 else None
+        if rtf < 0.95 * target:
+            self.kept = 0
+            if self.at_rate <= self.PROBE_S:  # it had just climbed here: this rate is too much for now
+                self.ceiling = self.fps
+                self.hold, self.backoff = self.backoff, min(self.HOLD_MAX, 2 * self.backoff)
+            lower = (math.floor(self.fps / q + 1e-9) - 1) * q if q else self.fps * 0.7
+            self.fps = max(FPS_MIN, lower)
+            self.at_rate = self.PROBE_S + 1  # a drop is no climb: falling further is not a new failure
         elif rtf >= 0.97 * target:
-            self.fps = min(FPS_MAX, self.fps + 5.0)
+            if self.ceiling is not None and self.fps >= self.ceiling:  # it holds the rate it once failed at
+                self.kept += 1
+                if self.kept >= self.STABLE_S:
+                    self.ceiling, self.backoff, self.kept = None, self.HOLD_START, 0
+            nxt = (math.floor(self.fps / q + 1e-9) + 1) * q if q else self.fps + 5.0
+            if self.hold > 0:
+                self.hold -= 1
+                if self.ceiling is not None:
+                    nxt = min(nxt, max(self.fps, self.ceiling - (q or 5.0)))
+            nxt = min(FPS_MAX, nxt)
+            self.at_rate = 0 if nxt > self.fps else self.at_rate + 1
+            self.fps = nxt
+        else:
+            self.at_rate += 1
         return self.fps
+
+
+class SimRate:
+    """The rate (Hz of simulated time) of the frames a view showed over a window, measured from their stamps:
+    (frames - 1) / (last stamp - first stamp). A camera on a 20 Hz grid reads 20.0 whatever the wall clock does (its
+    wall fps counts how many of them landed in a wall second, 19 to 21). None: fewer than two stamps apart."""
+
+    def __init__(self) -> None:
+        self.first: int | None = None
+        self.last: int | None = None
+        self.n = 0
+
+    def note(self, t_ns: int | None) -> None:
+        if t_ns is None or t_ns == self.last:
+            return
+        if self.first is None or self.last is None or t_ns < self.last:  # a reset: the clock went back
+            self.first, self.n = t_ns, 0
+        self.last = t_ns
+        self.n += 1
+
+    def take(self) -> float | None:
+        """The window's rate, and a new window from the last stamp on."""
+        rate = None
+        if self.n >= 2 and self.first is not None and self.last is not None and self.last > self.first:
+            rate = round((self.n - 1) * 1e9 / (self.last - self.first), 2)
+        self.first, self.n = self.last, (1 if self.last is not None else 0)
+        return rate
 
 
 def turbo(n: int = 256) -> np.ndarray:

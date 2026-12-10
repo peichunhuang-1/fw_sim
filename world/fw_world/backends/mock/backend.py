@@ -18,6 +18,7 @@ from ...core.interfaces import (
     BodyPose,
     RobotState,
     SceneState,
+    SensorFrame,
     ViewFrame,
 )
 from ..base import SceneBackedSimBackend, flatten_objects, rgba_from_spec
@@ -174,6 +175,17 @@ class MockBackend(SceneBackedSimBackend):
         if r is None:
             return None
         return np.array(r.pos, dtype=float), km.yaw_quat(r.yaw_rad)
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        """camera: the top-down map; depth: a wall 5 m ahead everywhere (the pipeline, not the picture, is tested)."""
+        if entry["kind"] == "depth":
+            w, h = int(entry.get("width", 640)), int(entry.get("height", 480))
+            return SensorFrame("depth", np.full((h, w), 5.0, dtype=np.float32), t_ns)
+        return super().render_sensor(ns, name, entry, t_ns)
+
+    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
+        """Nothing within range: an empty world for the lidar."""
+        return np.full(lidar.n, np.inf, dtype=np.float32) if ns in self._kin else None
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame:
         """Render a crisp top-down synthetic 2D map (1 m grid, cyan boxes, orange robots)."""

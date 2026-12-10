@@ -183,6 +183,48 @@ class Rules(unittest.TestCase):
         self.assertEqual(p.fps, v.FPS_MAX)
         self.assertEqual(p.update(3.0, 0.0), v.FPS_UNPACED)  # rtf 0: no target to keep
 
+    def test_pacer_steps_on_the_camera_grid(self):
+        p = v.Pacer()
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 40.0)  # 30 -> the next whole step of the grid
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)
+        self.assertEqual(p.update(0.85, 1.0, quantum=20.0), 40.0)  # one step down, not 60 * 0.7 = 42
+        self.assertEqual(p.ceiling, 60.0)
+
+    def test_pacer_does_not_stutter_against_its_ceiling(self):
+        """Two RTX cameras at 20 Hz: 40 fps keeps up, 60 does not. It used to try 60 every 4 s (30-40 fps,
+        jittering); now it holds 40 and tries 60 again after 10, 20, 40, 80, 120 s."""
+        p = v.Pacer()
+        rates, probes = [], 0
+        for _ in range(300):  # five minutes, an update a second
+            rtf = 0.85 if p.fps >= 60.0 else 1.0
+            probes += rtf < 1.0
+            rates.append(p.update(rtf, 1.0, quantum=20.0))
+        self.assertEqual(probes, 6)  # at about 2, 13, 34, 75, 156, 277 s (it used to be every 4 s: ~60)
+        self.assertGreater(rates[30:].count(40.0) / len(rates[30:]), 0.95)
+
+    def test_pacer_forgets_a_ceiling_it_holds(self):
+        p = v.Pacer()
+        p.update(1.0, 1.0, quantum=20.0)
+        p.update(1.0, 1.0, quantum=20.0)
+        p.update(0.8, 1.0, quantum=20.0)  # 60 failed once (something else was busy)
+        for _ in range(v.Pacer.HOLD_START):
+            self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 40.0)  # held below it
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)  # tries it again, and holds it
+        for _ in range(v.Pacer.STABLE_S):
+            p.update(1.0, 1.0, quantum=20.0)
+        self.assertIsNone(p.ceiling)
+        self.assertEqual(p.backoff, v.Pacer.HOLD_START)
+
+    def test_pacer_climbs_back_after_a_moment_behind(self):
+        """A view opened (a stall of a second) at a rate it had kept: no ceiling, back up at once."""
+        p = v.Pacer()
+        for _ in range(10):
+            p.update(1.0, 1.0, quantum=20.0)
+        self.assertEqual(p.fps, 60.0)
+        p.update(0.8, 1.0, quantum=20.0)
+        self.assertEqual((p.fps, p.ceiling), (40.0, None))
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)
+
     def test_turbo(self):
         t = v.turbo()
         self.assertEqual(t.shape, (256, 3))

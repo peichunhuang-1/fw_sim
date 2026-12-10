@@ -129,11 +129,24 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 | `joints` | joint_state | `/r1/joints` | 每個 physics step 一次（500 Hz），四個輪子 fl、fr、rl、rr |
 | `odom` | odometry | `/r1/odom` | 50 Hz，`odom` 的原點是機器人第一次出現的位置 |
 | `gps` | gps | `/r1/gps` | 5 Hz，NavSatFix，`gps_link` 在世界中的位置加上高斯雜訊（水平 0.5 m、垂直 1 m），用 `world.yaml` 的 `geo_origin` 換算成經緯度 |
-| `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8。stamp 是畫面那一刻的時間；影像晚一個 render（0.1 s）才送出，像真的相機有一個 frame 的延遲 |
+| `front` | camera | `/r1/front`、`/r1/front/camera_info` | 10 Hz，64×48 rgb8，水平視角 90°（見下面的「相機的內參」）。stamp 是畫面那一刻的模擬時間 |
 | `lidar` | lidar | `/r1/lidar` | 10 Hz，一圈 360 點的 PointCloud2（只有打到東西的點，在 `lidar_link` 的座標裡）。掃描是那一步的場景，打到的是碰撞形狀（物理碰得到的東西），看不到自己這台機器人。多層：在 robot.yaml 的這一項加 `channels: 16`（層數）與 `vertical_fov: 30`（上下總角度，度）；其他可設的有 `samples`（每圈點數，預設 360）、`fov`（水平角度，預設 360）、`range_min`（0.1 m）、`range_max`（30 m）、`scan: true`（改送 LaserScan，只能一層） |
 | `wheels` | joint_velocity | `/r1/wheels/cmd` | 輪速（rad/s），下一步生效，維持到下一筆命令 |
 | `base` | base_twist | `/r1/base/cmd` | 直接給車身速度（運動學）；送全 0 會停下並放開，輪子才推得動 |
 | `base_link` | truth | `/r1/truth/base_link` | 每步一次，真值 pose 與速度（`world` → `base_link`） |
+
+### 相機的內參
+
+robot.yaml 的 `camera` 與 `depth` 都是理想的針孔相機（沒有畸變），三個後端 render 出來的投影都一樣：
+
+- `width`、`height`：像素，預設 640×480。
+- 視野二選一，不能同時寫：
+  - `fov: 70`：水平視角（度，1–170），預設 90；像素是正方形，主點在影像中心。
+  - `intrinsics: { fx: 458.6, fy: 457.3, cx: 367.2, cy: 248.4 }`：像素為單位，和 CameraInfo 的 K 一樣；`cx`、`cy` 省略時是影像中心。要模擬某一台真的相機，就把它標定出來的 K 寫在這裡。
+- 相機固定在 `frame` 那個 link 上，跟著它一起轉（包括車身傾斜）。link 的 +x 是光軸，+y 是影像的左邊，+z 是上面。
+- 每張影像都會一起發 `<topic>/camera_info`：`K` 就是上面的內參，`D` 全為 0（plumb_bob），`frame_id` 是 `frame`。fw 那邊的 SLAM（例如 ORB-SLAM3）應該從 `camera_info` 讀內參，不要另外寫死一份。
+- depth 是 32FC1，沿光軸的距離（m）；沒打到東西的像素是 inf。
+- 沒有 fw 連進來（沒有 ROS 訂閱者）時，相機一樣按自己的 rate 拍，panel 照樣看得到。
 
 範例 rover 的 robot.yaml 也有 `hardware:`（輪半徑 60 mm、輪距 0.34 m、輪子最高 30 rad/s）。這一段是機器人的硬體參數，由機器人的作者命名，每項有 `value`、`unit`、`doc`：
 - 數字一定要有單位，單位只能是 m cm mm rad deg s ms kg m/s rad/s rpm N N*m A V Hz，或 1（無單位）；數字的 list 整串共用一個單位。
@@ -157,14 +170,14 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
     - `smooth` 是平滑的時間常數（模擬時間的秒）。
   - 兩種都可以加 `fov`：水平視角，單位是度，預設 70。
   - Views 標題列的 **+**（Add a view…）會幫你寫一個進 `world.yaml`，每一項都寫出來，方便直接改。
-- 機器人的 camera 與 depth（`r1/front`）：顯示它發布的那一張，世界不會為它多 render。
+- 機器人的 camera 與 depth（`r1/front`）：顯示它拍的那一張（和 ROS 發出去的是同一張），世界不會為它多 render；只有暫停中、或 lockstep 還沒有 fw 連進來時，打開它會 render 一張，讓你看到現在的畫面。
   - 小的影像會放大整數倍。
   - depth 用假色顯示：近的藍、遠的紅。
 
 只有 panel 看得到的時候，世界才 render 那個視角。關掉 panel，或切到別的分頁讓它被蓋住，世界就不再 render；再看到它時會重新打開。
 
 - `world.yaml` 的 `views:` 在世界跑著時存檔就生效，因為它不是模擬，不用等暫停。
-- realtime 時，視角會讓路給模擬：世界跑得比 `fwSim.rtf` 慢的話，視角就降低 fps，從 30 降到最低 5。剛打開一個視角時，模擬會停頓一次約 0.2 秒。
+- realtime 時，視角會讓路給模擬：世界跑得比 `fwSim.rtf` 慢的話，視角就降低 fps，從 30 開始，最高 60、最低 5。機器人有相機時，fps 只會是相機 render 格子的整數倍（例如 20 Hz 的相機：20、40、60），所以一次跳一格；某一格跟不上，會先停在下一格，過一陣子再試。剛打開一個視角時，模擬會停頓一次約 0.2 秒。
 - lockstep 時，視角只在模擬時間的格子上 render。機器人有 5 Hz 以上的相機時，視角只跟著相機的 render 一起更新，所以開不開視角，相機的影像都一樣。
 - 暫停時，畫面停在暫停的那一刻。打開或修改視角、或場景有變動時才 render，沒有變動就完全不 render。用滑鼠拖曳自由視角時，暫停中也約 30 fps 更新，放開後就停。
 - 解析度跟著 panel 大小，在 640×360、960×540、1280×720 之間選。
@@ -218,7 +231,7 @@ robots:
 | 世界停著不動（lockstep） | 上一個 lockstep 的 launch 已經結束，世界停在那一步等下一個；或 launch 的框還沒全部連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
 | 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
-| 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示目前的 fps；縮小 panel 會用較小的解析度。 |
+| 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。 |
 
 除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
 

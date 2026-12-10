@@ -35,6 +35,7 @@ from .views_math import (
     VIEW_PORTS,
     VIEWS_PRIM,
     Pacer,
+    SimRate,
     Smoother,
     km,
     lockstep_period,
@@ -287,7 +288,9 @@ class CameraView:
         self.w, self.h = cam.w * self.s, cam.h * self.s
         self.shot: int | None = None
         self.far: float | None = None
-        self.dirty = False
+        # no frame of the camera's in the view yet (just opened, or a new epoch): while the world is idle, it renders
+        # once for it (as MuJoCo's and Genesis's views do), else the next published frame comes
+        self.dirty = True
 
     def gone(self, world: Any) -> str | None:
         s = world.sensors.get(self.ns)
@@ -302,7 +305,7 @@ class CameraView:
         i = stream.target()
         if i is None:
             return None
-        self.shot = c.shot
+        self.shot, self.dirty = c.shot, False
         wp, dev = stream.wp, stream.bufs[i].device
         if self.kind == "depth":
             d = np.asarray(c.last, dtype=np.float32)
@@ -344,6 +347,7 @@ class Open:
         self.moved = 0.0
         self.frames = 0
         self.dropped0 = 0
+        self.sim_rate = SimRate()  # its frames per simulated second, from their stamps
 
 
 class Views:
@@ -363,6 +367,7 @@ class Views:
         self.render_s = 0.0
         self.renders = 0
         self.next_idle = 0.0
+        self.next_camera = 0.0
         self.next_check = 0.0
         self.wp: Any = None
         self.device: Any = None
@@ -633,6 +638,8 @@ class Views:
             v.stream.push(i, now, sync_event=True)
             v.pushed = now
             v.frames += 1
+            # the frame's simulated time: a camera's image is stamped with its shot, a spectator's is this render's
+            v.sim_rate.note(v.source.shot if isinstance(v.source, CameraView) else self.world.t_ns)
 
     def idle(self) -> bool:
         """Not stepping, and nothing it waits for minds a render: paused, or lockstep with no fw launch."""
@@ -657,6 +664,8 @@ class Views:
             _, _, pushed_at = v.stream.stats()
             if now - pushed_at > KEEPALIVE_S:
                 v.stream.again(now)
+        if self.idle():
+            self.show_cameras(now)
         dirty = [v for v in self.spectators() if v.source.dirty]
         if not dirty or not self.idle():
             return
@@ -674,6 +683,31 @@ class Views:
             for v in self.spectators():
                 v.source.dirty = False
 
+    def show_cameras(self, now: float) -> None:
+        """While idle: a robot camera's view with no frame of it yet gets one rendered now (the world does not step,
+        so nothing would publish one), stamped with the world's simulated time."""
+        want = [v for v in self.open.values() if isinstance(v.source, CameraView) and v.source.dirty]
+        if not want or now < self.next_camera:
+            return
+        self.next_camera = now + IDLE_EVERY_S
+        # twice: the annotators hold the frame one render behind
+        self.world.render()
+        self.world.render()
+        pushed: list[tuple[Open, int]] = []
+        for v in want:
+            c = v.source.cam
+            if self.guarded(v, "reading its camera", c.read) is None:
+                continue
+            c.shot = self.world.t_ns
+            if v.source.shot == c.shot:
+                v.source.shot = None
+            i = self.guarded(v, "its frame", v.source.frame, self.kernels, v.stream, self.lut)
+            if i is not None:
+                pushed.append((v, i))
+        self.send(pushed, now)
+        for v, _ in pushed:
+            v.sim_rate = SimRate()  # off the camera's grid: its rate counts the samples it publishes, not this one
+
     def take_stats(self, window_s: float) -> dict[str, dict[str, Any]]:
         """Where an open view's frames go in the world over the window (the world's tick)."""
         render_ms = round(1e3 * self.render_s / self.renders, 1) if self.renders else 0.0
@@ -683,6 +717,7 @@ class Views:
             _, dropped, _ = v.stream.stats()
             out[name] = {
                 "fps": round(v.frames / window_s, 1) if window_s > 0 else 0.0,
+                "sim_hz": v.sim_rate.take(),
                 "render_ms": render_ms,
                 "encode_ms": None,
                 "kib": None,
@@ -693,11 +728,13 @@ class Views:
 
     def pace(self, rtf: float, target: float) -> None:
         if self.spectators() and self.world.mode == "realtime" and not self.world.paused:
-            self.pacer.update(rtf, target)
+            # on the cameras' render grid (due): the rate moves a whole step of it at a time (40 <-> 60, not 45, 50)
+            grid = self.world.render_grid
+            self.pacer.update(rtf, target, quantum=grid * target if grid and target > 0 else None)
 
     def reset(self) -> None:
         """A new epoch: the following views jump to where they are, not glide there."""
-        for v in self.spectators():
+        for v in self.open.values():
             if isinstance(v.source, Spectator):
                 v.source.smoother.reset()
-                v.source.dirty = True
+            v.source.dirty = True

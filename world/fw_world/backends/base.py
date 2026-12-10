@@ -268,6 +268,10 @@ class SceneBackedSimBackend(SimBackend):
     def namespaces(self) -> set[str]:
         return set(self._robots_meta)
 
+    def sensor_entries(self, ns: str) -> dict[str, dict[str, Any]]:
+        m = self._robots_meta.get(ns)
+        return dict(m["robot"]["sensors"]) if m is not None else {}
+
     def instances_describe(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for ns in sorted(self._robots_meta):

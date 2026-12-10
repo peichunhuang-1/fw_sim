@@ -104,6 +104,18 @@ class ViewFrame:
     t_ns: int
 
 
+@dataclass
+class SensorFrame:
+    """One image of a robot's camera or depth sensor, rendered at simulated time `t_ns`.
+
+    camera: `data` is HxWx3 uint8 RGB. depth: `data` is HxW float32, metres to the image plane (inf: nothing seen).
+    """
+
+    kind: str
+    data: np.ndarray
+    t_ns: int
+
+
 class PhysicsEngine(ABC):
     """Abstract physics engine interface (rigid bodies, articulations, and optional particles)."""
 
@@ -193,6 +205,15 @@ class PhysicsEngine(ABC):
         """Return (position, quat_xyzw) of a robot link in world coordinates, or None."""
         return None
 
+    def sensor_entries(self, ns: str) -> dict[str, dict[str, Any]]:
+        """robot.yaml's sensor entries (name -> entry) of instance `ns`, or {} when it is not placed."""
+        return {}
+
+    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
+        """Ranges (m; inf: nothing within range_max) along `lidar.dirs` (its frame) from robot `ns`'s lidar `name`
+        at the current physics state, or None when this engine cannot cast them."""
+        return None
+
 
 class RenderEngine(ABC):
     """Abstract rendering interface consuming `SceneState` (cameras, spectator views)."""
@@ -207,6 +228,18 @@ class RenderEngine(ABC):
     @abstractmethod
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         """Render one RGB frame (HxWx3 uint8) for a spectator view or robot camera."""
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        """Render robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now.
+
+        Default: a camera through `render_view` along its frame's +x; depth is not supported (None)."""
+        from .sensor_math import camera_view_spec
+
+        if entry["kind"] != "camera":
+            return None
+        w, h = int(entry.get("width", 640)), int(entry.get("height", 480))
+        frame = self.render_view(camera_view_spec(ns, entry), w, h, t_ns)
+        return None if frame is None else SensorFrame("camera", frame.rgb, t_ns)
 
 
 class SimBackend(PhysicsEngine, RenderEngine, ABC):

@@ -20,7 +20,9 @@ import numpy as np
 
 from ... import kinematics as km
 from ...core.asset_cache import prepare_genesis_asset
-from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
+from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
+from ... import protocol
+from ...core.sensor_math import camera_view_spec, vertical_fov
 from ...views_math import SIZES as VIEW_SIZES
 from ..base import (
     SceneBackedSimBackend,
@@ -131,6 +133,8 @@ class GenesisBackend(SceneBackedSimBackend):
         self._view_cam: Any | None = None
         self._view_cams: dict[tuple[int, int], Any] = {}
         self._view_res: tuple[int, int] = (640, 360)
+        self._sensor_cams: dict[tuple[str, str], Any] = {}  # (ns, camera/depth) -> its own Genesis camera
+        self._lidars: dict[tuple[str, str], Any] = {}  # (ns, lidar) -> gs.sensors.Raycaster on its frame
         self._missing_links: set[tuple[str, str]] = set()  # (ns, link) asked for but not in the model (said once)
 
     def capabilities(self) -> BackendCapabilities:
@@ -284,12 +288,6 @@ class GenesisBackend(SceneBackedSimBackend):
             resolutions: list[tuple[int, int]] = list(VIEW_SIZES)
             if self._view_res not in resolutions:
                 resolutions.insert(0, self._view_res)
-            for meta in self._robots_meta.values():
-                for entry in (meta["robot"].get("sensors") or {}).values():
-                    if entry.get("kind") in ("camera", "depth"):
-                        cw, ch = int(entry.get("width", 640)), int(entry.get("height", 480))
-                        if cw >= 160 and ch >= 120 and (cw, ch) not in resolutions and len(resolutions) < 6:
-                            resolutions.append((cw, ch))
             for res in resolutions:
                 self._view_cams[res] = scene.add_camera(
                     res=res,
@@ -301,9 +299,121 @@ class GenesisBackend(SceneBackedSimBackend):
             self._view_cam = self._view_cams.get(self._view_res) or next(iter(self._view_cams.values()), None)
         else:
             self._view_cam = None
+        self._add_sensor_cameras(scene)
+        self._add_lidars(gs, scene)
 
         scene.build()
+        self._apply_sensor_intrinsics()
         self._bind_robot_dofs_and_gains()
+
+    def _built_entries(self, kinds: tuple[str, ...]) -> list[tuple[str, str, dict[str, Any]]]:
+        out = []
+        for ns, meta in self._robots_meta.items():
+            sensors = meta["robot"]["sensors"]
+            for name in meta["built_sensors"]:
+                if sensors[name]["kind"] in kinds:
+                    out.append((ns, name, sensors[name]))
+        return out
+
+    def _add_sensor_cameras(self, scene: Any) -> None:
+        """A camera of its own for each robot camera/depth, at its resolution and fov (Genesis's fov is vertical)."""
+        self._sensor_cams = {}
+        if not hasattr(scene, "add_camera"):
+            return
+        for ns, name, e in self._built_entries(("camera", "depth")):
+            m = protocol.camera_model(e)
+            w, h = int(m["width"]), int(m["height"])
+            self._sensor_cams[(ns, name)] = scene.add_camera(
+                res=(w, h),
+                pos=(-4.0, -4.0, 3.0),
+                lookat=(0.0, 0.0, 0.5),
+                fov=m["vfov"],
+                near=0.01,
+                far=1000.0,
+                GUI=False,
+            )
+
+    def _apply_sensor_intrinsics(self) -> None:
+        """Genesis's camera is a centred square-pixel pinhole (one fov): after build, each robot camera's rasterizer
+        node gets the entry's own pinhole (fx, fy, cx, cy: protocol.camera_model), as CameraInfo publishes it."""
+        for (ns, name), cam in self._sensor_cams.items():
+            e = self.sensor_entries(ns).get(name)
+            node = getattr(getattr(cam, "_rasterizer", None), "_camera_nodes", {}).get(getattr(cam, "uid", None))
+            if e is None or node is None:
+                if e is not None and e.get("intrinsics"):
+                    logger.warning("genesis: %s/%s renders a centred square pinhole, not its intrinsics", ns, name)
+                continue
+            m = protocol.camera_model(e)
+            pinhole = _intrinsics_camera(m, float(cam.near), float(cam.far))
+            # the node keeps its camera (pyrender's scene indexes it); only its projection becomes the pinhole's
+            node.camera.get_projection_matrix = pinhole.get_projection_matrix
+
+    def _add_lidars(self, gs: Any, scene: Any) -> None:
+        """Each robot lidar as Genesis's own raycaster (gs.sensors.Raycaster) on its frame, casting the rays of
+        fw's lidar entry (perception.Lidar's dirs). It casts every physics step; it does not leave the robot out:
+        give range_min enough to clear the robot's own hull."""
+        from ...perception import Lidar
+
+        self._lidars = {}
+        sensors_mod = getattr(gs, "sensors", None)
+        if sensors_mod is None or not hasattr(sensors_mod, "Raycaster") or not hasattr(scene, "add_sensor"):
+            if self._built_entries(("lidar",)):
+                logger.warning("genesis: this Genesis has no gs.sensors.Raycaster: lidars publish nothing")
+            return
+        for ns, name, e in self._built_entries(("lidar",)):
+            entity = self._robot_entities.get(ns)
+            if entity is None:
+                continue
+            lidar = Lidar(name, e, ns, None)
+            link_idx = 0  # the base
+            if e.get("frame"):
+                try:
+                    link_idx = int(entity.get_link(e["frame"]).idx_local)
+                except Exception:
+                    logger.warning("genesis: %s has no link %r for lidar %s; using its base", ns, e["frame"], name)
+            sensor = scene.add_sensor(
+                sensors_mod.Raycaster(
+                    pattern=_ray_pattern(gs, lidar.dirs),
+                    entity_idx=int(entity.idx),
+                    link_idx_local=link_idx,
+                    min_range=lidar.rmin,
+                    max_range=lidar.rmax,
+                    no_hit_value=lidar.rmax + 1.0,
+                    return_points=False,
+                )
+            )
+            self._lidars[(ns, name)] = (sensor, lidar)
+
+    def lidar_ranges(self, ns: str, name: str, lidar: Any) -> np.ndarray | None:
+        found = self._lidars.get((ns, name))
+        if found is None:
+            return None
+        sensor, mine = found
+        d = _to_numpy(sensor.read().distances).reshape(-1).astype(np.float32)
+        if d.size != mine.n:
+            return None
+        return np.where((d > mine.rmax) | (d < mine.rmin) | ~np.isfinite(d), np.inf, d).astype(np.float32)
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        kind = entry["kind"]
+        cam = self._sensor_cams.get((ns, name))
+        if cam is None or kind not in ("camera", "depth"):
+            return None
+        pose = resolve_view_pose(self, camera_view_spec(ns, entry))
+        if pose is None:
+            return None
+        eye, target, up = pose
+        cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
+        out = cam.render(rgb=kind == "camera", depth=kind == "depth")
+        if kind == "camera":
+            rgb = out[0] if isinstance(out, tuple) else out
+            return None if rgb is None else SensorFrame("camera", _to_rgb_uint8(rgb), t_ns)
+        depth = out[1] if isinstance(out, tuple) else None
+        if depth is None:
+            return None
+        d = np.asarray(_to_numpy(depth), dtype=np.float32).reshape(cam.res[1], cam.res[0])
+        far = float(getattr(cam, "far", 1000.0))
+        return SensorFrame("depth", np.where((d <= 0) | (d >= 0.999 * far), np.inf, d).astype(np.float32), t_ns)
 
     def _bind_robot_dofs_and_gains(self) -> None:
         for ns, entity in self._robot_entities.items():
@@ -398,6 +508,8 @@ class GenesisBackend(SceneBackedSimBackend):
         self._robot_dofs.clear()
         self._view_cams.clear()
         self._view_cam = None
+        self._sensor_cams.clear()
+        self._lidars.clear()
 
     def _move_object_in_place(
         self,
@@ -490,6 +602,9 @@ class GenesisBackend(SceneBackedSimBackend):
         if pose is None:
             return None
         eye, target, up = pose
+        if hasattr(cam, "_fov") and view_spec.get("fov") is not None:
+            # the view's fov is horizontal; Genesis's is vertical, read at each render (rasterizer.update_camera)
+            cam._fov = vertical_fov(float(view_spec["fov"]), int(cam.res[0]), int(cam.res[1]))
         if hasattr(cam, "set_pose"):
             cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
         out = cam.render(rgb=True)
@@ -497,3 +612,29 @@ class GenesisBackend(SceneBackedSimBackend):
         if rgb is None:
             return None
         return ViewFrame(rgb=_to_rgb_uint8(rgb), t_ns=t_ns)
+
+
+def _ray_pattern(gs: Any, dirs: np.ndarray) -> Any:
+    """A gs RaycastPattern casting exactly `dirs` (Nx3, the sensor's frame) from its origin."""
+    import torch  # pyright: ignore[reportMissingImports]
+    from genesis.options.sensors.raycaster import RaycastPattern  # pyright: ignore[reportMissingImports]
+
+    class _FixedDirs(RaycastPattern):
+        def __init__(self, d: np.ndarray) -> None:
+            self._fixed = torch.as_tensor(np.asarray(d, dtype=np.float32), dtype=gs.tc_float, device=gs.device)
+            super().__init__()
+
+        def _get_return_shape(self) -> tuple[int, ...]:
+            return (int(self._fixed.shape[0]),)
+
+        def compute_ray_dirs(self) -> None:
+            self._ray_dirs[:] = self._fixed
+
+    return _FixedDirs(dirs)
+
+
+def _intrinsics_camera(m: dict[str, float], near: float, far: float) -> Any:
+    """A pyrender camera of pinhole `m` (protocol.camera_model), for its projection matrix."""
+    from genesis.ext import pyrender  # pyright: ignore[reportMissingImports]
+
+    return pyrender.IntrinsicsCamera(m["fx"], m["fy"], m["cx"], m["cy"], znear=near, zfar=far)

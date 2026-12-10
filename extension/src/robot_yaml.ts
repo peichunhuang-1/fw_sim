@@ -58,6 +58,54 @@ function checkGps(e: RobotEntry, where: string): void {
   }
 }
 
+/** A camera / depth entry, checked as world/fw_world/protocol.py's check_camera does: an ideal pinhole of
+ * width x height px, by `fov` (horizontal, degrees) or `intrinsics: {fx, fy, cx, cy}` (pixels), not both. */
+function checkCamera(e: RobotEntry, where: string): void {
+  const size: Record<string, number> = {};
+  for (const [key, dflt] of [
+    ["width", 640],
+    ["height", 480],
+  ] as const) {
+    const v = e[key] ?? dflt;
+    if (!(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 16384)) {
+      throw new RobotError(`${where}: ${key} must be a whole number of pixels in [1, 16384], got ${formatValue(v)}`);
+    }
+    size[key] = v as number;
+  }
+  if ("fov" in e) {
+    if ("intrinsics" in e) {
+      throw new RobotError(`${where}: give fov or intrinsics, not both (intrinsics: {fx, fy, cx, cy} decides fov)`);
+    }
+    if (!(isFiniteNumber(e.fov) && e.fov >= 1 && e.fov <= 170)) {
+      throw new RobotError(
+        `${where}: fov is the horizontal field of view in degrees [1, 170], got ${formatValue(e.fov)}`,
+      );
+    }
+  }
+  const k = e.intrinsics;
+  if (k === undefined || k === null) return;
+  if (
+    !isPlainObject(k) ||
+    Object.keys(k).some((n) => !["fx", "fy", "cx", "cy"].includes(n)) ||
+    !("fx" in k && "fy" in k)
+  ) {
+    throw new RobotError(`${where}: intrinsics is {fx, fy, cx, cy} in pixels (fx and fy required)`);
+  }
+  for (const n of ["fx", "fy"]) {
+    if (!(isFiniteNumber(k[n]) && k[n] > 0)) {
+      throw new RobotError(`${where}: intrinsics.${n} must be a focal length > 0 in pixels, got ${formatValue(k[n])}`);
+    }
+  }
+  for (const [n, max] of [
+    ["cx", size.width],
+    ["cy", size.height],
+  ] as const) {
+    if (n in k && !(isFiniteNumber(k[n]) && k[n] >= 0 && k[n] <= max)) {
+      throw new RobotError(`${where}: intrinsics.${n} must be in [0, ${max}] pixels, got ${formatValue(k[n])}`);
+    }
+  }
+}
+
 /** robot.yaml's `hardware:` (D10), checked as world/fw_world/protocol.py's check_hardware does. */
 export function checkHardware(section: unknown, file = "robot.yaml"): Record<string, HardwareEntry> {
   if (!isPlainObject(section)) {
@@ -160,6 +208,7 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
         throw new RobotError(`${where}: rate must be a positive number of Hz`);
       }
       if (entry.kind === "gps") checkGps(entry, where);
+      if (entry.kind === "camera" || entry.kind === "depth") checkCamera(entry, where);
       out[n] = entry;
     }
     return out;

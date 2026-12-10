@@ -81,7 +81,8 @@ const round4 = (a: Vec3): Vec3 => [
 function renderStats(): void {
   const now = performance.now();
   const fps = lastFps;
-  let text = cfg ? `${fps.toFixed(0)} fps` : "";
+  const simHz = world && now - worldAt < 3000 && typeof world.sim_hz === "number" ? world.sim_hz : null;
+  let text = cfg ? `${fps.toFixed(0)} fps${simHz !== null ? ` · ${simHz.toFixed(1)} Hz sim` : ""}` : "";
   if (cfg && detail) {
     text = `shown     ${fps.toFixed(1)} fps · ${cfg.width}×${cfg.height}${lastSkipped ? ` · ${lastSkipped} skipped` : ""}`;
     if (world && now - worldAt < 3000) {
@@ -90,7 +91,7 @@ function renderStats(): void {
           ? ` + encode ${world.encode_ms} ms (${world.kib ?? 0} KiB)`
           : "";
       text =
-        `world     ${world.fps.toFixed(1)} fps · render ${world.render_ms} ms${cost}` +
+        `world     ${world.fps.toFixed(1)} fps${simHz !== null ? ` · ${simHz.toFixed(2)} Hz of sim time` : ""} · render ${world.render_ms} ms${cost}` +
         `${world.dropped ? ` · ${world.dropped} dropped` : ""}\n` +
         `received  ${world.recv.toFixed(1)} fps · ${world.kibps} KiB/s\n` +
         text;
