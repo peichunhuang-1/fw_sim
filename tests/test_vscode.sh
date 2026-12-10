@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # The extension in a real VS Code (extension/test/vscode), headless, inside fw's fw-dev-editor image
 # (Xvfb, Electron's libraries, Node 22, ROS Humble: fw/docker/Dockerfile.editor). It drives a world of
 # its own (container fw_sim_vscode, port 47814, ROS_DOMAIN_ID 80) through the host's docker, so the repo
@@ -9,7 +9,7 @@
 #   tests/test_vscode.sh            (FW_TEST_GREP=<pattern> runs some of the tests)
 #   tests/test_vscode.sh --vsix     the same tests against the packaged extension (npm run package),
 #                                   installed into a throwaway extensions dir, not the dev build
-set -eo pipefail
+set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 (cd "$REPO/extension" && npm run --silent build)
 # a host folder, mounted at the same path (the world's docker run mounts from it, docker resolves -v

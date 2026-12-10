@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # A world of its own for tests, never the user's: container fw_sim_test, control port 47812,
 # ROS_DOMAIN_ID 78 (override with FW_SIM_TEST_DOMAIN), its views' RTSP ports from 47830 (the user's world: 47820). Same image, caches and arguments as the
 # extension's world (extension/src/docker.ts runArgs).
@@ -14,7 +14,7 @@
 #
 # The robots root, mounted read-only at /robots as the extension mounts fwSim.robotsRoot (plan D10):
 # FW_SIM_TEST_ROBOTS, default the repo's examples/ (which holds rover/). Never the user's own.
-set -eo pipefail
+set -euo pipefail
 NAME=fw_sim_test
 PORT=47812
 DOMAIN=${FW_SIM_TEST_DOMAIN:-78}
@@ -29,7 +29,7 @@ VOLS=(fw_sim_cache_main:/isaac-sim/.cache fw_sim_cache_compute:/isaac-sim/.nv/Co
 
 ctl() { python3 "$HERE/tests/world_ctl.py" --port $PORT "$@"; }
 
-case "$1" in
+case "${1:-}" in
 start)
     shift
     for attempt in 1 2; do

@@ -20,15 +20,15 @@ if [ -z "$RUFF" ]; then
   fi
 fi
 
-echo "==> TypeScript: typecheck, lint, format, unit tests"
-(cd "$ROOT/extension" && npm run check)
+echo "==> TypeScript: typecheck, lint, format, unit tests (the mock end-to-end test runs the world with \$PYTHON)"
+(cd "$ROOT/extension" && FW_SIM_TEST_PYTHON="$(command -v "$PYTHON")" npm run check)
 
 echo "==> Python: unit tests"
 (cd "$ROOT" && "$PYTHON" -m unittest discover -s tests -p 'test_*.py')
 
 if [ -n "$RUFF" ]; then
   echo "==> Python: ruff lint & format check"
-  (cd "$ROOT" && "$RUFF" check world tests && "$RUFF" format --check world/fw_world/common.py world/fw_world/protocol.py world/fw_world/control.py world/fw_world/coordination.py world/fw_world/participants.py world/fw_world/kinematics.py)
+  (cd "$ROOT" && "$RUFF" check world tests && "$RUFF" format --check world tests)
 else
   echo "==> Python: ruff not installed (skipping; install via pip install ruff)"
 fi

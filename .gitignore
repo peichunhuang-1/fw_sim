@@ -4,3 +4,4 @@ extension/dist/
 __pycache__/
 .pytest_cache/
 .venv/
+world/fw_world/authoring/worldc.cjs

@@ -1,11 +1,11 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # A lidar scan's cost (status lidar_ms: the rays cast on the GPU and the robots' meshes moved, wall ms) and the
 # messages' (publish_ms a step) for lidars of 1 x 360, 16 x 360 and 32 x 1024 rays and for 8 robots with 16 x 360,
 # in a test world of its own (tests/test_world.sh) with a robots root of this script's own: the example rover with only
 # that lidar, base_twist and truth, and a wall 2.9 m ahead.
 #
 #   tests/bench_lidar.sh
-set -eo pipefail
+set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(mktemp -d /tmp/fw-sim-lidarbench-XXXXXX); chmod 755 "$ROOT"
 mk() { cp -r "$HERE/../examples/rover" "$ROOT/$1"; cat > "$ROOT/$1/robot.yaml" <<YAML

@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # The physics' step cost against the number of robots, on the CPU and on the GPU pipeline (the world's
 # --physics-device): where one becomes cheaper than the other. A test world of its own (tests/test_world.sh) with a
 # robots root of this script's own: rover_plain, the example rover with only its joints, base_twist and truth (no
@@ -8,7 +8,7 @@
 # pub_ms (the messages), rtf.
 #
 #   tests/bench_physics.sh [counts, default "1 4 16 32"] [devices, default "cpu gpu"]
-set -eo pipefail
+set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 COUNTS=${1:-1 4 16 32}
 DEVICES=${2:-cpu gpu}

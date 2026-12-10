@@ -36,6 +36,8 @@ keywords = ["experience", "app", "isaacsim"]
 "omni.physx.fabric" = {}    # physics results go to Fabric, where RTX renders from (see physics.updateToUsd)
 # robots: import and articulations
 "isaacsim.asset.importer.urdf" = {}
+# raw .glb / .obj / .stl objects (file:): converted to USD once, cached (main.py); imported assets bring their own USD
+"omni.kit.asset_converter" = {}
 "isaacsim.robot.schema" = {}
 # sensors: IMU (physics), cameras and RTX lidar (rendered)
 "isaacsim.sensors.experimental.physics" = {}
