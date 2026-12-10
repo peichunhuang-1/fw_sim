@@ -8,13 +8,20 @@ import { test } from "node:test";
 import { importSingleAsset } from "../src/assets/installer";
 import {
   applySceneStateToWorldFile,
+  arrangeObjects,
+  arrayObject,
   buildEditorSnapshot,
   createPaletteObject,
   EditorHistory,
+  EditorSceneState,
   estimateObjectBBox,
+  flattenPieces,
   nextUniqueName,
+  snapToWall,
   snapValue,
+  wallSegments,
 } from "../src/editor/editor_model";
+import { expandWorld } from "../src/world/layout";
 import { worldEditorPage } from "../src/editor/editor_page";
 import { DEFAULT_CAPABILITIES, Vec3, WorldObject } from "../src/shared/types";
 import { defaultWorldText, loadWorld } from "../src/world_file";
@@ -163,6 +170,118 @@ test("buildEditorSnapshot merges dual-scope assets with project precedence and w
     assert.ok(html.includes("2D Top-Down"));
     assert.ok(html.includes("3D Preview"));
     assert.ok(!/https?:\/\/cdn/i.test(html)); // zero external CDN scripts
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("snapToWall backs an object against the nearest wall, its front (-Y) facing away", () => {
+  // a room's south wall along x at y = -3 (0.1 m thick) and east wall along y at x = 4
+  const walls = wallSegments(
+    {
+      south: { box: [8, 0.1, 2.5], position: [0, -3, 1.25] },
+      east: { box: [0.1, 6, 2.5], position: [4, 0, 1.25] },
+      table: { box: [1, 1, 0.8], position: [0, 0, 0.4] }, // not a wall
+    },
+    [],
+  );
+  assert.equal(walls.length, 2);
+  const s = snapToWall([1, -2, 0], [1.2, 0.6, 2], walls);
+  assert.deepEqual(s, { position: [1, -2.64, 0], yaw: 180 }); // back on the wall: 3 - 0.05 - 0.3 - 0.01, faces +y
+  const e = snapToWall([3.2, 1, 0], [1.2, 0.6, 2], walls);
+  assert.deepEqual(e, { position: [3.64, 1, 0], yaw: -90 }); // front (-Y) turned to -x, into the room
+  assert.equal(snapToWall([0, 0, 0], [1, 1, 1], []), undefined);
+});
+
+test("arrangeObjects aligns on the first and spaces evenly between the outermost", () => {
+  const objects: Record<string, WorldObject> = {
+    a: { box: [1, 1, 1], position: [0, 0, 0.5] },
+    b: { box: [1, 1, 1], position: [3, 1, 0.5] },
+    c: { box: [1, 1, 1], position: [1, 2, 0.5] },
+  };
+  arrangeObjects(objects, ["a", "b", "c"], "alignY");
+  assert.deepEqual([objects.b.position[1], objects.c.position[1]], [0, 0]);
+  arrangeObjects(objects, ["a", "b", "c"], "distributeX");
+  assert.deepEqual([objects.a.position[0], objects.c.position[0], objects.b.position[0]], [0, 1.5, 3]);
+});
+
+test("arrayObject makes an along: row that expands to the copies, in the object's place and yaw", () => {
+  const scene: EditorSceneState = {
+    objects: {
+      chair: { asset: "lib/chair", position: [1, 2, 0], yaw: 90, autoZ: true },
+      crate: { box: [0.5, 0.5, 0.5], position: [0, 0, 0.25], color: [1, 0, 0] },
+    },
+    robots: {},
+    layout: {},
+  };
+  arrayObject(scene, "chair", 3, [0, 1.5]);
+  arrayObject(scene, "crate", 2, [1, 0]);
+  assert.deepEqual(Object.keys(scene.objects), []);
+  const w = expandWorld(
+    { objects: {}, layout: scene.layout, file: "/w/world.yaml", folder: "/w" } as unknown as Parameters<
+      typeof expandWorld
+    >[0],
+    new Map(),
+  );
+  const chairs = Object.values(w.objects.chair.group ?? {});
+  assert.deepEqual(
+    chairs.map((c) => [c.position[0], c.position[1], c.yaw]),
+    [
+      [1, 2, 90],
+      [1, 3.5, 90],
+      [1, 5, 90],
+    ],
+  );
+  assert.equal(chairs[0].asset, "lib/chair");
+  const crates = Object.values(w.objects.crate.group ?? {});
+  assert.deepEqual(
+    crates.map((c) => c.position),
+    [
+      [0, 0, 0.25],
+      [1, 0, 0.25],
+    ],
+  );
+  assert.deepEqual(crates[0].color, [1, 0, 0]);
+  const pieces = flattenPieces("crate", w.objects.crate, new Map());
+  assert.deepEqual(
+    pieces.map((p) => p.name),
+    ["n1", "n2"],
+  );
+  assert.throws(() =>
+    arrayObject({ objects: { a: { box: [1, 1, 1], position: [0, 0, 0] } }, robots: {} }, "a", 1, [1, 0]),
+  );
+});
+
+test("the editor keeps [x, y] and on: as written, rewrites only what changed, and shows worked-out heights", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-autoz-"));
+  try {
+    const file = path.join(tmp, "world.yaml");
+    fs.writeFileSync(
+      file,
+      `${defaultWorldText("autoz")}`.replace(/^objects:.*$/m, "") +
+        "objects:\n  desk:\n    box: [1.2, 0.6, 0.8]  # by hand\n    position: [0, 0]\n  lamp: { box: [0.2, 0.2, 0.4], position: [0, 0], on: desk }\n" +
+        "layout:\n  hall: { room: { size: [6, 4], height: 2.5 } }\n",
+    );
+    const w = loadWorld(file);
+    const snap = buildEditorSnapshot(
+      w,
+      path.join(tmp, "g"),
+      { running: false, paused: false, backend: "mock", hotEditPose: false, hotEditTopology: "rebuild_on_pause" },
+      { canUndo: false, canRedo: false },
+    );
+    assert.equal(snap.objects.desk.position[2], 0.4); // a box on the floor: half its height
+    assert.equal(snap.objects.lamp.position[2], 0.8); // on the desk's top
+    assert.ok(snap.layoutPieces.some((p) => p.layout === "hall" && p.name.startsWith("wall")));
+    // the editor moves the lamp: [x, y] and on: stay; the desk, unchanged, keeps its comment
+    const scene = { objects: JSON.parse(JSON.stringify(w.objects)), robots: {} };
+    scene.objects.lamp.position = [0.3, 0.1, 0.8];
+    applySceneStateToWorldFile(file, scene);
+    const text = fs.readFileSync(file, "utf8");
+    assert.match(text, /# by hand/);
+    assert.match(text, /lamp: \{[^}]*position: \[ 0\.3, 0\.1 \][^}]*on: desk/);
+    assert.doesNotMatch(text, /autoZ/);
+    // a new asset dropped from the palette gets [x, y]
+    assert.deepEqual(createPaletteObject("asset", 1, 2, "lib/rug").autoZ, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

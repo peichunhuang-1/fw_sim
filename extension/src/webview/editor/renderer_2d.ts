@@ -1,0 +1,230 @@
+// 2D Top-Down orthographic CAD canvas renderer for the World Editor webview.
+
+import {
+  colorCss,
+  deg2rad,
+  EditorState,
+  getObjBBox,
+  handlePos2d,
+  readCanvasTheme,
+  screenToWorld,
+  worldToScreen,
+} from "./state";
+
+export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, st: EditorState): void {
+  const theme = readCanvasTheme();
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  ctx.fillStyle = theme.bg2d;
+  ctx.fillRect(0, 0, w, h);
+
+  // Adaptive grid
+  const [xMin, yMax] = screenToWorld(canvas, st.cam2d, 0, 0);
+  const [xMax, yMin] = screenToWorld(canvas, st.cam2d, w, h);
+  const minor = st.cam2d.ppm >= 60 ? 0.25 : st.cam2d.ppm >= 24 ? 0.5 : 1;
+  ctx.lineWidth = 1;
+  for (let x = Math.floor(xMin / minor) * minor; x <= xMax; x += minor) {
+    const isMajor = Math.abs(x - Math.round(x)) < 1e-4;
+    const [sx] = worldToScreen(canvas, st.cam2d, x, 0);
+    ctx.strokeStyle = isMajor ? theme.gridMajor : theme.gridMinor;
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx, h);
+    ctx.stroke();
+  }
+  for (let y = Math.floor(yMin / minor) * minor; y <= yMax; y += minor) {
+    const isMajor = Math.abs(y - Math.round(y)) < 1e-4;
+    const [, sy] = worldToScreen(canvas, st.cam2d, 0, y);
+    ctx.strokeStyle = isMajor ? theme.gridMajor : theme.gridMinor;
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(w, sy);
+    ctx.stroke();
+  }
+
+  // Origin axes (+X red, +Y green)
+  const [ox, oy] = worldToScreen(canvas, st.cam2d, 0, 0);
+  const [xx] = worldToScreen(canvas, st.cam2d, 1.5, 0);
+  const [, yy] = worldToScreen(canvas, st.cam2d, 0, 1.5);
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#d9534f";
+  ctx.beginPath();
+  ctx.moveTo(ox, oy);
+  ctx.lineTo(xx, oy);
+  ctx.stroke();
+  ctx.strokeStyle = "#5cb85c";
+  ctx.beginPath();
+  ctx.moveTo(ox, oy);
+  ctx.lineTo(ox, yy);
+  ctx.stroke();
+  ctx.fillStyle = theme.axisText;
+  ctx.font = "10px monospace";
+  ctx.fillText("+X", xx + 4, oy + 3);
+  ctx.fillText("+Y", ox + 4, yy - 4);
+
+  const snap = st.snapshot;
+  if (!snap) return;
+
+  // Layout pieces (roads, rows, rooms): drawn, not picked; ground pieces under the rest
+  const pieces = (snap.layoutPieces ?? []).slice().sort((a, b) => (b.ground ? 1 : 0) - (a.ground ? 1 : 0));
+  const labelled = new Set<string>();
+  for (const pc of pieces) {
+    const [sx, sy] = worldToScreen(canvas, st.cam2d, pc.position[0], pc.position[1]);
+    const pw = pc.bbox[0] * st.cam2d.ppm;
+    const ph = pc.bbox[1] * st.cam2d.ppm;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(-deg2rad(pc.yaw || 0));
+    ctx.globalAlpha = pc.ground ? 0.28 : 0.5;
+    ctx.fillStyle = colorCss(pc.color, pc.ground ? "#4a4f5a" : "#6d7485");
+    if (pc.round) {
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(3, pw / 2), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+    if (!labelled.has(pc.layout)) {
+      labelled.add(pc.layout);
+      ctx.fillStyle = theme.axisText;
+      ctx.font = "italic 10px sans-serif";
+      ctx.fillText(`layout.${pc.layout}`, sx + 4, sy - 4);
+    }
+  }
+
+  // Draw objects
+  for (const [name, o] of Object.entries(snap.objects)) {
+    const bb = getObjBBox(st, name);
+    const isSel = st.selected?.kind === "object" && st.selected.name === name;
+    const [sx, sy] = worldToScreen(canvas, st.cam2d, o.position[0], o.position[1]);
+    const pw = bb[0] * st.cam2d.ppm;
+    const ph = bb[1] * st.cam2d.ppm;
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(-deg2rad(o.yaw ?? 0));
+
+    const fill = o.asset ? "#5b79b8" : o.file ? "#4a8c8f" : o.group ? "#3f8f8b" : colorCss(o.color, "#3f8fc4");
+    ctx.fillStyle = fill;
+    ctx.globalAlpha = o.plane ? 0.35 : 0.72;
+    if (o.cylinder || o.sphere) {
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4, pw / 2), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+    }
+
+    ctx.globalAlpha = 1;
+    const isExtra = st.extra.includes(name);
+    const probs = snap.problems?.[name] ?? [];
+    const bad = probs.some((p) => p.severity === "error")
+      ? "#f14c4c"
+      : probs.some((p) => p.severity === "warning")
+        ? "#e5a33a"
+        : null;
+    ctx.lineWidth = isSel || isExtra ? 2.5 : bad ? 2 : 1.2;
+    ctx.strokeStyle = isSel ? theme.selection : isExtra ? theme.selectionSoft : (bad ?? theme.stroke);
+    if (o.plane || o.group) ctx.setLineDash([4, 3]);
+    if (o.cylinder || o.sphere) {
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(4, pw / 2), 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.strokeRect(-pw / 2, -ph / 2, pw, ph);
+    }
+    ctx.setLineDash([]);
+
+    if (o.asset) {
+      // Assets face -Y at yaw 0: draw a bar along the front edge
+      ctx.strokeStyle = isSel ? theme.selection : theme.frontBar;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-pw / 2 + 2, ph / 2 - 2);
+      ctx.lineTo(pw / 2 - 2, ph / 2 - 2);
+      ctx.stroke();
+      ctx.lineWidth = 1.2;
+    } else {
+      // Heading tick along local +X
+      ctx.strokeStyle = isSel ? theme.selection : theme.frontBar;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(Math.max(8, pw / 2), 0);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    if (bad) {
+      ctx.fillStyle = bad;
+      ctx.font = "bold 12px sans-serif";
+      ctx.fillText("!", sx + Math.max(pw, ph) / 2 + 2, sy - Math.max(pw, ph) / 2);
+    }
+
+    ctx.fillStyle = isSel ? theme.labelSelected : theme.label;
+    ctx.font = "11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(name, sx, sy - Math.max(ph, pw) / 2 - 5);
+    ctx.textAlign = "left";
+
+    if (isSel) {
+      const [hx, hy] = handlePos2d(canvas, st.cam2d, o.position, o.yaw ?? 0, Math.max(bb[0], bb[1]) * 0.5);
+      ctx.strokeStyle = theme.selection;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+      ctx.fillStyle = theme.selection;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Draw robots
+  for (const [ns, r] of Object.entries(snap.robots)) {
+    const isSel = st.selected?.kind === "robot" && st.selected.name === ns;
+    const [sx, sy] = worldToScreen(canvas, st.cam2d, r.position[0], r.position[1]);
+    const rad = Math.max(10, 0.3 * st.cam2d.ppm);
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(-deg2rad(r.yaw ?? 0));
+    ctx.fillStyle = "#f09436";
+    ctx.beginPath();
+    ctx.arc(0, 0, rad, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = isSel ? 2.5 : 1.5;
+    ctx.strokeStyle = isSel ? theme.selectionSoft : "#22160c";
+    ctx.stroke();
+    ctx.fillStyle = "#1a120a";
+    ctx.beginPath();
+    ctx.moveTo(rad * 0.8, 0);
+    ctx.lineTo(-rad * 0.45, -rad * 0.48);
+    ctx.lineTo(-rad * 0.2, 0);
+    ctx.lineTo(-rad * 0.45, rad * 0.48);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = isSel ? theme.labelSelected : theme.robotLabel;
+    ctx.font = "bold 11px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(`${ns} (${r.robot})`, sx, sy - rad - 6);
+    ctx.textAlign = "left";
+
+    if (isSel) {
+      const [hx, hy] = handlePos2d(canvas, st.cam2d, r.position, r.yaw ?? 0, 0.35);
+      ctx.strokeStyle = theme.selectionSoft;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.lineTo(hx, hy);
+      ctx.stroke();
+      ctx.fillStyle = theme.selectionSoft;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
