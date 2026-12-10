@@ -35,6 +35,35 @@ tags: [indoor, furniture]
 
 ### `asset.yaml`
 
+Version 2 (`fw_asset: 2`, written by `fw-sim asset import`, schema in [asset.schema.json](asset.schema.json)) records
+a model per backend and how the asset stands; every v2 asset follows [conventions.md](conventions.md): Z up, metres,
+base at z = 0, centred in x/y, **front facing -Y**.
+
+```yaml
+fw_asset: 2
+id: desk
+name: Desk
+category: furniture
+model:                        # per backend; default for the rest
+  default: model.glb          # glTF (Y up, as glTF says)
+  isaac: model.usdc           # Z up, metres, one material per colour
+  mujoco: mujoco/model.xml    # a visual geom per colour, collision geoms (box / hull / CoACD parts)
+  genesis: mujoco/model.xml
+bbox: [1.54, 0.82, 0.81]      # m, measured
+front: -Y
+placement: floor              # floor | ground (flat: roads, rugs) | wall | on_top | ceiling
+surface_height: 0.81          # m above its base that things stand on (on: desk)
+layer: 1                      # ground pieces: higher is drawn over lower
+static: true
+collision: box
+license: CC0-1.0
+source: https://kenney.nl/assets/furniture-kit
+import: { file: src/desk.glb, sha256: ..., src_up: Y, meters_per_unit: 1, front: -Y, scale_to: { height: 0.81 } }
+```
+
+`src/` keeps the original file: `fw-sim asset reimport <ref> --front +X` rebuilds every model from it.
+`fw-sim asset upgrade <library>` turns a library's v1 assets into v2. Version 1 still reads:
+
 ```yaml
 name: Wooden Desk
 category: furniture
@@ -49,7 +78,8 @@ collision: coacd              # coacd | convex_hull | box | none (or relative me
 
 ## Minimal On-Demand Conversion Strategy
 
-Libraries keep raw source models without pre-compiling 3 formats up front:
+v2 assets carry each backend's model, so nothing is converted when a world loads. For v1 assets and `file:`
+objects the backends convert on demand:
 - **Genesis**: loads `.glb`/`.obj`/`.stl`/`.urdf`/`.xml` directly using built-in `gs.morphs.Mesh(convexify=True, decimate=True)` (CoACD).
 - **Isaac Sim**: loads `.usd`/`.urdf` natively; converts `.glb`/`.obj`/`.stl` via `omni.kit.asset_converter` + PhysX `convexDecomposition` (cached).
-- **MuJoCo**: loads `.xml`/`.urdf`/`.obj`/`.stl` natively, or uses `obj2mjcf --decompose` / `usd2mjcf` on demand with content-hash caching.
+- **MuJoCo**: loads `.xml`/`.urdf`/`.obj`/`.stl` natively; a `.glb`/`.gltf` is turned Z up into an MJCF with a geom per colour (cached by content hash).

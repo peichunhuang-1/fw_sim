@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fw-sim.local/spec/asset.schema.json",
+  "title": "fw_sim asset.yaml (fw_asset: 2)",
+  "description": "An asset in a library (<library>/assets/<id>/asset.yaml). An imported asset's models are Z up, in metres, its base at z = 0, centred in x/y, its front facing -Y (spec/conventions.md). fw_asset 1 (no fw_asset, model: one file) still reads: that file serves every backend.",
+  "type": "object",
+  "required": [
+    "model"
+  ],
+  "properties": {
+    "fw_asset": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "category": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "model": {
+      "description": "the model file, or one per backend (each loads its own, else default)",
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "default": {
+              "type": "string"
+            },
+            "isaac": {
+              "type": "string"
+            },
+            "mujoco": {
+              "type": "string"
+            },
+            "genesis": {
+              "type": "string"
+            },
+            "mock": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "bbox": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "exclusiveMinimum": 0
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "[x, y, z] m"
+    },
+    "up_axis": {
+      "enum": [
+        "Z",
+        "Y"
+      ]
+    },
+    "front": {
+      "enum": [
+        "-Y",
+        "+X",
+        "+Y",
+        "-X"
+      ],
+      "default": "-Y",
+      "description": "where its front faces at yaw 0 (imports make it -Y)"
+    },
+    "placement": {
+      "enum": [
+        "floor",
+        "ground",
+        "wall",
+        "on_top",
+        "ceiling"
+      ],
+      "default": "floor"
+    },
+    "surface_height": {
+      "type": "number",
+      "minimum": 0,
+      "description": "m above its base that things stand on (a table top); for ground pieces, the walking surface (a road's asphalt)"
+    },
+    "clearance": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "front": {
+          "type": "number",
+          "minimum": 0
+        },
+        "back": {
+          "type": "number",
+          "minimum": 0
+        },
+        "left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "right": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "description": "m to keep free around it to use it"
+    },
+    "layer": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9,
+      "description": "ground pieces: lawn 0 < pavement 1 < road 2 < marking 3"
+    },
+    "static": {
+      "type": "boolean",
+      "default": true
+    },
+    "mass": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "collision": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "coacd",
+            "convex_hull",
+            "box",
+            "none"
+          ]
+        }
+      ]
+    },
+    "license": {
+      "type": "string"
+    },
+    "source": {
+      "type": [
+        "object",
+        "string"
+      ]
+    },
+    "import": {
+      "type": "object",
+      "description": "how it was imported (fw-sim asset reimport repeats it)",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "src_up": {
+          "enum": [
+            "Y",
+            "Z"
+          ]
+        },
+        "meters_per_unit": {
+          "type": "number"
+        },
+        "front": {
+          "enum": [
+            "-Y",
+            "+X",
+            "+Y",
+            "-X"
+          ]
+        },
+        "scale": {
+          "type": "number"
+        },
+        "scale_to": {
+          "type": "object"
+        },
+        "factor": {
+          "type": "number"
+        }
+      }
+    }
+  }
+}
