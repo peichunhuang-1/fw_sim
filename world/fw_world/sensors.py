@@ -298,6 +298,7 @@ class InstanceSensors(WarnOnceMixin):
         gravity: Sequence[float],
         k: int,
         stamp_of: Callable[[float | None], int | None] | None,
+        shot_due: Callable[[str, dict[str, Any], int], bool] | None = None,
     ) -> Any | None:
         kind = e["kind"]
         frame = e.get("frame") or n
@@ -310,10 +311,14 @@ class InstanceSensors(WarnOnceMixin):
             p, qq = km.relative(*self.odom_origin[n], s.p, s.q)
             return odom_msg(stamp, "odom", frame, p, qq, *km.body_twist(s), m=self.reuse.get(topic))
         if kind in ("camera", "depth"):
+            # the frame the annotators hold is of a render before (one behind): published once it is the camera's,
+            # stamped with its render's time. A view's render in between (40 Hz beside a 20 Hz camera) is not one.
             c = self.cameras[n]
+            shot_ns = stamp_of(c.frame_time()) if stamp_of else None
+            if shot_ns is None or shot_ns <= self.last_shot.get(n, -1) or (shot_due and not shot_due(n, e, shot_ns)):
+                return None
             frame_data = c.read()
-            shot_ns = stamp_of(c.frame_time()) if frame_data is not None and stamp_of else None
-            if shot_ns is None or shot_ns <= self.last_shot.get(n, -1):
+            if frame_data is None:
                 return None
             self.last_shot[n] = shot_ns
             c.shot = shot_ns
@@ -346,10 +351,22 @@ class InstanceSensors(WarnOnceMixin):
         gravity: Sequence[float],
         grid: float | None = None,
         stamp_of: Callable[[float | None], int | None] | None = None,
+        rendered: bool = False,
     ) -> None:
+        """The sensors due at step k. A camera's frame comes after a render (`rendered`): the one its annotators
+        hold, when it is of a step the camera is due at (stamp_of maps its render's time to that step's t_ns)."""
         if self.view is None:
             return
-        due = [(n, e, pub) for n, (e, pub) in self.pubs.items() if self.is_due(n, e, k, dt, grid)]
+        due = [
+            (n, e, pub)
+            for n, (e, pub) in self.pubs.items()
+            if (rendered if n in self.cameras else self.is_due(n, e, k, dt, grid))
+        ]
+        dt_ns = round(dt * 1e9)
+
+        def shot_due(n: str, e: dict[str, Any], shot_ns: int) -> bool:
+            return self.is_due(n, e, round(shot_ns / dt_ns), dt, grid)
+
         if not due and not self.truth_pubs:
             return
         stamp = make_stamp(t_ns)
@@ -369,7 +386,7 @@ class InstanceSensors(WarnOnceMixin):
 
         for n, e, pub in due:
             topic = protocol.sensor_topic(self.inst.ns, n)
-            m = self._build_sensor_msg(n, e, topic, stamp, state, q, qd, gravity, k, stamp_of)
+            m = self._build_sensor_msg(n, e, topic, stamp, state, q, qd, gravity, k, stamp_of, shot_due)
             if m is None:
                 continue
             pub.publish(m)

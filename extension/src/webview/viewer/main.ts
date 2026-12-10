@@ -91,7 +91,7 @@ function renderStats(): void {
           ? ` + encode ${world.encode_ms} ms (${world.kib ?? 0} KiB)`
           : "";
       text =
-        `world     ${world.fps.toFixed(1)} fps${simHz !== null ? ` · ${simHz.toFixed(2)} Hz of sim time` : ""} · render ${world.render_ms} ms${cost}` +
+        `world     ${world.fps.toFixed(1)} fps${simHz !== null ? ` · ${simHz.toFixed(2)} Hz of sim time` : ""} · render ${world.render_ms} ms${world.render_scope === "cpu" ? " CPU" : ""}${cost}` +
         `${world.dropped ? ` · ${world.dropped} dropped` : ""}\n` +
         `received  ${world.recv.toFixed(1)} fps · ${world.kibps} KiB/s\n` +
         text;

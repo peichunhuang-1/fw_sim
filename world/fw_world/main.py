@@ -761,7 +761,7 @@ class WorldServer:
             rendered = True
         tp = time.perf_counter()
         for s in self.sensors.values():
-            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.stamp_of)
+            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.stamp_of, rendered)
         self.ros.publish_clock(self.t_ns)
         if self.views.open:
             self.views.after_publish()

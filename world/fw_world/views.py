@@ -719,6 +719,7 @@ class Views:
                 "fps": round(v.frames / window_s, 1) if window_s > 0 else 0.0,
                 "sim_hz": v.sim_rate.take(),
                 "render_ms": render_ms,
+                "render_scope": "cpu",  # the render call's time: RTX renders on the GPU behind it
                 "encode_ms": None,
                 "kib": None,
                 "dropped": dropped - v.dropped0,

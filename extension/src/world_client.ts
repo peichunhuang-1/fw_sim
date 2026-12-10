@@ -89,6 +89,8 @@ export interface ViewFrameStats {
   /** Its frames per simulated second, measured from their stamps (null: too few to tell, e.g. paused). */
   sim_hz?: number | null;
   render_ms: number;
+  /** "cpu": render_ms is the render call's time on the CPU only; the GPU renders behind it (Isaac's RTX). */
+  render_scope?: "cpu";
   encode_ms: number | null;
   kib: number | null;
   dropped?: number;

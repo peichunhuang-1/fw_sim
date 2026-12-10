@@ -109,6 +109,7 @@ export interface ViewerWorldStats {
   fps: number;
   sim_hz?: number | null;
   render_ms: number;
+  render_scope?: "cpu";
   encode_ms?: number | null;
   kib?: number | null;
   dropped?: number;
