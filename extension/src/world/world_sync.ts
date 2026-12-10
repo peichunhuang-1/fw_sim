@@ -42,6 +42,43 @@ function describeObject(name: string, o: WorldObject): string {
   return `object ${name} at ${pos}`;
 }
 
+const SHAPES = ["box", "cylinder", "sphere", "plane", "file", "group"] as const;
+const EXTRAS = ["yaw", "rotation", "scale", "color", "static", "mass", "collision"] as const;
+
+/** An object as the world server keeps it (protocol.object_spec): its shape in one form, only the keys it reads,
+ *  keys in order. Two objects are the same object in the world when these are equal. */
+export function objectKey(o: unknown): string {
+  return JSON.stringify(canonicalObject(o));
+}
+
+function canonicalObject(o: unknown): Record<string, unknown> {
+  const src = (o ?? {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = { position: src.position ?? [0, 0, 0] };
+  const shape = SHAPES.find((k) => src[k] !== undefined && src[k] !== null);
+  if (shape === "cylinder") {
+    const c = src.cylinder as number[] | { radius: number; height: number };
+    out.cylinder = Array.isArray(c) ? { height: c[1], radius: c[0] } : { height: c.height, radius: c.radius };
+  } else if (shape === "sphere") {
+    const r = src.sphere as number | { radius: number };
+    out.sphere = { radius: typeof r === "number" ? r : r.radius };
+  } else if (shape === "group") {
+    const g = src.group as Record<string, unknown>;
+    out.group = Object.fromEntries(
+      Object.keys(g)
+        .sort()
+        .map((k) => [k, canonicalObject(g[k])]),
+    );
+  } else if (shape) {
+    out[shape] = src[shape];
+  }
+  for (const k of EXTRAS) if (src[k] !== undefined && src[k] !== null) out[k] = src[k];
+  return Object.fromEntries(
+    Object.keys(out)
+      .sort()
+      .map((k) => [k, out[k]]),
+  );
+}
+
 /**
  * Brings the running (paused) world in line with `world`:
  * - For "rebuild_on_pause" backends (e.g. Genesis, MuJoCo), sends `reload_world` with the full compiled WorldIR.
@@ -71,13 +108,13 @@ export async function syncWorldToRunning(
 
   for (const [name, now] of Object.entries(currentObjects)) {
     const want = desiredObjects[name];
-    if (!want || JSON.stringify(want) !== JSON.stringify(now)) {
+    if (!want || objectKey(want) !== objectKey(now)) {
       await ctl.request(isPlainBox(now) ? "remove_box" : "remove_object", { name });
       if (!want) out.push(`${isPlainBox(now) ? "box" : "object"} ${name} removed`);
     }
   }
   for (const [name, o] of Object.entries(desiredObjects)) {
-    if (JSON.stringify(currentObjects[name]) === JSON.stringify(o)) continue;
+    if (currentObjects[name] && objectKey(currentObjects[name]) === objectKey(o)) continue;
     if (isPlainBox(o)) {
       await ctl.request("add_box", { name, size: o.box, position: o.position });
     } else {

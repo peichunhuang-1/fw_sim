@@ -10,10 +10,12 @@ export const ASSET_MODEL_SUFFIXES = [
   ".gltf",
   ".obj",
   ".stl",
+  ".ply",
   ".dae",
   ".usd",
   ".usda",
   ".usdc",
+  ".usdz",
   ".urdf",
   ".xml",
   ".mjcf",
@@ -53,6 +55,21 @@ export const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** The robots root inside the container (and in fw's container): /robots/<name> on both sides (plan D10). */
 export const ROBOTS_ROOT = "/robots";
+
+/** Standard mount points inside simulator world containers (Docker & Remote runtimes). */
+export const IN_CONTAINER = {
+  world: "/fw_sim/world", // the world server's code (the extension's dist/world)
+  robots: ROBOTS_ROOT, // the robots root, mounted read-only: /robots/<name>
+  assets: "/assets/global", // global asset libraries, mounted read-only
+  scene: "/scene", // the world's folder (its world.yaml and what it refers to), read-only
+  isaac: "/isaac-sim",
+};
+
+/** Path of a robot folder inside a container (mounted read-only from fwSim.robotsRoot). */
+export const robotDir = (robotName: string): string => `${IN_CONTAINER.robots}/${robotName}`;
+
+/** Genesis compiles Metal/CUDA kernels on its first launch (~1-2 min). */
+export const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000;
 
 /** The world's default WGS84 point of its (0, 0, 0); matches world/fw_world/protocol.py GEO_ORIGIN. */
 export const GEO_ORIGIN = { lat: 47.3977, lon: 8.5456, alt: 488.0 };

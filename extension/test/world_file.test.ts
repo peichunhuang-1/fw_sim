@@ -187,3 +187,9 @@ test("which world a window has", () => {
   assert.ok(!two.file && /several folders/.test(two.problem!) && two.candidates.length === 2);
   assert.equal(locateWorld([a, b], path.join(b, WORLD_FILE)).file, path.join(b, WORLD_FILE));
 });
+
+test("checkWorld rejects non-object geo_origin values", () => {
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: "bad" }, "/w/world.yaml"), /geo_origin/);
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: 42 }, "/w/world.yaml"), /geo_origin/);
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: [1, 2, 3] }, "/w/world.yaml"), /geo_origin/);
+});

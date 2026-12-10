@@ -8,7 +8,18 @@ import { parse } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
 import { AssetScope, CollisionMode, Vec3, World, WorldLibraryDecl, WorldObject } from "../shared/types";
 import { isFiniteNumber, isPlainObject } from "../shared/validation";
-import { AssetManifest, InstalledAsset, InstalledLibrary, LibraryManifest, ResolvedAsset } from "./types";
+import {
+  ASSET_MODEL_KEYS,
+  ASSET_PLACEMENTS,
+  AssetFront,
+  AssetManifest,
+  AssetModelKey,
+  AssetPlacement,
+  InstalledAsset,
+  InstalledLibrary,
+  LibraryManifest,
+  ResolvedAsset,
+} from "./types";
 
 export function defaultAssetsRoot(home = os.homedir()): string {
   return process.env.FW_SIM_ASSETS_ROOT || path.join(home, ".local", "share", "fw_sim", "libraries");
@@ -52,30 +63,83 @@ function findFirstModel(dir: string): string | undefined {
   return undefined;
 }
 
+/** asset.yaml's `model`: a file for every backend, or a map of backend to file. */
+export function parseModels(raw: unknown): Partial<Record<AssetModelKey, string>> {
+  if (typeof raw === "string" && raw) return { default: raw };
+  if (!isPlainObject(raw)) return {};
+  const out: Partial<Record<AssetModelKey, string>> = {};
+  for (const k of ASSET_MODEL_KEYS) {
+    const v = raw[k];
+    if (typeof v === "string" && v) out[k] = v;
+  }
+  return out;
+}
+
+/** The model file a backend loads: its own, else default, else the first listed. */
+export function modelFor(models: Partial<Record<AssetModelKey, string>>, backend?: string): string | undefined {
+  if (backend && backend in models) return models[backend as AssetModelKey];
+  return models.default ?? Object.values(models)[0];
+}
+
 function loadAsset(libName: string, scope: AssetScope, assetId: string, assetDir: string): InstalledAsset | undefined {
   const raw = readYamlSafe(path.join(assetDir, "asset.yaml"));
-  const relModel = typeof raw?.model === "string" ? raw.model : findFirstModel(assetDir);
+  let models = parseModels(raw?.model);
+  if (!Object.keys(models).length) {
+    const first = findFirstModel(assetDir);
+    if (first) models = { default: first };
+  }
+  for (const [k, rel] of Object.entries(models)) {
+    if (!fs.existsSync(path.resolve(assetDir, rel))) delete models[k as AssetModelKey];
+  }
+  const relModel = modelFor(models);
   if (!relModel) return undefined;
   const modelPath = path.resolve(assetDir, relModel);
-  if (!fs.existsSync(modelPath)) return undefined;
   const thumb = path.join(assetDir, "thumbnail.png");
+  const views = path.join(assetDir, "views.png");
   const rawBbox = raw?.bbox;
   const bbox: Vec3 | undefined =
     Array.isArray(rawBbox) && rawBbox.length === 3 && rawBbox.every(isFiniteNumber)
       ? [rawBbox[0], rawBbox[1], rawBbox[2]]
       : undefined;
+  const front = (["-Y", "+X", "+Y", "-X"] as const).includes(raw?.front as AssetFront)
+    ? (raw?.front as AssetFront)
+    : "-Y";
+  const placement = ASSET_PLACEMENTS.includes(raw?.placement as AssetPlacement)
+    ? (raw?.placement as AssetPlacement)
+    : "floor";
+  const clearance = isPlainObject(raw?.clearance)
+    ? Object.fromEntries(
+        Object.entries(raw.clearance).filter(
+          ([k, v]) => ["front", "back", "left", "right"].includes(k) && isFiniteNumber(v),
+        ),
+      )
+    : undefined;
   const manifest: AssetManifest = {
     id: assetId,
+    version: raw?.fw_asset === 2 ? 2 : 1,
     name: typeof raw?.name === "string" && raw.name ? raw.name : assetId,
     category: typeof raw?.category === "string" && raw.category ? raw.category : "general",
     tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
     model: relModel,
+    models,
     ...(bbox ? { bbox } : {}),
     up_axis: raw?.up_axis === "Y" ? "Y" : "Z",
+    front,
+    placement,
+    ...(isFiniteNumber(raw?.surface_height) && raw.surface_height >= 0 ? { surface_height: raw.surface_height } : {}),
+    ...(clearance ? { clearance } : {}),
+    ...(isFiniteNumber(raw?.layer) ? { layer: raw.layer } : {}),
     static: typeof raw?.static === "boolean" ? raw.static : true,
     ...(isFiniteNumber(raw?.mass) && raw.mass > 0 ? { mass: raw.mass } : {}),
     ...(raw?.collision !== undefined ? { collision: raw.collision as CollisionMode } : {}),
+    ...(typeof raw?.license === "string" ? { license: raw.license } : {}),
+    ...(isPlainObject(raw?.source)
+      ? { source: raw.source }
+      : typeof raw?.source === "string"
+        ? { source: { text: raw.source } }
+        : {}),
     ...(fs.existsSync(thumb) ? { thumbnail: thumb } : {}),
+    ...(fs.existsSync(views) ? { views } : {}),
   };
   return {
     ref: `${libName}/${assetId}`,
@@ -138,15 +202,22 @@ export function listLibraries(worldFolder: string | undefined, globalRoot: strin
   return [...project, ...global];
 }
 
-/** Resolves `asset: "<library>/<asset_id>"` checking project scope first, then global scope. */
-export function resolveAsset(ref: string, worldFolder: string | undefined, globalRoot: string): ResolvedAsset {
+/** Resolves `asset: "<library>/<asset_id>"` checking project scope first, then global scope; modelPath is the model
+ * `backend` loads (asset.yaml's model for it, else its default). Pass `cachedLibs` to avoid re-scanning disk per asset. */
+export function resolveAsset(
+  ref: string,
+  worldFolder: string | undefined,
+  globalRoot: string,
+  backend?: string,
+  cachedLibs?: InstalledLibrary[],
+): ResolvedAsset {
   const slash = ref.indexOf("/");
   if (slash <= 0 || slash === ref.length - 1) {
     throw new Error(`invalid asset reference ${JSON.stringify(ref)}: expected "<library>/<asset_id>"`);
   }
   const libName = ref.slice(0, slash);
   const assetId = ref.slice(slash + 1);
-  const libs = listLibraries(worldFolder, globalRoot);
+  const libs = cachedLibs ?? listLibraries(worldFolder, globalRoot);
   for (const scope of ["project", "global"] as const) {
     const lib = libs.find((l) => l.scope === scope && l.name === libName);
     if (!lib) continue;
@@ -159,7 +230,7 @@ export function resolveAsset(ref: string, worldFolder: string | undefined, globa
         scope: lib.scope,
         libraryDir: lib.dir,
         assetDir: asset.assetDir,
-        modelPath: asset.modelPath,
+        modelPath: path.resolve(asset.assetDir, modelFor(asset.manifest.models, backend) ?? asset.manifest.model),
         manifest: asset.manifest,
       };
     }

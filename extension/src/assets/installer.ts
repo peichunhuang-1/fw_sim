@@ -1,12 +1,12 @@
 // Asset Library installation & management: Git clone, local symlink, archive extract, single-file import,
 // scope copy/promote, update, and uninstall. Zero vscode dependencies.
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { stringify } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
+import { execProcess } from "../shared/process";
 import { AssetScope } from "../shared/types";
 import { effectiveAssetsRoot, projectLibrariesDir, scopeRootDir } from "./store";
 
@@ -19,23 +19,10 @@ export interface InstallOptions {
   sparsePaths?: string[];
 }
 
-function runCmd(bin: string, args: string[], cwd?: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    p.stdout.setEncoding("utf8").on("data", (d: string) => {
-      stdout += d;
-    });
-    p.stderr.setEncoding("utf8").on("data", (d: string) => {
-      stderr += d;
-    });
-    p.on("error", (e) => reject(new Error(`cannot run ${bin}: ${e.message}`)));
-    p.on("close", (code) => {
-      if (code === 0) resolve(stdout.trim());
-      else reject(new Error(`${bin} ${args.join(" ")} failed: ${(stderr || stdout).trim()}`));
-    });
-  });
+async function runCmd(bin: string, args: string[], cwd?: string): Promise<string> {
+  const r = await execProcess(bin, args, { cwd });
+  if (r.code !== 0) throw new Error(`${bin} ${args.join(" ")} failed: ${(r.stderr || r.stdout).trim()}`);
+  return r.stdout.trim();
 }
 
 export function sanitizeId(raw: string): string {
@@ -194,28 +181,42 @@ export function importSingleAsset(
   return { ref: `${libName}/${assetId}`, libraryDir, assetDir, modelPath: destModel };
 }
 
-/** Copies a global library into the current world's project scope (pinning it inside the project). */
-export function copyToProject(libName: string, worldFolder: string, globalRoot: string): string {
-  const src = path.join(effectiveAssetsRoot(globalRoot), libName);
-  if (!fs.existsSync(src)) throw new Error(`global library '${libName}' not found at ${src}`);
-  const dstDir = projectLibrariesDir(worldFolder);
-  fs.mkdirSync(dstDir, { recursive: true });
-  const dst = path.join(dstDir, libName);
-  if (fs.existsSync(dst)) throw new Error(`project library '${libName}' already exists at ${dst}`);
+function copyLibraryBetweenScopes(
+  libName: string,
+  fromScope: AssetScope,
+  fromDir: string,
+  toScope: AssetScope,
+  toDir: string,
+): string {
+  const src = path.join(fromDir, libName);
+  if (!fs.existsSync(src)) throw new Error(`${fromScope} library '${libName}' not found at ${src}`);
+  fs.mkdirSync(toDir, { recursive: true });
+  const dst = path.join(toDir, libName);
+  if (fs.existsSync(dst)) throw new Error(`${toScope} library '${libName}' already exists at ${dst}`);
   fs.cpSync(src, dst, { recursive: true, dereference: true });
   return dst;
 }
 
+/** Copies a global library into the current world's project scope (pinning it inside the project). */
+export function copyToProject(libName: string, worldFolder: string, globalRoot: string): string {
+  return copyLibraryBetweenScopes(
+    libName,
+    "global",
+    effectiveAssetsRoot(globalRoot),
+    "project",
+    projectLibrariesDir(worldFolder),
+  );
+}
+
 /** Copies a project library into global scope so other worlds can reuse it. */
 export function promoteToGlobal(libName: string, worldFolder: string, globalRoot: string): string {
-  const src = path.join(projectLibrariesDir(worldFolder), libName);
-  if (!fs.existsSync(src)) throw new Error(`project library '${libName}' not found at ${src}`);
-  const dstDir = effectiveAssetsRoot(globalRoot);
-  fs.mkdirSync(dstDir, { recursive: true });
-  const dst = path.join(dstDir, libName);
-  if (fs.existsSync(dst)) throw new Error(`global library '${libName}' already exists at ${dst}`);
-  fs.cpSync(src, dst, { recursive: true, dereference: true });
-  return dst;
+  return copyLibraryBetweenScopes(
+    libName,
+    "project",
+    projectLibrariesDir(worldFolder),
+    "global",
+    effectiveAssetsRoot(globalRoot),
+  );
 }
 
 /** Pulls latest changes for a Git-backed library. */

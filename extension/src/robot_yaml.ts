@@ -18,6 +18,7 @@ import {
   UNITS,
 } from "./shared/constants";
 import { RobotError } from "./shared/errors";
+import { errorMessage } from "./shared/format";
 import { HardwareEntry, Robot, RobotEntry } from "./shared/types";
 import { formatValue, isFiniteNumber, isPlainObject } from "./shared/validation";
 
@@ -199,7 +200,7 @@ export function loadRobotFolder(folder: string): Robot {
   try {
     doc = parse(text);
   } catch (e) {
-    throw new RobotError(`${file}: not YAML: ${(e as Error).message}`);
+    throw new RobotError(`${file}: not YAML: ${errorMessage(e)}`);
   }
   const robot = checkRobot(doc, file);
   const model = (doc as Record<string, unknown>).model;
