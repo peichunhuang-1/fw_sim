@@ -33,7 +33,7 @@ MUJOCO_CAPABILITIES = BackendCapabilities(
     lockstep=True,
     hot_edit_pose=True,
     hot_edit_topology="rebuild_on_pause",
-    views_stream=("mjpeg_http",),
+    views_stream=("h264_http", "mjpeg_http"),
     model_formats=(".urdf", ".xml", ".mjcf"),
     sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
     particles=False,
@@ -489,6 +489,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
         horiz = math.hypot(float(diff[0]), float(diff[1]))
         cam.azimuth = math.degrees(math.atan2(-float(diff[1]), -float(diff[0])))
         cam.elevation = -math.degrees(math.atan2(float(diff[2]), max(horiz, 1e-6)))
+
+        fov = view_spec.get("fov")
+        if fov is not None:
+            self._model.vis.global_.fovy = float(fov)
 
         renderer.update_scene(self._data, camera=cam)
         rgb = np.asarray(renderer.render(), dtype=np.uint8)

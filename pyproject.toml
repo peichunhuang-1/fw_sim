@@ -16,6 +16,7 @@ dev = [
 mock = []
 mujoco = [
   "mujoco>=3.2",
+  "av>=12.0",
 ]
 genesis = [
   "torch>=2.2",

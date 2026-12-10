@@ -21,6 +21,7 @@ import numpy as np
 from ... import kinematics as km
 from ...core.asset_cache import prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, ViewFrame
+from ...views_math import SIZES as VIEW_SIZES
 from ..base import (
     SceneBackedSimBackend,
     configure_headless_gl as _configure_headless_gl_var,
@@ -35,7 +36,7 @@ GENESIS_CAPABILITIES = BackendCapabilities(
     lockstep=True,
     hot_edit_pose=True,
     hot_edit_topology="rebuild_on_pause",
-    views_stream=("mjpeg_http",),
+    views_stream=("h264_http", "mjpeg_http"),
     model_formats=(".urdf", ".xml", ".mjcf", ".obj", ".glb"),
     sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
     particles=True,
@@ -128,6 +129,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._robot_entities: dict[str, Any] = {}
         self._robot_dofs: dict[str, dict[str, int]] = {}  # ns -> {joint_name: dof_idx_local}
         self._view_cam: Any | None = None
+        self._view_cams: dict[tuple[int, int], Any] = {}
         self._view_res: tuple[int, int] = (640, 360)
         self._missing_links: set[tuple[str, str]] = set()  # (ns, link) asked for but not in the model (said once)
 
@@ -276,15 +278,27 @@ class GenesisBackend(SceneBackedSimBackend):
         for ns, meta in self._robots_meta.items():
             self._robot_entities[ns] = scene.add_entity(self._make_robot_morph(gs, meta))
 
-        # Register offscreen spectator camera before scene.build() (Genesis requirement)
+        # Register offscreen cameras for spectator SIZES (and standard robot camera sizes) before scene.build()
+        self._view_cams = {}
         if hasattr(scene, "add_camera"):
-            self._view_cam = scene.add_camera(
-                res=self._view_res,
-                pos=(-4.0, -4.0, 3.0),
-                lookat=(0.0, 0.0, 0.5),
-                fov=70.0,
-                GUI=False,
-            )
+            resolutions: list[tuple[int, int]] = list(VIEW_SIZES)
+            if self._view_res not in resolutions:
+                resolutions.insert(0, self._view_res)
+            for meta in self._robots_meta.values():
+                for entry in (meta["robot"].get("sensors") or {}).values():
+                    if entry.get("kind") in ("camera", "depth"):
+                        cw, ch = int(entry.get("width", 640)), int(entry.get("height", 480))
+                        if cw >= 160 and ch >= 120 and (cw, ch) not in resolutions and len(resolutions) < 6:
+                            resolutions.append((cw, ch))
+            for res in resolutions:
+                self._view_cams[res] = scene.add_camera(
+                    res=res,
+                    pos=(-4.0, -4.0, 3.0),
+                    lookat=(0.0, 0.0, 0.5),
+                    fov=70.0,
+                    GUI=False,
+                )
+            self._view_cam = self._view_cams.get(self._view_res) or next(iter(self._view_cams.values()), None)
         else:
             self._view_cam = None
 
@@ -382,6 +396,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._obj_entities.clear()
         self._robot_entities.clear()
         self._robot_dofs.clear()
+        self._view_cams.clear()
         self._view_cam = None
 
     def _move_object_in_place(
@@ -468,15 +483,16 @@ class GenesisBackend(SceneBackedSimBackend):
         return pos, quat
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
-        if self._view_cam is None:
+        cam = self._view_cams.get((int(width), int(height))) or self._view_cam
+        if cam is None:
             return None
         pose = resolve_view_pose(self, view_spec)
         if pose is None:
             return None
         eye, target, up = pose
-        if hasattr(self._view_cam, "set_pose"):
-            self._view_cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
-        out = self._view_cam.render(rgb=True)
+        if hasattr(cam, "set_pose"):
+            cam.set_pose(pos=eye.tolist(), lookat=target.tolist(), up=up.tolist())
+        out = cam.render(rgb=True)
         rgb = out[0] if isinstance(out, tuple) else out
         if rgb is None:
             return None

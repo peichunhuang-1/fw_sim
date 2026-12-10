@@ -274,13 +274,20 @@ class GenesisBackendTest(unittest.TestCase):
         self.assertEqual(len(mesh_ents), 1)
         self.assertTrue(mesh_ents[0].morph["convexify"])
 
-        # Fixed and follow view rendering
+        # Fixed and follow view rendering (including multi-resolution spectator SIZES)
+        self.assertIn("h264_http", b.capabilities().views_stream)
         f_fixed = b.render_view(ir["views"]["overview"], 640, 360, 10)
         self.assertIsNotNone(f_fixed)
         assert f_fixed is not None
         self.assertEqual(f_fixed.rgb.shape, (360, 640, 3))
-        f_follow = b.render_view(ir["views"]["chase"], 640, 360, 20)
+        f_hd = b.render_view(ir["views"]["overview"], 1280, 720, 15)
+        self.assertIsNotNone(f_hd)
+        assert f_hd is not None
+        self.assertEqual(f_hd.rgb.shape, (720, 1280, 3))
+        f_follow = b.render_view(ir["views"]["chase"], 960, 540, 20)
         self.assertIsNotNone(f_follow)
+        assert f_follow is not None
+        self.assertEqual(f_follow.rgb.shape, (540, 960, 3))
 
     def test_headless_gl_gpu_tensor_render_and_missing_link_fallback(self):
         from unittest import mock
