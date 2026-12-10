@@ -41,13 +41,13 @@ def odom_relative(
     return km.relative(origin_p, origin_q, p, q)
 
 
-def turbo_lut() -> np.ndarray:
-    """256x3 uint8 Turbo false-color LUT (near=blue, far=red) for depth visualization."""
-    x = np.linspace(0.0, 1.0, 256)
-    r = np.clip(0.1357 + x * (4.6154 + x * (-42.6603 + x * (132.1311 + x * (-152.9424 + x * 59.2864)))), 0.0, 1.0)
-    g = np.clip(0.0914 + x * (2.1942 + x * (4.8430 + x * (-14.1850 + x * (4.2773 + x * 2.8296)))), 0.0, 1.0)
-    b = np.clip(0.1067 + x * (12.6419 + x * (-60.5820 + x * (110.3628 + x * (-89.9031 + x * 27.3482)))), 0.0, 1.0)
-    return (np.stack([r, g, b], axis=-1) * 255.0).astype(np.uint8)
+def turbo_lut(n: int = 256) -> np.ndarray:
+    """`n`x3 uint8 Turbo false-color LUT (Google's polynomial fit: near=blue, far=red) for depth visualization."""
+    t = np.linspace(0.0, 1.0, n)
+    r = 0.13572138 + t * (4.61539260 + t * (-42.66032258 + t * (132.13108234 + t * (-152.94239396 + t * 59.28637943))))
+    g = 0.09140261 + t * (2.19418839 + t * (4.84296658 + t * (-14.18503333 + t * (4.27729857 + t * 2.82956604))))
+    b = 0.10667330 + t * (12.64194608 + t * (-60.58204836 + t * (110.36276771 + t * (-89.90310912 + t * 27.34824973))))
+    return (np.clip(np.stack([r, g, b], axis=1), 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
 
 
 _TURBO_LUT = turbo_lut()

@@ -51,6 +51,40 @@ def _find_first(directory: Path, suffixes: tuple[str, ...]) -> Path | None:
     return None
 
 
+def _convert_usd_to_mjcf(
+    src: Path,
+    *,
+    backend_label: str,
+    cache_subdir: str,
+    cache_root: Path | None,
+    alt_formats: str,
+) -> dict[str, Any]:
+    root = cache_root or default_cache_root()
+    key = content_hash(src, "usd2mjcf")
+    out_dir = root / cache_subdir / key
+    cached_xml = _find_first(out_dir, (".xml",))
+    if cached_xml is not None:
+        return {"kind": "mjcf", "path": str(cached_xml), "cached": True, "converted": True}
+    if not shutil.which("usd2mjcf"):
+        raise RuntimeError(
+            f"{backend_label} cannot load the USD model {src} (a model made for Isaac). An asset library's v1 "
+            "assets get a model for every backend with `fw-sim asset upgrade <library folder>` (VS Code: fw sim: "
+            f"Upgrade Asset Library); otherwise give a {alt_formats} model (or put 'usd2mjcf' on PATH)"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_xml = out_dir / f"{src.stem}.xml"
+    res = subprocess.run(
+        ["usd2mjcf", str(src), str(out_xml)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if res.returncode != 0 or not out_xml.exists():
+        raise RuntimeError(f"usd2mjcf failed for {src}: {res.stderr.strip() or res.stdout.strip()}")
+    return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
+
+
 def prepare_mujoco_asset(
     src_path: str,
     *,
@@ -107,49 +141,37 @@ def prepare_mujoco_asset(
                 pass  # graceful fallback to native mesh
         return {"kind": "mesh", "path": str(src.resolve()), "cached": False, "converted": False}
 
-    # GLB / GLTF -> cached OBJ via optional trimesh
+    # GLB / GLTF -> cached MJCF (Z up, a visual geom per colour, collision geoms) via the authoring tools and trimesh
     if suffix in (".glb", ".gltf"):
-        key = content_hash(src, "glb2obj")
+        mode = {True: "convex_hull", False: "none", "convex_decomposition": "coacd"}.get(collision, collision)
+        mode = mode if mode in ("coacd", "convex_hull", "box", "none") else "convex_hull"
+        key = content_hash(src, f"glb2mjcf:{mode}")
         out_dir = root / "mujoco" / key
-        out_obj = out_dir / f"{src.stem}.obj"
-        if out_obj.exists():
-            return {"kind": "mesh", "path": str(out_obj), "cached": True, "converted": True}
+        out_xml = out_dir / "model.xml"
+        if out_xml.exists():
+            return {"kind": "mjcf", "path": str(out_xml), "cached": True, "converted": True}
         try:
-            import trimesh  # pyright: ignore[reportMissingImports]
+            from ..authoring.export import write_mjcf
+            from ..authoring.mesh import Y_TO_Z, Mesh, load
         except ImportError as e:
             raise RuntimeError(
                 f"MuJoCo cannot load {suffix} directly without 'trimesh' installed "
                 f"(pip install trimesh), or provide a .obj/.stl/.xml model: {src_path}"
             ) from e
-        out_dir.mkdir(parents=True, exist_ok=True)
-        loaded = trimesh.load(str(src), force="mesh")
-        loaded.export(str(out_obj))
-        return {"kind": "mesh", "path": str(out_obj), "cached": False, "converted": True}
+        mesh, _ = load(src)
+        mesh = Mesh(mesh.verts @ Y_TO_Z.T, mesh.faces, mesh.face_rgb)  # glTF is Y up; its own origin is kept
+        write_mjcf(out_dir, mesh, name=src.stem, collision=mode)
+        return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
 
     # USD -> cached MJCF via optional usd2mjcf CLI
     if suffix in (".usd", ".usda", ".usdc"):
-        key = content_hash(src, "usd2mjcf")
-        out_dir = root / "mujoco" / key
-        cached_xml = _find_first(out_dir, (".xml",))
-        if cached_xml is not None:
-            return {"kind": "mjcf", "path": str(cached_xml), "cached": True, "converted": True}
-        if not shutil.which("usd2mjcf"):
-            raise RuntimeError(
-                f"Loading USD asset '{src.name}' in MuJoCo requires 'usd2mjcf' on PATH, "
-                "or provide a .obj/.stl/.xml model"
-            )
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_xml = out_dir / f"{src.stem}.xml"
-        res = subprocess.run(
-            ["usd2mjcf", str(src), str(out_xml)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
+        return _convert_usd_to_mjcf(
+            src,
+            backend_label="MuJoCo",
+            cache_subdir="mujoco",
+            cache_root=cache_root,
+            alt_formats=".obj/.stl/.xml",
         )
-        if res.returncode != 0 or not out_xml.exists():
-            raise RuntimeError(f"usd2mjcf failed for {src_path}: {res.stderr.strip() or res.stdout.strip()}")
-        return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
 
     raise ValueError(f"unsupported asset format '{suffix}' for MuJoCo: {src_path}")
 
@@ -171,27 +193,11 @@ def prepare_genesis_asset(
     if suffix == ".urdf":
         return {"kind": "urdf", "path": str(src.resolve()), "cached": False, "converted": False}
     if suffix in (".usd", ".usda", ".usdc"):
-        root = cache_root or default_cache_root()
-        key = content_hash(src, "usd2mjcf")
-        out_dir = root / "genesis" / key
-        cached_xml = _find_first(out_dir, (".xml",))
-        if cached_xml is not None:
-            return {"kind": "mjcf", "path": str(cached_xml), "cached": True, "converted": True}
-        if not shutil.which("usd2mjcf"):
-            raise RuntimeError(
-                f"Loading USD asset '{src.name}' in Genesis requires 'usd2mjcf' on PATH, "
-                "or provide a .glb/.obj/.stl/.urdf model"
-            )
-        out_dir.mkdir(parents=True, exist_ok=True)
-        out_xml = out_dir / f"{src.stem}.xml"
-        res = subprocess.run(
-            ["usd2mjcf", str(src), str(out_xml)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
+        return _convert_usd_to_mjcf(
+            src,
+            backend_label="Genesis",
+            cache_subdir="genesis",
+            cache_root=cache_root,
+            alt_formats=".glb/.obj/.stl/.urdf",
         )
-        if res.returncode != 0 or not out_xml.exists():
-            raise RuntimeError(f"usd2mjcf failed for {src_path}: {res.stderr.strip() or res.stdout.strip()}")
-        return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
     raise ValueError(f"unsupported asset format '{suffix}' for Genesis: {src_path}")

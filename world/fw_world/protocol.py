@@ -72,7 +72,7 @@ class RobotError(ValueError):
     answers ValueError with the message, without a traceback)."""
 
 
-def load_robot(path):
+def load_robot(path: str, *, model_suffixes: tuple[str, ...] | None = None) -> dict[str, Any]:
     """Read and check the robot.yaml at `path`. Raises RobotError naming the problem."""
     import yaml
 
@@ -83,7 +83,7 @@ def load_robot(path):
         raise RobotError(f"{path}: {e.strerror}") from e
     except yaml.YAMLError as e:
         raise RobotError(f"{path}: not YAML: {e}") from e
-    robot = check_robot(doc, path)
+    robot = check_robot(doc, path, model_suffixes=model_suffixes)
     folder = os.path.dirname(robot["path"])
     if os.path.dirname(folder) == ROBOTS_ROOT and os.path.basename(folder) != robot["name"]:
         raise RobotError(
@@ -102,7 +102,7 @@ def load_robot(path):
 GEO_ORIGIN = (47.3977, 8.5456, 488.0)  # the world's default WGS84 point of its (0, 0, 0)
 
 
-def check_gps(e, where):
+def check_gps(e: dict[str, Any], where: str) -> None:
     """A gps entry: rate (Hz) required; noise {horizontal, vertical}: Gaussian sigmas in m, default 0.
     The origin is the world's (--geo-origin, sent as geo_origin), not the robot's."""
     if "origin" in e:
@@ -119,12 +119,12 @@ def check_gps(e, where):
             raise RobotError(f"{where}: noise.{k} must be a number >= 0 (sigma in m)")
 
 
-def gps_noise(e):
+def gps_noise(e: dict[str, Any]) -> tuple[float, float]:
     n = e.get("noise") or {}
     return float(n.get("horizontal", 0.0)), float(n.get("vertical", 0.0))
 
 
-def check_geo_origin(lat, lon, alt):
+def check_geo_origin(lat: Any, lon: Any, alt: Any) -> tuple[float, float, float]:
     """Raises ValueError unless (lat, lon, alt) is a WGS84 point: lat in [-90, 90], lon in [-180, 180]."""
     if not all(_number(x) for x in (lat, lon, alt)) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
         raise ValueError(
@@ -320,7 +320,7 @@ def view_move(spec: dict[str, Any] | None, name: str, req: dict[str, Any]) -> di
     }
 
 
-def check_hardware(section, path="robot.yaml"):
+def check_hardware(section: Any, path: str = "robot.yaml") -> dict[str, dict[str, Any]] | None:
     """robot.yaml's `hardware:` (D10): name -> {value, unit, doc}. A value is a number, a bool, a
     string or a list of numbers; a number (and a list, one unit for all) has a unit from UNITS, a
     bool or a string has none; doc is optional text. Returns the entries as written (values as YAML
@@ -329,7 +329,7 @@ def check_hardware(section, path="robot.yaml"):
         return None
     if not isinstance(section, dict):
         raise RobotError(f"{path}: hardware must be a map: name -> {{value, unit, doc}}")
-    out = {}
+    out: dict[str, dict[str, Any]] = {}
     for n, e in section.items():
         where = f"{path}: hardware.{n}"
         if not isinstance(n, str) or not HW_NAME.match(n):
@@ -364,12 +364,17 @@ def check_hardware(section, path="robot.yaml"):
     return out
 
 
-def _show(x):
+def _show(x: Any) -> str:
     """A value in a message, written as the extension (TS) writes it: JSON."""
     return json.dumps(x, default=str)
 
 
-def check_robot(doc, path="robot.yaml"):
+def check_robot(
+    doc: Any,
+    path: str = "robot.yaml",
+    *,
+    model_suffixes: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
     """Check a parsed robot.yaml. Returns the robot as a dict; raises RobotError. The extension's
     robot_yaml.ts has the same rules: both run tests/fixtures/contract.yaml."""
     if not isinstance(doc, dict):
@@ -384,17 +389,18 @@ def check_robot(doc, path="robot.yaml"):
     if not isinstance(name, str) or not NAME.match(name):
         raise RobotError(f"{path}: name '{name}': {ROBOT_NAME_RULE} (its folder under {ROBOTS_ROOT} is named so too)")
     model = doc.get("model")
-    if not isinstance(model, str) or not model.lower().endswith(MODEL_SUFFIXES):
+    suffixes = model_suffixes if model_suffixes is not None else MODEL_SUFFIXES
+    if not isinstance(model, str) or not model.lower().endswith(suffixes):
         raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")
-    seen = set()
+    seen: set[str] = set()
 
-    def entries(key, kinds):
+    def entries(key: str, kinds: dict[str, str | None]) -> dict[str, dict[str, Any]]:
         section = doc.get(key)
         if section is None:
             return {}
         if not isinstance(section, dict):
             raise RobotError(f"{path}: {key} must be a map: name -> {{kind: ...}}")
-        out = {}
+        out: dict[str, dict[str, Any]] = {}
         for n, e in section.items():
             n = str(n)
             where = f"{path}: {key}.{n}"
@@ -450,7 +456,7 @@ def check_robot(doc, path="robot.yaml"):
     }
 
 
-def sensor_type(e):
+def sensor_type(e: dict[str, Any]) -> str | None:
     if e["kind"] == "custom":
         return e["type"]
     if e["kind"] == "lidar" and e.get("scan"):
@@ -458,30 +464,36 @@ def sensor_type(e):
     return SENSOR_TYPES[e["kind"]]
 
 
-def actuator_type(e):
+def actuator_type(e: dict[str, Any]) -> str | None:
     return e["type"] if e["kind"] == "custom" else ACTUATOR_TYPES[e["kind"]]
 
 
 # The topics of an instance (sim-protocol.md): every name below the instance's namespace
-def sensor_topic(ns, name):
+def sensor_topic(ns: str, name: str) -> str:
     return f"/{ns}/{name}"
 
 
-def actuator_topic(ns, name):
+def actuator_topic(ns: str, name: str) -> str:
     return f"/{ns}/{name}/cmd"
 
 
-def truth_topic(ns, link):
+def truth_topic(ns: str, link: str) -> str:
     return f"/{ns}/truth/{link}"
 
 
-def robot_dir(robot):
+def robot_dir(robot: dict[str, Any]) -> str | None:
     """The robot's folder when it is the robots root's (/robots/<name>, the same path on fw's side), else None."""
     d = os.path.dirname(robot["path"])
     return d if d == f"{ROBOTS_ROOT}/{robot['name']}" else None
 
 
-def describe_instance(ns, robot, sensors, actuators, truth):
+def describe_instance(
+    ns: str,
+    robot: dict[str, Any],
+    sensors: Iterable[str],
+    actuators: Iterable[str],
+    truth: Iterable[str],
+) -> dict[str, Any]:
     """One entry of /fw_sim/world `instances`. `sensors`, `actuators` and `truth` are the names
     the world actually built: the protocol says fw goes by this list, not by robot.yaml.
     `robot_yaml` (an extra field, which readers that do not know it ignore) is the file the instance
@@ -513,7 +525,7 @@ def describe_instance(ns, robot, sensors, actuators, truth):
     }
 
 
-def instance_topics(ns, robot):
+def instance_topics(ns: str, robot: dict[str, Any]) -> dict[str, dict[str, str]]:
     """For the extension: the topic of every resource robot.yaml declares, built or not."""
     return {
         "sensors": {n: sensor_topic(ns, n) for n in robot["sensors"]},
@@ -522,7 +534,14 @@ def instance_topics(ns, robot):
     }
 
 
-def world_message(name, mode, physics_dt, epoch, instances, geo_origin=GEO_ORIGIN):
+def world_message(
+    name: str,
+    mode: str,
+    physics_dt: float,
+    epoch: int,
+    instances: list[dict[str, Any]],
+    geo_origin: tuple[float, float, float] = GEO_ORIGIN,
+) -> dict[str, Any]:
     lat, lon, alt = geo_origin
     return {
         "proto": PROTO,
@@ -538,7 +557,7 @@ def world_message(name, mode, physics_dt, epoch, instances, geo_origin=GEO_ORIGI
     }
 
 
-def encode(msg):
+def encode(msg: dict[str, Any]) -> str:
     return json.dumps(msg, separators=(",", ":"))
 
 
@@ -555,9 +574,9 @@ def parse(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return m, None
 
 
-def hello_problems(m, mode, namespaces):
+def hello_problems(m: dict[str, Any], mode: str, namespaces: set[str]) -> list[str]:
     """Why a hello does not fit this world; an empty list when it does."""
-    out = []
+    out: list[str] = []
     if m.get("ros_distro") != ROS_DISTRO:
         out.append(f"ros_distro {m.get('ros_distro')!r}, the world uses {ROS_DISTRO}")
     if m.get("mode") != mode:
@@ -568,7 +587,7 @@ def hello_problems(m, mode, namespaces):
     return out
 
 
-def due(rate, k, dt):
+def due(rate: float | None, k: int, dt: float) -> bool:
     """Whether a topic at `rate` Hz (None: every physics step) publishes at step k: at each step
     that crosses a multiple of its period, so a rate that does not divide the step keeps its average."""
     if rate is None or k == 0:
@@ -576,7 +595,7 @@ def due(rate, k, dt):
     return math.floor(k * dt * rate + 1e-9) != math.floor((k - 1) * dt * rate + 1e-9)
 
 
-def due_on_grid(rate, k, dt, grid):
+def due_on_grid(rate: float | None, k: int, dt: float, grid: float | None) -> bool:
     """Cameras: whether a camera at `rate` Hz publishes at step k when every camera of the world is
     rendered on one shared grid of `grid` Hz (the fastest camera's rate), so one render serves all.
     It publishes only at grid steps (`due(grid, ...)`): at the grid step that crosses each multiple
@@ -591,10 +610,10 @@ def due_on_grid(rate, k, dt, grid):
     return math.floor(g * rate / grid + 1e-9) != math.floor((g - 1) * rate / grid + 1e-9)
 
 
-def render_grid(rates, dt):
+def render_grid(rates: Iterable[float | None], dt: float) -> float | None:
     """The shared render grid (Hz) for cameras at `rates` (None: every step): the fastest of them."""
-    rates = [1 / dt if r is None else r for r in rates]
-    return max(rates) if rates else None
+    resolved = [1 / dt if r is None else r for r in rates]
+    return max(resolved) if resolved else None
 
 
 def next_ns(used: Iterable[str]) -> str:

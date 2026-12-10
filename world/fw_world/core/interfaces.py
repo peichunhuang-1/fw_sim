@@ -30,6 +30,23 @@ class BackendCapabilities:
     model_formats: tuple[str, ...] = (".urdf",)
     sensors: tuple[str, ...] = ("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar")
     particles: bool = False
+    # what becomes of an asset's model (fw-sim spec backends; spec/backends.md): the asset.yaml model key it loads,
+    # the mesh files it reads, whether colours and textures survive, how it makes collision shapes
+    asset_model_key: str = "default"
+    mesh_formats: tuple[str, ...] = ()
+    keeps_colors: str = "yes"
+    keeps_textures: str = "no"
+    collision_approx: str = ""
+
+    def assets_dict(self) -> dict[str, Any]:
+        return {
+            "asset_model_key": self.asset_model_key,
+            "model_formats": list(self.model_formats),
+            "mesh_formats": list(self.mesh_formats),
+            "keeps_colors": self.keeps_colors,
+            "keeps_textures": self.keeps_textures,
+            "collision_approx": self.collision_approx,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {

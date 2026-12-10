@@ -40,6 +40,52 @@ def encode_png(rgb: np.ndarray) -> bytes:
 class _ThreadingHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    stream: FrameStreamServer
+
+
+class _StreamHandler(http.server.BaseHTTPRequestHandler):
+    server: _ThreadingHTTPServer
+
+    def do_GET(self) -> None:
+        if self.path not in ("/stream", "/"):
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Cache-Control", "no-cache, private")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY.decode()}")
+        self.end_headers()
+        parent = self.server.stream
+        last_seq = -1
+        try:
+            while True:
+                with parent._cond:
+                    while not parent._closed and (parent._latest is None or parent._seq == last_seq):
+                        parent._cond.wait(timeout=0.5)
+                    if parent._closed:
+                        return
+                    frame = parent._latest
+                    last_seq = parent._seq
+                if frame is None:
+                    continue
+                part = (
+                    b"--"
+                    + BOUNDARY
+                    + b"\r\nContent-Type: image/png\r\nContent-Length: "
+                    + str(len(frame)).encode()
+                    + b"\r\n\r\n"
+                    + frame
+                    + b"\r\n"
+                )
+                self.wfile.write(part)
+                self.wfile.flush()
+                with parent._cond:
+                    parent.sent += 1
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
 
 
 class FrameStreamServer:
@@ -52,49 +98,8 @@ class FrameStreamServer:
         self._closed = False
         self.sent = 0
         self.dropped = 0
-        parent = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:
-                if self.path not in ("/stream", "/"):
-                    self.send_error(404)
-                    return
-                self.send_response(200)
-                self.send_header("Cache-Control", "no-cache, private")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={BOUNDARY.decode()}")
-                self.end_headers()
-                last_seq = -1
-                try:
-                    while True:
-                        with parent._cond:
-                            while not parent._closed and (parent._latest is None or parent._seq == last_seq):
-                                parent._cond.wait(timeout=0.5)
-                            if parent._closed:
-                                return
-                            frame = parent._latest
-                            last_seq = parent._seq
-                        if frame is None:
-                            continue
-                        part = (
-                            b"--"
-                            + BOUNDARY
-                            + b"\r\nContent-Type: image/png\r\nContent-Length: "
-                            + str(len(frame)).encode()
-                            + b"\r\n\r\n"
-                            + frame
-                            + b"\r\n"
-                        )
-                        self.wfile.write(part)
-                        self.wfile.flush()
-                        parent.sent += 1
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    return
-
-            def log_message(self, format: str, *args: Any) -> None:
-                return
-
-        self._srv = _ThreadingHTTPServer((host, port), Handler)
+        self._srv = _ThreadingHTTPServer((host, port), _StreamHandler)
+        self._srv.stream = self
         self.host = host
         self.port = int(self._srv.server_address[1])
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
@@ -117,6 +122,9 @@ class FrameStreamServer:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
-        with contextlib.suppress(OSError):
-            self._srv.shutdown()
-            self._srv.server_close()
+        try:
+            with contextlib.suppress(OSError):
+                self._srv.shutdown()
+        finally:
+            with contextlib.suppress(OSError):
+                self._srv.server_close()
