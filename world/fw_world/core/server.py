@@ -546,7 +546,7 @@ class GenericWorldServer:
                 continue
             if self.paused:
                 next_wall = now
-                time.sleep(0.005)
+                time.sleep(0.002)
                 continue
             if self.mode == "lockstep":
                 ok, line = self.gate.may_step(self.participants.launches, self.k, self._received_counts(), now)

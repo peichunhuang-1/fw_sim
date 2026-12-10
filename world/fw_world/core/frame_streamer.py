@@ -35,7 +35,7 @@ BOUNDARY = b"frame"
 H264_MIME = "application/x-fw-h264"
 H264_HDR = struct.Struct("!BQI")  # flags (u8), timestamp_us (u64), payload_length (u32)
 H264_FLAG_KEY = 1
-H264_HISTORY = 60  # keep ~2s of encoded AUs so loopback clients never miss a P-frame
+H264_HISTORY = 120  # keep ~2s of encoded AUs at 60 fps so loopback clients never miss a P-frame
 
 _H264_OK: bool | None = None
 _JPEG_OK: bool | None = None
@@ -134,7 +134,7 @@ def _to_even_rgb(rgb: np.ndarray) -> np.ndarray:
 class H264Encoder:
     """Zero-latency `libx264` Annex B encoder via PyAV (`yuv420p`, Main profile, no B-frames)."""
 
-    def __init__(self, *, crf: int = 25, gop: int = 60, preset: str = "veryfast") -> None:
+    def __init__(self, *, crf: int = 25, gop: int = 120, preset: str = "veryfast") -> None:
         self._crf = crf
         self._gop = gop
         self._preset = preset
@@ -152,7 +152,7 @@ class H264Encoder:
         ctx.height = height
         ctx.pix_fmt = "yuv420p"
         ctx.time_base = fractions.Fraction(1, 1_000_000)
-        ctx.framerate = fractions.Fraction(30, 1)
+        ctx.framerate = fractions.Fraction(60, 1)
         ctx.max_b_frames = 0
         ctx.gop_size = self._gop
         ctx.thread_count = min(4, max(1, os.cpu_count() or 2))

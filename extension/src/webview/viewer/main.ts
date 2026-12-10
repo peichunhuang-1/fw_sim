@@ -36,7 +36,7 @@ let world: ViewerWorldStats | null = null;
 let worldAt = 0;
 let detail = Boolean(vscode.getState()?.detail);
 
-const SKIP_QUEUE = 60;
+const SKIP_QUEUE = 120;
 let skipped = 0;
 let lastSkipped = 0;
 let dec: VideoDecoder | null = null;
@@ -52,7 +52,7 @@ let decodingImage = false;
 let pendingImage: { mime?: string; data: Uint8Array | ArrayLike<number> } | null = null;
 
 // Free-camera state
-const MOVE_MS = 33;
+const MOVE_MS = 16;
 const HINT = "Drag: orbit · Right/Shift drag: pan · Wheel: zoom · Double-click: reset";
 let hinted = false;
 let hintTimer: ReturnType<typeof setTimeout> | null = null;

@@ -12,7 +12,7 @@ from ..views_math import DRAG_EVERY_S, DRAG_HOLD_S, IDLE_EVERY_S, VIEW_PORTS, Pa
 from .frame_streamer import FrameStreamServer, h264_available
 from .interfaces import SimBackend
 
-VIEW_EVERY_S = 1.0 / 15.0  # initial running render period (climbs toward 30 fps via Pacer)
+VIEW_EVERY_S = 1.0 / 30.0  # initial running render period (climbs toward 60 fps via Pacer)
 
 
 class OpenHttpView:

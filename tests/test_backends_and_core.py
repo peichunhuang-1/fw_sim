@@ -122,9 +122,9 @@ class CoreHelpersTest(unittest.TestCase):
             for _ in range(10):
                 srv.views.pace(1.0, 1.0)
             self.assertGreater(srv.views.pacer.fps, fps0)
-            self.assertAlmostEqual(srv.views.pacer.fps, 30.0)
+            self.assertAlmostEqual(srv.views.pacer.fps, 60.0)
             srv.views.pace(0.5, 1.0)
-            self.assertLess(srv.views.pacer.fps, 30.0)
+            self.assertLess(srv.views.pacer.fps, 60.0)
         finally:
             srv.close()
 
