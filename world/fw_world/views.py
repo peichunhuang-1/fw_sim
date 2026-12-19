@@ -303,7 +303,8 @@ class CameraView:
 
     def frame(self, kernels: Any, stream: Stream, lut: Any) -> int | None:
         c = self.cam
-        if c.shot is None or c.shot == self.shot or c.last is None:
+        gpu_src = getattr(c, "last_gpu", None)
+        if c.shot is None or c.shot == self.shot or (c.last is None and gpu_src is None):
             return None
         i = stream.target()
         if i is None:
@@ -311,12 +312,12 @@ class CameraView:
         self.shot, self.dirty = c.shot, False
         wp, dev = stream.wp, stream.bufs[i].device
         if self.kind == "depth":
-            d = np.asarray(c.last, dtype=np.float32)
+            d = np.asarray(c.last, dtype=np.float32) if c.last is not None else gpu_src.numpy()
             seen = d[::4, ::4]
             seen = seen[np.isfinite(seen) & (seen > 0)]
             far = float(seen.max()) if seen.size else 10.0
             self.far = far if self.far is None else self.far + 0.2 * (far - self.far)
-            src = wp.array(d, dtype=wp.float32, device=dev)
+            src = gpu_src if gpu_src is not None else wp.array(d, dtype=wp.float32, device=dev)
             stream.hold[i] = src
             wp.launch(
                 kernels.depth,
@@ -325,10 +326,13 @@ class CameraView:
                 inputs=[src, lut, stream.bufs[i], self.s, max(0.5, self.far)],
             )
         else:
-            img = np.ascontiguousarray(c.last, dtype=np.uint8)
-            if img.shape[2] == 3:
-                img = np.concatenate([img, np.full(img.shape[:2] + (1,), 255, np.uint8)], axis=2)
-            src = wp.array(img, dtype=wp.uint8, device=dev)
+            if gpu_src is not None:
+                src = gpu_src
+            else:
+                img = np.ascontiguousarray(c.last, dtype=np.uint8)
+                if img.shape[2] == 3:
+                    img = np.concatenate([img, np.full(img.shape[:2] + (1,), 255, np.uint8)], axis=2)
+                src = wp.array(img, dtype=wp.uint8, device=dev)
             stream.hold[i] = src
             wp.launch(
                 kernels.rgba,

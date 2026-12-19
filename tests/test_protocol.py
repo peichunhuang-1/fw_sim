@@ -89,6 +89,8 @@ class Contract(unittest.TestCase):
         self.assertEqual(list(p.LIVOX_PATTERNS), t["livox_patterns"])
         self.assertEqual(list(p.HEIGHT_ALIGN_MODES), t["height_align_modes"])
         self.assertEqual(list(p.CAMERA_PRESETS), t["camera_presets"])
+        self.assertEqual(list(p.CAMERA_DLSS_MODES), t["camera_dlss_modes"])
+        self.assertEqual(list(p.CAMERA_DISTORTION_MODELS), t["camera_distortion_models"])
         self.assertEqual(list(p.UNITS), t["units"])
         self.assertEqual(p.HW_NAME.pattern, t["hardware_name"])
         g = t["geo_origin"]
@@ -263,6 +265,53 @@ class World(unittest.TestCase):
             with self.assertRaises(ValueError) as c:
                 p.world_spec(d)
             self.assertIn(says, str(c.exception), d)
+
+
+class CameraConfigAndRosMsgs(unittest.TestCase):
+    """Camera distortion, DLSS, shared RenderTarget key, and zero-copy ROS uint8 buffer helpers."""
+
+    def test_camera_distortion_and_dlss(self):
+        self.assertEqual(p.camera_distortion({"kind": "camera"}), ("plumb_bob", [0.0] * 5))
+        self.assertEqual(
+            p.camera_distortion({"kind": "camera", "distortion": {"d": [-0.2, 0.05, 0.0, 0.0]}}),
+            ("plumb_bob", [-0.2, 0.05, 0.0, 0.0, 0.0]),
+        )
+        self.assertEqual(
+            p.camera_distortion({"kind": "camera", "distortion": {"model": "EQUIDISTANT", "d": [1, 2, 3, 4]}}),
+            ("equidistant", [1.0, 2.0, 3.0, 4.0]),
+        )
+        self.assertIsNone(p.camera_dlss({"kind": "camera"}))
+        self.assertEqual(p.camera_dlss({"kind": "camera", "dlss": "Auto"}), "auto")
+
+    def test_camera_target_key_shares_colocated_rgbd(self):
+        from fw_world.perception import _target_key
+
+        rgb = {"kind": "camera", "frame": "cam_link", "preset": "d455"}
+        dep = {"kind": "depth", "frame": "cam_link", "preset": "d455", "range_max": 8.0}
+        diff_res = {"kind": "depth", "frame": "cam_link", "preset": "d455", "width": 640, "height": 480}
+        diff_dlss = {"kind": "camera", "frame": "cam_link", "preset": "d455", "dlss": "auto"}
+
+        k_rgb = _target_key("/World/r1/cam_link", p.camera_model(rgb), *p.camera_distortion(rgb), "quality")
+        k_dep = _target_key("/World/r1/cam_link", p.camera_model(dep), *p.camera_distortion(dep), "quality")
+        k_res = _target_key("/World/r1/cam_link", p.camera_model(diff_res), *p.camera_distortion(diff_res), "quality")
+        k_dlss = _target_key("/World/r1/cam_link", p.camera_model(diff_dlss), *p.camera_distortion(diff_dlss), "auto")
+
+        self.assertEqual(k_rgb, k_dep)
+        self.assertNotEqual(k_rgb, k_res)
+        self.assertNotEqual(k_rgb, k_dlss)
+
+    def test_as_uint8_accepts_array_and_ndarray_without_copying_array(self):
+        import array
+
+        import numpy as np
+        from fw_world.core.ros_msgs import as_uint8
+
+        buf = array.array("B", [1, 2, 3, 4])
+        self.assertIs(as_uint8(buf), buf)
+
+        arr = np.array([[10, 20], [30, 40]], dtype=np.uint8)
+        out = as_uint8(arr)
+        self.assertEqual(list(out), [10, 20, 30, 40])
 
 
 if __name__ == "__main__":

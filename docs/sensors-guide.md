@@ -229,7 +229,29 @@ rgbd_depth:
     dropout: 0.02      # 2% 像素隨機掉點為 inf
 ```
 
-深度影像為 `32FC1`（單位 m），超出 `[range_min, range_max]` 或掉點的像素皆為 `inf`。
+深度影像為 `32FC1`（單位 m），超出 `[range_min, range_max]` 或掉點的像素皆為 `inf`。在 Isaac Sim 後端中，掛在同一個 `frame`、同解析度／內參／畸變／DLSS 的 `camera` 與 `depth` 會自動共用同一組 USD Camera 與 Render Product，且深度雜訊與裁切直接在 GPU Warp 上計算。
+
+### 鏡頭畸變與渲染模式（`distortion` / `dlss`，適用於 `kind: camera` 與 `kind: depth`）
+
+- **`distortion:`**：在 Isaac Sim 中透過 RTX 原生光線追蹤 `OmniLensDistortion` schema 成像（無需 2D 後處理超採樣，並同步寫入 ROS 2 `CameraInfo.distortion_model` 與 `d`）：
+  - `model: plumb_bob`（預設，4 或 5 係數 `[k1, k2, p1, p2(, k3)]`）
+  - `model: rational_polynomial`（8 或 12 係數 `[k1, k2, p1, p2, k3, k4, k5, k6(, s1..s4)]`）
+  - `model: equidistant`（OpenCV 魚眼，4 係數 `[k1, k2, k3, k4]`）
+- **`dlss:`**（選填，`performance` | `balanced` | `quality` | `auto`，預設 `quality`）：Stereo / VIO 等對次像素銳利度敏感的相機可單獨設為 `dlss: auto`（原生解析度）；輔助視角可設 `performance`。
+
+```yaml
+front_fisheye:
+  kind: camera
+  frame: cam_link
+  rate: 20
+  width: 640
+  height: 480
+  fov: 120
+  dlss: auto
+  distortion:
+    model: equidistant
+    d: [-0.02, 0.005, -0.001, 0.0002]
+```
 
 ---
 

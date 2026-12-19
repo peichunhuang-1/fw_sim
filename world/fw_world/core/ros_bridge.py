@@ -187,12 +187,15 @@ class CoreRosBridge:
             h, w = img.shape[:2]
             if s.kind == "camera":
                 data = np.ascontiguousarray(img[:, :, :3], dtype=np.uint8)
-                msg = ros_msgs.image_msg(stamp, frame_id, w, h, "rgb8", w * 3, data.tobytes())
+                msg = ros_msgs.image_msg(stamp, frame_id, w, h, "rgb8", w * 3, data)
             else:
                 data = np.ascontiguousarray(img, dtype=np.float32)
-                msg = ros_msgs.image_msg(stamp, frame_id, w, h, "32FC1", w * 4, data.tobytes())
+                msg = ros_msgs.image_msg(stamp, frame_id, w, h, "32FC1", w * 4, data)
             if info is not None and s.k is not None:
-                info.publish(ros_msgs.camera_info_msg(stamp, frame_id, w, h, s.k))
+                dist_model, dist_d = protocol.camera_distortion(s.entry)
+                info.publish(
+                    ros_msgs.camera_info_msg(stamp, frame_id, w, h, s.k, distortion_model=dist_model, d=dist_d)
+                )
             pub.publish(msg)
         elif sample.ranges is not None:
             lidar = s.lidar

@@ -7,6 +7,9 @@ import * as path from "node:path";
 import { parse } from "yaml";
 import {
   ACTUATOR_KINDS,
+  CAMERA_DISTORTION_LENGTHS,
+  CAMERA_DISTORTION_MODELS,
+  CAMERA_DLSS_MODES,
   CAMERA_PRESET_DEFAULTS,
   CAMERA_PRESETS,
   FW_ROBOT,
@@ -30,6 +33,8 @@ import { formatValue, isFiniteNumber, isPlainObject } from "./shared/validation"
 
 export {
   ACTUATOR_KINDS,
+  CAMERA_DISTORTION_MODELS,
+  CAMERA_DLSS_MODES,
   CAMERA_PRESETS,
   FW_ROBOT,
   HEIGHT_ALIGN_MODES,
@@ -134,6 +139,43 @@ function checkCamera(e: RobotEntry, where: string): void {
       if (n in k && !(isFiniteNumber(k[n]) && k[n] >= 0 && k[n] <= max)) {
         throw new RobotError(`${where}: intrinsics.${n} must be in [0, ${max}] pixels, got ${formatValue(k[n])}`);
       }
+    }
+  }
+
+  const rawDlss = e.dlss;
+  if (rawDlss !== undefined && rawDlss !== null) {
+    if (
+      typeof rawDlss !== "string" ||
+      !(CAMERA_DLSS_MODES as readonly string[]).includes(rawDlss.trim().toLowerCase())
+    ) {
+      throw new RobotError(
+        `${where}: dlss must be one of ${CAMERA_DLSS_MODES.join(", ")}, got ${formatValue(rawDlss)}`,
+      );
+    }
+  }
+
+  const dist = e.distortion;
+  if (dist !== undefined && dist !== null) {
+    if (!isPlainObject(dist) || Object.keys(dist).some((dk) => dk !== "model" && dk !== "d") || !("d" in dist)) {
+      throw new RobotError(`${where}: distortion is {model, d} (d required)`);
+    }
+    const rawModel = dist.model;
+    let model: (typeof CAMERA_DISTORTION_MODELS)[number] = "plumb_bob";
+    if (rawModel !== undefined && rawModel !== null) {
+      if (
+        typeof rawModel !== "string" ||
+        !(CAMERA_DISTORTION_MODELS as readonly string[]).includes(rawModel.trim().toLowerCase())
+      ) {
+        throw new RobotError(
+          `${where}: distortion.model must be one of ${CAMERA_DISTORTION_MODELS.join(", ")}, got ${formatValue(rawModel)}`,
+        );
+      }
+      model = rawModel.trim().toLowerCase() as (typeof CAMERA_DISTORTION_MODELS)[number];
+    }
+    const coeffs = dist.d;
+    const allowed = CAMERA_DISTORTION_LENGTHS[model];
+    if (!Array.isArray(coeffs) || !allowed.includes(coeffs.length) || !coeffs.every((x) => isFiniteNumber(x))) {
+      throw new RobotError(`${where}: distortion.d for ${model} must be a list of ${allowed.join(" or ")} numbers`);
     }
   }
 

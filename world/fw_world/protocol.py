@@ -124,6 +124,13 @@ CAMERA_PRESETS: dict[str, dict[str, float | int]] = {
     "d455": {"width": 480, "height": 270, "fov": 87.0, "range_min": 0.2, "range_max": 15.0},
     "oak_d": {"width": 480, "height": 270, "fov": 72.0, "range_min": 0.7, "range_max": 12.0},
 }
+CAMERA_DLSS_MODES: tuple[str, ...] = ("performance", "balanced", "quality", "auto")
+CAMERA_DISTORTION_MODELS: tuple[str, ...] = ("plumb_bob", "rational_polynomial", "equidistant")
+CAMERA_DISTORTION_LENGTHS: dict[str, tuple[int, ...]] = {
+    "plumb_bob": (4, 5),
+    "rational_polynomial": (8, 12),
+    "equidistant": (4,),
+}
 DEPTH_NOISE_KEYS: tuple[str, ...] = ("range", "range_scale", "dropout")
 DEPTH_ONLY_KEYS: tuple[str, ...] = ("range_min", "range_max", "noise")
 
@@ -133,6 +140,28 @@ def camera_preset(e: dict[str, Any]) -> dict[str, float | int] | None:
     if not isinstance(raw, str):
         return None
     return CAMERA_PRESETS.get(raw.strip().lower())
+
+
+def camera_dlss(e: dict[str, Any]) -> str | None:
+    """Optional per-camera DLSS mode (`performance` | `balanced` | `quality` | `auto`), or None for default."""
+    raw = e.get("dlss")
+    if not isinstance(raw, str):
+        return None
+    mode = raw.strip().lower()
+    return mode if mode in CAMERA_DLSS_MODES else None
+
+
+def camera_distortion(e: dict[str, Any]) -> tuple[str, list[float]]:
+    """`(distortion_model, d)` in ROS `CameraInfo` convention; defaults to `('plumb_bob', [0.0]*5)`."""
+    dist = e.get("distortion")
+    if not isinstance(dist, dict):
+        return "plumb_bob", [0.0] * 5
+    raw_model = dist.get("model")
+    model = "plumb_bob" if raw_model is None else str(raw_model).strip().lower()
+    coeffs = [float(x) for x in dist["d"]]
+    if model == "plumb_bob" and len(coeffs) == 4:
+        coeffs.append(0.0)
+    return model, coeffs
 
 
 def depth_range_bounds(e: dict[str, Any]) -> tuple[float, float | None]:
@@ -186,6 +215,30 @@ def check_camera(e: dict[str, Any], where: str) -> None:
         for name, size in (("cx", e.get("width", dflt_w)), ("cy", e.get("height", dflt_h))):
             if name in k and (not _number(k[name]) or not 0 <= k[name] <= size):
                 raise RobotError(f"{where}: intrinsics.{name} must be in [0, {size}] pixels, got {_show(k[name])}")
+
+    raw_dlss = e.get("dlss")
+    if raw_dlss is not None:
+        if not isinstance(raw_dlss, str) or raw_dlss.strip().lower() not in CAMERA_DLSS_MODES:
+            raise RobotError(f"{where}: dlss must be one of {', '.join(CAMERA_DLSS_MODES)}, got {_show(raw_dlss)}")
+
+    dist = e.get("distortion")
+    if dist is not None:
+        if not isinstance(dist, dict) or set(dist) - {"model", "d"} or "d" not in dist:
+            raise RobotError(f"{where}: distortion is {{model, d}} (d required)")
+        raw_model = dist.get("model")
+        if raw_model is None:
+            model = "plumb_bob"
+        elif not isinstance(raw_model, str) or raw_model.strip().lower() not in CAMERA_DISTORTION_MODELS:
+            raise RobotError(
+                f"{where}: distortion.model must be one of {', '.join(CAMERA_DISTORTION_MODELS)}, got {_show(raw_model)}"
+            )
+        else:
+            model = raw_model.strip().lower()
+        coeffs = dist["d"]
+        allowed = CAMERA_DISTORTION_LENGTHS[model]
+        if not isinstance(coeffs, list) or len(coeffs) not in allowed or not all(_number(x) for x in coeffs):
+            lens_str = " or ".join(str(n) for n in allowed)
+            raise RobotError(f"{where}: distortion.d for {model} must be a list of {lens_str} numbers")
 
     if e.get("kind") != "depth":
         for key in DEPTH_ONLY_KEYS:

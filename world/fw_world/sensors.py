@@ -95,6 +95,7 @@ class InstanceSensors(WarnOnceMixin):
         self.warned: set[Any] = set()
         self.reuse: dict[str, Any] = {}
         self.cameras: dict[str, Any] = {}
+        self.camera_targets: dict[tuple[Any, ...], Any] = {}
         self.lidars: dict[str, Any] = {}
         self.info_pubs: dict[str, Any] = {}
         self.geo_origin: tuple[float, float, float] = protocol.GEO_ORIGIN
@@ -215,7 +216,9 @@ class InstanceSensors(WarnOnceMixin):
 
                     from .perception import Camera
 
-                    self.cameras[n] = Camera(n, e, self.link_path(e.get("frame") or n), stage)
+                    self.cameras[n] = Camera(
+                        n, e, self.link_path(e.get("frame") or n), stage, targets=self.camera_targets
+                    )
                     self.info_pubs[n] = self.node.create_publisher(
                         CameraInfo, protocol.sensor_topic(ns, n) + "/camera_info", self.qos
                     )
@@ -268,7 +271,7 @@ class InstanceSensors(WarnOnceMixin):
             c.destroy()
         for pub in self.info_pubs.values():
             self.node.destroy_publisher(pub)
-        self.cameras, self.lidars, self.info_pubs = {}, {}, {}
+        self.cameras, self.camera_targets, self.lidars, self.info_pubs = {}, {}, {}, {}
         for _, pub in self.pubs.values():
             self.node.destroy_publisher(pub)
         for pub in self.truth_pubs.values():
@@ -346,6 +349,38 @@ class InstanceSensors(WarnOnceMixin):
         assert q is not None and qd is not None
         return joint_msg(stamp, frame, e["joints"], q[idx], qd[idx], m=self.reuse.get(topic))
 
+    def stage_cameras(
+        self,
+        dt: float,
+        grid: float | None,
+        stamp_of: Callable[[float | None], int | None] | None,
+        rendered: bool,
+    ) -> list[tuple[str, dict[str, Any], Any, int]]:
+        """Launch GPU kernels and async pinned DMA for every camera with a fresh due frame (no sync yet)."""
+        if not rendered or self.view is None or not self.cameras:
+            return []
+        dt_ns = round(dt * 1e9)
+        staged: list[tuple[str, dict[str, Any], Any, int]] = []
+        for n, c in self.cameras.items():
+            entry_pub = self.pubs.get(n)
+            if entry_pub is None:
+                continue
+            e, pub = entry_pub
+            shot_ns = stamp_of(c.frame_time()) if stamp_of else None
+            if shot_ns is None or shot_ns <= self.last_shot.get(n, -1):
+                continue
+            if not self.is_due(n, e, round(shot_ns / dt_ns), dt, grid):
+                continue
+            rng = self.rng(n) if e["kind"] == "depth" else None
+            if c.stage_kernel(rng=rng):
+                staged.append((n, e, pub, shot_ns))
+        return staged
+
+    def enqueue_camera_dmas(self, staged: list[tuple[str, dict[str, Any], Any, int]]) -> None:
+        """Enqueue async pinned host DMAs for cameras staged in `stage_cameras()`."""
+        for n, _, _, _ in staged:
+            self.cameras[n].stage_dma()
+
     def publish(
         self,
         k: int,
@@ -355,41 +390,66 @@ class InstanceSensors(WarnOnceMixin):
         grid: float | None = None,
         stamp_of: Callable[[float | None], int | None] | None = None,
         rendered: bool = False,
+        staged_cameras: list[tuple[str, dict[str, Any], Any, int]] | None = None,
     ) -> None:
         """The sensors due at step k. A camera's frame comes after a render (`rendered`): the one its annotators
         hold, when it is of a step the camera is due at (stamp_of maps its render's time to that step's t_ns)."""
         if self.view is None:
             return
-        due = [
+
+        if staged_cameras is None and rendered and self.cameras:
+            staged_cameras = self.stage_cameras(dt, grid, stamp_of, rendered)
+            if staged_cameras:
+                from .perception import sync_cameras
+
+                self.enqueue_camera_dmas(staged_cameras)
+                sync_cameras()
+
+        non_cam_due = [
             (n, e, pub)
             for n, (e, pub) in self.pubs.items()
-            if (rendered if n in self.cameras else self.is_due(n, e, k, dt, grid))
+            if n not in self.cameras and self.is_due(n, e, k, dt, grid)
         ]
-        dt_ns = round(dt * 1e9)
 
-        def shot_due(n: str, e: dict[str, Any], shot_ns: int) -> bool:
-            return self.is_due(n, e, round(shot_ns / dt_ns), dt, grid)
+        if staged_cameras:
+            for n, e, pub, shot_ns in staged_cameras:
+                c = self.cameras[n]
+                frame = e.get("frame") or n
+                topic = protocol.sensor_topic(self.inst.ns, n)
+                self.last_shot[n] = shot_ns
+                c.shot = shot_ns
+                shot = make_stamp(shot_ns)
+                info_msg, img_msg = c.finish_ros_msgs(shot, frame)
+                self.info_pubs[n].publish(info_msg)
+                pub.publish(img_msg)
+                self.count(topic)
 
-        if not due and not self.truth_pubs:
+        if not non_cam_due and not self.truth_pubs:
             return
         stamp = make_stamp(t_ns)
-        tf = np.asarray(self.view.get_link_transforms())[0]
-        vel = np.asarray(self.view.get_link_velocities())[0]
-        acc = np.asarray(self.view.get_link_accelerations())[0] if any(e["kind"] == "imu" for _, e, _ in due) else None
+        needs_pose = bool(self.truth_pubs) or any(e["kind"] != "joint_state" for _, e, _ in non_cam_due)
+        tf = np.asarray(self.view.get_link_transforms())[0] if needs_pose else None
+        vel = np.asarray(self.view.get_link_velocities())[0] if needs_pose else None
+        acc = (
+            np.asarray(self.view.get_link_accelerations())[0]
+            if any(e["kind"] == "imu" for _, e, _ in non_cam_due)
+            else None
+        )
         q = qd = None
-        if any(e["kind"] == "joint_state" for _, e, _ in due):
+        if any(e["kind"] == "joint_state" for _, e, _ in non_cam_due):
             q = np.asarray(self.view.get_dof_positions())[0]
             qd = np.asarray(self.view.get_dof_velocities())[0]
 
         def state(name: str, with_acc: bool = False) -> km.FrameState:
+            assert tf is not None and vel is not None
             f = self.frames[name]
             return km.frame_state(
                 tf[f.link], vel[f.link], self.coms[f.link], f.offset_p, f.offset_q, acc[f.link] if (with_acc and acc is not None) else None
             )
 
-        for n, e, pub in due:
+        for n, e, pub in non_cam_due:
             topic = protocol.sensor_topic(self.inst.ns, n)
-            m = self._build_sensor_msg(n, e, topic, stamp, state, q, qd, gravity, k, stamp_of, shot_due)
+            m = self._build_sensor_msg(n, e, topic, stamp, state, q, qd, gravity, k, stamp_of)
             if m is None:
                 continue
             pub.publish(m)

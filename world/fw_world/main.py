@@ -753,15 +753,43 @@ class WorldServer:
                 self.publish_world()
         grid = self.render_grid
         rendered = any(s.needs_render(self.k, self.dt, grid) for s in self.sensors.values())
-        if rendered or self.views.due(self.k, time.monotonic()):
+        want_render = (
+            rendered
+            or self.views.due(self.k, time.monotonic())
+            or bool(self.render_every and self.k % self.render_every == 0)
+        )
+        if want_render:
             tr = time.perf_counter()
             self.render()
             self.cost.render += time.perf_counter() - tr
             self.cost.renders += 1
             rendered = True
         tp = time.perf_counter()
-        for s in self.sensors.values():
-            s.publish(self.k, self.dt, self.t_ns, self.gravity, grid, self.stamp_of, rendered)
+        staged: dict[str, list[Any]] = {}
+        if rendered:
+            any_staged = False
+            for ns, s in self.sensors.items():
+                batch = s.stage_cameras(self.dt, grid, self.stamp_of, rendered)
+                staged[ns] = batch
+                any_staged = any_staged or bool(batch)
+            if any_staged:
+                from .perception import sync_cameras
+
+                for ns, batch in staged.items():
+                    if batch:
+                        self.sensors[ns].enqueue_camera_dmas(batch)
+                sync_cameras()
+        for ns, s in self.sensors.items():
+            s.publish(
+                self.k,
+                self.dt,
+                self.t_ns,
+                self.gravity,
+                grid,
+                self.stamp_of,
+                rendered,
+                staged_cameras=staged.get(ns) if rendered else None,
+            )
         self.ros.publish_clock(self.t_ns)
         if self.views.open:
             self.views.after_publish()
@@ -769,10 +797,6 @@ class WorldServer:
         self.cost.step += t1 - t0
         self.cost.publish += time.perf_counter() - tp
         self.cost.steps += 1
-        if self.render_every and self.k % self.render_every == 0 and not rendered:
-            self.render()
-            self.cost.render += time.perf_counter() - t1
-            self.cost.renders += 1
 
     def measure(self, now: float) -> None:
         start, k0 = self.rate_window

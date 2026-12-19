@@ -42,6 +42,13 @@ export const LIDAR_PATTERNS = [
 ] as const;
 export const HEIGHT_ALIGN_MODES = ["yaw", "full", "world"] as const;
 export const CAMERA_PRESETS = ["d455", "oak_d"] as const;
+export const CAMERA_DLSS_MODES = ["performance", "balanced", "quality", "auto"] as const;
+export const CAMERA_DISTORTION_MODELS = ["plumb_bob", "rational_polynomial", "equidistant"] as const;
+export const CAMERA_DISTORTION_LENGTHS: Record<(typeof CAMERA_DISTORTION_MODELS)[number], readonly number[]> = {
+  plumb_bob: [4, 5],
+  rational_polynomial: [8, 12],
+  equidistant: [4],
+};
 export const CAMERA_PRESET_DEFAULTS: Record<
   (typeof CAMERA_PRESETS)[number],
   { width: number; height: number; fov: number; range_min: number; range_max: number }

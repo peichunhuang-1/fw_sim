@@ -64,6 +64,12 @@ def _header(m: Any, stamp: Any, frame: str) -> Any:
 def as_uint8(data: Any) -> array.array[int]:
     """Bytes for a uint8[] field (Image.data, PointCloud2.data) as an array.array('B'): rclpy takes that as it is,
     but checks bytes one element at a time when set and again when serialized."""
+    if isinstance(data, array.array) and data.typecode == "B":
+        return data
+    if isinstance(data, (np.ndarray, memoryview)):
+        arr = array.array("B")
+        arr.frombytes(memoryview(data).cast("B"))
+        return arr
     return array.array("B", data)
 
 
@@ -150,22 +156,46 @@ def joint_msg(
     return m
 
 
-def image_msg(stamp: Any, frame: str, w: int, h: int, encoding: str, step: int, data: Any) -> Any:
-    m = _header(_sensor_msg_classes()["Image"](), stamp, frame)
-    m.width, m.height, m.encoding, m.step = w, h, encoding, step
-    m.data = as_uint8(data)
-    return m
+def image_msg(
+    stamp: Any,
+    frame: str,
+    w: int,
+    h: int,
+    encoding: str,
+    step: int,
+    data: Any,
+    m: Any = None,
+) -> Any:
+    if m is None:
+        m = _sensor_msg_classes()["Image"]()
+        m.width, m.height, m.encoding, m.step = w, h, encoding, step
+        m.data = as_uint8(data)
+    elif data is not m.data:
+        m.width, m.height, m.encoding, m.step = w, h, encoding, step
+        m.data = as_uint8(data)
+    return _header(m, stamp, frame)
 
 
-def camera_info_msg(stamp: Any, frame: str, w: int, h: int, k: Sequence[float]) -> Any:
-    m = _header(_sensor_msg_classes()["CameraInfo"](), stamp, frame)
-    m.width, m.height = w, h
-    m.distortion_model = "plumb_bob"
-    m.d = [0.0] * 5
-    m.k = k
-    m.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
-    m.p = [k[0], 0.0, k[2], 0.0, 0.0, k[4], k[5], 0.0, 0.0, 0.0, 1.0, 0.0]
-    return m
+def camera_info_msg(
+    stamp: Any,
+    frame: str,
+    w: int,
+    h: int,
+    k: Sequence[float],
+    *,
+    distortion_model: str = "plumb_bob",
+    d: Sequence[float] | None = None,
+    m: Any = None,
+) -> Any:
+    if m is None:
+        m = _sensor_msg_classes()["CameraInfo"]()
+        m.width, m.height = w, h
+        m.distortion_model = distortion_model
+        m.d = [0.0] * 5 if d is None else [float(x) for x in d]
+        m.k = k
+        m.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        m.p = [k[0], 0.0, k[2], 0.0, 0.0, k[4], k[5], 0.0, 0.0, 0.0, 1.0, 0.0]
+    return _header(m, stamp, frame)
 
 
 def laser_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
@@ -190,5 +220,5 @@ def cloud_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
     m.height, m.width = 1, len(pts)
     m.fields = [PointField(name=c, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, c in enumerate("xyz")]
     m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 12, 12 * len(pts), True
-    m.data = as_uint8(pts.tobytes())
+    m.data = as_uint8(np.ascontiguousarray(pts, dtype=np.float32))
     return m

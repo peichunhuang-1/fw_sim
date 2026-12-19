@@ -21,6 +21,8 @@ tables:
   livox_patterns: [mid360, avia, horizon, hap, mid40, mid70, tele]
   height_align_modes: [yaw, full, world]
   camera_presets: [d455, oak_d]
+  camera_dlss_modes: [performance, balanced, quality, auto]
+  camera_distortion_models: [plumb_bob, rational_polynomial, equidistant]
   units: [m, cm, mm, rad, deg, s, ms, kg, m/s, rad/s, rpm, N, N*m, A, V, Hz, "1"]
   hardware_name: "^[A-Za-z_][A-Za-z0-9_]*$"
   geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488.0 }
@@ -403,3 +405,46 @@ cases:
   - case: lidar negative range noise
     robot: { sensors: { lidar: { kind: lidar, noise: { range: -0.01 } } } }
     error: "sensors.lidar: noise.range must be a number >= 0"
+
+  # camera distortion and dlss
+  - case: camera with plumb_bob distortion and auto dlss
+    robot:
+      sensors:
+        cam:
+          kind: camera
+          rate: 20
+          dlss: auto
+          distortion: { model: plumb_bob, d: [-0.2, 0.05, 0.001, -0.002, 0.0] }
+    expect: { sensors: [cam] }
+  - case: camera with 4-element plumb_bob distortion (model defaulted)
+    robot: { sensors: { cam: { kind: camera, distortion: { d: [-0.15, 0.03, 0.0, 0.0] } } } }
+    expect: { sensors: [cam] }
+  - case: camera with rational_polynomial distortion
+    robot:
+      sensors:
+        cam:
+          kind: camera
+          distortion: { model: rational_polynomial, d: [-0.1, 0.02, 0.0, 0.0, 0.001, 0.1, 0.01, 0.0] }
+    expect: { sensors: [cam] }
+  - case: camera with equidistant fisheye distortion
+    robot:
+      sensors:
+        fish:
+          kind: camera
+          distortion: { model: equidistant, d: [-0.02, 0.005, -0.001, 0.0002] }
+    expect: { sensors: [fish] }
+  - case: camera with unknown dlss mode
+    robot: { sensors: { cam: { kind: camera, dlss: ultra } } }
+    error: "sensors.cam: dlss must be one of performance, balanced, quality, auto"
+  - case: camera distortion missing d
+    robot: { sensors: { cam: { kind: camera, distortion: { model: plumb_bob } } } }
+    error: "sensors.cam: distortion is {model, d} (d required)"
+  - case: camera distortion unknown model
+    robot: { sensors: { cam: { kind: camera, distortion: { model: ftheta, d: [0, 0, 0, 0] } } } }
+    error: "sensors.cam: distortion.model must be one of plumb_bob, rational_polynomial, equidistant"
+  - case: camera equidistant distortion wrong length
+    robot: { sensors: { cam: { kind: camera, distortion: { model: equidistant, d: [0, 0, 0, 0, 0] } } } }
+    error: "sensors.cam: distortion.d for equidistant must be a list of 4 numbers"
+  - case: camera plumb_bob distortion wrong length
+    robot: { sensors: { cam: { kind: camera, distortion: { model: plumb_bob, d: [0, 0, 0] } } } }
+    error: "sensors.cam: distortion.d for plumb_bob must be a list of 4 or 5 numbers"
