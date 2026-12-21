@@ -1,4 +1,4 @@
-// The one tree of the fw sim view container: World, Objects, Asset Libraries, Robots, Views and
+// The one tree of the fw sim view container: World, Objects, Asset Libraries, Robots, Views, Shared robots & worlds and
 // fw launches as its top-level sections. One tree, so the sidebar has one scrollbar and a section
 // opens in place, where separate views would split the height and each scroll on their own.
 // Each section's content still comes from its own provider (world_view.ts, objects_view.ts, …).

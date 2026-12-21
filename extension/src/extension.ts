@@ -48,7 +48,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     views: new ViewsView(ctl, viewers),
     repos: new ReposView(),
   };
-  // one tree for all six: one scrollbar, and a section opens in place (sidebar_view.ts)
+  // one tree for all seven: one scrollbar, and a section opens in place (sidebar_view.ts)
   const sidebar = new SidebarView(ctl, views);
   const sidebarTree = vscode.window.createTreeView("fwSim.sidebar", {
     treeDataProvider: sidebar,

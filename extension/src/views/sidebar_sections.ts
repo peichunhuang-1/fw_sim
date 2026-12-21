@@ -7,7 +7,7 @@ import { effectiveAssetsRoot } from "../assets/store";
 import { readConfig } from "../config";
 import { WorldController } from "../world_controller";
 
-/** One section's own provider: the six of them are synchronous ReactiveTreeProviders. */
+/** One section's own provider: the seven of them are synchronous ReactiveTreeProviders. */
 export interface SectionProvider {
   readonly onDidChangeTreeData: vscode.Event<void>;
   getChildren(e?: vscode.TreeItem): vscode.TreeItem[];

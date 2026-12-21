@@ -103,11 +103,11 @@ suite("fw sim in VS Code", () => {
       30_000,
     );
     assert.deepStrictEqual(api.views.world.getChildren(), [], "no items: the view's welcome shows");
-    // the sidebar is one tree: six sections, and a section with nothing shows its hints (here: create a world)
+    // the sidebar is one tree: seven sections, and a section with nothing shows its hints (here: create a world)
     const sections = api.sidebar.getChildren();
     assert.deepStrictEqual(
       sections.map((i: vscode.TreeItem) => i.label),
-      ["World", "Objects", "Asset Libraries", "Robots", "Views", "fw launches"],
+      ["World", "Objects", "Asset Libraries", "Robots", "Views", "Shared robots & worlds", "fw launches"],
     );
     // what a section has to say is text in its header's hover, apart from its buttons
     assert.ok(api.sidebar.notes("world").some((n: { text: string }) => /No world/.test(n.text)));
