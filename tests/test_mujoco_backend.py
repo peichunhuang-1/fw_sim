@@ -153,7 +153,9 @@ class MuJoCoBackendRealTest(unittest.TestCase):
         r_occ = b.lidar_ranges("r1", "lidar", Lidar("lidar", {**down_cfg, "self_occlusion": True}, "r1", None))
         assert r_pass is not None and r_occ is not None
         self.assertAlmostEqual(float(r_occ[0]), 0.07, delta=0.02, msg="self_occlusion: true hits rover chassis top")
-        self.assertGreater(float(r_pass[0]), float(r_occ[0]) + 0.10, "self_occlusion: false passes through chassis to ground")
+        self.assertGreater(
+            float(r_pass[0]), float(r_occ[0]) + 0.10, "self_occlusion: false passes through chassis to ground"
+        )
         b.shutdown()
 
     def test_real_lidar_patterns_vlp32_height_scanner_and_rolling_livox(self):

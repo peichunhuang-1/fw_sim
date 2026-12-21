@@ -117,8 +117,11 @@ class Rays(unittest.TestCase):
         self.assertAlmostEqual(float(np.degrees(np.arcsin(L.dirs[:, 2].max()))), 15.0)  # vertical_fov 30 by default
 
     def test_bad_entries(self):
-        for e, says in (({"channels": 2, "scan": True}, "channels must be 1"), ({"channels": 0}, "at least 1"),
-                        ({"range_min": 5, "range_max": 1}, "range_min")):
+        for e, says in (
+            ({"channels": 2, "scan": True}, "channels must be 1"),
+            ({"channels": 0}, "at least 1"),
+            ({"range_min": 5, "range_max": 1}, "range_min"),
+        ):
             with self.assertRaises(ValueError) as c:
                 Lidar("lidar", {"kind": "lidar", **e}, "r1", None)
             self.assertIn(says, str(c.exception))

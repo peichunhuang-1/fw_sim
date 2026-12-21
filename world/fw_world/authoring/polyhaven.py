@@ -26,17 +26,29 @@ def _get(url: str) -> Any:
         return json.loads(r.read().decode())
 
 
-def search(words: str = "", category: str | None = None, limit: int = 30,
-           index: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def search(
+    words: str = "", category: str | None = None, limit: int = 30, index: dict[str, Any] | None = None
+) -> list[dict[str, Any]]:
     """Models whose id, name, tags or categories contain every word. index: the API's answer (tests pass one)."""
-    data = index if index is not None else _get(f"{API}/assets?type=models" + (f"&categories={category}" if category else ""))
+    data = (
+        index
+        if index is not None
+        else _get(f"{API}/assets?type=models" + (f"&categories={category}" if category else ""))
+    )
     ws = [w.lower() for w in words.split() if w]
     out = []
     for aid, a in data.items():
         hay = " ".join([aid, a.get("name", ""), *a.get("tags", []), *a.get("categories", [])]).lower()
         if all(w in hay for w in ws):
-            out.append({"ref": f"polyhaven:{aid}", "name": a.get("name", aid), "categories": a.get("categories", []),
-                        "tags": a.get("tags", []), "downloads": a.get("download_count", 0)})
+            out.append(
+                {
+                    "ref": f"polyhaven:{aid}",
+                    "name": a.get("name", aid),
+                    "categories": a.get("categories", []),
+                    "tags": a.get("tags", []),
+                    "downloads": a.get("download_count", 0),
+                }
+            )
     out.sort(key=lambda a: -a["downloads"])
     return out[:limit]
 
@@ -68,6 +80,11 @@ def fetch(ref: str, *, library_dir: str | Path, resolution: str = "1k", **import
         import_args.setdefault("category", (info.get("categories") or ["general"])[0])
         import_args.setdefault("tags", list(info.get("tags") or []))
         import_args.setdefault("name", info.get("name"))
-        return importer.import_asset(main, library_dir=library_dir, asset_id=aid, license="CC0-1.0",
-                                     source={"url": f"https://polyhaven.com/a/{aid}", "author": ", ".join(info.get("authors", {}))},
-                                     **import_args)
+        return importer.import_asset(
+            main,
+            library_dir=library_dir,
+            asset_id=aid,
+            license="CC0-1.0",
+            source={"url": f"https://polyhaven.com/a/{aid}", "author": ", ".join(info.get("authors", {}))},
+            **import_args,
+        )

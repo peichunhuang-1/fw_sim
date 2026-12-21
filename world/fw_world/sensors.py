@@ -233,7 +233,9 @@ class InstanceSensors(WarnOnceMixin):
             if n not in self.pubs:
                 self.pubs[n] = (
                     e,
-                    self.node.create_publisher(msg_class(protocol.sensor_type(e)), protocol.sensor_topic(ns, n), self.qos),
+                    self.node.create_publisher(
+                        msg_class(protocol.sensor_type(e)), protocol.sensor_topic(ns, n), self.qos
+                    ),
                 )
         truth: list[str] = []
         for link in robot["truth"]:
@@ -406,9 +408,7 @@ class InstanceSensors(WarnOnceMixin):
                 sync_cameras()
 
         non_cam_due = [
-            (n, e, pub)
-            for n, (e, pub) in self.pubs.items()
-            if n not in self.cameras and self.is_due(n, e, k, dt, grid)
+            (n, e, pub) for n, (e, pub) in self.pubs.items() if n not in self.cameras and self.is_due(n, e, k, dt, grid)
         ]
 
         if staged_cameras:
@@ -444,7 +444,12 @@ class InstanceSensors(WarnOnceMixin):
             assert tf is not None and vel is not None
             f = self.frames[name]
             return km.frame_state(
-                tf[f.link], vel[f.link], self.coms[f.link], f.offset_p, f.offset_q, acc[f.link] if (with_acc and acc is not None) else None
+                tf[f.link],
+                vel[f.link],
+                self.coms[f.link],
+                f.offset_p,
+                f.offset_q,
+                acc[f.link] if (with_acc and acc is not None) else None,
             )
 
         for n, e, pub in non_cam_due:

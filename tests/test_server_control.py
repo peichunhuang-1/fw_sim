@@ -60,8 +60,19 @@ class RecordingRos:
 
 
 def hello(launch: str, mode: str, *, box: str = "ctl", node: str = "/fw/ctl", op: str = "hello") -> str:
-    return json.dumps({"proto": protocol.PROTO, "op": op, "launch": launch, "box": box, "boxes": [box],
-                       "ns": "r1", "mode": mode, "ros_distro": protocol.ROS_DISTRO, "node": node})
+    return json.dumps(
+        {
+            "proto": protocol.PROTO,
+            "op": op,
+            "launch": launch,
+            "box": box,
+            "boxes": [box],
+            "ns": "r1",
+            "mode": mode,
+            "ros_distro": protocol.ROS_DISTRO,
+            "node": node,
+        }
+    )
 
 
 class ServerTest(unittest.TestCase):
@@ -75,11 +86,15 @@ class ServerTest(unittest.TestCase):
             return orig()
 
         self.backend.reset = counted_reset  # type: ignore[method-assign]
-        ir = protocol.world_spec({
-            "fw_world": 1, "name": "srv", "physics_dt": 0.01,
-            "objects": {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}},
-            "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0, 0, 0], "yaw": 0}},
-        })
+        ir = protocol.world_spec(
+            {
+                "fw_world": 1,
+                "name": "srv",
+                "physics_dt": 0.01,
+                "objects": {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}},
+                "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0, 0, 0], "yaw": 0}},
+            }
+        )
         self.srv = GenericWorldServer(self.backend, ir, port=0, view_port=0, use_ros=False)
         self.ros = RecordingRos()
         self.srv.ros = self.ros
@@ -136,8 +151,9 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((s.mode, s.epoch), ("lockstep", 1))
         self.assertIn({"event": "mode", "mode": "lockstep"}, self.events)
         # a new epoch from step 0, announced by the first step message (not by "start")
-        self.assertEqual(self.ros.steps[-1], {"proto": protocol.PROTO, "op": "step", "epoch": 1, "k": 0, "t_ns": 0,
-                                              "sent": {}})
+        self.assertEqual(
+            self.ros.steps[-1], {"proto": protocol.PROTO, "op": "step", "epoch": 1, "k": 0, "t_ns": 0, "sent": {}}
+        )
         self.assertNotIn("start", [c["op"] for c in self.ros.control])
         self.assertEqual(list(s.participants.launches), ["L"])
         # another launch in realtime is refused, and does not switch the world back
@@ -192,7 +208,6 @@ class ServerTest(unittest.TestCase):
         tick = next(e for e in self.events if e.get("event") == "tick")
         self.assertEqual((tick["k"], tick["rtf"]), (50, 0.5))  # 0.5 s simulated in 1 s
 
-
     def test_missing_command_field_raises_value_error(self):
         self.srv.handle({"cmd": "pause"})
         with self.assertRaises(ValueError):
@@ -239,12 +254,15 @@ class ControlChannelTest(unittest.TestCase):
             c.sendall(b'"cmd": "crash"}\nnot json\n')
             with contextlib.redirect_stderr(io.StringIO()):  # a bug's traceback is printed for the log
                 got += self.exchange(c, 2)
-            self.assertEqual(got, [
-                {"id": 1, "ok": True, "echo": "a"},
-                {"id": 2, "ok": False, "error": "not now"},
-                {"id": 3, "ok": False, "error": "'bug'"},
-                {"ok": False, "error": "not JSON"},
-            ])
+            self.assertEqual(
+                got,
+                [
+                    {"id": 1, "ok": True, "echo": "a"},
+                    {"id": 2, "ok": False, "error": "not now"},
+                    {"id": 3, "ok": False, "error": "'bug'"},
+                    {"ok": False, "error": "not JSON"},
+                ],
+            )
             self.srv.broadcast({"event": "log", "text": "hi"})
             self.assertEqual(self.exchange(c, 1), [{"event": "log", "text": "hi"}])
             self.assertEqual(len(self.srv.clients), 1)

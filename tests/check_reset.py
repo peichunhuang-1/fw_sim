@@ -49,12 +49,22 @@ def main():
 
     node.create_subscription(Clock, "/clock", on_clock, rel)
     node.create_subscription(Odometry, f"/{a.ns}/truth/base_link", lambda m: st.__setitem__("truth", m), rel)
-    node.create_subscription(String, "/fw_sim/world", lambda m: st.__setitem__("world", json.loads(m.data)),
-                             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    node.create_subscription(String, "/fw_sim/control", lambda m: st["control"].append(json.loads(m.data)),
-                             QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE))
+    node.create_subscription(
+        String,
+        "/fw_sim/world",
+        lambda m: st.__setitem__("world", json.loads(m.data)),
+        QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
+    node.create_subscription(
+        String,
+        "/fw_sim/control",
+        lambda m: st["control"].append(json.loads(m.data)),
+        QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE),
+    )
     hello_pub = node.create_publisher(String, "/fw_sim/hello", latched)
-    status_pub = node.create_publisher(String, "/fw_sim/status", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    status_pub = node.create_publisher(
+        String, "/fw_sim/status", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
+    )
     wheels = node.create_publisher(JointState, f"/{a.ns}/wheels/cmd", rel)
     problems = []
 
@@ -69,10 +79,20 @@ def main():
         return 1
     epoch0 = st["world"]["epoch"]
     launch = f"check{os.getpid()}"
-    base = {"proto": 1, "launch": launch, "box": "ctl", "boxes": ["ctl"], "node": f"/{a.ns}/ctl", "ns": a.ns,
-            "mode": st["world"]["mode"], "fw_version": "check", "ros_distro": "humble"}
+    base = {
+        "proto": 1,
+        "launch": launch,
+        "box": "ctl",
+        "boxes": ["ctl"],
+        "node": f"/{a.ns}/ctl",
+        "ns": a.ns,
+        "mode": st["world"]["mode"],
+        "fw_version": "check",
+        "ros_distro": "humble",
+    }
     hello_pub.publish(String(data=json.dumps({**base, "op": "hello"})))
     spin(lambda: False, 1.0)  # the world hears the hello
+
     def pos():
         q = st["truth"].pose.pose.position
         return (q.x, q.y, q.z)
@@ -99,8 +119,12 @@ def main():
     spin(lambda: False, 1.0)
     s2 = request(a.port, "status")  # the world's own clock: messages already on the way do not count
     if not s2.get("resetting") or s2["t_ns"] != s1["t_ns"]:
-        problems.append(f"the world's time moved during the reset ({s1['t_ns']} -> {s2['t_ns']} ns) before the box was ready")
-    status_pub.publish(String(data=json.dumps({"proto": 1, "op": "ready", "launch": launch, "box": "ctl", "epoch": epoch})))
+        problems.append(
+            f"the world's time moved during the reset ({s1['t_ns']} -> {s2['t_ns']} ns) before the box was ready"
+        )
+    status_pub.publish(
+        String(data=json.dumps({"proto": 1, "op": "ready", "launch": launch, "box": "ctl", "epoch": epoch}))
+    )
     if not spin(lambda: any(c.get("op") == "start" and c.get("epoch") == epoch for c in st["control"]), 5):
         problems.append("no op start after ready")
     spin(lambda: st["world"]["epoch"] == epoch, 3)
@@ -113,8 +137,10 @@ def main():
     spin(lambda: st["t"] - t0 > 1.0, 10)  # 1 s of world time with no command
     start = pos()  # where the reset put it: where it was placed (the state when the timeline started playing)
     v = st["truth"].twist.twist.linear
-    print(f"after the reset: at ({start[0]:.3f}, {start[1]:.3f}, {start[2]:.3f}), speed {math.hypot(v.x, v.y):.4f} m/s "
-          f"(the held command was dropped), /clock {st['t']:.3f} s")
+    print(
+        f"after the reset: at ({start[0]:.3f}, {start[1]:.3f}, {start[2]:.3f}), speed {math.hypot(v.x, v.y):.4f} m/s "
+        f"(the held command was dropped), /clock {st['t']:.3f} s"
+    )
     if math.hypot(v.x, v.y) > 0.01:
         problems.append("the rover still moves after the reset: the old command is still held")
     drive()
@@ -135,7 +161,9 @@ def main():
     off = math.dist(start, pos())
     print(f"after the second reset: {off:.4f} m from where the first one put it")
     if off > 0.02:
-        problems.append(f"the second reset put the rover {off:.3f} m from where the first one did (not back where it was placed)")
+        problems.append(
+            f"the second reset put the rover {off:.3f} m from where the first one did (not back where it was placed)"
+        )
 
     hello_pub.publish(String(data=json.dumps({**base, "op": "bye"})))
     spin(lambda: False, 0.5)

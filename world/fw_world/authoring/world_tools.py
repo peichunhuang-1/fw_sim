@@ -9,8 +9,13 @@ from .. import protocol
 from . import preview, worldc
 
 
-def check(world_yaml: str | Path, *, backend: str | None = None, assets_root: str | None = None,
-          robots_root: str | None = None) -> dict[str, Any]:
+def check(
+    world_yaml: str | Path,
+    *,
+    backend: str | None = None,
+    assets_root: str | None = None,
+    robots_root: str | None = None,
+) -> dict[str, Any]:
     """world.yaml as the extension reads it (schema, layout, assets, files, robots) and lints it (overlaps, walls,
     spawn points, floating or sunk objects), then the WorldIR as the world server checks it (protocol.world_spec)."""
     f = str(Path(world_yaml).resolve())
@@ -36,10 +41,19 @@ def flagged_names(res: dict[str, Any]) -> set[str]:
     return out
 
 
-def render(world_yaml: str | Path, out: str | Path, *, view: str = "top", azimuth: float | None = None,
-           elevation: float | None = None, backend: str | None = "isaac", assets_root: str | None = None,
-           mark_problems: bool = True, labels: bool | None = None,
-           extent: tuple[float, float, float, float] | None = None) -> dict[str, Any]:
+def render(
+    world_yaml: str | Path,
+    out: str | Path,
+    *,
+    view: str = "top",
+    azimuth: float | None = None,
+    elevation: float | None = None,
+    backend: str | None = "isaac",
+    assets_root: str | None = None,
+    mark_problems: bool = True,
+    labels: bool | None = None,
+    extent: tuple[float, float, float, float] | None = None,
+) -> dict[str, Any]:
     """A picture of the world (no simulator: its objects' meshes and boxes, orthographic), problems outlined in red.
     backend picks which of an asset's models to draw (isaac: the USD, Z up)."""
     f = str(Path(world_yaml).resolve())
@@ -49,8 +63,9 @@ def render(world_yaml: str | Path, out: str | Path, *, view: str = "top", azimut
     if mark_problems:
         res = worldc.run("check", f, assets_root=assets_root, backend=backend)
         flagged = flagged_names(res)
-    problems = preview.render_world(ir, out, view=view, azimuth=azimuth, elevation=elevation, flagged=flagged,
-                                    labels=labels, extent=extent)
+    problems = preview.render_world(
+        ir, out, view=view, azimuth=azimuth, elevation=elevation, flagged=flagged, labels=labels, extent=extent
+    )
     return {
         "image": str(Path(out).resolve()),
         "view": view if azimuth is None else {"azimuth": azimuth, "elevation": elevation},

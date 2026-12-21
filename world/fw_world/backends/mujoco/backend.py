@@ -202,7 +202,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 except Exception:
                     body = None
                 if body is None:
-                    logger.warning("mujoco: %s has no body %r for %s; the camera sits on its base", meta["ns"], e["frame"], name)
+                    logger.warning(
+                        "mujoco: %s has no body %r for %s; the camera sits on its base", meta["ns"], e["frame"], name
+                    )
             if body is None:
                 body = root
             if body is None:
@@ -649,7 +651,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 self_hit = np.zeros(len(dist), dtype=bool)
                 self_hit[hit] = np.isin(body_of[geomid[hit]], list(own))
                 for i in np.flatnonzero(self_hit):
-                    dist[i] = self._cast_through_own(p, dirs[i], float(dist[i]), int(body_of[geomid[i]]), own, lidar.rmax)
+                    dist[i] = self._cast_through_own(
+                        p, dirs[i], float(dist[i]), int(body_of[geomid[i]]), own, lidar.rmax
+                    )
         else:
             mj = self._ensure_mj()
             q_align = align_quat(q, getattr(lidar, "align", "yaw"))

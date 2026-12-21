@@ -9,6 +9,7 @@ and the hardware units. This reads the same from the contract's tables and lines
 It reads only fw's docs (the contract), never fw's code; the table of control messages is parsed with fw's own
 regex (fw's tests/check_sim_protocol.py), whose format fw's tests hold fixed. Plain python3, no ROS.
 """
+
 import ast
 import os
 import re
@@ -74,15 +75,20 @@ def check(doc, text):
 
     # the data topics (sensors, truth, commands): reliable in lockstep and, since fw 21ff02e, in realtime too, at the
     # depth fw's bridges subscribe with (data_qos: reliable, keep_last DATA_DEPTH; no setting changes it)
-    for mode, pattern in (("lockstep", r"^(?:lockstep 時|In lockstep)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
-                          ("realtime", r"^(?:realtime 時|In realtime too)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)")):
+    for mode, pattern in (
+        ("lockstep", r"^(?:lockstep 時|In lockstep)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
+        ("realtime", r"^(?:realtime 時|In realtime too)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
+    ):
         depth = first(pattern, text, f"the {mode} rule for data topics (reliable, depth N)", got, int)
         if depth is not None and depth != p.DATA_DEPTH:
             say(f"{mode} data topics are reliable at depth {depth}; protocol.py DATA_DEPTH is {p.DATA_DEPTH}")
 
     # sensor and actuator kinds: their message type and their topics
     rows = kind_rows(text)
-    for side, table, topic in (("sensors", p.SENSOR_TYPES, p.sensor_topic), ("actuators", p.ACTUATOR_TYPES, p.actuator_topic)):
+    for side, table, topic in (
+        ("sensors", p.SENSOR_TYPES, p.sensor_topic),
+        ("actuators", p.ACTUATOR_TYPES, p.actuator_topic),
+    ):
         doc_kinds = rows[side]
         if list(doc_kinds) != list(table):
             say(f"{side} kinds are {list(doc_kinds)}; protocol.py has {list(table)}")
@@ -91,7 +97,9 @@ def check(doc, text):
             if (types[0] if types else None) != table[kind]:
                 say(f"{side} kind {kind} is {types[0] if types else 'the entry type:'}; protocol.py has {table[kind]}")
             want = [t.replace("<ns>", "NS").replace("<name>", "NAME") for t in topics_]
-            ours = [topic("NS", "NAME")] + ([topic("NS", "NAME") + "/camera_info"] if kind in ("camera", "depth") else [])
+            ours = [topic("NS", "NAME")] + (
+                [topic("NS", "NAME") + "/camera_info"] if kind in ("camera", "depth") else []
+            )
             if want != ours:
                 say(f"{side} kind {kind} publishes on {want}; the world on {ours}")
     lidar = rows["sensors"].get("lidar", ([], []))[1]
@@ -114,8 +122,11 @@ def check(doc, text):
     if units and units.split() + ["1"] != list(p.UNITS):
         say(f"the units are {units} and 1; protocol.py UNITS is {' '.join(p.UNITS)}")
     radius = first(r"R = (\d+)", text, "the gps radius", got, float)
-    kin = {n.targets[0].id: n.value for n in ast.parse((HERE.parent / "world/fw_world/kinematics.py").read_text()).body
-           if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+    kin = {
+        n.targets[0].id: n.value
+        for n in ast.parse((HERE.parent / "world/fw_world/kinematics.py").read_text()).body
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+    }
     ours = ast.literal_eval(kin["EARTH_R"]) if "EARTH_R" in kin else None
     if radius is not None and radius != ours:
         say(f"the gps conversion uses R = {radius:g}; kinematics.py EARTH_R is {ours}")

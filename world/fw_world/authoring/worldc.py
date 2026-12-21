@@ -33,7 +33,9 @@ def node() -> str:
     return n
 
 
-def run(cmd: str, *args: str, assets_root: str | None = None, robots_root: str | None = None, **flags: str | None) -> Any:
+def run(
+    cmd: str, *args: str, assets_root: str | None = None, robots_root: str | None = None, **flags: str | None
+) -> Any:
     argv = [node(), str(bundle()), cmd, *args]
     if assets_root:
         argv += ["--assets-root", assets_root]

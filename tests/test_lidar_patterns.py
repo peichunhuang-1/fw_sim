@@ -59,7 +59,9 @@ class OmniPerceptionStoreTest(unittest.TestCase):
             server.daemon_threads = True
             port = server.server_address[1]
             # Silence request logging during tests
-            handler_cls = type("QuietHandler", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *_: None})
+            handler_cls = type(
+                "QuietHandler", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *_: None}
+            )
             server.RequestHandlerClass = functools.partial(handler_cls, directory=srv_dir)
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()

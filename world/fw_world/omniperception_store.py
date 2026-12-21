@@ -269,9 +269,7 @@ def fetch_scan_mode(
                 out.write(chunk)
         digest = h.hexdigest()
         if verify_sha256 and digest != spec.sha256:
-            raise ValueError(
-                f"SHA-256 mismatch for {spec.filename}: expected {spec.sha256}, got {digest} (from {url})"
-            )
+            raise ValueError(f"SHA-256 mismatch for {spec.filename}: expected {spec.sha256}, got {digest} (from {url})")
         os.replace(tmp, target)
     except Exception:
         try:

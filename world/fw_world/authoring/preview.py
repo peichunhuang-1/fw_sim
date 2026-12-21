@@ -235,7 +235,9 @@ def _primitive(o: dict[str, Any]) -> Mesh | None:
     else:
         return None
     col = o.get("color") or [0.30, 0.62, 0.82]
-    return Mesh(np.asarray(tm.vertices), np.asarray(tm.faces), np.tile(np.asarray(col[:3], dtype=float), (len(tm.faces), 1)))
+    return Mesh(
+        np.asarray(tm.vertices), np.asarray(tm.faces), np.tile(np.asarray(col[:3], dtype=float), (len(tm.faces), 1))
+    )
 
 
 _MODEL_CACHE: OrderedDict[tuple[str, int], Mesh] = OrderedDict()

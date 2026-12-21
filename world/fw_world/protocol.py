@@ -411,7 +411,9 @@ def check_lidar(e: dict[str, Any], where: str) -> None:
     if has_hmin and has_hmax:
         hmin, hmax = e["horizontal_fov_min"], e["horizontal_fov_max"]
         if not (_number(hmin) and _number(hmax) and hmin < hmax and hmax - hmin <= 360):
-            raise RobotError(f"{where}: horizontal_fov_min and horizontal_fov_max must satisfy min < max and max - min <= 360")
+            raise RobotError(
+                f"{where}: horizontal_fov_min and horizontal_fov_max must satisfy min < max and max - min <= 360"
+            )
 
     has_vmin = e.get("vertical_fov_min") is not None
     has_vmax = e.get("vertical_fov_max") is not None
@@ -490,7 +492,13 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         c = o["cylinder"]
         if isinstance(c, list) and len(c) == 2 and all(_number(x) and x > 0 for x in c):
             out["cylinder"] = {"radius": float(c[0]), "height": float(c[1])}
-        elif isinstance(c, dict) and _number(c.get("radius")) and c["radius"] > 0 and _number(c.get("height")) and c["height"] > 0:
+        elif (
+            isinstance(c, dict)
+            and _number(c.get("radius"))
+            and c["radius"] > 0
+            and _number(c.get("height"))
+            and c["height"] > 0
+        ):
             out["cylinder"] = {"radius": float(c["radius"]), "height": float(c["height"])}
         else:
             raise ValueError(f"objects.{name}.cylinder must be {{radius, height}} (> 0), got {c!r}")

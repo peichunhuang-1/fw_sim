@@ -10,8 +10,17 @@ from fw_world.participants import Participants  # noqa: E402
 
 
 def hello(box, launch="L1", ns="r1", op="hello", boxes=("sense", "ctl"), **over):
-    m = {"proto": 1, "op": op, "launch": launch, "box": box, "boxes": list(boxes), "node": f"/{ns}/{box}",
-         "ns": ns, "mode": "realtime", "ros_distro": "humble"}
+    m = {
+        "proto": 1,
+        "op": op,
+        "launch": launch,
+        "box": box,
+        "boxes": list(boxes),
+        "node": f"/{ns}/{box}",
+        "ns": ns,
+        "mode": "realtime",
+        "ros_distro": "humble",
+    }
     m.update(over)
     return m
 
@@ -42,7 +51,9 @@ class Hello(unittest.TestCase):
         self.assertIsNone(p.takes_mode(hello("sense", mode="realtime"), "realtime", here))  # already
         self.assertIsNone(p.takes_mode(hello("sense", mode="paused"), "realtime", here))  # not a mode
         self.assertIsNone(p.takes_mode(hello("sense", op="bye", mode="lockstep"), "realtime", here))
-        self.assertIsNone(p.takes_mode(hello("sense", mode="lockstep"), "realtime", set()))  # an old hello: its node is gone
+        self.assertIsNone(
+            p.takes_mode(hello("sense", mode="lockstep"), "realtime", set())
+        )  # an old hello: its node is gone
 
     def test_not_while_another_launch_takes_part(self):
         p = Participants()
@@ -69,8 +80,8 @@ class Prune(unittest.TestCase):
         p = Participants()
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
         self.assertEqual(p.prune({"/r1/sense"}, 1), [])
-        self.assertEqual(p.prune(set(), 3.5), [])        # absent 2.5 s since last seen at 1
-        self.assertEqual(len(p.prune(set(), 4.5)), 1)    # absent 3.5 s
+        self.assertEqual(p.prune(set(), 3.5), [])  # absent 2.5 s since last seen at 1
+        self.assertEqual(len(p.prune(set(), 4.5)), 1)  # absent 3.5 s
         self.assertEqual(p.snapshot()["launches"], [])
 
     def test_stale_latched_hello_from_an_ended_box(self):

@@ -69,7 +69,9 @@ def check_asset(raw: dict[str, Any], where: str) -> list[str]:
     for k in ("surface_height", "mass"):
         if k in raw and not (is_finite_number(raw[k]) and raw[k] >= 0):
             errs.append(f"{where}: {k} must be a number of at least 0, got {raw[k]!r}")
-    if "layer" in raw and not (isinstance(raw["layer"], int) and not isinstance(raw["layer"], bool) and 0 <= raw["layer"] <= 9):
+    if "layer" in raw and not (
+        isinstance(raw["layer"], int) and not isinstance(raw["layer"], bool) and 0 <= raw["layer"] <= 9
+    ):
         errs.append(f"{where}: layer must be an integer 0..9, got {raw['layer']!r}")
     c = raw.get("clearance")
     if c is not None and not (

@@ -91,12 +91,22 @@ def _copy_companions(src: Path, dst_dir: Path, *, exclude_names: set[str] | None
                 shutil.copy2(comp, dest)
     elif suf == ".obj":
         for comp in src.parent.iterdir():
-            if comp.is_file() and comp.suffix.lower() in _OBJ_COMPANION_SUFFIXES and comp != src and comp.name not in exclude:
+            if (
+                comp.is_file()
+                and comp.suffix.lower() in _OBJ_COMPANION_SUFFIXES
+                and comp != src
+                and comp.name not in exclude
+            ):
                 shutil.copy2(comp, dst_dir / comp.name)
     elif exclude_names is not None:
         # Generic flat-companion copy used when upgrading legacy v1 asset directories.
         for comp in src.parent.iterdir():
-            if comp.is_file() and comp.suffix.lower() in _FLAT_COMPANION_SUFFIXES and comp != src and comp.name not in exclude:
+            if (
+                comp.is_file()
+                and comp.suffix.lower() in _FLAT_COMPANION_SUFFIXES
+                and comp != src
+                and comp.name not in exclude
+            ):
                 shutil.copy2(comp, dst_dir / comp.name)
 
 
@@ -150,9 +160,7 @@ def _build(asset_dir: Path, mesh: Mesh, *, asset_id: str, collision: str) -> dic
     return {"default": "model.glb", "isaac": "model.usdc", "mujoco": "mujoco/model.xml", "genesis": "mujoco/model.xml"}
 
 
-def _validate_import_args(
-    src: Path, opts: ImportOptions
-) -> tuple[Path, str, str, str, dict[str, float] | None, Path]:
+def _validate_import_args(src: Path, opts: ImportOptions) -> tuple[Path, str, str, str, dict[str, float] | None, Path]:
     if not src.is_file():
         raise FileNotFoundError(f"model file not found: {src}")
     lib_dir = opts.library_dir.resolve()
@@ -409,13 +417,17 @@ def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, ove
                     name=raw.get("name"),
                     category=s.get("category", raw.get("category", "general")),
                     tags=raw.get("tags"),
-                    up=raw.get("up_axis") if src.suffix.lower() not in (".usd", ".usda", ".usdc", ".glb", ".gltf") else None,
+                    up=raw.get("up_axis")
+                    if src.suffix.lower() not in (".usd", ".usda", ".usdc", ".glb", ".gltf")
+                    else None,
                     front=raw.get("front", "-Y"),
                     placement=s.get("placement", raw.get("placement", "floor")),
                     collision=s.get("collision", raw.get("collision")),
                     static=raw.get("static", True),
                     mass=raw.get("mass"),
-                    surface_height=raw.get("surface_height") if s.get("surface_height") is None else s["surface_height"],
+                    surface_height=raw.get("surface_height")
+                    if s.get("surface_height") is None
+                    else s["surface_height"],
                     layer=s.get("layer", raw.get("layer")),
                     license=raw.get("license") or (rules or {}).get("license"),
                     source=(

@@ -396,7 +396,9 @@ def run_scenario(
         shutil.copytree(ROVER_DIR, robot_dir)
         if spec["n_links"] > 0:
             urdf_path = robot_dir / "urdf" / "rover.urdf"
-            urdf_path.write_text(build_surround_urdf(urdf_path.read_text(encoding="utf-8"), spec["n_links"]), encoding="utf-8")
+            urdf_path.write_text(
+                build_surround_urdf(urdf_path.read_text(encoding="utf-8"), spec["n_links"]), encoding="utf-8"
+            )
         write_robot_yaml(robot_dir / "robot.yaml", "cam_bot", spec["sensors"])
 
         world_doc = {
@@ -556,7 +558,9 @@ def print_row(r: dict[str, Any]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Benchmark Isaac Sim multi-camera rendering & publishing pipeline.")
-    p.add_argument("scenarios", nargs="*", help=f"Scenarios to run (default: {' '.join(DEFAULT_SCENARIOS)}; 'all' for all)")
+    p.add_argument(
+        "scenarios", nargs="*", help=f"Scenarios to run (default: {' '.join(DEFAULT_SCENARIOS)}; 'all' for all)"
+    )
     p.add_argument("--seconds", type=float, default=8.0, help="Sampling duration per scenario in seconds (default 8)")
     p.add_argument("--warmup", type=float, default=3.0, help="Warmup seconds before sampling (default 3)")
     p.add_argument("--rtf", type=float, default=None, help="Override --rtf for all scenarios (default: per-scenario)")

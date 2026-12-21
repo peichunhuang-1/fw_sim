@@ -163,7 +163,11 @@ def perturb_ray_dirs(dirs: np.ndarray, angle_deg: float, rng: np.random.Generato
         return arr
     sigma = math.radians(float(angle_deg))
     n = len(arr)
-    ref = np.where(np.abs(arr[:, 2:3]) < 0.9, np.array([[0.0, 0.0, 1.0]], dtype=np.float32), np.array([[1.0, 0.0, 0.0]], dtype=np.float32))
+    ref = np.where(
+        np.abs(arr[:, 2:3]) < 0.9,
+        np.array([[0.0, 0.0, 1.0]], dtype=np.float32),
+        np.array([[1.0, 0.0, 0.0]], dtype=np.float32),
+    )
     u = np.cross(arr, ref)
     u /= np.maximum(np.linalg.norm(u, axis=1, keepdims=True), 1e-12)
     v = np.cross(arr, u)

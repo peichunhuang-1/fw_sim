@@ -109,7 +109,11 @@ def sphere(
 
 def capsule(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) -> tuple[np.ndarray, np.ndarray]:
     """A capsule: a cylinder of `height` along `axis` with a half sphere on each end."""
-    parts = [cylinder(radius, height, "Z", n), sphere(radius, (0, 0, -height / 2), n), sphere(radius, (0, 0, height / 2), n)]
+    parts = [
+        cylinder(radius, height, "Z", n),
+        sphere(radius, (0, 0, -height / 2), n),
+        sphere(radius, (0, 0, height / 2), n),
+    ]
     v, t = merge(parts)
     return _axis(v, axis), t
 
@@ -271,7 +275,9 @@ class RayScene:
         for prim, body in colliders(stage):
             shape = prim_shape(prim)
             if shape is None:
-                self.log(f"lidar: the collider {prim.GetPath()} ({prim.GetTypeName()}) is not a shape the lidar sees", "warn")
+                self.log(
+                    f"lidar: the collider {prim.GetPath()} ({prim.GetTypeName()}) is not a shape the lidar sees", "warn"
+                )
                 continue
             path = str(prim.GetPath())
             owner = next((ns for ns, root in prims.items() if path == root or path.startswith(root + "/")), None)

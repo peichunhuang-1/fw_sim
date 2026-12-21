@@ -72,6 +72,7 @@ def main():
     def speeds(v, names=("fl", "fr", "rl", "rr")):
         def send():
             wheels.publish(JointState(name=list(names), velocity=[float(v)] * len(names)))
+
         return send
 
     x0, y0, _ = pose()

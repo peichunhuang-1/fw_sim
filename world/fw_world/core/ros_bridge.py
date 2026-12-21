@@ -144,7 +144,9 @@ class CoreRosBridge:
                 qd = [float(rstate.joint_velocities.get(j, 0.0)) for j in names]
                 pub.publish(ros_msgs.joint_msg(stamp, "", names, q, qd))
             elif kind == "imu":
-                pub.publish(ros_msgs.imu_msg(stamp, sname, rstate.root_pose.orientation, rstate.angular_vel, (0.0, 0.0, 9.81)))
+                pub.publish(
+                    ros_msgs.imu_msg(stamp, sname, rstate.root_pose.orientation, rstate.angular_vel, (0.0, 0.0, 9.81))
+                )
             elif kind == "odometry":
                 key = (ns, sname)
                 if key not in self.odom_origins:

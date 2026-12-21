@@ -70,16 +70,24 @@ def settings_for(p: dict[str, Any], stem: str) -> dict[str, Any]:
     return s
 
 
-def import_pack(src: str | Path, *, preset: str, library_dir: str | Path, only: str | None = None,
-                overwrite: bool = False) -> dict[str, Any]:
+def import_pack(
+    src: str | Path, *, preset: str, library_dir: str | Path, only: str | None = None, overwrite: bool = False
+) -> dict[str, Any]:
     p = get_preset(preset)
     src = Path(src).resolve()
     lib_dir = Path(library_dir).resolve()
-    manifest.ensure_library(lib_dir, importer.sanitize_id(lib_dir.name), description=p.get("title", preset),
-                            author=p.get("author", ""), license=p.get("license", ""), source=p.get("url", ""))
+    manifest.ensure_library(
+        lib_dir,
+        importer.sanitize_id(lib_dir.name),
+        description=p.get("title", preset),
+        author=p.get("author", ""),
+        license=p.get("license", ""),
+        source=p.get("url", ""),
+    )
     if p.get("license"):
-        (lib_dir / "LICENSE.txt").write_text(f"{p.get('title', preset)} by {p.get('author', '?')}: {p['license']}\n"
-                                             f"{p.get('url', '')}\n")
+        (lib_dir / "LICENSE.txt").write_text(
+            f"{p.get('title', preset)} by {p.get('author', '?')}: {p['license']}\n{p.get('url', '')}\n"
+        )
     with tempfile.TemporaryDirectory() as tmp:
         root = src
         if src.is_file() and src.suffix.lower() == ".zip":
@@ -106,12 +114,21 @@ def import_pack(src: str | Path, *, preset: str, library_dir: str | Path, only: 
             surface = s.get("surface_height")
             try:
                 r = importer.import_asset(
-                    f, library_dir=lib_dir, asset_id=aid, category=s.get("category", "general"),
-                    tags=list(p.get("tags") or []), up=p.get("up"), unit=float(p.get("scale", 1.0)),
-                    front=s.get("front", p.get("front", "-Y")), placement=s.get("placement", "floor"),
-                    collision=s.get("collision"), layer=s.get("layer"),
+                    f,
+                    library_dir=lib_dir,
+                    asset_id=aid,
+                    category=s.get("category", "general"),
+                    tags=list(p.get("tags") or []),
+                    up=p.get("up"),
+                    unit=float(p.get("scale", 1.0)),
+                    front=s.get("front", p.get("front", "-Y")),
+                    placement=s.get("placement", "floor"),
+                    collision=s.get("collision"),
+                    layer=s.get("layer"),
                     surface_height=surface if surface in (None, "auto") else float(surface),
-                    license=p.get("license"), source={"url": p.get("url", ""), "file": f.name}, overwrite=True,
+                    license=p.get("license"),
+                    source={"url": p.get("url", ""), "file": f.name},
+                    overwrite=True,
                 )
                 imported.append(r)
             except Exception as e:  # one bad file does not stop the kit

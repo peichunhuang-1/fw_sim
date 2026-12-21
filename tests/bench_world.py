@@ -44,8 +44,11 @@ def cpu_seconds(pid):
 
 
 def gpu_mem(pid):
-    out = subprocess.run(["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                         capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
+        capture_output=True,
+        text=True,
+    ).stdout
     total = 0
     for line in out.splitlines():
         p, m = [x.strip() for x in line.split(",")]
@@ -80,13 +83,19 @@ def main():
     rss, swap = mem(pid)
     if not ts:
         sys.exit("no ticks from the world (is it stepping?)")
+
     def mean(k):
         return sum(t[k] for t in ts) / len(ts)
+
     renders = [t["render_ms"] for t in ts if t["render_ms"]]
-    print(f"RAM {(rss + swap) / 2**30:.2f} GiB (resident {rss / 2**30:.2f}, swap {swap / 2**30:.2f})  "
-          f"GPU {gpu_mem(pid)} MiB  CPU {cpu:.0f}%")
-    print(f"RTF {mean('rtf'):.3f} (min {min(t['rtf'] for t in ts):.3f})  step {mean('step_ms'):.3f} ms  "
-          f"render {sum(renders) / len(renders) if renders else 0:.2f} ms  ({len(ts)} s sampled)")
+    print(
+        f"RAM {(rss + swap) / 2**30:.2f} GiB (resident {rss / 2**30:.2f}, swap {swap / 2**30:.2f})  "
+        f"GPU {gpu_mem(pid)} MiB  CPU {cpu:.0f}%"
+    )
+    print(
+        f"RTF {mean('rtf'):.3f} (min {min(t['rtf'] for t in ts):.3f})  step {mean('step_ms'):.3f} ms  "
+        f"render {sum(renders) / len(renders) if renders else 0:.2f} ms  ({len(ts)} s sampled)"
+    )
 
 
 if __name__ == "__main__":

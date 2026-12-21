@@ -82,9 +82,24 @@ def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) 
             d = math.dist(p0.position, p1.position)
             bad = any(not math.isfinite(x) for x in p1.position)
             if bad or d > 0.05:
-                what = "exploded (NaN)" if bad else "fell through the floor" if p1.position[2] < -0.5 else "flew off" if d > 5 else "moved"
-                moved.append({"object": name, "what": what, "from": [round(x, 3) for x in p0.position],
-                              "to": [round(x, 3) for x in p1.position], "distance": round(d, 3) if not bad else None})
+                what = (
+                    "exploded (NaN)"
+                    if bad
+                    else "fell through the floor"
+                    if p1.position[2] < -0.5
+                    else "flew off"
+                    if d > 5
+                    else "moved"
+                )
+                moved.append(
+                    {
+                        "object": name,
+                        "what": what,
+                        "from": [round(x, 3) for x in p0.position],
+                        "to": [round(x, 3) for x in p1.position],
+                        "distance": round(d, 3) if not bad else None,
+                    }
+                )
         robots = {}
         for ns, r in s1.robots.items():
             p = r.root_pose.position
@@ -127,9 +142,13 @@ def _image(backend: str) -> str:
     )
     if r.returncode != 0:
         raise RuntimeError(f"docker images failed: {(r.stderr or r.stdout).strip()}")
-    tags = sorted((line.split("\t") for line in r.stdout.splitlines() if line.strip()), key=lambda t: t[1], reverse=True)
+    tags = sorted(
+        (line.split("\t") for line in r.stdout.splitlines() if line.strip()), key=lambda t: t[1], reverse=True
+    )
     if not tags:
-        raise RuntimeError(f"no fw-sim-{backend} image: prepare the {backend} backend once in VS Code (fw sim: Prepare)")
+        raise RuntimeError(
+            f"no fw-sim-{backend} image: prepare the {backend} backend once in VS Code (fw sim: Prepare)"
+        )
     return tags[0][0]
 
 
@@ -156,13 +175,33 @@ def run_docker(ir: dict[str, Any], *, backend: str, steps: int, render: str | No
     with tempfile.TemporaryDirectory(prefix="fw-sim-test-") as tmp:
         (Path(tmp) / "ir.json").write_text(json.dumps(ir))
         mounts = {str(WORLD_CODE), *_paths_in(ir)}
-        argv = ["docker", "run", "--rm", "--name", f"fw-sim-test-{os.getpid()}-{uuid.uuid4().hex[:8]}",
-                "--network", "none", "-v", f"{tmp}:{tmp}"]
+        argv = [
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            f"fw-sim-test-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+            "--network",
+            "none",
+            "-v",
+            f"{tmp}:{tmp}",
+        ]
         for m in sorted(mounts):
             argv += ["-v", f"{m}:{m}:ro"]
         out_png = f"{tmp}/render.png" if render else None
-        argv += ["-e", f"PYTHONPATH={WORLD_CODE}", image, "python3", "-m", "fw_world.authoring.loadtest",
-                 f"{tmp}/ir.json", "--backend", backend, "--steps", str(steps)]
+        argv += [
+            "-e",
+            f"PYTHONPATH={WORLD_CODE}",
+            image,
+            "python3",
+            "-m",
+            "fw_world.authoring.loadtest",
+            f"{tmp}/ir.json",
+            "--backend",
+            backend,
+            "--steps",
+            str(steps),
+        ]
         if out_png:
             argv += ["--render", out_png]
         r = subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
@@ -177,19 +216,31 @@ def run_docker(ir: dict[str, Any], *, backend: str, steps: int, render: str | No
         return res
 
 
-def run(world_yaml: str | Path, *, backend: str = "mujoco", steps: int = 500, render: str | None = None,
-        docker: bool = False, assets_root: str | None = None, robots_root: str | None = None) -> dict[str, Any]:
+def run(
+    world_yaml: str | Path,
+    *,
+    backend: str = "mujoco",
+    steps: int = 500,
+    render: str | None = None,
+    docker: bool = False,
+    assets_root: str | None = None,
+    robots_root: str | None = None,
+) -> dict[str, Any]:
     from . import worldc
 
-    ir = worldc.run("wire", str(Path(world_yaml).resolve()), assets_root=assets_root, robots_root=robots_root,
-                    backend=backend)
+    ir = worldc.run(
+        "wire", str(Path(world_yaml).resolve()), assets_root=assets_root, robots_root=robots_root, backend=backend
+    )
     ir.pop("_sources", None)
     notes = []
     if ir.get("robots") and not robots_root:
         notes.append(f"robots left out ({', '.join(ir['robots'])}): pass --robots-root (or FW_SIM_ROBOTS_ROOT)")
         ir["robots"] = {}
-    res = run_docker(ir, backend=backend, steps=steps, render=render) if docker else run_ir(
-        ir, backend=backend, steps=steps, render=render)
+    res = (
+        run_docker(ir, backend=backend, steps=steps, render=render)
+        if docker
+        else run_ir(ir, backend=backend, steps=steps, render=render)
+    )
     if notes:
         res["notes"] = notes
     return res
@@ -198,8 +249,10 @@ def run(world_yaml: str | Path, *, backend: str = "mujoco", steps: int = 500, re
 def format_result(res: dict[str, Any]) -> str:
     if not res.get("loaded"):
         return f"{res.get('backend')}: did not load: {res.get('error')}"
-    lines = [f"{res['backend']}: loaded {res['objects']} objects, {res['steps']} steps ({res['seconds']} s): "
-             f"{'OK' if res['ok'] else 'PROBLEMS'}"]
+    lines = [
+        f"{res['backend']}: loaded {res['objects']} objects, {res['steps']} steps ({res['seconds']} s): "
+        f"{'OK' if res['ok'] else 'PROBLEMS'}"
+    ]
     for m in res["moved"]:
         lines.append(f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}")
     for ns, r in res.get("robots", {}).items():

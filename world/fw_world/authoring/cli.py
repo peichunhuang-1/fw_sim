@@ -1,4 +1,30 @@
 """fw-sim: build worlds without reading fw_sim's source. Every command takes --json for a machine-readable answer.
+The commands are in USAGE, which fw-sim --help prints."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from .catalog import (
+    HERE,
+    SPEC_TOPICS,
+    default_assets_root,
+    find_asset,
+    list_assets,
+    resolve_asset_dir,
+    spec_dir,
+    spec_text,
+)
+from .constants import COLLISIONS, FRONTS, PLACEMENTS, VIEW_NAMES
+
+# What fw-sim --help prints, as written: a string, not the docstring, which ruff format re-indents
+USAGE = """fw-sim: build worlds without reading fw_sim's source. Every command takes --json for a machine-readable answer.
 
   fw-sim guide                                       how to build a world, step by step (start here)
   fw-sim spec [conventions|world|asset|backends|layout]   the rules: axes, units, schemas, what each backend keeps
@@ -25,28 +51,6 @@
 
   fw-sim mcp                                         the same tools over MCP (stdio)
 """
-
-from __future__ import annotations
-
-import argparse
-import json
-import os
-import sys
-from collections.abc import Callable
-from pathlib import Path
-from typing import Any
-
-from .catalog import (
-    HERE,
-    SPEC_TOPICS,
-    default_assets_root,
-    find_asset,
-    list_assets,
-    resolve_asset_dir,
-    spec_dir,
-    spec_text,
-)
-from .constants import COLLISIONS, FRONTS, PLACEMENTS, VIEW_NAMES
 
 __all__ = [
     "HERE",
@@ -197,7 +201,9 @@ def _asset_presets(args: argparse.Namespace) -> None:
     emit(
         args,
         ps,
-        "\n".join(f"{k:24s} {v.get('title', '')}  scale {v.get('scale', 1)}  {v.get('url', '')}" for k, v in ps.items()),
+        "\n".join(
+            f"{k:24s} {v.get('title', '')}  scale {v.get('scale', 1)}  {v.get('url', '')}" for k, v in ps.items()
+        ),
     )
 
 
@@ -274,7 +280,9 @@ def cmd_world(args: argparse.Namespace) -> int:
     from . import world_tools, worldc
 
     if args.action == "check":
-        res = world_tools.check(args.file, backend=args.backend, assets_root=args.assets_root, robots_root=args.robots_root)
+        res = world_tools.check(
+            args.file, backend=args.backend, assets_root=args.assets_root, robots_root=args.robots_root
+        )
         emit(args, res, fmt_check(res))
         return 0 if res.get("ok") else 1
     if args.action == "render":
@@ -352,7 +360,11 @@ def cmd_sensor(args: argparse.Namespace) -> int:
         emit(args, {"cache_dir": str(cache_dir or store.default_cache_dir()), "patterns": rows}, "\n".join(lines))
         return 0
     if args.action == "fetch":
-        wanted = list(store.LIVOX_SPECS) if (not args.patterns or "all" in [p.lower() for p in args.patterns]) else args.patterns
+        wanted = (
+            list(store.LIVOX_SPECS)
+            if (not args.patterns or "all" in [p.lower() for p in args.patterns])
+            else args.patterns
+        )
         fetched: dict[str, str] = {}
         for name in wanted:
             key = store.normalize_livox_name(name)
@@ -365,9 +377,11 @@ def cmd_sensor(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="fw-sim", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(prog="fw-sim", description=USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--json", action="store_true", help="answer in JSON")
-    p.add_argument("--assets-root", default=None, help="global asset libraries (default ~/.local/share/fw_sim/libraries)")
+    p.add_argument(
+        "--assets-root", default=None, help="global asset libraries (default ~/.local/share/fw_sim/libraries)"
+    )
     sub = p.add_subparsers(dest="group", required=True)
 
     sub.add_parser("guide", help="how to build a world, step by step")
@@ -379,7 +393,9 @@ def build_parser() -> argparse.ArgumentParser:
     ins = asub.add_parser("inspect", help="size, up axis, unit and four-side views of a model file")
     ins.add_argument("file")
     ins.add_argument("--views", help="where to write the four-side picture (default <file>_views.png)")
-    ins.add_argument("--up", choices=["Y", "Z"], help="the file's up axis, when the guess is wrong (it lies on its side)")
+    ins.add_argument(
+        "--up", choices=["Y", "Z"], help="the file's up axis, when the guess is wrong (it lies on its side)"
+    )
     ins.add_argument("--unit", type=float, help="metres per file unit, when the guess is wrong")
 
     def placing(x: argparse.ArgumentParser) -> None:
@@ -390,7 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
         x.add_argument("--unit", type=float, help="metres per file unit (0.01 for cm), when it does not say")
         x.add_argument("--collision", choices=list(COLLISIONS))
         x.add_argument("--placement", choices=list(PLACEMENTS))
-        x.add_argument("--surface-height", type=surface, help="m above its base that things stand on (a table top), or auto")
+        x.add_argument(
+            "--surface-height", type=surface, help="m above its base that things stand on (a table top), or auto"
+        )
         x.add_argument("--layer", type=int, help="ground pieces: higher draws over lower (lawn 0, pavement 1, road 2)")
 
     def where(x: argparse.ArgumentParser) -> None:
@@ -485,9 +503,13 @@ def build_parser() -> argparse.ArgumentParser:
     sn = sub.add_parser("sensor", help="manage external OmniPerception LiDAR scan-table cache")
     snsub = sn.add_subparsers(dest="action", required=True)
     sn_ls = snsub.add_parser("list", help="list supported Livox scan tables and their cache status")
-    sn_ls.add_argument("--dir", help="override cache directory (default: ~/.local/share/fw_sim/packages/omniperception)")
+    sn_ls.add_argument(
+        "--dir", help="override cache directory (default: ~/.local/share/fw_sim/packages/omniperception)"
+    )
     sn_ft = snsub.add_parser("fetch", help="download pinned Livox scan tables once into the shared cache")
-    sn_ft.add_argument("patterns", nargs="*", help="pattern names (mid360, avia, horizon, hap, mid40, mid70, tele) or 'all'")
+    sn_ft.add_argument(
+        "patterns", nargs="*", help="pattern names (mid360, avia, horizon, hap, mid40, mid70, tele) or 'all'"
+    )
     sn_ft.add_argument("--dir", help="override cache directory")
     sn_ft.add_argument("--force", action="store_true", help="re-download even if already cached")
 

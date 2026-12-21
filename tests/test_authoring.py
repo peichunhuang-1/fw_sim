@@ -128,7 +128,15 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(r["ref"], "props/door")
         self.assertEqual(r["bbox"], [1.05, 0.21, 2.1])
         d = Path(r["dir"])
-        for f in ("asset.yaml", "model.usdc", "model.glb", "mujoco/model.xml", "thumbnail.png", "views.png", "src/door.glb"):
+        for f in (
+            "asset.yaml",
+            "model.usdc",
+            "model.glb",
+            "mujoco/model.xml",
+            "thumbnail.png",
+            "views.png",
+            "src/door.glb",
+        ):
             self.assertTrue((d / f).exists(), f)
         raw = manifest.read_yaml(d / "asset.yaml")
         self.assertEqual(raw["fw_asset"], 2)
@@ -159,8 +167,7 @@ class ImportTest(unittest.TestCase):
         self.assertTrue((Path(r["dir"]) / "src" / "door.glb").exists())
 
     def test_ground_placement_records_its_surface(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib, asset_id="mat", placement="ground",
-                                  scale_to="max=1")
+        r = importer.import_asset(self.glb, library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
         raw = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
         self.assertEqual(raw["collision"], "none")
         self.assertEqual(raw["layer"], 1)
@@ -256,8 +263,16 @@ class SourcesTest(unittest.TestCase):
         }
         self.assertEqual([r["ref"] for r in polyhaven.search("chair", index=index)], ["polyhaven:chair_a"])
         self.assertEqual(len(polyhaven.search("", index=index)), 2)
-        files = {"gltf": {"1k": {"gltf": {"url": "https://x/a.gltf", "include": {"a.bin": {"url": "https://x/a.bin"},
-                                                                                "textures/t.jpg": {"url": "https://x/t.jpg"}}}}}}
+        files = {
+            "gltf": {
+                "1k": {
+                    "gltf": {
+                        "url": "https://x/a.gltf",
+                        "include": {"a.bin": {"url": "https://x/a.bin"}, "textures/t.jpg": {"url": "https://x/t.jpg"}},
+                    }
+                }
+            }
+        }
         url, inc = polyhaven.gltf_files(files)
         self.assertEqual(url, "https://x/a.gltf")
         self.assertEqual(set(inc), {"a.bin", "textures/t.jpg"})
@@ -274,8 +289,13 @@ class WorldToolsTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def cli(self, *args: str) -> tuple[int, dict]:
-        r = subprocess.run([sys.executable, "-m", "fw_world.authoring", "--json", *args], cwd=ROOT / "world",
-                           capture_output=True, text=True, check=False)
+        r = subprocess.run(
+            [sys.executable, "-m", "fw_world.authoring", "--json", *args],
+            cwd=ROOT / "world",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         return r.returncode, json.loads(r.stdout)
 
     def test_templates_check_clean(self):
@@ -289,10 +309,23 @@ class WorldToolsTest(unittest.TestCase):
     def test_check_finds_a_box_in_a_wall_and_render_marks_it(self):
         w = self.tmp / "w"
         templates.new_world(w, template="empty")
-        self.assertEqual(self.cli("world", "set", str(w / "world.yaml"), "layout", "lab",
-                                  '{"room": {"size": [6, 4], "doors": [{"wall": "s", "at": 0, "width": 1}]}}')[0], 0)
-        self.assertEqual(self.cli("world", "set", str(w / "world.yaml"), "objects", "box1",
-                                  '{"box": [1, 1, 1], "position": [2.6, 0]}')[0], 0)
+        self.assertEqual(
+            self.cli(
+                "world",
+                "set",
+                str(w / "world.yaml"),
+                "layout",
+                "lab",
+                '{"room": {"size": [6, 4], "doors": [{"wall": "s", "at": 0, "width": 1}]}}',
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            self.cli(
+                "world", "set", str(w / "world.yaml"), "objects", "box1", '{"box": [1, 1, 1], "position": [2.6, 0]}'
+            )[0],
+            0,
+        )
         code, res = self.cli("world", "check", str(w / "world.yaml"))
         self.assertEqual(code, 1)
         self.assertEqual([e["code"] for e in res["errors"]], ["in_wall"])
@@ -350,9 +383,13 @@ class CliTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def cli(self, *args: str) -> tuple[int, Any]:
-        r = subprocess.run([sys.executable, "-m", "fw_world.authoring", "--json", "--assets-root",
-                            str(self.tmp / "global"), *args], cwd=ROOT / "world", capture_output=True, text=True,
-                           check=False)
+        r = subprocess.run(
+            [sys.executable, "-m", "fw_world.authoring", "--json", "--assets-root", str(self.tmp / "global"), *args],
+            cwd=ROOT / "world",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         try:
             return r.returncode, json.loads(r.stdout)
         except json.JSONDecodeError:
@@ -364,8 +401,9 @@ class CliTest(unittest.TestCase):
         self.assertEqual((r["up"], r["up_from"]), ("Y", "the file"))
         self.assertEqual([round(v, 3) for v in r["size_m"]], [0.4, 0.6, 1.0])
         self.assertTrue(Path(r["views"]).stat().st_size > 1000)
-        code, r = self.cli("asset", "inspect", str(self.glb), "--views", str(self.tmp / "v2.png"), "--up", "Z",
-                           "--unit", "0.5")
+        code, r = self.cli(
+            "asset", "inspect", str(self.glb), "--views", str(self.tmp / "v2.png"), "--up", "Z", "--unit", "0.5"
+        )
         self.assertEqual((r["up"], r["up_from"], r["unit_from"]), ("Z", "given", "given"))
         self.assertEqual([round(v, 3) for v in r["size_m"]], [0.2, 0.5, 0.3])  # as it lies, half size
 
@@ -373,13 +411,31 @@ class CliTest(unittest.TestCase):
         w = self.tmp / "w"
         self.assertEqual(self.cli("world", "new", str(w), "--name", "lab")[0], 0)
         self.assertRegex((w / "world.yaml").read_text(), r"(?m)^name: lab$")
-        code, r = self.cli("asset", "import", str(self.glb), "--world", str(w), "--id", "chair", "--front", "-X",
-                           "--scale-to", "height=0.9", "--surface-height", "auto", "--dynamic", "--mass", "4")
+        code, r = self.cli(
+            "asset",
+            "import",
+            str(self.glb),
+            "--world",
+            str(w),
+            "--id",
+            "chair",
+            "--front",
+            "-X",
+            "--scale-to",
+            "height=0.9",
+            "--surface-height",
+            "auto",
+            "--dynamic",
+            "--mass",
+            "4",
+        )
         self.assertEqual(code, 0, r)
         self.assertEqual(r["ref"], "local_assets/chair")
         self.assertEqual([round(v, 3) for v in r["bbox"]], [0.54, 0.36, 0.9])  # the dialog's sizeAfter says the same
-        self.assertEqual(manifest.read_yaml(w / "libraries" / "local_assets" / "assets" / "chair" / "asset.yaml")
-                         ["import"]["front"], "-X")  # "--front -X" as two words (argparse would take -X for a flag)
+        self.assertEqual(
+            manifest.read_yaml(w / "libraries" / "local_assets" / "assets" / "chair" / "asset.yaml")["import"]["front"],
+            "-X",
+        )  # "--front -X" as two words (argparse would take -X for a flag)
         y = manifest.read_yaml(w / "libraries" / "local_assets" / "assets" / "chair" / "asset.yaml")
         self.assertEqual((y["static"], y["mass"]), (False, 4.0))
         code, again = self.cli("asset", "import", str(self.glb), "--world", str(w), "--id", "chair")
@@ -393,8 +449,13 @@ class CliTest(unittest.TestCase):
 
     def test_spec_guide_presets_and_errors(self):
         for topic in ("conventions", "world", "asset", "backends", "layout", "guide"):
-            r = subprocess.run([sys.executable, "-m", "fw_world.authoring", "spec", topic], cwd=ROOT / "world",
-                               capture_output=True, text=True, check=False)
+            r = subprocess.run(
+                [sys.executable, "-m", "fw_world.authoring", "spec", topic],
+                cwd=ROOT / "world",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             self.assertEqual(r.returncode, 0, topic)
             self.assertGreater(len(r.stdout), 200, topic)
         code, ps = self.cli("asset", "presets")
@@ -433,8 +494,15 @@ class McpTest(unittest.TestCase):
         info, pic = m.asset_inspect(str(self.glb))
         self.assertEqual(json.loads(info)["up"], "Y")
         self.assertTrue(Path(pic.path).exists())
-        res, views = m.asset_import(str(self.glb), str(w), front="+X", scale_to="height=0.9", surface_height="auto",
-                                    asset_id="chair", category="furniture")
+        res, views = m.asset_import(
+            str(self.glb),
+            str(w),
+            front="+X",
+            scale_to="height=0.9",
+            surface_height="auto",
+            asset_id="chair",
+            category="furniture",
+        )
         res = json.loads(res)
         self.assertEqual([round(v, 3) for v in res["bbox"]], [0.54, 0.36, 0.9])
         self.assertAlmostEqual(res["surface_height"], 0.9, places=2)
@@ -458,8 +526,11 @@ class McpTest(unittest.TestCase):
         from mcp.client.stdio import stdio_client
 
         async def session() -> tuple[list[str], dict, str]:
-            p = StdioServerParameters(command=sys.executable, args=["-m", "fw_world.authoring", "mcp"],
-                                      env={"PYTHONPATH": str(ROOT / "world"), "PATH": os.environ.get("PATH", "")})
+            p = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "fw_world.authoring", "mcp"],
+                env={"PYTHONPATH": str(ROOT / "world"), "PATH": os.environ.get("PATH", "")},
+            )
             async with stdio_client(p) as (r, w), ClientSession(r, w) as s:
                 await s.initialize()
                 tools = (await s.list_tools()).tools
@@ -469,9 +540,23 @@ class McpTest(unittest.TestCase):
                 return sorted(t.name for t in tools), schema, res.content[0].text
 
         names, schema, text = anyio.run(session)
-        self.assertEqual(names, ["asset_import", "asset_inspect", "asset_list", "asset_reimport", "asset_views",
-                                 "guide", "spec", "world_check", "world_new", "world_render", "world_set",
-                                 "world_test"])
+        self.assertEqual(
+            names,
+            [
+                "asset_import",
+                "asset_inspect",
+                "asset_list",
+                "asset_reimport",
+                "asset_views",
+                "guide",
+                "spec",
+                "world_check",
+                "world_new",
+                "world_render",
+                "world_set",
+                "world_test",
+            ],
+        )
         types = {t.get("type") for t in schema["properties"]["surface_height"]["anyOf"]}
         self.assertIn("string", types)  # "auto", as the CLI takes it
         self.assertIn("**Front facing -Y**", text)
@@ -515,20 +600,25 @@ class LoadTestAndDocsTest(unittest.TestCase):
 
         from fw_world.authoring import loadtest
 
-        ir = {"objects": {"g": {"group": {"a": {"file": "/libs/x/assets/a/mujoco/model.xml"}}}},
-              "robots": {"r1": {"robot_yaml": "/robots/rover/robot.yaml"}}}
+        ir = {
+            "objects": {"g": {"group": {"a": {"file": "/libs/x/assets/a/mujoco/model.xml"}}}},
+            "robots": {"r1": {"robot_yaml": "/robots/rover/robot.yaml"}},
+        }
         self.assertEqual(loadtest._paths_in(ir), {"/libs/x/assets/a/mujoco", "/robots"})
         seen: list[list[str]] = []
 
         def fake_run(argv, **_):
             seen.append(argv)
             if argv[:2] == ["docker", "images"]:
-                return subprocess.CompletedProcess(argv, 0, "fw-sim-mujoco:humble-2\t2026-12-02\n"
-                                                             "fw-sim-mujoco:humble-1\t2026-11-01\n", "")
+                return subprocess.CompletedProcess(
+                    argv, 0, "fw-sim-mujoco:humble-2\t2026-12-02\nfw-sim-mujoco:humble-1\t2026-11-01\n", ""
+                )
             return subprocess.CompletedProcess(argv, 0, 'log\n{"ok": true, "loaded": true, "backend": "mujoco"}\n', "")
 
-        with mock.patch.object(loadtest.shutil, "which", return_value="/usr/bin/docker"), \
-                mock.patch.object(loadtest.subprocess, "run", side_effect=fake_run):
+        with (
+            mock.patch.object(loadtest.shutil, "which", return_value="/usr/bin/docker"),
+            mock.patch.object(loadtest.subprocess, "run", side_effect=fake_run),
+        ):
             res = loadtest.run_docker(ir, backend="mujoco", steps=5, render=None)
         self.assertEqual((res["ok"], res["docker_image"]), (True, "fw-sim-mujoco:humble-2"))
         argv = seen[-1]
@@ -541,12 +631,22 @@ class LoadTestAndDocsTest(unittest.TestCase):
     def test_format_result(self):
         from fw_world.authoring import loadtest
 
-        self.assertIn("did not load: boom", loadtest.format_result({"backend": "mujoco", "loaded": False,
-                                                                    "error": "boom"}))
-        text = loadtest.format_result({"backend": "mujoco", "loaded": True, "ok": False, "objects": 2, "steps": 10,
-                                       "seconds": 0.02, "moved": [{"object": "crate", "what": "flew off",
-                                                                   "from": [0, 0, 0], "to": [9, 0, 0]}],
-                                       "robots": {}, "notes": ["robots left out"]})
+        self.assertIn(
+            "did not load: boom", loadtest.format_result({"backend": "mujoco", "loaded": False, "error": "boom"})
+        )
+        text = loadtest.format_result(
+            {
+                "backend": "mujoco",
+                "loaded": True,
+                "ok": False,
+                "objects": 2,
+                "steps": 10,
+                "seconds": 0.02,
+                "moved": [{"object": "crate", "what": "flew off", "from": [0, 0, 0], "to": [9, 0, 0]}],
+                "robots": {},
+                "notes": ["robots left out"],
+            }
+        )
         self.assertIn("PROBLEMS", text)
         self.assertIn("crate: flew off", text)
         self.assertIn("note: robots left out", text)
@@ -556,10 +656,20 @@ class LoadTestAndDocsTest(unittest.TestCase):
         from fw_world.authoring import loadtest
 
         # no ground: the loose crate falls; the static one stays
-        ir = {"fw_world": 1, "name": "t", "physics_dt": 0.002, "ground": False, "light": 1000,
-              "geo_origin": {"lat": 0, "lon": 0, "alt": 0}, "robots": {}, "views": {},
-              "objects": {"rest": {"box": [0.5, 0.5, 0.5], "position": [0, 0, 0.25]},
-                          "under": {"box": [0.5, 0.5, 0.5], "position": [3, 0, 0.25], "static": False, "mass": 1}}}
+        ir = {
+            "fw_world": 1,
+            "name": "t",
+            "physics_dt": 0.002,
+            "ground": False,
+            "light": 1000,
+            "geo_origin": {"lat": 0, "lon": 0, "alt": 0},
+            "robots": {},
+            "views": {},
+            "objects": {
+                "rest": {"box": [0.5, 0.5, 0.5], "position": [0, 0, 0.25]},
+                "under": {"box": [0.5, 0.5, 0.5], "position": [3, 0, 0.25], "static": False, "mass": 1},
+            },
+        }
         res = loadtest.run_ir(ir, backend="mujoco", steps=300, render=None)
         self.assertTrue(res["loaded"], res)
         self.assertFalse(res["ok"])
@@ -568,8 +678,11 @@ class LoadTestAndDocsTest(unittest.TestCase):
     def test_spec_backends_md_is_what_the_capabilities_say(self):
         from fw_world.authoring import backends
 
-        self.assertEqual((ROOT / "spec" / "backends.md").read_text().strip(), backends.markdown().strip(),
-                         "regenerate: python -m fw_world.authoring.backends > spec/backends.md")
+        self.assertEqual(
+            (ROOT / "spec" / "backends.md").read_text().strip(),
+            backends.markdown().strip(),
+            "regenerate: python -m fw_world.authoring.backends > spec/backends.md",
+        )
 
     def test_every_template_is_described(self):
         for t in templates.names():

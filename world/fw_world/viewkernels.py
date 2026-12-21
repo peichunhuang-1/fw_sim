@@ -20,8 +20,13 @@ def rgba(src: wp.array3d(dtype=wp.uint8), dst: wp.array3d(dtype=wp.uint8), s: in
 
 
 @wp.kernel
-def depth(src: wp.array2d(dtype=wp.float32), lut: wp.array2d(dtype=wp.uint8), dst: wp.array3d(dtype=wp.uint8), s: int,
-          far: float):
+def depth(
+    src: wp.array2d(dtype=wp.float32),
+    lut: wp.array2d(dtype=wp.uint8),
+    dst: wp.array3d(dtype=wp.uint8),
+    s: int,
+    far: float,
+):
     """A depth image (m) in false colour (lut: 256 BGR colours, near to far); nothing (inf, nan, 0) black."""
     i, j = wp.tid()
     d = src[i // s, j // s]
@@ -50,8 +55,18 @@ def warm_up(device: Any) -> None:
     """Compile the kernels now (warp compiles at a kernel's first launch), not at a view's first frame."""
     out = wp.zeros((2, 2, 4), dtype=wp.uint8, device=device)
     wp.launch(rgba, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2, 4), dtype=wp.uint8, device=device), out, 1])
-    wp.launch(depth, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2), dtype=wp.float32, device=device),
-                                                         wp.zeros((256, 3), dtype=wp.uint8, device=device), out, 1, 1.0])
+    wp.launch(
+        depth,
+        dim=(2, 2),
+        device=device,
+        inputs=[
+            wp.zeros((2, 2), dtype=wp.float32, device=device),
+            wp.zeros((256, 3), dtype=wp.uint8, device=device),
+            out,
+            1,
+            1.0,
+        ],
+    )
     wp.launch(fill, dim=(2, 2), device=device, inputs=[out, wp.uint8(0), wp.uint8(0), wp.uint8(0)])
     wp.synchronize_device(device)
 

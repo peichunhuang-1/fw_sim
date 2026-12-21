@@ -52,10 +52,13 @@ def main():
             s = st["step"]
             if s and m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec > s["t_ns"] + 2_000_000:
                 st["bad_stamp"] += 1  # data from a step the world should not have taken yet
+
         return cb
 
     node.create_subscription(Imu, imu_t, on_data(imu_t), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
-    node.create_subscription(Odometry, truth_t, on_data(truth_t), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    node.create_subscription(
+        Odometry, truth_t, on_data(truth_t), QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
+    )
     node.create_subscription(String, "/fw_sim/world", lambda m: st.__setitem__("world", json.loads(m.data)), latched1)
 
     def on_step(m):
@@ -66,8 +69,12 @@ def main():
     node.create_subscription(String, "/fw_sim/step", on_step, latched1)
     node.create_subscription(String, "/fw_sim/control", lambda m: st["control"].append(json.loads(m.data)), rel)
     hello_pub = node.create_publisher(String, "/fw_sim/hello", latched)
-    done_pub = node.create_publisher(String, "/fw_sim/done", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
-    status_pub = node.create_publisher(String, "/fw_sim/status", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    done_pub = node.create_publisher(
+        String, "/fw_sim/done", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
+    )
+    status_pub = node.create_publisher(
+        String, "/fw_sim/status", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
+    )
     wheels = node.create_publisher(JointState, f"/{a.ns}/wheels/cmd", rel)
     problems = []
 
@@ -85,13 +92,26 @@ def main():
         return 1
     opened = st["world"]["mode"]
     launch = f"check{os.getpid()}"
-    base = {"proto": 1, "launch": launch, "box": "ctl", "boxes": ["ctl"], "node": f"/{a.ns}/ctl", "ns": a.ns,
-            "mode": "lockstep", "fw_version": "check", "ros_distro": "humble"}
+    base = {
+        "proto": 1,
+        "launch": launch,
+        "box": "ctl",
+        "boxes": ["ctl"],
+        "node": f"/{a.ns}/ctl",
+        "ns": a.ns,
+        "mode": "lockstep",
+        "fw_version": "check",
+        "ros_distro": "humble",
+    }
     hello_pub.publish(String(data=json.dumps({**base, "op": "hello"})))
     # the world runs in the mode of the launch that connects (sim-protocol.md, hello): after the hello, its
     # /fw_sim/world says lockstep, and its steps are of that message's epoch (a new one when it switched)
-    if not spin(lambda: st["world"]["mode"] == "lockstep" and st["step"] is not None
-                and st["step"]["epoch"] == st["world"]["epoch"], 10):
+    if not spin(
+        lambda: (
+            st["world"]["mode"] == "lockstep" and st["step"] is not None and st["step"]["epoch"] == st["world"]["epoch"]
+        ),
+        10,
+    ):
         print(f"FAIL: the world did not take lockstep from the hello: it runs {st['world']['mode']}")
         return 1
     if opened != "lockstep":
@@ -115,8 +135,23 @@ def main():
         if s["k"] % 10 == 0:
             wheels.publish(JointState(name=["fl", "fr", "rl", "rr"], velocity=[2.0] * 4))
             cmds += 1
-        done_pub.publish(String(data=json.dumps({"proto": 1, "op": "done", "launch": launch, "box": "ctl", "epoch": epoch,
-                                                 "k": s["k"], "links": {}, "cmds": {f"/{a.ns}/wheels/cmd": cmds}, "next_ns": None})))
+        done_pub.publish(
+            String(
+                data=json.dumps(
+                    {
+                        "proto": 1,
+                        "op": "done",
+                        "launch": launch,
+                        "box": "ctl",
+                        "epoch": epoch,
+                        "k": s["k"],
+                        "links": {},
+                        "cmds": {f"/{a.ns}/wheels/cmd": cmds},
+                        "next_ns": None,
+                    }
+                )
+            )
+        )
         k = s["k"]
         if not spin(lambda k=k: st["step"]["k"] > k, 5):
             problems.append(f"no step after {k} (the world did not step on after done)")
@@ -125,9 +160,13 @@ def main():
             ahead += 1
     wall = time.monotonic() - t_wall
     s = st["step"]
-    print(f"{s['k'] - k0} steps in {wall:.2f} s wall ({(s['k'] - k0) / wall:.0f} steps/s); sent {s['sent']}; arrived {got}")
+    print(
+        f"{s['k'] - k0} steps in {wall:.2f} s wall ({(s['k'] - k0) / wall:.0f} steps/s); sent {s['sent']}; arrived {got}"
+    )
     if ahead:
-        problems.append(f"{ahead} time(s) the world skipped steps (allowed only when nothing is due; truth is due every step)")
+        problems.append(
+            f"{ahead} time(s) the world skipped steps (allowed only when nothing is due; truth is due every step)"
+        )
     if st["bad_stamp"]:
         problems.append(f"{st['bad_stamp']} message(s) stamped after the step the box was handling")
 
@@ -142,8 +181,20 @@ def main():
     request(a.port, "reset")
     spin(lambda: any(c.get("op") == "reset" for c in st["control"]), 5)
     ep = next((c["epoch"] for c in st["control"] if c.get("op") == "reset"), None)
-    status_pub.publish(String(data=json.dumps({"proto": 1, "op": "ready", "launch": launch, "box": "ctl", "epoch": ep,
-                                               "cmds": {f"/{a.ns}/wheels/cmd": cmds}})))
+    status_pub.publish(
+        String(
+            data=json.dumps(
+                {
+                    "proto": 1,
+                    "op": "ready",
+                    "launch": launch,
+                    "box": "ctl",
+                    "epoch": ep,
+                    "cmds": {f"/{a.ns}/wheels/cmd": cmds},
+                }
+            )
+        )
+    )
     if not spin(lambda: any(c.get("op") == "start" for c in st["control"]) and st["step"]["epoch"] == ep, 15):
         problems.append("no start / step of the new epoch after ready")
     else:

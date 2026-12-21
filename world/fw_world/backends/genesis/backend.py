@@ -97,7 +97,6 @@ def _to_rgb_uint8(val: Any) -> np.ndarray:
     return arr
 
 
-
 def kept_links(robot: dict[str, Any]) -> list[str]:
     """The links a robot's sensors (frame:) and truth name: Genesis must not merge them into their parent."""
     frames = {str(e["frame"]) for e in (robot.get("sensors") or {}).values() if e.get("frame")}
@@ -109,6 +108,7 @@ def _takes(f: Any, param: str) -> bool:
         return param in inspect.signature(f).parameters
     except (TypeError, ValueError):
         return False
+
 
 class GenesisBackend(SceneBackedSimBackend):
     """SimBackend powered by Genesis (`genesis-world`)."""

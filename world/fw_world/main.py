@@ -328,7 +328,14 @@ class WorldServer:
         for s in self.sensors.values():
             sent.update(s.sent)
         self.ros.publish_step(
-            {"proto": self.protocol.PROTO, "op": "step", "epoch": self.epoch, "k": self.k, "t_ns": self.t_ns, "sent": sent}
+            {
+                "proto": self.protocol.PROTO,
+                "op": "step",
+                "epoch": self.epoch,
+                "k": self.k,
+                "t_ns": self.t_ns,
+                "sent": sent,
+            }
         )
         self.gate.stepped(time.monotonic())
 

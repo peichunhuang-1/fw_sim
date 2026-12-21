@@ -315,7 +315,11 @@ class SceneBackedSimBackend(SimBackend):
                             "height": int(protocol.camera_model(e)["height"]),
                             "rate": e.get("rate"),
                             **({"frame": e["frame"]} if e.get("frame") else {}),
-                            **({"fov": protocol.camera_model(e)["hfov"]} if e.get("fov") is not None or e.get("preset") else {}),
+                            **(
+                                {"fov": protocol.camera_model(e)["hfov"]}
+                                if e.get("fov") is not None or e.get("preset")
+                                else {}
+                            ),
                         }
                         for n, e in sorted(r["sensors"].items())
                         if n in built_s and e["kind"] in ("camera", "depth")

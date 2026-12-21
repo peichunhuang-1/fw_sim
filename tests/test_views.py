@@ -28,9 +28,13 @@ def quat_axis(axis, deg):
 class ViewSpec(unittest.TestCase):
     def test_defaults(self):
         f = protocol.view_spec("top", {"position": [0, 0, 10]})
-        self.assertEqual((f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0))
+        self.assertEqual(
+            (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
+        )
         c = protocol.view_spec("chase", {"follow": "r1"})
-        self.assertEqual((c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0))
+        self.assertEqual(
+            (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
+        )
 
     def test_refused(self):
         bad = [
@@ -96,7 +100,9 @@ class Pose(unittest.TestCase):
         np.testing.assert_allclose(up, [0, -1, 0], atol=1e-9)
 
     def test_world_ignores_the_rotation(self):
-        eye, target, _, _ = v.view_pose(self.follow("world", offset=[-3, 0, 1.5], look_at=[1, 0, 0]), ([5, 5, 0], quat_z(137)))
+        eye, target, _, _ = v.view_pose(
+            self.follow("world", offset=[-3, 0, 1.5], look_at=[1, 0, 0]), ([5, 5, 0], quat_z(137))
+        )
         np.testing.assert_allclose([eye, target], [[2, 5, 1.5], [6, 5, 0]])
 
     def test_safe_look(self):

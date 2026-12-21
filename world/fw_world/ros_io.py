@@ -118,9 +118,7 @@ class RosIO:
         self.step_pub.publish(self.String(data=protocol.encode(msg)))
 
     def publish_clock(self, t_ns: int) -> None:
-        self.clock_pub.publish(
-            self.Clock(clock=self.Time(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000))
-        )
+        self.clock_pub.publish(self.Clock(clock=self.Time(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000)))
 
     def spin(self, timeout: float) -> None:
         """Wait up to `timeout` seconds for ROS callbacks (lockstep: for the boxes' done)."""
