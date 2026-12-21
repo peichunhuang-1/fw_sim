@@ -9,12 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       fw_ref:
-        description: "fw's branch, tag or commit for the contract and the VS Code test (default: FW_REF below)"
+        description: "fw's branch, tag or commit for the contract (default: FW_REF below)"
         required: false
-      vscode:
-        description: "Also run the extension in a real VS Code (tests/test_vscode.sh)"
-        type: boolean
-        default: false
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
@@ -24,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  # fw is the contract (its docs/reference/sim-protocol.md) and builds the VS Code test's image. main, except while a
+  # fw is the contract (its docs/reference/sim-protocol.md). main, except while a
   # change here needs fw's change that is not merged yet: then that branch, and back to main once it is
   FW_REF: ${{ inputs.fw_ref || 'main' }}
   FW_REPO: peichunhuang-1/fw
@@ -123,27 +119,3 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: tests/check_peers.sh
-
-  vscode:
-    name: the extension in a real VS Code
-    if: github.event_name == 'workflow_dispatch' && inputs.vscode
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ env.FW_REPO }}
-          ref: ${{ env.FW_REF }}
-          path: fw-src
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: extension/package-lock.json
-      - name: fw-dev-editor (fw's dev image, pulled from its registry, and its Dockerfile.editor)
-        run: |
-          fw-src/fw/docker/ci_dev_image.sh "ghcr.io/${FW_REPO%%/*}/fw-dev"
-          docker build -q -t fw-dev-editor:humble -f fw-src/fw/docker/Dockerfile.editor fw-src/fw/docker
-      - run: cd extension && npm ci
-      - run: tests/test_vscode.sh

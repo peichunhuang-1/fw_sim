@@ -11,7 +11,6 @@
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |
 | peers | `tests/check_peers.sh`: fw's sim-protocol.md says that where multicast does not pass, each side names the other as a Cyclone DDS peer. The mock world and `check_world.py` in two containers with multicast off: not found without the peers, found with them |
-| VS Code | `tests/test_vscode.sh`, the extension in a real VS Code; by hand only (Actions > ci > *Run workflow*, *vscode*), it builds fw's editor image first |
 
 fw's version of the contract is `FW_REF` in the workflow: `main`, except while a change here needs a change of fw's that
 is not merged yet. Then it names that branch, and goes back to `main` once fw has merged it.
@@ -27,6 +26,7 @@ that touches what they cover:
 |---|---|---|
 | `tests/check_genesis.sh` | the Genesis backend end to end (the same test as MuJoCo's), in the image the extension builds | a change to `world/fw_world/backends/genesis/`, the views, `docker/Dockerfile.genesis` |
 | `tests/check_fw_sim.sh <fw checkout> s1…s7` | Isaac Sim with fw's own stage checks (connection, clock, the closed loop, reset, lockstep) | a change to the Isaac world, the protocol, the sensors or the actuators |
+| `tests/test_vscode.sh` (`--vsix`: the packaged extension) | the extension in a real VS Code against an Isaac world of its own (fw's `fw-dev-editor` image). On a runner without Isaac, 7 of its 18 tests pass and the world's 11 fail (`no-image`) | a change to the extension |
 | `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency) | the same |
 
 Not tested anywhere: macOS (Metal), for want of a Mac.
