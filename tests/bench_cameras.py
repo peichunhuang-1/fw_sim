@@ -24,6 +24,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -448,10 +449,8 @@ def run_scenario(
                 u, m = sample_gpu(pids)
                 gpu_utils.append(u)
                 vrams.append(m)
-                try:
+                with contextlib.suppress(Exception):
                     statuses.append(ctl("status"))
-                except Exception:
-                    pass
                 stop_ev.wait(0.5)
 
         t_sampler = threading.Thread(target=sampler, daemon=True)

@@ -158,6 +158,7 @@ class MuJoCoBackendRealTest(unittest.TestCase):
 
     def test_real_lidar_patterns_vlp32_height_scanner_and_rolling_livox(self):
         from pathlib import Path
+
         from fw_world.perception import Lidar
 
         b = MuJoCoBackend()
@@ -219,6 +220,7 @@ class MuJoCoBackendRealTest(unittest.TestCase):
 
     def test_real_mujoco_warp_mesh_extraction_and_delegation(self):
         import types
+
         from fw_world.backends.mujoco.backend import _mujoco_extract_warp_meshes
         from fw_world.perception import Lidar
 

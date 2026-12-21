@@ -11,6 +11,7 @@ bundled into the VS Code `.vsix`. Instead, they are resolved in three tiers:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -215,7 +216,7 @@ def _write_manifest(root: Path) -> None:
     manifest = root / "manifest.json"
     if manifest.exists():
         return
-    try:
+    with contextlib.suppress(OSError):
         manifest.write_text(
             json.dumps(
                 {
@@ -228,8 +229,6 @@ def _write_manifest(root: Path) -> None:
             + "\n",
             encoding="utf-8",
         )
-    except OSError:
-        pass
 
 
 def fetch_scan_mode(
@@ -247,9 +246,13 @@ def fetch_scan_mode(
     target_dir = root / "scan_mode"
     target = target_dir / spec.filename
 
-    if not force and target.is_file() and target.stat().st_size > 0:
-        if not verify_sha256 or sha256_file(target) == spec.sha256:
-            return target
+    if (
+        not force
+        and target.is_file()
+        and target.stat().st_size > 0
+        and (not verify_sha256 or sha256_file(target) == spec.sha256)
+    ):
+        return target
 
     target_dir.mkdir(parents=True, exist_ok=True)
     url = f"{(url_base or OMNIPERCEPTION_RAW_BASE).rstrip('/')}/{spec.filename}"

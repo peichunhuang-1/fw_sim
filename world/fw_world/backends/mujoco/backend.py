@@ -19,19 +19,19 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
+from ... import protocol
 from ...core.asset_cache import prepare_mujoco_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
-from ... import protocol
 from ...core.sensor_math import align_quat, rotate_many, vertical_fov
 from ..base import (
     SceneBackedSimBackend,
-    configure_headless_gl as _configure_headless_gl_var,
     euler_deg_to_wxyz,
     quat_wxyz_to_xyzw,
     resolve_view_pose,
     rgba_from_spec,
     yaw_deg_to_wxyz,
 )
+from ..base import configure_headless_gl as _configure_headless_gl_var
 
 logger = logging.getLogger(__name__)
 

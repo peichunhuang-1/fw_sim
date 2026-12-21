@@ -27,13 +27,13 @@ from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...views_math import SIZES as VIEW_SIZES
 from ..base import (
     SceneBackedSimBackend,
-    configure_headless_gl as _configure_headless_gl_var,
     euler_deg_to_wxyz,
     flatten_objects,
     quat_wxyz_to_xyzw,
     resolve_view_pose,
     yaw_deg_to_wxyz,
 )
+from ..base import configure_headless_gl as _configure_headless_gl_var
 
 GENESIS_CAPABILITIES = BackendCapabilities(
     lockstep=True,

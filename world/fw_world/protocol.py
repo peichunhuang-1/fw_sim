@@ -217,9 +217,8 @@ def check_camera(e: dict[str, Any], where: str) -> None:
                 raise RobotError(f"{where}: intrinsics.{name} must be in [0, {size}] pixels, got {_show(k[name])}")
 
     raw_dlss = e.get("dlss")
-    if raw_dlss is not None:
-        if not isinstance(raw_dlss, str) or raw_dlss.strip().lower() not in CAMERA_DLSS_MODES:
-            raise RobotError(f"{where}: dlss must be one of {', '.join(CAMERA_DLSS_MODES)}, got {_show(raw_dlss)}")
+    if raw_dlss is not None and (not isinstance(raw_dlss, str) or raw_dlss.strip().lower() not in CAMERA_DLSS_MODES):
+        raise RobotError(f"{where}: dlss must be one of {', '.join(CAMERA_DLSS_MODES)}, got {_show(raw_dlss)}")
 
     dist = e.get("distortion")
     if dist is not None:
@@ -246,12 +245,10 @@ def check_camera(e: dict[str, Any], where: str) -> None:
                 raise RobotError(f"{where}: {key} is only for kind: depth")
         return
 
-    if "range_min" in e and e["range_min"] is not None:
-        if not _number(e["range_min"]) or e["range_min"] < 0:
-            raise RobotError(f"{where}: range_min must be a number >= 0, got {_show(e['range_min'])}")
-    if "range_max" in e and e["range_max"] is not None:
-        if not _number(e["range_max"]) or e["range_max"] <= 0:
-            raise RobotError(f"{where}: range_max must be a number > 0, got {_show(e['range_max'])}")
+    if "range_min" in e and e["range_min"] is not None and (not _number(e["range_min"]) or e["range_min"] < 0):
+        raise RobotError(f"{where}: range_min must be a number >= 0, got {_show(e['range_min'])}")
+    if "range_max" in e and e["range_max"] is not None and (not _number(e["range_max"]) or e["range_max"] <= 0):
+        raise RobotError(f"{where}: range_max must be a number > 0, got {_show(e['range_max'])}")
     rmin, rmax = depth_range_bounds(e)
     if rmax is not None and rmin >= rmax:
         raise RobotError(f"{where}: range_min must be less than range_max")
@@ -409,9 +406,8 @@ def check_lidar(e: dict[str, Any], where: str) -> None:
         raise RobotError(f"{where}: give fov or horizontal_fov_min/horizontal_fov_max, not both")
     if has_hmin != has_hmax:
         raise RobotError(f"{where}: horizontal_fov_min and horizontal_fov_max must be given together")
-    if e.get("fov") is not None:
-        if not _number(e["fov"]) or not 0 < e["fov"] <= 360:
-            raise RobotError(f"{where}: fov must be degrees in (0, 360], got {_show(e['fov'])}")
+    if e.get("fov") is not None and (not _number(e["fov"]) or not 0 < e["fov"] <= 360):
+        raise RobotError(f"{where}: fov must be degrees in (0, 360], got {_show(e['fov'])}")
     if has_hmin and has_hmax:
         hmin, hmax = e["horizontal_fov_min"], e["horizontal_fov_max"]
         if not (_number(hmin) and _number(hmax) and hmin < hmax and hmax - hmin <= 360):
@@ -423,9 +419,8 @@ def check_lidar(e: dict[str, Any], where: str) -> None:
         raise RobotError(f"{where}: give vertical_fov or vertical_fov_min/vertical_fov_max, not both")
     if has_vmin != has_vmax:
         raise RobotError(f"{where}: vertical_fov_min and vertical_fov_max must be given together")
-    if e.get("vertical_fov") is not None:
-        if not _number(e["vertical_fov"]) or not 0 <= e["vertical_fov"] <= 180:
-            raise RobotError(f"{where}: vertical_fov must be degrees in [0, 180], got {_show(e['vertical_fov'])}")
+    if e.get("vertical_fov") is not None and (not _number(e["vertical_fov"]) or not 0 <= e["vertical_fov"] <= 180):
+        raise RobotError(f"{where}: vertical_fov must be degrees in [0, 180], got {_show(e['vertical_fov'])}")
     if has_vmin and has_vmax:
         vmin, vmax = e["vertical_fov_min"], e["vertical_fov_max"]
         if not (_number(vmin) and _number(vmax) and -90 <= vmin < vmax <= 90):
@@ -440,23 +435,21 @@ def check_lidar(e: dict[str, Any], where: str) -> None:
             sz = e["size"]
             if not (isinstance(sz, list) and len(sz) == 2 and all(_number(x) and x > 0 for x in sz)):
                 raise RobotError(f"{where}: size must be [length, width] (> 0)")
-        if "resolution" in e and e["resolution"] is not None:
-            if not _number(e["resolution"]) or e["resolution"] <= 0:
-                raise RobotError(f"{where}: resolution must be a number > 0")
+        if "resolution" in e and e["resolution"] is not None and (not _number(e["resolution"]) or e["resolution"] <= 0):
+            raise RobotError(f"{where}: resolution must be a number > 0")
         if "offset" in e and e["offset"] is not None:
             off = e["offset"]
             if not (isinstance(off, list) and len(off) == 2 and all(_number(x) for x in off)):
                 raise RobotError(f"{where}: offset must be [x, y]")
-        if "height" in e and e["height"] is not None:
-            if not _number(e["height"]):
-                raise RobotError(f"{where}: height must be a number (m)")
+        if "height" in e and e["height"] is not None and not _number(e["height"]):
+            raise RobotError(f"{where}: height must be a number (m)")
         if "direction" in e and e["direction"] is not None:
             d = e["direction"]
             if not (isinstance(d, list) and len(d) == 3 and all(_number(x) for x in d) and sum(x * x for x in d) > 0):
                 raise RobotError(f"{where}: direction must be a non-zero [x, y, z] vector")
-        if "align" in e and e["align"] is not None:
-            if not isinstance(e["align"], str) or e["align"] not in HEIGHT_ALIGN_MODES:
-                raise RobotError(f"{where}: align must be one of {', '.join(HEIGHT_ALIGN_MODES)}, got {_show(e['align'])}")
+        align = e.get("align")
+        if align is not None and (not isinstance(align, str) or align not in HEIGHT_ALIGN_MODES):
+            raise RobotError(f"{where}: align must be one of {', '.join(HEIGHT_ALIGN_MODES)}, got {_show(align)}")
 
     if "self_occlusion" in e and e["self_occlusion"] is not None and not isinstance(e["self_occlusion"], bool):
         raise RobotError(f"{where}: self_occlusion must be true or false, got {_show(e['self_occlusion'])}")

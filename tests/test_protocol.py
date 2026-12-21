@@ -304,6 +304,7 @@ class CameraConfigAndRosMsgs(unittest.TestCase):
         import array
 
         import numpy as np
+
         from fw_world.core.ros_msgs import as_uint8
 
         buf = array.array("B", [1, 2, 3, 4])
@@ -316,6 +317,7 @@ class CameraConfigAndRosMsgs(unittest.TestCase):
     def test_as_uint8_of_an_empty_cloud_is_empty(self):
         # a lidar that hit nothing: (0, 3) float32 points; memoryview.cast refused it and the world went down
         import numpy as np
+
         from fw_world.core.ros_msgs import as_uint8
 
         self.assertEqual(len(as_uint8(np.zeros((0, 3), dtype=np.float32))), 0)

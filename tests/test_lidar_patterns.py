@@ -85,9 +85,8 @@ class OmniPerceptionStoreTest(unittest.TestCase):
                 server.server_close()
 
     def test_missing_file_with_auto_fetch_disabled(self):
-        with tempfile.TemporaryDirectory() as d:
-            with self.assertRaisesRegex(FileNotFoundError, "fw-sim sensor fetch avia"):
-                store.resolve_scan_mode("avia", auto_fetch=False, cache_dir=d)
+        with tempfile.TemporaryDirectory() as d, self.assertRaisesRegex(FileNotFoundError, "fw-sim sensor fetch avia"):
+            store.resolve_scan_mode("avia", auto_fetch=False, cache_dir=d)
 
     def test_list_scan_modes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -203,6 +202,7 @@ class SensorCliTest(unittest.TestCase):
         import io
         import json
         from contextlib import redirect_stdout
+
         from fw_world.authoring import cli
 
         with tempfile.TemporaryDirectory() as d:

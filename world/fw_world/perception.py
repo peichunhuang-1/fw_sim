@@ -13,6 +13,7 @@ lidar: rays cast on the GPU (warp) against the collision shapes, at the step it 
 from __future__ import annotations
 
 import array
+import contextlib
 import math
 from collections.abc import Callable
 from typing import Any
@@ -171,10 +172,8 @@ class CameraTarget:
             ann, cnt = entry
             if cnt <= 1:
                 del self._annotators[annotator_name]
-                try:
+                with contextlib.suppress(Exception):
                     ann.detach([self.rp])
-                except Exception:
-                    pass
             else:
                 self._annotators[annotator_name] = (ann, cnt - 1)
         self._refs = max(0, self._refs - 1)

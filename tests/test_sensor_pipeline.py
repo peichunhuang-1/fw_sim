@@ -149,6 +149,7 @@ class Sampler(unittest.TestCase):
 
     def test_rolling_livox_advances_and_resets_deterministically(self):
         from pathlib import Path
+
         from fw_world import omniperception_store as store
 
         with tempfile.TemporaryDirectory() as cache_dir, tempfile.TemporaryDirectory() as rdir:
