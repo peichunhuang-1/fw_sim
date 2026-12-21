@@ -278,10 +278,11 @@ robots:
 | 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
 | 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。Isaac 上相機多時視角會降 fps，見「Isaac 的 render 成本」。 |
 
-除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）：
+除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）。世界用 Cyclone DDS（fw 的預設），檢查的容器也要用它：`ros_client_image.sh` 印出裝了 Cyclone 的 `ros:humble-ros-base`（第一次會建置）：
 
 ```bash
-docker run --rm --network host -e ROS_DOMAIN_ID=<id> -v $PWD/fw_sim:/s:ro ros:humble-ros-base \
+docker run --rm --network host -e ROS_DOMAIN_ID=<id> -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
+  -v $PWD/fw_sim:/s:ro "$(fw_sim/tests/ros_client_image.sh)" \
   bash -c 'source /opt/ros/humble/setup.bash; python3 /s/tests/check_world.py --show'
 ```
 
