@@ -10,6 +10,7 @@
 | Python 3.9 | `requires-python` is `>=3.9`: `pip install -e .`, every module imports, the unit tests (those that need an extra are skipped) |
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |
+| peers | `tests/check_peers.sh`: fw's sim-protocol.md says that where multicast does not pass, each side names the other as a Cyclone DDS peer. The mock world and `check_world.py` in two containers with multicast off: not found without the peers, found with them |
 | VS Code | `tests/test_vscode.sh`, the extension in a real VS Code; by hand only (Actions > ci > *Run workflow*, *vscode*), it builds fw's editor image first |
 
 fw's version of the contract is `FW_REF` in the workflow: `main`, except while a change here needs a change of fw's that

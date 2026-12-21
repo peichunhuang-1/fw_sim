@@ -116,6 +116,14 @@ jobs:
           MUJOCO_GL: osmesa
         run: cd extension && FW_SIM_TEST_PYTHON="$GITHUB_WORKSPACE/.venv/bin/python" npm run test:mujoco-e2e
 
+  peers:
+    name: Cyclone DDS peers without multicast (sim-protocol.md, Connection)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: tests/check_peers.sh
+
   vscode:
     name: the extension in a real VS Code
     if: github.event_name == 'workflow_dispatch' && inputs.vscode
