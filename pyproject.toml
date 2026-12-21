@@ -10,8 +10,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "ruff>=0.9",
-  "pyright>=1.1",
+  # pinned: a newer ruff formats and lints differently, and scripts/check.sh holds the code to one of them
+  "ruff>=0.17,<0.18",
+  "pyright>=1.1.414,<1.2",
 ]
 mock = []
 mujoco = [
@@ -36,6 +37,12 @@ authoring = [
 
 [project.scripts]
 fw-sim = "fw_world.authoring.cli:main"
+
+# The package is world/fw_world: setuptools' discovery refused the repo's several top-level folders, so
+# `pip install -e .[authoring]` (docs/quickstart.md) failed
+[tool.setuptools.packages.find]
+where = ["world"]
+include = ["fw_world*"]
 
 [tool.ruff]
 target-version = "py39"
