@@ -64,11 +64,12 @@ def linear_to_srgb(c: Any) -> np.ndarray:
 def _trimesh_face_colors(mesh: Any) -> np.ndarray:
     """sRGB face colours in [0, 1]: a texture sampled at each face's mean uv (times its base colour), or the material
     or vertex/face colours; grey when there is none."""
-    import trimesh  # pyright: ignore[reportMissingImports]
+    from trimesh.visual.color import ColorVisuals  # pyright: ignore[reportMissingImports]
+    from trimesh.visual.texture import TextureVisuals  # pyright: ignore[reportMissingImports]
 
     n = len(mesh.faces)
     v = mesh.visual
-    if isinstance(v, trimesh.visual.texture.TextureVisuals) and v.material is not None:
+    if isinstance(v, TextureVisuals) and v.material is not None:
         mat = v.material
         factor = getattr(mat, "baseColorFactor", None)
         if factor is None:
@@ -87,7 +88,7 @@ def _trimesh_face_colors(mesh: Any) -> np.ndarray:
             py = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
             return img[py, px] * factor[:3]
         return np.tile(factor[:3], (n, 1))
-    if isinstance(v, trimesh.visual.color.ColorVisuals) and v.kind is not None:
+    if isinstance(v, ColorVisuals) and v.kind is not None:
         return np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
     return np.tile(DEFAULT_RGB, (n, 1))
 
@@ -95,9 +96,9 @@ def _trimesh_face_colors(mesh: Any) -> np.ndarray:
 def _load_trimesh(path: Path) -> Mesh:
     import trimesh  # pyright: ignore[reportMissingImports]
 
-    scene = trimesh.load(str(path))
-    if isinstance(scene, trimesh.Trimesh):
-        scene = trimesh.Scene(scene)
+    # always a scene: a mesh is one with a single node; a point cloud or a 2-D path (trimesh.load gives those as they
+    # are, with no graph) is one with no triangles, said below
+    scene = trimesh.load_scene(str(path))
     verts, faces, cols, off = [], [], [], 0
     for node in scene.graph.nodes_geometry:
         tf, gname = scene.graph[node]
@@ -157,7 +158,7 @@ def _load_usd(path: Path) -> tuple[Mesh, SourceInfo]:
     verts, faces, cols, off = [], [], [], 0
     cache = UsdGeom.XformCache()
     for prim in stage.Traverse():
-        if not prim.IsA(UsdGeom.Mesh):
+        if not prim.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
             continue
         m = UsdGeom.Mesh(prim)
         pts = np.asarray(m.GetPointsAttr().Get() or [], dtype=float)

@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Union
 
 import numpy as np
 
@@ -228,7 +228,8 @@ class GridOriginPattern:
         pass
 
 
-RayPattern = StaticRayPattern | RollingRayPattern | GridOriginPattern
+# Union, not |: this runs when the module loads, and | of classes is Python 3.10's (the world supports 3.9)
+RayPattern = Union[StaticRayPattern, RollingRayPattern, GridOriginPattern]
 
 
 def _spherical_grid(azimuths: np.ndarray, elevations: np.ndarray) -> np.ndarray:

@@ -68,6 +68,13 @@ class NormaliseTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
+    def test_a_file_with_no_triangles_says_so(self):
+        # a point cloud: trimesh.load gave it as it is, with no scene graph, and loading it failed on .graph
+        ply = self.tmp / "points.ply"
+        trimesh.PointCloud([[0, 0, 0], [1, 0, 0], [0, 1, 0]]).export(str(ply))
+        with self.assertRaisesRegex(ValueError, "no triangles"):
+            load(ply)
+
     def test_glb_is_y_up_in_metres(self):
         m, info = load(self.glb)
         self.assertEqual((info.up, info.meters_per_unit), ("Y", 1.0))
