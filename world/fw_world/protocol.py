@@ -395,8 +395,9 @@ def check_lidar(e: dict[str, Any], where: str) -> None:
         if not _number(v) or v <= 0:
             raise RobotError(f"{where}: range_max must be a number > 0, got {_show(v)}")
     dmin, dmax = LIDAR_DEFAULT_RANGES[pat]
-    rmin = float(e["range_min"]) if e.get("range_min") is not None else dmin
-    rmax = float(e["range_max"]) if e.get("range_max") is not None else dmax
+    given_min, given_max = e.get("range_min"), e.get("range_max")
+    rmin = float(given_min) if given_min is not None else dmin
+    rmax = float(given_max) if given_max is not None else dmax
     if rmin >= rmax:
         raise RobotError(f"{where}: range_min must be less than range_max")
 
@@ -810,16 +811,24 @@ def check_robot(
     }
 
 
-def sensor_type(e: dict[str, Any]) -> str | None:
+def sensor_type(e: dict[str, Any]) -> str:
     if e["kind"] == "custom":
         return e["type"]
     if e["kind"] == "lidar" and e.get("scan"):
         return "sensor_msgs/msg/LaserScan"
-    return SENSOR_TYPES[e["kind"]]
+    return _message_type(SENSOR_TYPES, e["kind"])
 
 
-def actuator_type(e: dict[str, Any]) -> str | None:
-    return e["type"] if e["kind"] == "custom" else ACTUATOR_TYPES[e["kind"]]
+def actuator_type(e: dict[str, Any]) -> str:
+    return e["type"] if e["kind"] == "custom" else _message_type(ACTUATOR_TYPES, e["kind"])
+
+
+def _message_type(types: dict[str, str | None], kind: str) -> str:
+    """The message type of a kind that is not custom (custom's None: its type is the entry's own)."""
+    t = types[kind]
+    if t is None:
+        raise ValueError(f"kind {kind} has no message type of its own")
+    return t
 
 
 # The topics of an instance (sim-protocol.md): every name below the instance's namespace

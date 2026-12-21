@@ -11,7 +11,7 @@ import math
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -170,9 +170,10 @@ class Stream:
             with self.cv:
                 while self.pending is None and not self.closed:
                     self.cv.wait()
-                if self.closed:
+                pending = self.pending
+                if self.closed or pending is None:  # the wait ends on one or the other: None only when closed
                     return
-                i, sync_event = self.pending
+                i, sync_event = pending
                 self.pending = None
             if sync_event:
                 self.wp.synchronize_event(self.events[i])
@@ -312,7 +313,8 @@ class CameraView:
         self.shot, self.dirty = c.shot, False
         wp, dev = stream.wp, stream.bufs[i].device
         if self.kind == "depth":
-            d = np.asarray(c.last, dtype=np.float32) if c.last is not None else gpu_src.numpy()
+            # gpu_src is there when c.last is not: a frame with neither returned above
+            d = np.asarray(c.last, dtype=np.float32) if c.last is not None else cast(Any, gpu_src).numpy()
             seen = d[::4, ::4]
             seen = seen[np.isfinite(seen) & (seen > 0)]
             far = float(seen.max()) if seen.size else 10.0
@@ -702,13 +704,16 @@ class Views:
         self.world.render()
         pushed: list[tuple[Open, int]] = []
         for v in want:
-            c = v.source.cam
+            src = v.source
+            if not isinstance(src, CameraView):  # want holds only these: said again for the type checker
+                continue
+            c = src.cam
             if self.guarded(v, "reading its camera", c.read) is None:
                 continue
             c.shot = self.world.t_ns
-            if v.source.shot == c.shot:
-                v.source.shot = None
-            i = self.guarded(v, "its frame", v.source.frame, self.kernels, v.stream, self.lut)
+            if src.shot == c.shot:
+                src.shot = None
+            i = self.guarded(v, "its frame", src.frame, self.kernels, v.stream, self.lut)
             if i is not None:
                 pushed.append((v, i))
         self.send(pushed, now)

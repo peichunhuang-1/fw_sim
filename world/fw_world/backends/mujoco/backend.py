@@ -243,10 +243,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
         for ns, meta in self._robots_meta.items():
             self._add_robot_to_spec(mj, spec, ns, meta)
 
-        self._model = spec.compile()
-        self._data = mj.MjData(self._model)
-        mj.mj_forward(self._model, self._data)
-        self._default_fovy = float(self._model.vis.global_.fovy)
+        model = self._model = spec.compile()
+        self._data = mj.MjData(model)
+        mj.mj_forward(model, self._data)
+        self._default_fovy = float(model.vis.global_.fovy)
         self._index_compiled_model()
 
     def _add_object_to_spec(

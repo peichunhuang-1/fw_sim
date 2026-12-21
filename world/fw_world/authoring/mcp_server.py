@@ -18,8 +18,8 @@ from typing import Any
 try:  # mcp 2.x
     from mcp.server.mcpserver import Image, MCPServer  # pyright: ignore[reportMissingImports]
 except ImportError:  # mcp 1.x
-    from mcp.server.fastmcp import FastMCP as MCPServer  # pyright: ignore[reportMissingImports]
-    from mcp.server.fastmcp import Image  # pyright: ignore[reportMissingImports]
+    from mcp.server.fastmcp import FastMCP as MCPServer  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
+    from mcp.server.fastmcp import Image  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
 
 from . import catalog, importer, world_tools, worldc
 

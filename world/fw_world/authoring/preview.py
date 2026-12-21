@@ -86,10 +86,10 @@ def _draw_triangles(
     p2 = np.stack([tris @ right, tris @ up], axis=2)[order]
     from matplotlib.collections import PolyCollection  # pyright: ignore[reportMissingImports]
 
-    ax.add_collection(PolyCollection(p2, facecolors=col[order], edgecolors=col[order], linewidths=0.2))
+    ax.add_collection(PolyCollection(p2, facecolors=col[order], edgecolors=col[order], linewidths=0.2))  # pyright: ignore[reportArgumentType]  matplotlib's types say a sequence; it takes this (N, k, 2) array
     for t in scene.flagged:
         q = np.stack([t @ right, t @ up], axis=2)
-        ax.add_collection(PolyCollection(q, facecolors="none", edgecolors=(0.9, 0.1, 0.1), linewidths=0.6))
+        ax.add_collection(PolyCollection(q, facecolors="none", edgecolors=(0.9, 0.1, 0.1), linewidths=0.6))  # pyright: ignore[reportArgumentType]  matplotlib's types say a sequence; it takes this (N, k, 2) array
     return p2.reshape(-1, 2).min(axis=0), p2.reshape(-1, 2).max(axis=0)
 
 

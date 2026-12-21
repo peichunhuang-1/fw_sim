@@ -68,7 +68,10 @@ def write_glb(path: str | Path, mesh: Mesh) -> None:
     v = mesh.verts @ Y_TO_Z  # inverse of Y_TO_Z (a rotation): Z-up back to glTF's Y-up
     rgba = np.hstack([np.clip(mesh.face_rgb, 0, 1), np.ones((len(mesh.faces), 1))])
     tm = trimesh.Trimesh(v, mesh.faces, face_colors=(rgba * 255).astype(np.uint8), process=False)
-    Path(path).write_bytes(tm.export(file_type="glb"))
+    glb = tm.export(file_type="glb")
+    if not isinstance(glb, bytes):
+        raise TypeError(f"trimesh exported {type(glb).__name__} for a glb, not bytes")
+    Path(path).write_bytes(glb)
 
 
 def _write_obj(path: Path, verts: np.ndarray, faces: np.ndarray) -> None:

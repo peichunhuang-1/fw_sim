@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Union
 
 import numpy as np
 
 from .. import kinematics as km
+
+# A quaternion (xyzw): a sequence, or the numpy array the backends read their poses into
+Quat = Union[Sequence[float], np.ndarray]
 
 
 def gps_sample(
@@ -121,7 +124,7 @@ class DepthColorizer:
         return colorize_depth(d, near_m=0.0, far_m=max(0.5, self.far))
 
 
-def rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
+def rotate_many(q: Quat, v: np.ndarray) -> np.ndarray:
     """Every row of `v` (Nx3) rotated by the unit quaternion `q` (xyzw)."""
     x, y, z, w = (float(c) for c in q)
     r = np.array(
@@ -134,20 +137,20 @@ def rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
     return np.asarray(v, dtype=float) @ r.T
 
 
-def inverse_rotate_many(q: Sequence[float], v: np.ndarray) -> np.ndarray:
+def inverse_rotate_many(q: Quat, v: np.ndarray) -> np.ndarray:
     """Every row of `v` (Nx3) rotated by the inverse of unit quaternion `q` (xyzw)."""
     x, y, z, w = (float(c) for c in q)
     return rotate_many((-x, -y, -z, w), v)
 
 
-def yaw_only_quat(q: Sequence[float]) -> np.ndarray:
+def yaw_only_quat(q: Quat) -> np.ndarray:
     """Extract the yaw-only rotation quaternion (xyzw) from unit quaternion `q` (xyzw)."""
     x, y, z, w = (float(c) for c in q)
     yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
     return np.array([0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)], dtype=float)
 
 
-def align_quat(q: Sequence[float], align: str) -> np.ndarray:
+def align_quat(q: Quat, align: str) -> np.ndarray:
     """World rotation quaternion (xyzw) for a height_scanner ray frame (`full`, `yaw`, or `world`)."""
     if align == "full":
         return np.asarray(q, dtype=float)

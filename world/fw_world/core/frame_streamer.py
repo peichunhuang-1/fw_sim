@@ -143,7 +143,7 @@ class H264Encoder:
         self.height = 0
         self.codec: str | None = None
 
-    def _open(self, width: int, height: int) -> None:
+    def _open(self, width: int, height: int) -> Any:
         import av  # pyright: ignore[reportMissingImports]
 
         self.close()
@@ -168,6 +168,7 @@ class H264Encoder:
         self._ctx = ctx
         self.width = width
         self.height = height
+        return ctx
 
     def encode(
         self,
@@ -181,14 +182,15 @@ class H264Encoder:
 
         arr = _to_even_rgb(rgb)
         h, w, _ = arr.shape
-        if self._ctx is None or w != self.width or h != self.height:
-            self._open(w, h)
+        ctx = self._ctx
+        if ctx is None or w != self.width or h != self.height:
+            ctx = self._open(w, h)
             force_keyframe = True
         vf = av.VideoFrame.from_ndarray(arr, format="rgb24")
         vf.pts = ts_us
         if force_keyframe:
             vf.pict_type = PictureType.I
-        pkts = self._ctx.encode(vf)
+        pkts = ctx.encode(vf)
         raw = b"".join(bytes(p) for p in pkts)
         is_key = any(p.is_keyframe for p in pkts)
         if is_key and raw:

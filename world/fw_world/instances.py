@@ -136,7 +136,7 @@ class Instances:
         inst = self.get(ns)
         root = stage_utils.get_current_stage().GetPrimAtPath(inst.prim)
         for prim in Usd.PrimRange(root):
-            if prim.GetName() == link and prim.IsA(UsdGeom.Xformable):
+            if prim.GetName() == link and prim.IsA(UsdGeom.Xformable):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
                 return str(prim.GetPath())
         raise ValueError(f"{ns}: no link {link!r} under {inst.prim}")
 

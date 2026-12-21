@@ -111,7 +111,7 @@ class InstanceSensors(WarnOnceMixin):
         roots = [
             str(p.GetPath())
             for p in Usd.PrimRange(stage.GetPrimAtPath(self.inst.prim))
-            if p.HasAPI(UsdPhysics.ArticulationRootAPI)
+            if p.HasAPI(UsdPhysics.ArticulationRootAPI)  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
         ]
         return roots[0] if roots else None
 
@@ -121,9 +121,9 @@ class InstanceSensors(WarnOnceMixin):
 
         bodies = joints = 0
         for p in Usd.PrimRange(stage.GetPrimAtPath(self.inst.prim)):
-            if p.HasAPI(UsdPhysics.RigidBodyAPI):
+            if p.HasAPI(UsdPhysics.RigidBodyAPI):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
                 bodies += 1
-            elif p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint):
+            elif p.IsA(UsdPhysics.RevoluteJoint) or p.IsA(UsdPhysics.PrismaticJoint):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
                 joints += 1
         return bodies, joints
 
@@ -145,7 +145,7 @@ class InstanceSensors(WarnOnceMixin):
         except Exception:
             view = meta = None
         bodies, joints = self.expected(stage)
-        if meta is None or meta.link_count < bodies or meta.dof_count < joints:
+        if view is None or meta is None or meta.link_count < bodies or meta.dof_count < joints:
             have = f"{meta.link_count} links, {meta.dof_count} dofs" if meta else "nothing"
             return f"{self.inst.ns}: PhysX has {have}; USD has {bodies} bodies, {joints} moving joints"
         self.view = view

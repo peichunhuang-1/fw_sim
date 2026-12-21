@@ -122,7 +122,7 @@ def _apply_physics_and_color(prim: Any, spec: dict[str, Any]) -> None:
         if "file" in spec:
             approx = _COLLISION_APPROX_MAP.get(collision, "convexDecomposition")
             for sub in Usd.PrimRange(prim):
-                if sub.IsA(UsdGeom.Mesh):
+                if sub.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
                     UsdPhysics.CollisionAPI.Apply(sub)
                     UsdPhysics.MeshCollisionAPI.Apply(sub).CreateApproximationAttr(approx)
         else:
@@ -186,8 +186,9 @@ def prim_world_pose(stage: Any, path: str) -> dict[str, Any]:
     if not prim or not prim.IsValid():
         raise ValueError(f"no prim at {path}")
     m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+    # types-usd gives a Gf.Vec3d's items as lists: they are floats
     t = m.ExtractTranslation()
-    return {"path": path, "position": [round(t[0], 4), round(t[1], 4), round(t[2], 4)]}
+    return {"path": path, "position": [round(float(c), 4) for c in t]}  # pyright: ignore[reportArgumentType]
 
 
 def inspect_instance_physics(stage: Any, inst: Any, sim: Any) -> dict[str, Any]:
@@ -196,8 +197,8 @@ def inspect_instance_physics(stage: Any, inst: Any, sim: Any) -> dict[str, Any]:
 
     scenes = [str(p.GetPath()) for p in stage.Traverse() if p.IsA(UsdPhysics.Scene)]
     root = stage.GetPrimAtPath(inst.prim)
-    art = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
-    bodies = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    art = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.ArticulationRootAPI)]  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
+    bodies = [str(p.GetPath()) for p in Usd.PrimRange(root) if p.HasAPI(UsdPhysics.RigidBodyAPI)]  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
     out: dict[str, Any] = {
         "scenes": scenes,
         "articulation_roots": art,

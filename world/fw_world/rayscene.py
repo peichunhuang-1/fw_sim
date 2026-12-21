@@ -199,13 +199,13 @@ def colliders(stage: Any, root: str = "/") -> list[tuple[Any, Any]]:
     out: list[tuple[Any, Any]] = []
     start = stage.GetPrimAtPath(root)
     for p in Usd.PrimRange(start, Usd.TraverseInstanceProxies()):
-        if not p.HasAPI(UsdPhysics.CollisionAPI):
+        if not p.HasAPI(UsdPhysics.CollisionAPI):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
             continue
         en = p.GetAttribute("physics:collisionEnabled")
         if en and en.Get() is False:
             continue
         body = p
-        while body and body.IsValid() and not body.HasAPI(UsdPhysics.RigidBodyAPI):
+        while body and body.IsValid() and not body.HasAPI(UsdPhysics.RigidBodyAPI):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
             body = body.GetParent()
         out.append((p, body if body and body.IsValid() else None))
     return out

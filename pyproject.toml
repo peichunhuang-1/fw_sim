@@ -13,6 +13,7 @@ dev = [
   # pinned: a newer ruff formats and lints differently, and scripts/check.sh holds the code to one of them
   "ruff>=0.17,<0.18",
   "pyright>=1.1.414,<1.2",
+  "types-usd>=24.5",  # pxr has no types of its own: pyright knew none of its names
 ]
 mock = []
 mujoco = [
@@ -72,4 +73,6 @@ include = [
 ]
 extraPaths = ["world"]
 typeCheckingMode = "basic"
+# warp kernels: compiled by warp, which checks them when it loads them (wp.array(dtype=...) is warp's, not Python's typing)
+ignore = ["world/fw_world/camkernels.py", "world/fw_world/raykernels.py", "world/fw_world/viewkernels.py"]
 reportMissingImports = "warning"
