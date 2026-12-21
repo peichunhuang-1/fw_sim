@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
+import { checkRoot } from "../robot_root";
 import { defaultOmniPerceptionDir, LIVOX_TABLES, missingLivoxPatterns } from "../omniperception";
 import { BACKEND_DESCRIPTORS } from "../runtime/registry";
 import { BACKEND_KINDS } from "../settings";
@@ -24,38 +25,17 @@ export interface WorldCommandDeps {
 }
 
 export function createWorldActions(deps: WorldCommandDeps): {
-  setRoot: () => Promise<boolean>;
+  revealRoot: () => Promise<void>;
   createWorld: () => Promise<void>;
 } {
   const { ctl, out, offerLegacy } = deps;
 
-  const restartForRoot = async (root: string): Promise<void> => {
-    const yes = await ui.confirm(
-      `The world restarts to mount the robots root ${root} at /robots. fw launches lose the world until it is back.`,
-      "Restart the world",
-    );
-    if (yes) {
-      await ctl.stop();
-      await ctl.start();
-    }
-  };
-
-  /** Asks for the robots root and saves it (fwSim.robotsRoot); a running world restarts (asked first) to mount it. */
-  const setRoot = async (): Promise<boolean> => {
-    const now = readConfig().robotsRoot;
-    const root = await ui.pickFolder({
-      canSelectFolders: true,
-      canSelectFiles: false,
-      canSelectMany: false,
-      openLabel: "Use as the robots root",
-      title: "The folder that holds your robot repositories (one per robot, named as its robot.yaml's name)",
-      defaultUri: now && fs.existsSync(now) ? vscode.Uri.file(now) : undefined,
-    });
-    if (!root) return false;
-    await vscode.workspace.getConfiguration("fwSim").update("robotsRoot", root, vscode.ConfigurationTarget.Global);
-    out.appendLine(`the robots root is now ${root} (fwSim.robotsRoot); set the same folder for fw`);
-    if (ctl.running && (await ctl.mountedRoot()) !== root) await restartForRoot(root);
-    return true;
+  /** Shows the robots root in the system's file manager (made first when it is not there). */
+  const revealRoot = async (): Promise<void> => {
+    const root = readConfig().robotsRoot;
+    checkRoot(root);
+    out.appendLine(`the robots root is ${root}: one folder per robot, named as its robot.yaml's name`);
+    await vscode.env.openExternal(vscode.Uri.file(root));
   };
 
   /** A world.yaml in one of the window's folders (asked when it has several), from a template; opened in the editor. */
@@ -93,14 +73,14 @@ export function createWorldActions(deps: WorldCommandDeps): {
     await offerLegacy();
   };
 
-  return { setRoot, createWorld };
+  return { revealRoot, createWorld };
 }
 
 export function registerWorldCommands(
   ctx: vscode.ExtensionContext,
   ctl: WorldController,
   out: vscode.OutputChannel,
-  actions: { setRoot: () => Promise<boolean>; createWorld: () => Promise<void> },
+  actions: { revealRoot: () => Promise<void>; createWorld: () => Promise<void> },
   run: CommandRunner,
 ): void {
   const cmd = makeCommandRegistrar(ctx, run);
@@ -132,7 +112,7 @@ export function registerWorldCommands(
   cmd("fwSim.reset", "reset", () => ctl.request("reset"));
   cmd("fwSim.refresh", "refresh", () => ctl.refresh());
   cmd("fwSim.showLog", "log", async () => out.show());
-  cmd("fwSim.setRobotsRoot", "robots root", () => actions.setRoot());
+  cmd("fwSim.revealRobotsRoot", "robots root", () => actions.revealRoot());
   cmd("fwSim.selectBackend", "select backend", async () => {
     const cfg = vscode.workspace.getConfiguration("fwSim");
     const current = readConfig().backend;

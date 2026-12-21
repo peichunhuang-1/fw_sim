@@ -10,6 +10,7 @@
 // Every command prints one JSON document on stdout; exit 0 when it could answer (check reports problems in it).
 
 import * as path from "node:path";
+import { robotsDir } from "../assets_dir";
 import { listLibraries, resolveAsset } from "../assets/store";
 import { InstalledAsset } from "../assets/types";
 import { errorMessage } from "../shared/format";
@@ -38,7 +39,7 @@ function parseArgs(argv: string[]): Args {
 }
 
 const assetsRootOf = (f: Record<string, string>) => f["assets-root"] ?? process.env.FW_SIM_ASSETS_ROOT ?? "";
-const robotsRootOf = (f: Record<string, string>) => f["robots-root"] ?? process.env.FW_SIM_ROBOTS_ROOT ?? "";
+const robotsRootOf = (f: Record<string, string>) => f["robots-root"] ?? process.env.FW_SIM_ROBOTS_ROOT ?? robotsDir();
 
 /** An installed asset as tools see it: where it is, how big, which way it faces, how it stands. */
 export function assetEntry(a: InstalledAsset) {

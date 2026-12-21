@@ -114,7 +114,12 @@ export function activate(ctx: vscode.ExtensionContext) {
   // Late-bound offerLegacy so createWorldActions and setupWorldWatcher compose cleanly without a cycle
   let offerLegacyRef: () => Promise<void> = async () => {};
   const worldActions = createWorldActions({ ctx, ctl, out, offerLegacy: () => offerLegacyRef() });
-  const run = createCommandRunner({ ctl, out, setRoot: worldActions.setRoot, createWorld: worldActions.createWorld });
+  const run = createCommandRunner({
+    ctl,
+    out,
+    revealRoot: worldActions.revealRoot,
+    createWorld: worldActions.createWorld,
+  });
   const { offerLegacy } = setupWorldWatcher({
     ctx,
     ctl,

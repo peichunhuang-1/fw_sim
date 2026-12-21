@@ -100,8 +100,8 @@
         "icon": "$(gear)"
       },
       {
-        "command": "fwSim.setRobotsRoot",
-        "title": "Set the robots root…",
+        "command": "fwSim.revealRobotsRoot",
+        "title": "Open the robots folder",
         "category": "fw sim",
         "icon": "$(root-folder)"
       },
@@ -623,12 +623,6 @@
           "default": "nvcr.io/nvidia/isaac-sim:6.1.0",
           "scope": "machine",
           "description": "The Isaac Sim image the world runs in."
-        },
-        "fwSim.robotsRoot": {
-          "type": "string",
-          "default": "",
-          "scope": "machine",
-          "description": "The folder on this machine that holds your robot repositories, one folder per robot named as its robot.yaml's name (<root>/franka/robot.yaml with name: franka). Required: the world mounts it read-only at /robots when it starts, and fw mounts the same folder, so set the same folder in both windows. Only robots under it can be imported; an edit shows after Reload. A change takes effect when the world restarts. Set it with \"fw sim: Set the robots root\"."
         },
         "fwSim.assetsRoot": {
           "type": "string",

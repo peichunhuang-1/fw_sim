@@ -151,7 +151,9 @@ test("the settings' defaults are package.json's", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")); // from dist/test
   const props: Record<string, { default: unknown }> = pkg.contributes.configuration.properties;
   const declared = Object.fromEntries(Object.entries(props).map(([k, v]) => [k.replace(/^fwSim\./, ""), v.default]));
-  assert.deepEqual(declared, DEFAULTS);
+  const { robotsRoot, ...settings } = DEFAULTS; // not a setting: the fixed assets folder's robots/
+  assert.equal(robotsRoot, "");
+  assert.deepEqual(declared, settings);
 });
 
 test("configProblems: the defaults pass; bad values are named", () => {

@@ -45,7 +45,7 @@ export function locateWorld(
 /** A new world.yaml, every key written out with its default. */
 export function defaultWorldText(name: string): string {
   return `# fw sim world (fw_world: 1): what fw_sim builds in the simulator. Edit it while the world is stopped or paused;
-# editing while it runs automatically pauses with a warning. Robots come from the robots root (fwSim.robotsRoot),
+# editing while it runs automatically pauses with a warning. Robots come from the robots root (~/.local/share/fw/assets/robots),
 # by their robot.yaml's name: import them from the Robots view, which writes them here.
 fw_world: 1
 name: ${name}

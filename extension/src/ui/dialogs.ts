@@ -48,13 +48,13 @@ export type CommandRunner = (what: string, f: CommandHandler) => (...args: unkno
 export interface RecoveryDeps {
   ctl: WorldController;
   out: vscode.OutputChannel;
-  setRoot: () => Promise<boolean>;
+  revealRoot: () => Promise<void>;
   createWorld: () => Promise<void>;
 }
 
 /** Wraps async commands with unified logging and actionable error recovery buttons. */
 export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
-  const { ctl, out, setRoot, createWorld } = deps;
+  const { ctl, out, revealRoot, createWorld } = deps;
   const run: CommandRunner =
     (what, f) =>
     async (...args: unknown[]): Promise<void> => {
@@ -64,7 +64,7 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
         if (e instanceof vscode.CancellationError) return; // the user said no on the way
         const msg = errorMessage(e);
         out.appendLine(`${what}: ${msg}`);
-        const set = "Set robots root…";
+        const set = "Open the robots folder";
         const restart = "Restart the world";
         const pause = "Pause the world";
         const create = "Create a default world here";
@@ -82,7 +82,7 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
                 : [];
         const pick = await ui.error(`fw sim: ${what}: ${msg}`, ...actions, "Show log");
         if (pick === set) {
-          if (await setRoot()) await run(what, f)(...args);
+          await revealRoot();
         } else if (pick === restart) {
           await run("restart", async () => {
             await ctl.stop();

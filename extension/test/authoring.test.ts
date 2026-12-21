@@ -36,7 +36,8 @@ function fakePython(dir: string, stdout: string, code: number, stderr = ""): str
 test("runAuthoring: the JSON answer; ok:false is an AuthoringError; exit codes; what it is run with", async () => {
   const d = tmp();
   settings.assetsRoot = "/libs";
-  settings.robotsRoot = "/robots";
+  const assetsEnv = process.env.FW_ASSETS_DIR;
+  process.env.FW_ASSETS_DIR = "/assets"; // the robots root is its robots/
   try {
     const py = fakePython(d, '{"ok": true, "objects": 3}', 0);
     assert.deepEqual(await runAuthoring(py, "/ext/dist/world", ["world", "check", "w.yaml"]), { ok: true, objects: 3 });
@@ -53,7 +54,7 @@ test("runAuthoring: the JSON answer; ok:false is an AuthoringError; exit codes; 
     ]);
     const env = fs.readFileSync(path.join(d, "env.txt"), "utf8");
     assert.match(env, /^PYTHONPATH=\/ext\/dist\/world/m);
-    assert.match(env, /^FW_SIM_ROBOTS_ROOT=\/robots$/m);
+    assert.match(env, /^FW_SIM_ROBOTS_ROOT=\/assets\/robots$/m);
     assert.match(env, /^ELECTRON_RUN_AS_NODE=1$/m);
     assert.match(env, /^FW_SIM_NODE=.+/m);
 
@@ -72,7 +73,8 @@ test("runAuthoring: the JSON answer; ok:false is an AuthoringError; exit codes; 
     await assert.rejects(runAuthoring(crashed, "/w", ["asset", "inspect", "a.glb"]), /no module named trimesh/);
   } finally {
     delete settings.assetsRoot;
-    delete settings.robotsRoot;
+    if (assetsEnv === undefined) delete process.env.FW_ASSETS_DIR;
+    else process.env.FW_ASSETS_DIR = assetsEnv;
     fs.rmSync(d, { recursive: true, force: true });
   }
 });

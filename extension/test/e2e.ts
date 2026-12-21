@@ -1,10 +1,9 @@
 // The extension's own world lifecycle, end to end, without the VS Code UI: WorldController (docker,
 // control channel), Robots (world.yaml's robots) and world.yaml against a real Isaac world of its own.
 //   npm run e2e         (container fw_sim_e2e, control port 47813, ROS_DOMAIN_ID 79: never the user's world)
-// Steps, on a scratch robots root (fwSim.robotsRoot; never the user's own), a scratch world folder and scratch folders
+// Steps, on a scratch robots root (never the user's own), a scratch world folder and scratch folders
 // outside the root: with no folder, or a folder without world.yaml, Start is refused (a WorldProblem); a default
-// world.yaml made; with no root set, Start and import are refused (a RootProblem); with a root that is not there, Start
-// is refused; an unreadable robot is refused; root/rover imported while the world is stopped (written to world.yaml,
+// world.yaml made; a root others cannot enter is opened to them, a root that is not there is made; an unreadable robot is refused; root/rover imported while the world is stopped (written to world.yaml,
 // placed when it starts); start (a GPU crash at boot starts it once more; the root read-only at /robots, the world's
 // folder read-only at /scene, the container labelled with it, /tmp/fw_sim the world's own); an import while the world
 // runs is refused until it is paused (a PauseProblem); root/rover_c as r2, paused, built after the resume; Reload
@@ -17,7 +16,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Memento, settings } from "./vscode_stub";
+import { Memento } from "./vscode_stub";
 import { Robots } from "../src/robots";
 import { WorldController, WorldProblem } from "../src/world_controller";
 import { RootProblem } from "../src/docker";
@@ -55,12 +54,15 @@ async function main() {
   if (name === "fw_sim_world") throw new Error("refusing to run against the user's container (fw_sim_world)");
   const root = path.join(scratch, "robots"),
     outside = path.join(scratch, "elsewhere"),
-    other = path.join(scratch, "other");
+    other = path.join(scratch, "other", "robots");
+  // the robots root is the assets folder's robots/ (no setting): the scratch one, never the user's
+  const useRoot = (r: string) => (process.env.FW_ASSETS_DIR = path.dirname(r));
+  useRoot(root);
   const worldDir = path.join(scratch, "yard"),
     worldFile = path.join(worldDir, WORLD_FILE);
   const rover = path.join(root, "rover");
   fs.mkdirSync(outside);
-  fs.mkdirSync(other, { mode: 0o755 });
+  fs.mkdirSync(other, { recursive: true, mode: 0o755 });
   fs.mkdirSync(worldDir, { mode: 0o755 });
   const variant = (dir: string, robotName: string) => {
     // a copy of the rover whose robot.yaml says robotName
@@ -104,22 +106,14 @@ async function main() {
     fs.chmodSync(worldFile, 0o644);
     check(ctl.locate() === worldFile, "a default world.yaml is this window's world");
 
-    settings.robotsRoot = "";
-    const unset = await refusal(() => ctl.start());
+    useRoot(root);
+    fs.mkdirSync(root, { mode: 0o700 });
     check(
-      rootProblem(unset) && /no robots root is set/.test(unset.msg) && !ctl.running,
-      `no robots root set: Start is refused: ${unset.msg}`,
+      (await robots.root()) === root && (fs.statSync(root).mode & 0o005) === 0o005,
+      "a robots root others cannot enter is opened to them (the world's user)",
     );
-    const unsetAdd = await refusal(() => robots.add(path.join(outside, "rover_o"), "r9"));
-    check(rootProblem(unsetAdd) && robots.saved.length === 0, `and import too: ${unsetAdd.msg}`);
-    settings.robotsRoot = root;
-    const missing = await refusal(() => ctl.start());
-    check(
-      rootProblem(missing) && /is not there/.test(missing.msg) && !ctl.running,
-      `a robots root that is not there: refused: ${missing.msg}`,
-    );
-
-    fs.mkdirSync(root, { mode: 0o755 });
+    fs.rmdirSync(root);
+    check((await robots.root()) === root && fs.existsSync(root), "a robots root that is not there is made");
     fs.cpSync(path.join(repo, "examples", "rover"), rover, { recursive: true });
     variant(path.join(root, "wrongname"), "rover_b");
     variant(path.join(root, "rover_c"), "rover_c");
@@ -247,13 +241,13 @@ async function main() {
       `a second checkout of rover is refused: ${second.msg}`,
     );
 
-    settings.robotsRoot = other;
+    useRoot(other);
     const moved = await refusal(() => robots.add(path.join(root, "wrongname"), "r5"));
     check(
       rootProblem(moved, true) && /restart the world/.test(moved.msg),
       `the root changed while the world runs: refused until a restart: ${moved.msg}`,
     );
-    settings.robotsRoot = root;
+    useRoot(root);
 
     setEntry(worldFile, "objects", "wall", { box: [0.2, 4, 2], position: [3, 0, 1] });
     const placed = await robots.apply();

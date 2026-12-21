@@ -146,12 +146,9 @@ suite("fw sim in VS Code", () => {
     assert.ok(envl.includes("ROS_DOMAIN_ID = 80") && envl.includes("Control port = 47814"), envl.join(" | "));
   });
 
-  test("Set the robots root…: the folder picked is fwSim.robotsRoot", async () => {
-    const c = () => vscode.workspace.getConfiguration("fwSim");
-    await c().update("robotsRoot", "", vscode.ConfigurationTarget.Global);
-    api.ui.pickFolder = async () => root;
-    await vscode.commands.executeCommand("fwSim.setRobotsRoot");
-    assert.strictEqual(c().get("robotsRoot"), root);
+  test("the robots root is the assets folder's robots/ (FW_ASSETS_DIR here), with no setting for it", async () => {
+    assert.strictEqual(await api.robots.root(), root);
+    assert.strictEqual(vscode.workspace.getConfiguration("fwSim").inspect("robotsRoot")?.defaultValue, undefined);
   });
 
   test("Start: running, the time moves in the status bar", async () => {

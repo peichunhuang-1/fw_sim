@@ -82,9 +82,8 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 ## 啟動與停止
 
 1. 如果 World 顯示 *no image*，先按 **Pull the image**。後端是 MuJoCo 或 Genesis（`fwSim.backend`）時，image 是在本機 build 的（裡面有 ROS 2 Humble，主機不用裝 ROS），第一次要幾分鐘；目前只支援 Ubuntu。
-2. 先設定 robots 資料夾（見「放機器人」）：命令面板執行 **fw sim: Set the robots root…**，選放機器人 repo 的資料夾。沒設定的話 Start 和匯入都會被擋下，並提示你設定。
-3. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
-4. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
+2. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
+3. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
 
 ## 設定（Settings → fw sim）
 
@@ -94,7 +93,6 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 | `fwSim.rmw` | 預設 `rmw_fastrtps_cpp`，也要和 fw 端相同。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
-| `fwSim.robotsRoot` | 機器人 repo 所在的資料夾，**必填，沒有預設值**（見「放機器人」）。fw 那邊要設定同一個資料夾。 |
 | `fwSim.viewPort` | 預設 47820：觀眾視角串流用的 port，從這個開始共 8 個，一個打開的 panel 用一個（見「觀眾視角」）。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。世界本身的東西（名字、physics 的步長、`geo_origin`、地面、光、物件、機器人）在 `world.yaml`，不在設定裡。
@@ -109,15 +107,15 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 4. 機器人寫進 `world.yaml` 的 `robots:`，放在 y 軸上第一個空位（1 m 一格），之後每次 Start 都照它放。位置、朝向可以直接改 `world.yaml`。按 🗑 從世界和 `world.yaml` 移除。
 5. 暫停時加入的機器人，在繼續後的第一步建好它的感測器；其他機器人留在原地。
 
-機器人的 repo 一定要放在同一個資料夾底下，也就是 robots 資料夾（設定 `fwSim.robotsRoot`，用 **fw sim: Set the robots root…** 選）。例如 robots 資料夾是 `/data/robots` 的話，就放 `/data/robots/franka`、`/data/robots/amr`：
-- 世界啟動時，會把這個資料夾以唯讀方式掛載到 `/robots`，所以機器人在世界裡的路徑是 `/robots/<name>`。fw 那邊也要設定同一個資料夾，掛在同一個路徑。
+機器人的 repo 一定要放在固定的 robots 資料夾 `~/.local/share/fw/assets/robots` 底下，不用設定（命令 **fw sim: Open the robots folder** 會在檔案管理員打開它，不存在時先建立）。例如放 `~/.local/share/fw/assets/robots/franka`、`~/.local/share/fw/assets/robots/amr`：
+- 世界啟動時，會把這個資料夾以唯讀方式掛載到 `/robots`，所以機器人在世界裡的路徑是 `/robots/<name>`。fw 的開發容器也掛同一個資料夾到同一個路徑，兩邊不用設定。
+- 系統碟空間不夠時，把 `~/.local/share/fw/assets` 換成指向大硬碟的 symlink。環境變數 `FW_ASSETS_DIR` 可以改用別的資料夾（測試用；fw 也認它）。
 - **資料夾名稱必須和 robot.yaml 的 `name` 相同**（`franka/robot.yaml` 裡要寫 `name: franka`），不同的話匯入會被拒絕。
 - 在 repo 裡改了 robot.yaml 或 URDF 之後，暫停世界、按 ⟳ **Reload** 就會用新的內容，不用重啟。
-- **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它移到 robots 資料夾，或把 robots 資料夾改成放它的那個資料夾。`world.yaml` 裡的機器人在 robots 資料夾找不到時，Start 會被擋下並說是哪一台。
+- **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它複製或移到 robots 資料夾。`world.yaml` 裡的機器人在 robots 資料夾找不到時，Start 會被擋下並說是哪一台。
 - 0.1.6 以前 extension 自己記住的機器人清單，第一次開世界時會問要不要寫進 `world.yaml`。
-- 世界跑著的時候改了 robots 資料夾，要重啟世界才會掛上新的資料夾（設定時會問你要不要重啟）。
 - 一個世界裡，同一個 robot 名稱只能來自一個資料夾。同一個資料夾放好幾個實例（r1、r2）沒有問題。
-- 世界在容器裡是用另一個使用者執行的，所以 robots 資料夾和機器人的檔案要讓其他使用者讀得到（一般的 repo 預設就可以；不行的話 `chmod -R o+rX <資料夾>`）。
+- 世界在容器裡是用另一個使用者執行的，所以 robots 資料夾和機器人的檔案要讓其他使用者讀得到（robots 資料夾本身 fw sim 會自動開放；機器人的資料夾一般的 repo 預設就可以，不行的話 `chmod -R o+rX <資料夾>`）。
 
 每個資源旁邊會標示「已建好」或「not built yet」。fw 只能綁定已建好的資源。
 

@@ -1,5 +1,5 @@
 // The robots of the world: world.yaml's `robots` (instance name -> which robot, where), each a robot repository in
-// the robots root (fwSim.robotsRoot, one folder per robot named as its robot.yaml's name), which the world mounts
+// the robots root (the assets folder's robots/, one folder per robot named as its robot.yaml's name), which the world mounts
 // read-only at /robots. Importing a robot writes it into world.yaml; the world places every robot of world.yaml when
 // it starts. Mutating a running world automatically pauses it with a warning notification first.
 
@@ -36,8 +36,8 @@ export class Robots {
     private readonly warn: WarnHandler = (msg) => vscode.window.showWarningMessage(msg),
   ) {}
 
-  /** The robots root robots are placed from: the setting's folder, which must be there and, while the world runs,
-   *  be what the world has at /robots. Throws a RootProblem otherwise. */
+  /** The robots root robots are placed from: the assets folder's robots/, made when it is not there, which while
+   *  the world runs must be what the world has at /robots. Throws a RootProblem otherwise. */
   async root(): Promise<string> {
     const root = readConfig().robotsRoot;
     checkRoot(root);
@@ -51,7 +51,7 @@ export class Robots {
       }
       if (realPath(mounted) !== realPath(root)) {
         throw new RootProblem(
-          `the world has ${mounted} at /robots, but the robots root (fwSim.robotsRoot) is now ${root}: ` +
+          `the world has ${mounted} at /robots, but the robots root is now ${root} (FW_ASSETS_DIR changed?): ` +
             "restart the world to mount it",
           true,
         );

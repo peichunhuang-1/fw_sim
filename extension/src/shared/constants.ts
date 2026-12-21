@@ -97,6 +97,9 @@ export const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /** The robots root inside the container (and in fw's container): /robots/<name> on both sides (plan D10). */
 export const ROBOTS_ROOT = "/robots";
 
+/** The host's assets folder under the home folder (fw's sim_protocol.hpp host_assets_rel): robots/ and worlds/. */
+export const HOST_ASSETS_REL = ".local/share/fw/assets";
+
 /** Standard mount points inside simulator world containers (Docker & Remote runtimes). */
 export const IN_CONTAINER = {
   world: "/fw_sim/world", // the world server's code (the extension's dist/world)
@@ -107,7 +110,7 @@ export const IN_CONTAINER = {
   isaac: "/isaac-sim",
 };
 
-/** Path of a robot folder inside a container (mounted read-only from fwSim.robotsRoot). */
+/** Path of a robot folder inside a container (mounted read-only from the assets folder's robots/). */
 export const robotDir = (robotName: string): string => `${IN_CONTAINER.robots}/${robotName}`;
 
 /** Genesis compiles Metal/CUDA kernels on its first launch (~1-2 min). */
