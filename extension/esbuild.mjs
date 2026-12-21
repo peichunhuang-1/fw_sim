@@ -57,6 +57,7 @@ await esbuild.build({
     "test/runtime.test.ts",
     "test/env_manager.test.ts",
     "test/assets.test.ts",
+    "test/asset_repos.test.ts",
     "test/editor.test.ts",
     "test/layout.test.ts",
     "test/mock_e2e.test.ts",
