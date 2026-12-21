@@ -29,13 +29,28 @@ echo "==> Python: unit tests"
 if [ -n "$RUFF" ]; then
   echo "==> Python: ruff lint & format check"
   (cd "$ROOT" && "$RUFF" check world tests && "$RUFF" format --check world tests)
+elif [ -n "${CI:-}" ]; then
+  echo "==> Python: ruff not installed: CI checks with it (pip install -e '.[dev]')" >&2
+  exit 1
 else
-  echo "==> Python: ruff not installed (skipping; install via pip install ruff)"
+  echo "==> Python: ruff not installed (skipping; install via pip install -e '.[dev]')"
 fi
 
-if command -v pyright >/dev/null 2>&1; then
+PYRIGHT="${PYRIGHT:-}"
+if [ -z "$PYRIGHT" ]; then
+  if [ -x "$ROOT/.venv/bin/pyright" ]; then
+    PYRIGHT="$ROOT/.venv/bin/pyright"
+  elif command -v pyright >/dev/null 2>&1; then
+    PYRIGHT="$(command -v pyright)"
+  fi
+fi
+
+if [ -n "$PYRIGHT" ]; then
   echo "==> Python: pyright typecheck"
-  (cd "$ROOT" && pyright -p pyproject.toml --pythonpath "$PYTHON")
+  (cd "$ROOT" && "$PYRIGHT" -p pyproject.toml --pythonpath "$PYTHON")
+elif [ -n "${CI:-}" ]; then
+  echo "==> Python: pyright not installed: CI checks with it (pip install -e '.[dev]')" >&2
+  exit 1
 else
   echo "==> Python: pyright not installed (skipping)"
 fi
