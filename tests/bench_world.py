@@ -88,12 +88,14 @@ def main():
         return sum(t[k] for t in ts) / len(ts)
 
     renders = [t["render_ms"] for t in ts if t["render_ms"]]
+    slow = min(ts, key=lambda t: t["rtf"])  # which second: a dip is told apart from a slow world by when it was
     print(
         f"RAM {(rss + swap) / 2**30:.2f} GiB (resident {rss / 2**30:.2f}, swap {swap / 2**30:.2f})  "
         f"GPU {gpu_mem(pid)} MiB  CPU {cpu:.0f}%"
     )
     print(
-        f"RTF {mean('rtf'):.3f} (min {min(t['rtf'] for t in ts):.3f})  step {mean('step_ms'):.3f} ms  "
+        f"RTF {mean('rtf'):.3f} (min {slow['rtf']:.3f}, at sim {slow.get('t_ns', 0) / 1e9:.1f} s, tick "
+        f"{ts.index(slow) + 1} of {len(ts)})  step {mean('step_ms'):.3f} ms  "
         f"render {sum(renders) / len(renders) if renders else 0:.2f} ms  ({len(ts)} s sampled)"
     )
 
