@@ -142,9 +142,11 @@ test("prepareArgs hands every cache volume to the image's user, as root, and not
   for (const v of Object.keys(CACHE_VOLUMES)) assert.ok(a.some((x) => x.startsWith(`${v}:`)));
 });
 
-test("rosEnv: Fast DDS over UDP only (shared memory does not cross users); not for Cyclone", () => {
-  assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
-  assert.equal(rosEnv({ ...config, rmw: "rmw_cyclonedds_cpp" }, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+test("rosEnv: Cyclone DDS by default, as fw; Fast DDS over UDP only (shared memory does not cross users)", () => {
+  assert.equal(rosEnv(config, {}).RMW_IMPLEMENTATION, "rmw_cyclonedds_cpp");
+  assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+  const fast = rosEnv({ ...config, rmw: "rmw_fastrtps_cpp" }, {});
+  assert.equal(fast.FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
 });
 
 test("the settings' defaults are package.json's", () => {

@@ -44,7 +44,7 @@ export const DEFAULTS: WorldConfig = {
   startPaused: false,
   cpuThreads: 1,
   rosDomainId: null,
-  rmw: "rmw_fastrtps_cpp",
+  rmw: "rmw_cyclonedds_cpp", // fw's default (Humble's Fast DDS can crash when processes stop at once)
   discoveryServer: "",
   env: {},
   extraDockerArgs: [],

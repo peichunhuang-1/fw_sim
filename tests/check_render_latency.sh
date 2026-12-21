@@ -51,5 +51,6 @@ if [ -n "${FW_SIM_LATENCY_VIEW:-}" ]; then  # a viewer panel open on the view: i
     sleep 2
 fi
 [ -n "${FW_SIM_LATENCY_RESET:-}" ] && ctl reset && sleep 12
-docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" -v "$HERE:/t:ro" ros:humble-ros-base \
+docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" -e RMW_IMPLEMENTATION="${FW_SIM_TEST_RMW:-rmw_cyclonedds_cpp}" \
+    -v "$HERE:/t:ro" "$("$HERE/ros_client_image.sh")" \
     bash -c "source /opt/ros/humble/setup.bash; python3 /t/check_render_latency.py ${FW_SIM_LATENCY_ARGS:-}"

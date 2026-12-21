@@ -932,11 +932,11 @@
         "fwSim.rmw": {
           "type": "string",
           "enum": [
-            "rmw_fastrtps_cpp",
-            "rmw_cyclonedds_cpp"
+            "rmw_cyclonedds_cpp",
+            "rmw_fastrtps_cpp"
           ],
-          "default": "rmw_fastrtps_cpp",
-          "description": "RMW of the world. It must match the fw launches."
+          "default": "rmw_cyclonedds_cpp",
+          "description": "RMW of the world. It must match the fw launches: fw's default is Cyclone DDS (Humble's Fast DDS can crash when several processes stop at once)."
         },
         "fwSim.discoveryServer": {
           "type": "string",

@@ -41,7 +41,8 @@ for dev in $DEVICES; do
   for n in $COUNTS; do
     world_json rover_plain "$n" > "$ROOT/world.json"
     FW_SIM_TEST_ROBOTS="$ROOT" FW_SIM_TEST_WORLD="$ROOT/world.json" "$HERE/test_world.sh" start --physics-device "$dev" --rtf 0 >/dev/null
-    docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" ros:humble-ros-base bash -c "
+    docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" -e RMW_IMPLEMENTATION="${FW_SIM_TEST_RMW:-rmw_cyclonedds_cpp}" \
+      "$("$HERE/ros_client_image.sh")" bash -c "
       source /opt/ros/humble/setup.bash
       python3 -c '
 import rclpy, time

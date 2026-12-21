@@ -90,7 +90,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 | 設定 | 說明 |
 |---|---|
 | `fwSim.rosDomainId` | **必須和 fw 端相同**。留空時沿用本機的 `ROS_DOMAIN_ID`，沒有的話是 0。 |
-| `fwSim.rmw` | 預設 `rmw_fastrtps_cpp`，也要和 fw 端相同。 |
+| `fwSim.rmw` | 預設 `rmw_cyclonedds_cpp`，也要和 fw 端相同（fw 0.3 起預設也是 Cyclone DDS：Humble 的 Fast DDS 在多個行程同時結束時可能崩潰）。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
 | `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
 | `fwSim.viewPort` | 預設 47820：觀眾視角串流用的 port，從這個開始共 8 個，一個打開的 panel 用一個（見「觀眾視角」）。 |

@@ -35,5 +35,7 @@ if [ -n "${FW_SIM_VIEW:-}" ]; then
     url=$(python3 "$HERE/world_ctl.py" --port 47812 open_view name=chase width=640 height=360 | python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
     python3 "$HERE/rtsp_client.py" "$url" --seconds 900 > /dev/null & VIEWER=$!
 fi
-docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
-    fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"
+# The test world's RMW (test_world.sh: fw's default, Cyclone DDS); FW_DEV_IMAGE: an fw-dev built from fw's Dockerfile
+docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="${FW_SIM_TEST_RMW:-rmw_cyclonedds_cpp}" \
+    -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
+    "${FW_DEV_IMAGE:-fw-dev:humble}" bash /src/docker/isaac_smoke.sh "$STAGE"
