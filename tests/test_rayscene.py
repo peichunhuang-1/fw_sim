@@ -112,7 +112,8 @@ class Rays(unittest.TestCase):
         self.assertEqual(L.dirs.shape, (16 * 90, 3))
         np.testing.assert_allclose(np.linalg.norm(L.dirs, axis=1), 1.0)
         el = np.degrees(np.arcsin(L.dirs[::90, 2]))  # each ring's first ray: from the lowest up
-        np.testing.assert_allclose(el, np.linspace(-15, 15, 16), atol=1e-9)
+        # dirs are float32 (the Warp kernels take them): 1e-6 degree off, by how this machine's numpy takes arcsin
+        np.testing.assert_allclose(el, np.linspace(-15, 15, 16), atol=1e-5)
         L = Lidar("lidar", {"kind": "lidar", "channels": 4}, "r1", None)
         self.assertAlmostEqual(float(np.degrees(np.arcsin(L.dirs[:, 2].max()))), 15.0)  # vertical_fov 30 by default
 
