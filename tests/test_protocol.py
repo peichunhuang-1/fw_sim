@@ -313,6 +313,14 @@ class CameraConfigAndRosMsgs(unittest.TestCase):
         out = as_uint8(arr)
         self.assertEqual(list(out), [10, 20, 30, 40])
 
+    def test_as_uint8_of_an_empty_cloud_is_empty(self):
+        # a lidar that hit nothing: (0, 3) float32 points; memoryview.cast refused it and the world went down
+        import numpy as np
+        from fw_world.core.ros_msgs import as_uint8
+
+        self.assertEqual(len(as_uint8(np.zeros((0, 3), dtype=np.float32))), 0)
+        self.assertEqual(len(as_uint8(memoryview(b""))), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

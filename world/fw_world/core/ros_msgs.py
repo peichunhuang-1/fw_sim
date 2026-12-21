@@ -68,7 +68,9 @@ def as_uint8(data: Any) -> array.array[int]:
         return data
     if isinstance(data, (np.ndarray, memoryview)):
         arr = array.array("B")
-        arr.frombytes(memoryview(data).cast("B"))
+        view = memoryview(data)
+        if view.nbytes:  # nothing to cast in an empty one (a lidar that hit nothing: shape (0, 3)), which cast refuses
+            arr.frombytes(view.cast("B"))
         return arr
     return array.array("B", data)
 
