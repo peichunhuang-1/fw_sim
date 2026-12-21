@@ -26,7 +26,7 @@ permissions:
 env:
   # fw is the contract (its docs/reference/sim-protocol.md) and builds the VS Code test's image. main, except while a
   # change here needs fw's change that is not merged yet: then that branch, and back to main once it is
-  FW_REF: ${{ inputs.fw_ref || 'feat/robots-root-and-cyclone' }}
+  FW_REF: ${{ inputs.fw_ref || 'main' }}
   FW_REPO: peichunhuang-1/fw
 
 jobs:
