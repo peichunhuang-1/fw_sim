@@ -1,6 +1,8 @@
 // Sidebar section metadata definitions (descriptions, warnings, errors, and empty-state notes).
 
 import * as vscode from "vscode";
+import * as path from "node:path";
+import { robotsDir } from "../assets_dir";
 import { effectiveAssetsRoot } from "../assets/store";
 import { readConfig } from "../config";
 import { WorldController } from "../world_controller";
@@ -11,7 +13,7 @@ export interface SectionProvider {
   getChildren(e?: vscode.TreeItem): vscode.TreeItem[];
 }
 
-export type SectionKey = "world" | "objects" | "assets" | "instances" | "views" | "launches";
+export type SectionKey = "world" | "objects" | "assets" | "instances" | "views" | "launches" | "repos";
 export type NoteLevel = "error" | "warning" | "info";
 
 /** Something a section has to say: a short line, and more on it (one line each). */
@@ -142,6 +144,27 @@ function launchNotes(ctl: WorldController): Note[] {
   return out;
 }
 
+function repoNotes(p: SectionProvider, items: vscode.TreeItem[]): Note[] {
+  const out: Note[] = [];
+  const tools = (p as { toolsProblem?: string }).toolsProblem;
+  if (tools) out.push({ level: "warning", text: "git or Git LFS is missing", detail: tools });
+  const repos = items.flatMap((g) => (g as { children?: vscode.TreeItem[] }).children ?? []);
+  for (const r of repos) {
+    const problem = (r as { repo?: { problem?: string } }).repo?.problem;
+    if (problem) out.push({ level: "warning", text: `${String(r.label)}: not valid`, detail: problem });
+  }
+  if (!repos.length) {
+    out.push({
+      level: "info",
+      text: "No shared robot or world yet",
+      detail:
+        `They live in ${path.dirname(robotsDir())}, each its own git repository, mounted at /robots in the world ` +
+        "and in fw's dev container.\nClone, import or create one with the buttons on Robots and Worlds.",
+    });
+  }
+  return out;
+}
+
 export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, SectionProvider>): SectionSpec[] {
   const found = () => !!ctl.state.worldFile;
   return [
@@ -210,6 +233,20 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
               },
             ]
           : [],
+    },
+    {
+      key: "repos",
+      label: "Shared robots & worlds",
+      icon: "repo",
+      expanded: false,
+      provider: p.repos,
+      describe: (c) =>
+        count(
+          c.reduce((n, g) => n + ((g as { children?: unknown[] }).children?.length ?? 0), 0),
+          "repository",
+          "repositories",
+        ),
+      notes: (c) => repoNotes(p.repos, c),
     },
     {
       key: "launches",

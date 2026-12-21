@@ -290,6 +290,106 @@
         "title": "Download LiDAR Scan Patterns…",
         "category": "fw sim",
         "icon": "$(cloud-download)"
+      },
+      {
+        "command": "fwSim.repo.refresh",
+        "title": "Refresh shared robots & worlds",
+        "category": "fw sim",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "fwSim.repo.fetchAll",
+        "title": "Fetch all shared robots & worlds",
+        "category": "fw sim",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "fwSim.repo.clone",
+        "title": "Clone from Git…",
+        "category": "fw sim",
+        "icon": "$(repo-clone)"
+      },
+      {
+        "command": "fwSim.repo.import",
+        "title": "Import from a folder…",
+        "category": "fw sim",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "fwSim.repo.createWorld",
+        "title": "Create a shared world…",
+        "category": "fw sim",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "fwSim.repo.openWorld",
+        "title": "Open the world and start it",
+        "category": "fw sim",
+        "icon": "$(play)"
+      },
+      {
+        "command": "fwSim.repo.openRobot",
+        "title": "Open robot.yaml",
+        "category": "fw sim",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "fwSim.repo.reveal",
+        "title": "Open the folder",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.fetch",
+        "title": "Fetch",
+        "category": "fw sim",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "fwSim.repo.pull",
+        "title": "Pull (fast-forward)",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.push",
+        "title": "Push",
+        "category": "fw sim",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "fwSim.repo.commit",
+        "title": "Commit changes…",
+        "category": "fw sim",
+        "icon": "$(check)"
+      },
+      {
+        "command": "fwSim.repo.discard",
+        "title": "Discard changes…",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.switch",
+        "title": "Switch branch, tag or commit…",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.log",
+        "title": "History…",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.tag",
+        "title": "Tag…",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.setRemote",
+        "title": "Set the remote URL…",
+        "category": "fw sim"
+      },
+      {
+        "command": "fwSim.repo.delete",
+        "title": "Delete…",
+        "category": "fw sim"
       }
     ],
     "menus": {
@@ -472,6 +572,58 @@
         {
           "command": "fwSim.testWorld",
           "when": "fwSim.world == found"
+        },
+        {
+          "command": "fwSim.repo.openWorld",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.openRobot",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.reveal",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.fetch",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.pull",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.push",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.commit",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.discard",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.switch",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.log",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.tag",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.setRemote",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.repo.delete",
+          "when": "false"
         }
       ],
       "view/item/context": [
@@ -589,6 +741,106 @@
           "command": "fwSim.editView",
           "when": "view == fwSim.sidebar && viewItem == fwSim.view.world",
           "group": "inline@2"
+        },
+        {
+          "command": "fwSim.repo.refresh",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.repos",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.repo.fetchAll",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.section.repos",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.repo.clone",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repoGroup\\./",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.repo.import",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repoGroup\\./",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.repo.createWorld",
+          "when": "view == fwSim.sidebar && viewItem == fwSim.repoGroup.world",
+          "group": "inline@3"
+        },
+        {
+          "command": "fwSim.repo.openWorld",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\.world/",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.addRobot",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\.robot/ && fwSim.world == found",
+          "group": "inline@1"
+        },
+        {
+          "command": "fwSim.repo.commit",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "inline@2"
+        },
+        {
+          "command": "fwSim.repo.openRobot",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\.robot/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "fwSim.repo.reveal",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\./",
+          "group": "1_open@2"
+        },
+        {
+          "command": "fwSim.repo.fetch",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "2_remote@1"
+        },
+        {
+          "command": "fwSim.repo.pull",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "2_remote@2"
+        },
+        {
+          "command": "fwSim.repo.push",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "2_remote@3"
+        },
+        {
+          "command": "fwSim.repo.setRemote",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "2_remote@4"
+        },
+        {
+          "command": "fwSim.repo.commit",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "3_local@1"
+        },
+        {
+          "command": "fwSim.repo.discard",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "3_local@2"
+        },
+        {
+          "command": "fwSim.repo.switch",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "3_local@3"
+        },
+        {
+          "command": "fwSim.repo.log",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "3_local@4"
+        },
+        {
+          "command": "fwSim.repo.tag",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
+          "group": "3_local@5"
+        },
+        {
+          "command": "fwSim.repo.delete",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\./",
+          "group": "4_delete@1"
         }
       ]
     },

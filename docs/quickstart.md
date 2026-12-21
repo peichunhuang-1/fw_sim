@@ -119,6 +119,21 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 
 每個資源旁邊會標示「已建好」或「not built yet」。fw 只能綁定已建好的資源。
 
+### 共用的機器人與世界（Shared robots & worlds）
+
+`~/.local/share/fw/assets` 底下的 `robots/` 和 `worlds/`，每個機器人、每個世界都是自己的 git repo，大檔（mesh、貼圖、USD）用 Git LFS。側邊欄的 **Shared robots & worlds** 管理它們，不用開世界資料夾，沒有 GPU 的電腦也能用。需要 `git` 和 `git-lfs`（Ubuntu：`sudo apt install git git-lfs`），缺少時這一區會提示。
+
+- **取得**：在 Robots 或 Worlds 那一行按按鈕：
+  - **Clone from Git…**：輸入 URL，可指定 branch、tag 或 commit。LFS 不用先設定，clone 下來的就是真正的檔案。
+  - **Import from a folder…**：選 Copy（原資料夾不動）或 Move。沒有 git 的資料夾會變成 repo（`main` 分支、預設的 `.gitattributes`、第一個 commit）；本來就是 repo 的會連歷史一起帶進來；submodule 或 worktree 會 clone 成獨立的 repo，沒 commit 的修改留在原處。
+  - **Create a shared world…**：直接在 `worlds/<名字>` 建一個世界。
+- **資料夾名稱必須等於 `robot.yaml`／`world.yaml` 的 `name`**，不符合的會標成 not valid。
+- **每一行**顯示 branch（或 detached 的 commit）、未 commit 的檔案數、↑ 要推的、↓ 要拉的 commit 數，沒有 remote 時顯示 local only。
+- 點**世界**會在新視窗打開它並啟動；點**機器人**打開它的 `robot.yaml`，按 **+** 加進目前的世界。
+- 右鍵選單：Fetch、Pull（只做 fast-forward：有未 commit 的修改或兩邊歷史分岔時會拒絕，請用 git 自己 merge）、Push、Set the remote URL…、Commit changes…、Discard changes…（問兩次）、Switch branch, tag or commit…、History…、Tag…、Delete…。標題列的按鈕可以一次 Fetch 全部。
+- **Delete** 前會列出會失去的東西：未 commit 的修改、remote 沒有的 commit、沒有 remote（這是唯一的一份）、目前的世界正在用它。
+- GitHub Free 的 LFS 每月 10 GiB 儲存加 10 GiB 下載，用完時 Push 或 Clone 的錯誤會直接說明。
+
 ### 範例 rover 有什麼
 
 | 名稱 | 種類 | topic | 說明 |

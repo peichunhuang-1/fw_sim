@@ -151,6 +151,23 @@ suite("fw sim in VS Code", () => {
     assert.strictEqual(vscode.workspace.getConfiguration("fwSim").inspect("robotsRoot")?.defaultValue, undefined);
   });
 
+  test("Shared robots & worlds: the robots root's rover is listed (not a repository yet), its commands are there", async () => {
+    await api.views.repos.reload();
+    const groups = api.views.repos.getChildren();
+    assert.deepStrictEqual(labels(groups), ["Robots = 1", "Worlds = none yet"]);
+    const rows = api.views.repos.getChildren(groups[0]);
+    assert.deepStrictEqual(
+      rows.map((r: vscode.TreeItem) => `${String(r.label)}: ${String(r.description)}`),
+      ["rover: not a git repository"],
+    );
+    const section = api.sidebar.section("repos");
+    assert.strictEqual(section.spec.label, "Shared robots & worlds");
+    const all = await vscode.commands.getCommands(true);
+    for (const c of ["clone", "import", "createWorld", "fetchAll", "commit", "push", "pull", "switch", "delete"]) {
+      assert.ok(all.includes(`fwSim.repo.${c}`), c);
+    }
+  });
+
   test("Start: running, the time moves in the status bar", async () => {
     await vscode.commands.executeCommand("fwSim.start");
     assert.strictEqual(api.ctl.state.phase, "running", `${api.ctl.state.detail} ${errors.join(" | ")}`);

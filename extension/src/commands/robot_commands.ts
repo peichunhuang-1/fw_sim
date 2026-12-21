@@ -6,6 +6,7 @@ import { Robots } from "../robots";
 import { NAME, ROBOT_NAME_RULE } from "../shared/constants";
 import { CommandRunner, ui } from "../ui/dialogs";
 import { InstanceItem } from "../views/instances_view";
+import { RepoItem } from "../views/repos_view";
 import { WorldController } from "../world_controller";
 import { loadWorld } from "../world_file";
 import { makeCommandRegistrar } from "./common";
@@ -18,16 +19,20 @@ export function registerRobotCommands(
 ): void {
   const cmd = makeCommandRegistrar(ctx, run);
 
-  cmd("fwSim.addRobot", "import robot", async () => {
+  cmd("fwSim.addRobot", "import robot", async (arg?: unknown) => {
     const root = await robots.root(); // before the dialog: robots come only from the root
-    const folder = await ui.pickFolder({
-      canSelectFolders: true,
-      canSelectFiles: false,
-      canSelectMany: false,
-      openLabel: "Import robot",
-      title: "A robot repository: a folder with robot.yaml at its root",
-      defaultUri: vscode.Uri.file(root),
-    });
+    // from a robot's row in Shared robots & worlds: that robot
+    const fromRow = arg instanceof RepoItem && arg.repo.kind === "robot" ? arg.repo.dir : undefined;
+    const folder =
+      fromRow ??
+      (await ui.pickFolder({
+        canSelectFolders: true,
+        canSelectFiles: false,
+        canSelectMany: false,
+        openLabel: "Import robot",
+        title: "A robot repository: a folder with robot.yaml at its root",
+        defaultUri: vscode.Uri.file(root),
+      }));
     if (!folder) return;
     const robot = loadRobotFolder(folder); // report a bad robot.yaml before asking anything else
     const used = new Set([...robots.saved.map((s) => s.ns), ...ctl.state.instances.map((i) => i.ns)]);

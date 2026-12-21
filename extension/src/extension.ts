@@ -20,11 +20,13 @@ import { InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { ObjectsView } from "./views/objects_view";
 import { SidebarView } from "./views/sidebar_view";
+import { ReposView } from "./views/repos_view";
 import { ViewsView } from "./views/views_view";
 import { WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
 import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
+import { registerRepoCommands, START_ON_OPEN } from "./commands/repo_commands";
 
 export { ui };
 
@@ -44,6 +46,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     instances: new InstancesView(ctl, robots),
     launches: new LaunchesView(ctl),
     views: new ViewsView(ctl, viewers),
+    repos: new ReposView(),
   };
   // one tree for all six: one scrollbar, and a section opens in place (sidebar_view.ts)
   const sidebar = new SidebarView(ctl, views);
@@ -136,6 +139,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   registerViewCommands(ctx, ctl, views.views, viewers, out, run);
   registerAssetCommands(ctx, ctl, robots, refreshWorldUi, editor, out, run);
   registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
+  registerRepoCommands(ctx, ctl, robots, views.repos, run);
 
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -151,9 +155,15 @@ export function activate(ctx: vscode.ExtensionContext) {
     }),
   );
 
+  // a world opened from Shared robots & worlds starts in the window it opened in
+  const startOnOpen = ctx.globalState.get<string>(START_ON_OPEN);
+  const here = vscode.workspace.workspaceFolders?.map((f) => path.resolve(f.uri.fsPath)) ?? [];
+  const startHere = !!startOnOpen && here.includes(path.resolve(startOnOpen));
+  if (startHere) void ctx.globalState.update(START_ON_OPEN, undefined);
   void ctl
     .refresh()
     .then(offerLegacy)
+    .then(() => (startHere && !ctl.running ? vscode.commands.executeCommand("fwSim.start") : undefined))
     .catch(() => {});
 
   // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it.

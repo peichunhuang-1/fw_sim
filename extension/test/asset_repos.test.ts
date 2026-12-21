@@ -14,6 +14,8 @@ import {
   cloneAsset,
   commitAsset,
   createWorld,
+  describeAsset,
+  assetTooltip,
   deleteAsset,
   deleteRisks,
   discardAsset,
@@ -296,4 +298,39 @@ test("an LFS quota refusal is said in words", () => {
   );
   assert.match(explainGitError("error: LFS: Repository or object not found (507: Insufficient Storage)"), /quota/);
   assert.equal(explainGitError("fatal: repository not found"), "fatal: repository not found");
+});
+
+test("a row's line: branch or detached, changes, ahead and behind, local only, not valid", () => {
+  const base = {
+    kind: "robot" as const,
+    name: "rover",
+    dir: "/r/rover",
+    repo: true,
+    changes: 0,
+    ahead: 0,
+    behind: 0,
+    unpushed: 0,
+  };
+  assert.equal(describeAsset({ ...base, branch: "main", head: "abc", remote: "u", upstream: "origin/main" }), "main");
+  assert.equal(
+    describeAsset({
+      ...base,
+      branch: "main",
+      head: "abc",
+      changes: 2,
+      ahead: 1,
+      behind: 3,
+      remote: "u",
+      upstream: "origin/main",
+    }),
+    "main · 2 changed · ↑1 · ↓3",
+  );
+  assert.equal(describeAsset({ ...base, head: "abc" }), "detached at abc · local only");
+  assert.equal(describeAsset({ ...base, branch: "dev", head: "a", remote: "u", unpushed: 2 }), "dev · 2 not pushed");
+  assert.equal(describeAsset({ ...base, repo: false, problem: "x" }), "not valid · not a git repository");
+  assert.equal(
+    describeAsset({ ...base, branch: "main", head: "a", remote: "u", upstream: "o/m", problem: "x" }),
+    "not valid · main",
+  );
+  assert.match(assetTooltip({ ...base, branch: "main", head: "a" }), /No remote: this is its only copy/);
 });

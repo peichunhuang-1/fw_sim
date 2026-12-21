@@ -494,3 +494,34 @@ export function deleteAsset(kind: AssetKind, dir: string, env: NodeJS.ProcessEnv
   }
   fs.rmSync(dir, { recursive: true, force: true });
 }
+
+/** The line next to a robot's (world's) name in the view: where it is and what is not shared yet. */
+export function describeAsset(s: AssetStatus): string {
+  if (!s.repo) return s.problem ? "not valid · not a git repository" : "not a git repository";
+  const parts = [s.branch ?? `detached at ${s.head ?? "?"}`];
+  if (s.changes) parts.push(`${s.changes} changed`);
+  if (s.ahead) parts.push(`↑${s.ahead}`);
+  if (s.behind) parts.push(`↓${s.behind}`);
+  if (!s.remote) parts.push("local only");
+  else if (!s.upstream && s.unpushed) parts.push(`${s.unpushed} not pushed`);
+  if (s.problem) parts.unshift("not valid");
+  return parts.join(" · ");
+}
+
+/** The hover of a robot's (world's) row: everything the line leaves out. */
+export function assetTooltip(s: AssetStatus): string {
+  return [
+    s.dir,
+    s.problem ? `Problem: ${s.problem}` : "",
+    s.repo ? `${s.branch ? `Branch ${s.branch}` : "Detached"} at ${s.head ?? "no commit"}` : "Not a git repository",
+    s.remote
+      ? `Remote: ${s.remote}${s.upstream ? ` (tracks ${s.upstream})` : ""}`
+      : s.repo
+        ? "No remote: this is its only copy"
+        : "",
+    s.changes ? `${s.changes} changed file(s) not committed` : "",
+    s.ahead || s.behind ? `${s.ahead} commit(s) to push, ${s.behind} to pull` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
