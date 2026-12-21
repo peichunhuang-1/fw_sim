@@ -394,12 +394,14 @@ class WorldServer:
         self.views.reset()
         self.rate_window = (time.monotonic(), 0)
         self.publish_world()
+        # Said before it is announced: boxes act on op start at once, so a log read after a box started again has it
+        # (as fw's tools/fw_sim_mock.py, fw docs/plans/issues/2026-12-21-sim-mock-start-logged-late.md)
+        self.log("start")
         if announce:
             self.ros.publish_control({"proto": self.protocol.PROTO, "op": "start", "epoch": self.epoch})
         self.ros.publish_clock(self.t_ns)
         if self.mode == "lockstep":
             self.publish_step_msg()
-        self.log("start")
         if self.control is not None:
             self.control.broadcast({"event": "start", "epoch": self.epoch})
 
