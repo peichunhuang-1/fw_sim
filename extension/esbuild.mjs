@@ -61,7 +61,7 @@ await esbuild.build({
     "test/editor.test.ts",
     "test/layout.test.ts",
     "test/mock_e2e.test.ts",
-    "test/mujoco_e2e.test.ts",
+    "test/backend_e2e.test.ts",
   ],
   outdir: "dist/test",
 });
