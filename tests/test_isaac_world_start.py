@@ -16,6 +16,7 @@ from typing import Any
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
 from fw_world.main import WorldServer  # noqa: E402
+from fw_world.participants import Participants  # noqa: E402
 
 
 def stub_world(events: list[str], mode: str) -> Any:
@@ -25,6 +26,7 @@ def stub_world(events: list[str], mode: str) -> Any:
     w.publish_step_msg = lambda: events.append("step")
     w.sensors, w.actuators, w.renders = {}, {}, []
     w.gate = SimpleNamespace(reset=nothing)
+    w.participants = Participants()
     w.views = SimpleNamespace(reset=nothing)
     w.ros = SimpleNamespace(
         publish_control=lambda m: events.append("op " + m["op"]),

@@ -259,7 +259,8 @@ robots:
 
 - 沒寫 mode 的圖是 realtime。realtime 的圖連上 lockstep 的世界時，世界從目前的狀態切回 realtime。
 - 已經有一個 launch 連在世界上時，另一種 mode 的 launch 會被拒絕（fw launches 顯示 *refused* 與原因），它的框不會啟動。
-- lockstep 的 launch 結束 3 秒後，世界從目前的狀態回到 realtime，不會停在那裡；要停在最後的畫面就按 Pause。下一次 lockstep 的 launch 一樣從第 0 步開始。3 秒內就重新 launch 的話，世界還在 lockstep，會從停下的那一步接著跑。
+- lockstep 的 launch 結束時（它的框都停了），世界馬上從目前的狀態回到 realtime，不會停在那裡；要停在最後的畫面就按 Pause。框是被強制結束的（沒有通知世界），約 3 到 5 秒後才回到 realtime。
+- **每一次 lockstep 的 launch 都從第 0 步開始**，不管隔多久再 launch。想從目前的狀態接著跑，就不要停掉 launch，用 Pause 和 Resume。
 - 世界在等 fw 的時候（框還沒連上、已經結束，或一步處理超過 1 秒），World、狀態列和視角的 panel 會寫 *waiting for …* 和它在等誰。
 - 世界開機時是 realtime。World view 的 Mode 一行顯示目前的 mode。
 

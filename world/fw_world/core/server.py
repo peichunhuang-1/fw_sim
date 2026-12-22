@@ -251,6 +251,8 @@ class GenericWorldServer:
         if m is None:
             self.log(f"hello: {why}", "warn")
             return
+        for line in self.participants.supersede(m):
+            self.log(line)
         if not self.reset_wait.pending:
             want = self.participants.takes_mode(m, self.mode, self.ros.node_names())
             if want:
@@ -283,13 +285,16 @@ class GenericWorldServer:
             return []
         return self.gate.waiting_for(self.participants.launches, self.k, self._received_counts(), time.monotonic())
 
-    def leave_idle_mode(self, now: float) -> None:
-        """Back to the mode the world was opened in, once no launch takes part any more."""
+    def follow_launches(self) -> None:
+        """Back to the mode the world was opened in as soon as no launch takes part any more; from step 0 for a lockstep
+        launch that took the place of one that was killed."""
         if self.reset_wait.pending:
             return
-        mode = self.participants.idle_mode(self.mode, self.opened_mode, now)
+        mode = self.participants.idle_mode(self.mode, self.opened_mode)
         if mode:
             self.switch_mode(mode, "no fw launch takes part any more")
+        elif self.mode == "lockstep" and self.participants.starts_anew():
+            self.begin_reset()
 
     def switch_mode(self, mode: str, why: str) -> None:
         old, self.mode = self.mode, mode
@@ -311,6 +316,7 @@ class GenericWorldServer:
         self.control.broadcast({"event": "reset", "epoch": self.epoch})
 
     def finish_reset(self, announce: bool = True) -> None:
+        self.participants.anew = None
         self.backend.reset()
         self.views.mark_dirty()
         if self.ros_bridge is not None:
@@ -569,7 +575,7 @@ class GenericWorldServer:
             self.control.poll(self.handle)
             now = time.monotonic()
             self._prune_participants(now)
-            self.leave_idle_mode(now)
+            self.follow_launches()
             self.measure(now)
             self._tick_views(now)
             if self.reset_wait.pending:

@@ -15,14 +15,13 @@ from typing import Any
 from . import protocol
 
 GONE_AFTER_S = 3.0
-IDLE_AFTER_S = 3.0  # without a launch this long, the world goes back to the mode it was opened in
 
 
 class Participants:
     def __init__(self) -> None:
         # launch -> {"boxes": set, "joined": set, "left": set (joined once, then ended), "ns": str}
         self.launches: dict[Any, dict[str, Any]] = {}
-        self.idle_since: float | None = None  # since when no launch takes part (idle_mode)
+        self.anew: Any = None  # the launch that took the place of one that ended without a bye (supersede)
         self.nodes: dict[tuple[Any, Any], list[Any]] = {}  # (launch, box) -> [node, last time seen in the graph]
         self.refused: dict[
             tuple[Any, Any], dict[str, Any]
@@ -69,16 +68,37 @@ class Participants:
             return None  # another launch runs in this mode: the hello is refused (hello_problems says why)
         return want if m.get("node") in present else None
 
-    def idle_mode(self, mode: str, opened: str, now: float) -> str | None:
-        """The mode to go back to (the one the world was opened in) when no launch has taken part for IDLE_AFTER_S, or
-        None. A world left in lockstep has nobody to step it: it would stand still and look as if it ran. The delay
-        lets a launch that is started again at once, or a box that restarts, find the world as it was."""
-        if self.launches or mode == opened:
-            self.idle_since = None
-            return None
-        if self.idle_since is None:
-            self.idle_since = now
-        return opened if now - self.idle_since >= IDLE_AFTER_S else None
+    def idle_mode(self, mode: str, opened: str) -> str | None:
+        """The mode to go back to (the one the world was opened in) as soon as no launch takes part, or None. A world
+        left in lockstep has nobody to step it: it would stand still and look as if it ran. At once, not after a delay:
+        a lockstep launch then always switches the world and so always starts from step 0, however soon it follows the
+        one before."""
+        return None if self.launches or mode == opened else opened
+
+    def supersede(self, m: dict[str, Any]) -> list[str]:
+        """A hello whose node name an earlier launch holds: that launch's box is gone without a bye (it was killed) and
+        was run again before prune saw it. Its name is in the ROS graph again, so prune never would. Drops it; returns
+        log lines."""
+        launch, node = m.get("launch"), m.get("node")
+        if m.get("op") != "hello" or not node:
+            return []
+        old = [key for key, seen in self.nodes.items() if seen[0] == node and key[0] != launch]
+        for key in old:
+            self.drop(key, left=True)
+        if old:
+            self.anew = launch
+        return [
+            f"{key[0]}/{key[1]}: node {node} now belongs to launch {launch}; no longer waiting for it" for key in old
+        ]
+
+    def starts_anew(self) -> bool:
+        """True once, when the launch that superseded another takes part alone and complete: a lockstep world, which
+        never left lockstep in between, is then reset, so that this launch too starts from step 0."""
+        info = self.launches.get(self.anew)
+        if self.anew is None or not info or len(self.launches) > 1 or info["boxes"] - info["joined"]:
+            return False
+        self.anew = None
+        return True
 
     def drop(self, key: tuple[Any, Any], left: bool = False) -> None:
         """left: the box took part and ended (a bye, or its node is gone), rather than being refused."""
