@@ -11,7 +11,9 @@ and reporting it in `cmds`. It expects:
   - every message `sent` counts arrives (reliable), stamped with the step's time
   - the world waits while the box holds back its done
   - a reset with ready.cmds starts a new epoch at step 0
-  - after the bye the world goes back to realtime by itself (when it was opened so)
+  - after the bye the world goes back to realtime by itself, at once (when it was opened so)
+  - a launch run again starts from step 0 of a new epoch, however soon: right after the bye, and after a launch that
+    ended without one (when it was opened in realtime)
 Exit status 0 when everything holds.
 """
 
@@ -215,13 +217,53 @@ def main():
         if s["k"] != 0 or s["sent"]:
             problems.append(f"the new epoch starts at step {s['k']} with {s['sent']}, want step 0 with nothing")
 
-    hello_pub.publish(String(data=json.dumps({**base, "op": "bye"})))
-    spin(lambda: False, 1.0)
-    waiting = request(a.port, "status").get("waiting")
-    if waiting != ["an fw launch"]:
-        problems.append(f"without its launch the world does not say that it waits for one: {waiting}")
-    if opened == "realtime":  # nobody steps it any more: it goes on by itself, from where it is
-        if not spin(lambda: st["world"]["mode"] == "realtime", 5):
+    def answer(name, steps):  # done for each step as launch `name`, from the epoch the world is in now
+        for _ in range(steps):
+            s = st["step"]
+            m = {"proto": 1, "op": "done", "launch": name, "box": "ctl", "epoch": s["epoch"], "k": s["k"]}
+            done_pub.publish(String(data=json.dumps({**m, "links": {}, "cmds": {}, "next_ns": None})))
+            if not spin(lambda s=s: (st["step"]["epoch"], st["step"]["k"]) > (s["epoch"], s["k"]), 5):
+                problems.append(f"{name}: no step after {s['k']}")
+                return
+
+    def say(op, name):
+        hello_pub.publish(String(data=json.dumps({**base, "launch": name, "op": op})))
+
+    if opened != "realtime":
+        say("bye", launch)
+        spin(lambda: False, 1.0)
+        waiting = request(a.port, "status").get("waiting")
+        if waiting != ["an fw launch"]:
+            problems.append(f"without its launch the world does not say that it waits for one: {waiting}")
+    else:
+        answer(launch, 50)
+        was = st["step"]
+        say("bye", launch)  # run again with no pause between: from step 0 all the same
+        say("hello", launch + "b")
+        if not spin(lambda: st["step"]["epoch"] > was["epoch"] and st["world"]["epoch"] == st["step"]["epoch"], 5):
+            problems.append(f"run again right after the bye: the world went on from step {was['k']}, no new epoch")
+        elif st["step"]["k"] != 0:
+            problems.append(f"run again right after the bye: starts at step {st['step']['k']}, want 0")
+        else:
+            print(f"run again right after the bye: from step {was['k']} to epoch {st['step']['epoch']}, step 0")
+        answer(launch + "b", 50)
+        was = st["step"]
+        st["control"].clear()
+        say("hello", launch + "c")  # no bye before it: the launch before was killed
+        if spin(lambda: any(c.get("op") == "reset" for c in st["control"]), 5):
+            ep = next(c["epoch"] for c in st["control"] if c.get("op") == "reset")
+            ready = {"proto": 1, "op": "ready", "launch": launch + "c", "box": "ctl", "epoch": ep, "cmds": {}}
+            status_pub.publish(String(data=json.dumps(ready)))
+            spin(lambda: st["step"]["epoch"] == ep, 15)
+        if st["step"]["epoch"] <= was["epoch"] or st["step"]["k"] != 0:
+            problems.append(
+                f"run again after a kill: at epoch {st['step']['epoch']}, step {st['step']['k']}, want step 0"
+            )
+        else:
+            print(f"run again after a kill: from step {was['k']} to epoch {st['step']['epoch']}, step 0")
+        answer(launch + "c", 50)
+        say("bye", launch + "c")  # nobody steps it any more: it goes on by itself, from where it is
+        if not spin(lambda: st["world"]["mode"] == "realtime", 1):
             problems.append("the world stayed in lockstep after its only launch had ended")
         else:
             t0 = request(a.port, "status")["t_ns"]

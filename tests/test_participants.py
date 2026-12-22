@@ -90,19 +90,30 @@ class Leaving(unittest.TestCase):
         p.prune({"/r1/io"}, 3.5)  # drive crashed: no bye
         self.assertEqual(p.snapshot()["launches"][0]["left"], ["drive"])
 
-    def test_the_mode_goes_back_once_no_launch_took_part_for_3s(self):
+    def test_the_mode_goes_back_once_no_launch_takes_part(self):
         p = Participants()
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
-        self.assertIsNone(p.idle_mode("lockstep", "realtime", 0))
+        self.assertIsNone(p.idle_mode("lockstep", "realtime"))
         p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 10)
-        self.assertIsNone(p.idle_mode("lockstep", "realtime", 10))
-        self.assertIsNone(p.idle_mode("lockstep", "realtime", 12.9))
-        p.hello(hello("sense"), "realtime", {"r1"}, 12.9)  # launched again at once: it counts anew after that
-        self.assertIsNone(p.idle_mode("lockstep", "realtime", 13.5))
-        p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 20)
-        self.assertIsNone(p.idle_mode("lockstep", "realtime", 20))
-        self.assertEqual(p.idle_mode("lockstep", "realtime", 23), "realtime")
-        self.assertIsNone(p.idle_mode("lockstep", "lockstep", 30))  # opened in lockstep: it stays
+        self.assertEqual(p.idle_mode("lockstep", "realtime"), "realtime")
+        self.assertIsNone(p.idle_mode("lockstep", "lockstep"))  # opened in lockstep: it stays
+
+    def test_a_launch_run_again_takes_the_place_of_the_one_that_was_killed(self):
+        p = Participants()
+        for box in ("sense", "ctl"):
+            p.hello(hello(box), "realtime", {"r1"}, 0)
+            self.assertEqual(p.supersede(hello(box)), [])  # its own hello again
+        self.assertEqual(p.supersede(hello("sense", launch="L2", op="bye")), [])
+        self.assertEqual(p.supersede(hello("sense", launch="L2", node="/r2/sense")), [])  # another robot's launch
+        self.assertFalse(p.starts_anew())
+        self.assertIn("L1/sense", p.supersede(hello("sense", launch="L2"))[0])
+        p.hello(hello("sense", launch="L2"), "realtime", {"r1"}, 1)
+        self.assertFalse(p.starts_anew())  # L1/ctl still counts, and L2 lacks its own ctl
+        p.supersede(hello("ctl", launch="L2"))
+        p.hello(hello("ctl", launch="L2"), "realtime", {"r1"}, 1)
+        self.assertEqual([x["launch"] for x in p.snapshot()["launches"]], ["L2"])
+        self.assertTrue(p.starts_anew())
+        self.assertFalse(p.starts_anew())  # once
 
 
 class Prune(unittest.TestCase):

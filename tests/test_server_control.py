@@ -184,13 +184,42 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(s.waiting_for(), ["an fw launch"])
         s.handle({"cmd": "pause"})
         self.assertEqual(s.waiting_for(), [])  # stands still because it is paused
-        s.leave_idle_mode(t)
-        self.assertEqual(s.mode, "lockstep")
         epoch, k = s.epoch, s.k
-        s.leave_idle_mode(t + 3.1)
+        s.follow_launches()
         self.assertEqual((s.mode, s.epoch, s.k, s.paused), ("realtime", epoch, k, True))  # from where it stood
         self.assertEqual(self.ros.worlds[-1]["mode"], "realtime")
         self.assertIn({"event": "mode", "mode": "realtime"}, self.events)
+
+    def test_a_lockstep_launch_run_again_at_once_starts_from_step_0(self):
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl"}
+        s.on_hello(hello("L", "lockstep"))
+        s.k, s.t_ns, epoch = 500, 1_000_000_000, s.epoch
+        s.on_hello(hello("L", "lockstep", op="bye"))
+        s.follow_launches()
+        self.assertEqual((s.mode, s.k), ("realtime", 500))
+        s.on_hello(hello("M", "lockstep"))
+        self.assertEqual((s.mode, s.epoch, s.k), ("lockstep", epoch + 1, 0))
+        s.follow_launches()
+        self.assertFalse(s.reset_wait.pending)  # it has started over: not once more
+
+    def test_a_lockstep_launch_run_again_after_a_kill_starts_from_step_0(self):
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl"}
+        s.on_hello(hello("L", "lockstep"))
+        s.k, epoch = 500, s.epoch
+        s.on_hello(hello("M", "lockstep"))  # no bye from L, and its node name is in the graph again
+        self.assertEqual(set(s.participants.launches), {"M"})
+        s.follow_launches()
+        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1})
+        s.on_status(
+            json.dumps({"proto": protocol.PROTO, "op": "ready", "launch": "M", "box": "ctl", "epoch": epoch + 1})
+        )
+        self.assertTrue(s.reset_wait.check(s.participants.keys(), {}, time.monotonic())[0])
+        s.finish_reset()
+        self.assertEqual((s.epoch, s.k), (epoch + 1, 0))
+        s.follow_launches()
+        self.assertFalse(s.reset_wait.pending)
 
     def test_the_loop_runs_on_after_the_launch(self):
         s = self.srv
@@ -212,7 +241,7 @@ class ServerTest(unittest.TestCase):
             s.on_hello(json.dumps(m))
         s.on_hello(hello("L", "lockstep", op="bye"))
         self.assertEqual(s.waiting_for(), ["ctl (it has ended)", "log (no hello yet)"])
-        s.leave_idle_mode(time.monotonic() + 60)
+        s.follow_launches()
         self.assertEqual(s.mode, "lockstep")  # io still takes part
 
     def test_garbage_messages_are_logged_not_fatal(self):
