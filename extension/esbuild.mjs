@@ -1,6 +1,7 @@
 // The extension host bundle, browser webview bundles, unit tests, a copy of the world server, and backend Dockerfiles.
 import * as esbuild from "esbuild";
 import { cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { writeNotices } from "./notices.mjs";
 
 // Build the three browser-targeted webview scripts first, write to dist/webview/*.js,
 // and expose their compiled IIFE code to Node bundles via virtual `webview:*` modules.
@@ -10,6 +11,7 @@ const webviewEntries = {
   import: "src/webview/import/main.ts",
 };
 const webviewCode = new Map();
+const shipped = []; // the metafiles of what the .vsix holds (dist/THIRD_PARTY_NOTICES.txt)
 mkdirSync("dist/webview", { recursive: true });
 for (const [name, entry] of Object.entries(webviewEntries)) {
   const res = await esbuild.build({
@@ -19,7 +21,9 @@ for (const [name, entry] of Object.entries(webviewEntries)) {
     target: "es2022",
     entryPoints: [entry],
     write: false,
+    metafile: true,
   });
+  shipped.push(res.metafile);
   const text = res.outputFiles[0].text;
   webviewCode.set(`webview:${name}`, text);
   writeFileSync(`dist/webview/${name}.js`, text);
@@ -45,7 +49,13 @@ const node = {
   sourcemap: true,
   plugins: [webviewPlugin],
 };
-await esbuild.build({ ...node, entryPoints: ["src/extension.ts"], outfile: "dist/extension.js" });
+const extension = await esbuild.build({
+  ...node,
+  metafile: true,
+  entryPoints: ["src/extension.ts"],
+  outfile: "dist/extension.js",
+});
+shipped.push(extension.metafile);
 await esbuild.build({
   ...node,
   entryPoints: [
@@ -88,12 +98,15 @@ await esbuild.build({
   outfile: "dist/test/e2e.js",
 });
 // worldc: the extension's world.yaml and asset reading for the fw-sim CLI / MCP server (world/fw_world/authoring/worldc.py)
-await esbuild.build({
+const worldc = await esbuild.build({
   ...node,
+  metafile: true,
   sourcemap: false,
   entryPoints: ["src/cli/worldc.ts"],
   outfile: "../world/fw_world/authoring/worldc.cjs",
 });
+shipped.push(worldc.metafile);
+writeNotices(shipped, "dist/THIRD_PARTY_NOTICES.txt");
 rmSync("dist/world", { recursive: true, force: true });
 cpSync("../world", "dist/world", { recursive: true, filter: (p) => !p.includes("__pycache__") });
 // the rules the fw-sim CLI / MCP server serves (fw-sim spec): spec/ next to the authoring tools
