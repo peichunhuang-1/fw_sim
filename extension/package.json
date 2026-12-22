@@ -389,7 +389,8 @@
       {
         "command": "fwSim.repo.delete",
         "title": "Delete…",
-        "category": "fw sim"
+        "category": "fw sim",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -781,6 +782,11 @@
           "command": "fwSim.repo.commit",
           "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\..*\\.git$/",
           "group": "inline@2"
+        },
+        {
+          "command": "fwSim.repo.delete",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.repo\\./",
+          "group": "inline@3"
         },
         {
           "command": "fwSim.repo.openRobot",

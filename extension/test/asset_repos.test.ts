@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import {
   assetStatus,
+  checkBeforeDelete,
   checkoutAsset,
   cloneAsset,
   commitAsset,
@@ -231,6 +232,52 @@ it("commit, push, fetch and fast-forward pull; a pull refused with changes or a 
       (await logAsset(a)).map((e) => e.subject),
       ["here", "elsewhere", "Initial import of rover"],
     );
+  } finally {
+    s.done();
+  }
+});
+
+it("before a deletion the remote is asked: what it lost since the last fetch, other branches, stashes, no answer", async () => {
+  const s = scratch();
+  try {
+    await importAsset("robot", s.robot(path.join(s.base, "src", "rover"), "rover"), {}, s.env);
+    const a = path.join(s.robots, "rover");
+    const check = (ms?: number) => checkBeforeDelete("robot", a, false, ms);
+    assert.deepEqual(await check(), ["it has no remote: this is its only copy"]);
+
+    const bare = path.join(s.base, "remote.git");
+    s.g(s.base, "init", "-q", "--bare", "-b", "main", bare);
+    await setRemote(a, bare);
+    await pushAsset(a);
+    assert.deepEqual(await check(), [], "the remote has it all: nothing more to ask");
+
+    // The remote's branch deleted elsewhere: what the last fetch left still says it is there
+    s.g(bare, "update-ref", "-d", "refs/heads/main");
+    assert.deepEqual(await deleteRisks(await assetStatus("robot", a), false), []);
+    assert.deepEqual(await check(), ["1 commit(s) no remote has"]);
+    await pushAsset(a);
+
+    // A commit on a branch that is not checked out, and a stash
+    s.g(a, "checkout", "-q", "-b", "try");
+    fs.appendFileSync(path.join(a, "robot.yaml"), "# try\n");
+    await commitAsset(a, "try");
+    s.g(a, "checkout", "-q", "main");
+    fs.appendFileSync(path.join(a, "robot.yaml"), "# stashed\n");
+    s.g(a, "stash", "-q");
+    assert.deepEqual(await check(), ["1 commit(s) no remote has", "1 stash(es)"]);
+    s.g(a, "stash", "drop", "-q");
+    s.g(a, "branch", "-q", "-D", "try");
+    assert.deepEqual(await check(), []);
+
+    // A remote that is gone, and one that never answers
+    fs.renameSync(bare, `${bare}.gone`);
+    assert.match((await check()).join(), /^its remote could not be asked \(.*not known$/s);
+    s.g(a, "config", "core.sshCommand", "sleep 5 #");
+    await setRemote(a, "ssh://nobody@127.0.0.1/rover.git");
+    const t0 = Date.now();
+    assert.match((await check(300)).join(), /no answer in 0\.3 s/);
+    assert.ok(Date.now() - t0 < 4000, "does not wait for what git started");
+    assert.ok(fs.existsSync(path.join(a, "robot.yaml")), "checking deletes nothing");
   } finally {
     s.done();
   }

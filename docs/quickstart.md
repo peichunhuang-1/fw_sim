@@ -131,7 +131,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 - **每一行**顯示 branch（或 detached 的 commit）、未 commit 的檔案數、↑ 要推的、↓ 要拉的 commit 數，沒有 remote 時顯示 local only。
 - 點**世界**會在新視窗打開它並啟動；點**機器人**打開它的 `robot.yaml`，按 **+** 加進目前的世界。
 - 右鍵選單：Fetch、Pull（只做 fast-forward：有未 commit 的修改或兩邊歷史分岔時會拒絕，請用 git 自己 merge）、Push、Set the remote URL…、Commit changes…、Discard changes…（問兩次）、Switch branch, tag or commit…、History…、Tag…、Delete…。標題列的按鈕可以一次 Fetch 全部。
-- **Delete** 前會列出會失去的東西：未 commit 的修改、remote 沒有的 commit、沒有 remote（這是唯一的一份）、目前的世界正在用它。
+- **Delete**：每一行右邊的垃圾桶按鈕（右鍵選單也有），只刪這台電腦上的資料夾，不動 remote。按下先確認一次，接著向 remote 查詢現況（最多等 20 秒）；remote 已有全部內容就直接刪除，否則列出會失去的東西，再確認一次：未 commit 的修改、remote 沒有的 commit（所有本地 branch）、stash、沒有 remote 或不是 git repo（這是唯一的一份）、remote 連不上而無法比對、目前的世界正在用它。
 - GitHub Free 的 LFS 每月 10 GiB 儲存加 10 GiB 下載，用完時 Push 或 Clone 的錯誤會直接說明。
 
 ### 範例 rover 有什麼
