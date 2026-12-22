@@ -15,6 +15,7 @@ import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
 import { WorldController, bootError } from "../src/world_controller";
+import { missingText, waitingText } from "../src/world_client";
 import { loadWorld } from "../src/world_file";
 import { settings } from "./vscode_stub";
 
@@ -360,6 +361,59 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
   assert.deepEqual(calls, ["upsert_object plant"]);
   assert.equal(a.length + b.length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("lockstep that stands still says what it waits for, and a box that ended is not one that never came", async () => {
+  let send: (m: unknown) => void = () => undefined;
+  const server = net.createServer((s) => {
+    send = (m) => s.write(`${JSON.stringify(m)}\n`);
+    s.on("error", () => undefined);
+    s.on("data", (d) => {
+      for (const l of d.toString().split("\n").filter(Boolean)) {
+        const r = JSON.parse(l) as { id: number };
+        send({ id: r.id, ok: true, mode: "lockstep", instances: [], launches: [], refused: [], paused: false });
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const runtime = {
+    kind: "isaac",
+    label: "fake",
+    usesDocker: true,
+    endpoint: () => ({ host: "127.0.0.1", port: (server.address() as net.AddressInfo).port }),
+    followLogs: () => undefined,
+    isRunning: async () => true,
+    inspect: async () => ({ available: true, needsPrepare: false, running: true, containerState: "running" }),
+  };
+  const ctl = new WorldController("", { appendLine: () => undefined } as never, () => [], runtime as never);
+  const got = async (m: unknown) => {
+    const changed = new Promise((r) => ctl.once("change", r));
+    send(m);
+    await changed;
+  };
+  try {
+    await ctl.refresh();
+    const tick = { event: "tick", k: 1, t_ns: 1, rtf: 0, paused: false };
+    await got({ ...tick, waiting: ["drive (it has ended)", "io (no hello yet)"] });
+    assert.equal(waitingText(ctl.state.status), "waiting for drive (it has ended), io (no hello yet)");
+    await got({ ...tick, paused: true, waiting: [] });
+    assert.equal(waitingText(ctl.state.status), "");
+    await got({ ...tick, waiting: ["an fw launch"] });
+    await got({ event: "mode", mode: "realtime" });
+    assert.equal(ctl.state.status?.mode, "realtime");
+    assert.equal(waitingText(ctl.state.status), "");
+    await got(tick); // a world from before: it does not say
+    assert.equal(waitingText(ctl.state.status), "");
+  } finally {
+    ctl.dispose();
+    server.close();
+  }
+  const l = { launch: "L", ns: "r1", boxes: ["drive", "io"], joined: [], missing: ["drive", "io"] };
+  assert.equal(missingText(l), "No hello yet from drive, io.");
+  assert.equal(
+    missingText({ ...l, left: ["drive"] }),
+    "drive said hello and has ended: fw's output says why.\nNo hello yet from io.",
+  );
 });
 
 test("while the first pictures compile their shaders the state says so and a request waits instead of failing", async () => {

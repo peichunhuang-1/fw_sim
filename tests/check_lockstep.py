@@ -11,6 +11,7 @@ and reporting it in `cmds`. It expects:
   - every message `sent` counts arrives (reliable), stamped with the step's time
   - the world waits while the box holds back its done
   - a reset with ready.cmds starts a new epoch at step 0
+  - after the bye the world goes back to realtime by itself (when it was opened so)
 Exit status 0 when everything holds.
 """
 
@@ -49,8 +50,16 @@ def main():
     def on_data(topic):
         def cb(m):
             got[topic] += 1
-            s = st["step"]
-            if s and m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec > s["t_ns"] + 2_000_000:
+            s, w = st["step"], st["world"]
+            # Not beside the last step of an earlier launch: /fw_sim/step is transient_local, and the world has gone on
+            # in realtime since
+            if (
+                s
+                and w
+                and w["mode"] == "lockstep"
+                and s["epoch"] == w["epoch"]
+                and m.header.stamp.sec * 1_000_000_000 + m.header.stamp.nanosec > s["t_ns"] + 2_000_000
+            ):
                 st["bad_stamp"] += 1  # data from a step the world should not have taken yet
 
         return cb
@@ -170,12 +179,15 @@ def main():
     if st["bad_stamp"]:
         problems.append(f"{st['bad_stamp']} message(s) stamped after the step the box was handling")
 
-    k = st["step"]["k"]  # hold back the done: the world must wait
-    spin(lambda: False, 1.0)
+    k = st["step"]["k"]  # hold back the done: the world must wait, and says for whom
+    spin(lambda: False, 1.5)
+    waiting = request(a.port, "status").get("waiting")
+    if waiting != [f"ctl (step {k} not done)"]:
+        problems.append(f"the world does not say that it waits for ctl's done of step {k}: {waiting}")
     if st["step"]["k"] != k:
         problems.append(f"the world stepped from {k} to {st['step']['k']} without the box's done")
     else:
-        print(f"held back the done for 1 s: the world waited at step {k}")
+        print(f"held back the done for 1.5 s: the world waited at step {k}")
 
     st["control"].clear()
     request(a.port, "reset")
@@ -204,7 +216,20 @@ def main():
             problems.append(f"the new epoch starts at step {s['k']} with {s['sent']}, want step 0 with nothing")
 
     hello_pub.publish(String(data=json.dumps({**base, "op": "bye"})))
-    spin(lambda: False, 0.5)
+    spin(lambda: False, 1.0)
+    waiting = request(a.port, "status").get("waiting")
+    if waiting != ["an fw launch"]:
+        problems.append(f"without its launch the world does not say that it waits for one: {waiting}")
+    if opened == "realtime":  # nobody steps it any more: it goes on by itself, from where it is
+        if not spin(lambda: st["world"]["mode"] == "realtime", 5):
+            problems.append("the world stayed in lockstep after its only launch had ended")
+        else:
+            t0 = request(a.port, "status")["t_ns"]
+            spin(lambda: False, 1.0)
+            t1 = request(a.port, "status")["t_ns"]
+            print(f"after the bye: back in realtime, {(t1 - t0) / 1e9:.2f} s simulated in the next 1 s")
+            if t1 - t0 < 200_000_000:
+                problems.append(f"back in realtime, but it hardly runs: {t1 - t0} ns in 1 s")
     node.destroy_node()
     rclpy.shutdown()
     for pr in problems:

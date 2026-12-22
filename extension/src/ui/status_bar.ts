@@ -2,6 +2,7 @@
 
 import * as vscode from "vscode";
 import { formatSeconds } from "../shared/format";
+import { waitingText } from "../world_client";
 import { WorldController } from "../world_controller";
 
 export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
@@ -13,7 +14,7 @@ export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
     if (s.phase === "running" && s.compiling) {
       bar.text = `$(loading~spin) sim${tag} compiling shaders (first time)`;
     } else if (s.phase === "running" && s.status) {
-      bar.text = `$(globe) sim${tag} ${s.status.paused ? "paused" : `${s.status.rtf.toFixed(2)}×`} ${formatSeconds(s.status.t_ns)}`;
+      bar.text = `$(globe) sim${tag} ${s.status.paused ? "paused" : waitingText(s.status) || `${s.status.rtf.toFixed(2)}×`} ${formatSeconds(s.status.t_ns)}`;
     } else {
       bar.text = `$(globe) sim${tag} ${s.phase === "no-image" ? "no image" : s.phase}`;
     }

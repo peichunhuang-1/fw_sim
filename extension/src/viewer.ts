@@ -16,7 +16,7 @@ import { createNonce } from "./shared/webview_html";
 import type { HostToViewerMessage, ViewCamera, ViewerStats, ViewerToHostMessage } from "./shared/webview_protocol";
 import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
-import type { ViewFrameStats } from "./world_client";
+import { waitingText, type ViewFrameStats } from "./world_client";
 import type { WorldController } from "./world_controller";
 
 export type { ViewCamera, ViewerStats };
@@ -191,7 +191,7 @@ export class ViewerPanel {
       return;
     }
     if (this.client) {
-      this.say(this.ctl.state.status?.paused ? "paused" : "", true);
+      this.say(this.ctl.state.status?.paused ? "paused" : waitingText(this.ctl.state.status), true);
       return;
     }
     if (!this.starting && !this.retry) void this.start();

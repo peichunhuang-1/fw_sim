@@ -151,6 +151,7 @@ class WorldServer:
         self.dt_ns = round(self.dt * 1e9)
         self.render_every = max(1, round(args.render_dt / self.dt)) if args.render_dt else None
         self.mode: str = args.mode
+        self.opened_mode: str = args.mode
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
@@ -275,7 +276,7 @@ class WorldServer:
         if not self.reset_wait.pending:
             want = self.participants.takes_mode(m, self.mode, self.ros.node_names())
             if want:
-                self.switch_mode(want, m.get("launch"))
+                self.switch_mode(want, f"launch {m.get('launch')} said hello in {want}")
             elif self.participants.takes_mode(m, self.mode, {m.get("node")}) and text not in (h[1] for h in self.held):
                 self.held.append((time.monotonic(), text))
         line = self.participants.hello(m, self.mode, self.instances.namespaces(), time.monotonic())
@@ -376,9 +377,23 @@ class WorldServer:
         if finished:
             self.finish_reset()
 
-    def switch_mode(self, mode: str, launch: Any) -> None:
+    def waiting_for(self) -> list[str]:
+        """What lockstep stands still for now, for the extension; empty: it runs, or a person paused it."""
+        if self.mode != "lockstep" or self.paused or self.reset_wait.pending:
+            return []
+        return self.gate.waiting_for(self.participants.launches, self.k, self.cmd_received(), time.monotonic())
+
+    def leave_idle_mode(self, now: float) -> None:
+        """Back to the mode the world was opened in, once no launch takes part any more."""
+        if self.reset_wait.pending:
+            return
+        mode = self.participants.idle_mode(self.mode, self.opened_mode, now)
+        if mode:
+            self.switch_mode(mode, "no fw launch takes part any more")
+
+    def switch_mode(self, mode: str, why: str) -> None:
         old, self.mode = self.mode, mode
-        self.log(f"mode: {old} -> {mode} (launch {launch} said hello in {mode})")
+        self.log(f"mode: {old} -> {mode} ({why})")
         if mode == "lockstep":
             self.epoch += 1
             self.finish_reset(announce=False)
@@ -547,6 +562,7 @@ class WorldServer:
             "t_ns": self.t_ns,
             "epoch": self.epoch,
             "resetting": self.reset_wait.pending,
+            "waiting": self.waiting_for(),
             "physics_dt": self.dt,
             "render_dt": (self.render_every or 0) * self.dt,
             "rtf_target": self.args.rtf,
@@ -831,6 +847,7 @@ class WorldServer:
                         "t_ns": self.t_ns,
                         "rtf": round(self.rtf, 3),
                         "paused": self.paused,
+                        "waiting": self.waiting_for(),
                         "step_ms": round(self.step_ms, 3),
                         "render_ms": round(self.render_ms, 2),
                         "views": self.views.take_stats(now - start),
@@ -854,6 +871,7 @@ class WorldServer:
             now = time.monotonic()
             self.measure(now)
             self.prune(now)
+            self.leave_idle_mode(now)
             if self.held:
                 self.retry_held(now)
             self.views.tick(now)

@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
+WAITING_AFTER_S = 1.0  # a step that takes longer is told to the person (LockstepGate.waiting_for)
+
 
 class ResetWait:
     def __init__(self, timeout: float = 10.0) -> None:
@@ -118,8 +120,11 @@ class LockstepGate:
         out: list[str] = []
         for launch, info in sorted(launches.items()):
             missing = info["boxes"] - info["joined"]
-            if missing:
-                out.append(f"launch {launch}: no hello yet from {', '.join(sorted(missing))}")
+            left = missing & info.get("left", set())
+            if left:
+                out.append(f"launch {launch}: {', '.join(sorted(left))} said hello and has ended")
+            if missing - left:
+                out.append(f"launch {launch}: no hello yet from {', '.join(sorted(missing - left))}")
         links: dict[tuple[str, str], list[int | None]] = {}
         cmds: dict[str, int] = {}
         for launch, info in sorted(launches.items()):
@@ -155,6 +160,25 @@ class LockstepGate:
         still waiting on before step k+1; empty when it may step."""
         out, _ = self._inspect(launches, k, cmd_received)
         return out
+
+    def waiting_for(self, launches: dict[str, Any], k: int, cmd_received: dict[str, int], now: float) -> list[str]:
+        """What a person is told the world stands still for ("waiting for ..."); empty when it steps. A box that is not
+        there is told at once: the world then steps only at each timeout. The rest (a box that has not answered, a
+        message on its way) belongs to every step, and is told once it takes longer than WAITING_AFTER_S."""
+        if not launches:
+            return ["an fw launch"]
+        out: list[str] = []
+        for info in (launches[x] for x in sorted(launches)):
+            for box in sorted(info["boxes"] - info["joined"]):
+                out.append(f"{box} (it has ended)" if box in info.get("left", set()) else f"{box} (no hello yet)")
+        if out or now - self.waited_since < WAITING_AFTER_S:
+            return out
+        for launch in sorted(launches):
+            for box in sorted(launches[launch]["joined"]):
+                d = self.dones.get((launch, box))
+                if not d or d.get("k") != k:
+                    out.append(f"{box} (step {k} not done)")
+        return out or self.blockers(launches, k, cmd_received)
 
     def may_step(
         self,

@@ -135,7 +135,7 @@ class GenericWorldServer:
         self.geo_origin = world_ir["geo_origin"]
         self.render_every = max(1, round(cfg.render_dt / self.dt)) if cfg.render_dt else None
         self.rtf_target = float(cfg.rtf)
-        self.mode = cfg.mode
+        self.mode = self.opened_mode = cfg.mode
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
@@ -254,7 +254,7 @@ class GenericWorldServer:
         if not self.reset_wait.pending:
             want = self.participants.takes_mode(m, self.mode, self.ros.node_names())
             if want:
-                self.switch_mode(want, m.get("launch"))
+                self.switch_mode(want, f"launch {m.get('launch')} said hello in {want}")
         line = self.participants.hello(m, self.mode, self.backend.namespaces(), time.monotonic())
         if line:
             self.log(line, "warn" if "refused" in line else "info")
@@ -277,9 +277,23 @@ class GenericWorldServer:
         if line:
             self.log(line, "warn")
 
-    def switch_mode(self, mode: str, launch: Any) -> None:
+    def waiting_for(self) -> list[str]:
+        """What lockstep stands still for now, for the extension; empty: it runs, or a person paused it."""
+        if self.mode != "lockstep" or self.paused or self.reset_wait.pending:
+            return []
+        return self.gate.waiting_for(self.participants.launches, self.k, self._received_counts(), time.monotonic())
+
+    def leave_idle_mode(self, now: float) -> None:
+        """Back to the mode the world was opened in, once no launch takes part any more."""
+        if self.reset_wait.pending:
+            return
+        mode = self.participants.idle_mode(self.mode, self.opened_mode, now)
+        if mode:
+            self.switch_mode(mode, "no fw launch takes part any more")
+
+    def switch_mode(self, mode: str, why: str) -> None:
         old, self.mode = self.mode, mode
-        self.log(f"mode: {old} -> {mode} (launch {launch} said hello in {mode})")
+        self.log(f"mode: {old} -> {mode} ({why})")
         if mode == "lockstep":
             self.epoch += 1
             self.finish_reset(announce=False)
@@ -343,6 +357,7 @@ class GenericWorldServer:
             "t_ns": self.t_ns,
             "epoch": self.epoch,
             "resetting": self.reset_wait.pending,
+            "waiting": self.waiting_for(),
             "physics_dt": self.dt,
             "render_dt": (self.render_every or 0) * self.dt,
             "rtf_target": self.rtf_target,
@@ -527,6 +542,7 @@ class GenericWorldServer:
                     "t_ns": self.t_ns,
                     "rtf": round(self.rtf, 3),
                     "paused": self.paused,
+                    "waiting": self.waiting_for(),
                     "step_ms": round(self.step_ms, 3),
                     "render_ms": round(self.render_ms, 2),
                     "views": views,
@@ -553,6 +569,7 @@ class GenericWorldServer:
             self.control.poll(self.handle)
             now = time.monotonic()
             self._prune_participants(now)
+            self.leave_idle_mode(now)
             self.measure(now)
             self._tick_views(now)
             if self.reset_wait.pending:
