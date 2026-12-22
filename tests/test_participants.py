@@ -75,6 +75,36 @@ class Hello(unittest.TestCase):
         self.assertIsNone(p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 0))  # already gone
 
 
+class Leaving(unittest.TestCase):
+    def test_a_box_that_ended_is_told_from_one_that_never_came(self):
+        p = Participants()
+        boxes = ("drive", "io", "ctl")
+        for b in ("drive", "io"):
+            p.hello(hello(b, boxes=boxes), "realtime", {"r1"}, 0)
+        p.hello(hello("drive", boxes=boxes, op="bye"), "realtime", {"r1"}, 0)
+        snap = p.snapshot()["launches"][0]
+        self.assertEqual((snap["missing"], snap["left"]), (["ctl", "drive"], ["drive"]))
+        p.hello(hello("drive", boxes=boxes), "realtime", {"r1"}, 0)  # started again
+        self.assertEqual(p.snapshot()["launches"][0]["left"], [])
+        p.prune({"/r1/io"}, 1)
+        p.prune({"/r1/io"}, 3.5)  # drive crashed: no bye
+        self.assertEqual(p.snapshot()["launches"][0]["left"], ["drive"])
+
+    def test_the_mode_goes_back_once_no_launch_took_part_for_3s(self):
+        p = Participants()
+        p.hello(hello("sense"), "realtime", {"r1"}, 0)
+        self.assertIsNone(p.idle_mode("lockstep", "realtime", 0))
+        p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 10)
+        self.assertIsNone(p.idle_mode("lockstep", "realtime", 10))
+        self.assertIsNone(p.idle_mode("lockstep", "realtime", 12.9))
+        p.hello(hello("sense"), "realtime", {"r1"}, 12.9)  # launched again at once: it counts anew after that
+        self.assertIsNone(p.idle_mode("lockstep", "realtime", 13.5))
+        p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 20)
+        self.assertIsNone(p.idle_mode("lockstep", "realtime", 20))
+        self.assertEqual(p.idle_mode("lockstep", "realtime", 23), "realtime")
+        self.assertIsNone(p.idle_mode("lockstep", "lockstep", 30))  # opened in lockstep: it stays
+
+
 class Prune(unittest.TestCase):
     def test_gone_node_dropped_after_3s(self):
         p = Participants()

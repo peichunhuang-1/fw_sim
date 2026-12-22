@@ -172,6 +172,49 @@ class ServerTest(unittest.TestCase):
         s.on_hello(hello("M", "realtime", node="/fw2/ctl"))
         self.assertEqual(s.mode, "realtime")
 
+    def test_a_world_whose_lockstep_launch_ended_goes_on_in_realtime(self):
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl"}
+        s.on_hello(hello("L", "lockstep"))
+        t = time.monotonic()
+        self.assertEqual(s.waiting_for(), [])  # the step has only just been published
+        s.gate.waited_since = t - 2
+        self.assertEqual(s.waiting_for(), ["ctl (step 0 not done)"])
+        s.on_hello(hello("L", "lockstep", op="bye"))
+        self.assertEqual(s.waiting_for(), ["an fw launch"])
+        s.handle({"cmd": "pause"})
+        self.assertEqual(s.waiting_for(), [])  # stands still because it is paused
+        s.leave_idle_mode(t)
+        self.assertEqual(s.mode, "lockstep")
+        epoch, k = s.epoch, s.k
+        s.leave_idle_mode(t + 3.1)
+        self.assertEqual((s.mode, s.epoch, s.k, s.paused), ("realtime", epoch, k, True))  # from where it stood
+        self.assertEqual(self.ros.worlds[-1]["mode"], "realtime")
+        self.assertIn({"event": "mode", "mode": "realtime"}, self.events)
+
+    def test_the_loop_runs_on_after_the_launch(self):
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl"}
+        s.on_hello(hello("L", "lockstep"))
+        s.on_hello(hello("L", "lockstep", op="bye"))
+        s.next_prune = float("inf")
+        end = time.monotonic() + 10
+        s.control.poll = lambda _h: setattr(s, "quit", s.k >= 5 or time.monotonic() > end)  # type: ignore
+        with contextlib.redirect_stdout(io.StringIO()):
+            s.run()
+        self.assertGreaterEqual(s.k, 5)
+
+    def test_waiting_names_the_box_that_ended_while_the_others_go_on(self):
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl", "/fw/io"}
+        for box in ("ctl", "io"):
+            m = {**json.loads(hello("L", "lockstep", box=box, node=f"/fw/{box}")), "boxes": ["ctl", "io", "log"]}
+            s.on_hello(json.dumps(m))
+        s.on_hello(hello("L", "lockstep", op="bye"))
+        self.assertEqual(s.waiting_for(), ["ctl (it has ended)", "log (no hello yet)"])
+        s.leave_idle_mode(time.monotonic() + 60)
+        self.assertEqual(s.mode, "lockstep")  # io still takes part
+
     def test_garbage_messages_are_logged_not_fatal(self):
         s = self.srv
         for f in (s.on_hello, s.on_status, s.on_done):

@@ -2,6 +2,7 @@
 // hellos the world refused, with the reason (the protocol asks the world to show it).
 
 import * as vscode from "vscode";
+import { missingText } from "../world_client";
 import { WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
@@ -22,14 +23,18 @@ export class LaunchesView extends ReactiveTreeProvider<LaunchItem> {
           `launch ${l.launch}`,
           {
             description: `${l.ns} · ${l.joined.length}/${l.boxes.length} boxes`,
-            iconPath: new vscode.ThemeIcon(l.missing.length ? "loading~spin" : "pass-filled"),
-            tooltip: l.missing.length ? `waiting for hello from ${l.missing.join(", ")}` : "every box has said hello",
+            iconPath: new vscode.ThemeIcon(
+              l.left?.length ? "warning" : l.missing.length ? "loading~spin" : "pass-filled",
+            ),
+            tooltip: missingText(l) || "every box has said hello",
           },
           l.boxes.map(
             (b) =>
               new LaunchItem(b, {
-                description: l.joined.includes(b) ? "joined" : "no hello yet",
-                iconPath: new vscode.ThemeIcon(l.joined.includes(b) ? "check" : "circle-outline"),
+                description: l.joined.includes(b) ? "joined" : l.left?.includes(b) ? "ended" : "no hello yet",
+                iconPath: new vscode.ThemeIcon(
+                  l.joined.includes(b) ? "check" : l.left?.includes(b) ? "warning" : "circle-outline",
+                ),
               }),
           ),
         ),

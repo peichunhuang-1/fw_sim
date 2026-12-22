@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
 import { effectiveAssetsRoot } from "../assets/store";
 import { readConfig } from "../config";
+import { missingText } from "../world_client";
 import { WorldController } from "../world_controller";
 
 /** One section's own provider: the seven of them are synchronous ReactiveTreeProviders. */
@@ -128,9 +129,11 @@ function launchNotes(ctl: WorldController): Note[] {
   for (const l of launches) {
     if (l.missing.length) {
       out.push({
-        level: "info",
-        text: `launch ${l.launch}: waiting for ${count(l.missing.length, "box", "boxes")}`,
-        detail: `No hello yet from ${l.missing.join(", ")}.`,
+        level: l.left?.length ? "warning" : "info",
+        text: l.left?.length
+          ? `launch ${l.launch}: ${l.left.join(", ")} ended`
+          : `launch ${l.launch}: waiting for ${count(l.missing.length, "box", "boxes")}`,
+        detail: missingText(l),
       });
     }
   }

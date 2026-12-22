@@ -259,7 +259,8 @@ robots:
 
 - 沒寫 mode 的圖是 realtime。realtime 的圖連上 lockstep 的世界時，世界從目前的狀態切回 realtime。
 - 已經有一個 launch 連在世界上時，另一種 mode 的 launch 會被拒絕（fw launches 顯示 *refused* 與原因），它的框不會啟動。
-- lockstep 的框都結束後，世界留在 lockstep、停在那一步，直到下一個 launch 連上。
+- lockstep 的 launch 結束 3 秒後，世界從目前的狀態回到 realtime，不會停在那裡；要停在最後的畫面就按 Pause。下一次 lockstep 的 launch 一樣從第 0 步開始。3 秒內就重新 launch 的話，世界還在 lockstep，會從停下的那一步接著跑。
+- 世界在等 fw 的時候（框還沒連上、已經結束，或一步處理超過 1 秒），World、狀態列和視角的 panel 會寫 *waiting for …* 和它在等誰。
 - 世界開機時是 realtime。World view 的 Mode 一行顯示目前的 mode。
 
 ## 常見錯誤
@@ -274,7 +275,7 @@ robots:
 | 機器人匯入失敗 | 看 log。常見原因：robot.yaml 格式錯、`model` 指的檔案不在資料夾內。 |
 | 跨電腦連不上 | 要在同一個網段；跨網段請設 `fwSim.discoveryServer`，fw 端也要設同一個。 |
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |
-| 世界停著不動（lockstep） | 上一個 lockstep 的 launch 已經結束，世界停在那一步等下一個；或 launch 的框還沒全部連上。 |
+| 世界幾乎不動、視角約 1 fps、顯示 *waiting for …*（lockstep） | 世界每一步都等 launch 的每個框。*it has ended*：那個框連上後又結束了（多半是啟動失敗），原因在 fw 的輸出；修好再重新 launch。*no hello yet*：框還沒連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
 | 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
 | 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。Isaac 上相機多時視角會降 fps，見「Isaac 的 render 成本」。 |

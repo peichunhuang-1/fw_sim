@@ -15,11 +15,14 @@ from typing import Any
 from . import protocol
 
 GONE_AFTER_S = 3.0
+IDLE_AFTER_S = 3.0  # without a launch this long, the world goes back to the mode it was opened in
 
 
 class Participants:
     def __init__(self) -> None:
-        self.launches: dict[Any, dict[str, Any]] = {}  # launch -> {"boxes": set, "joined": set, "ns": str}
+        # launch -> {"boxes": set, "joined": set, "left": set (joined once, then ended), "ns": str}
+        self.launches: dict[Any, dict[str, Any]] = {}
+        self.idle_since: float | None = None  # since when no launch takes part (idle_mode)
         self.nodes: dict[tuple[Any, Any], list[Any]] = {}  # (launch, box) -> [node, last time seen in the graph]
         self.refused: dict[
             tuple[Any, Any], dict[str, Any]
@@ -32,7 +35,7 @@ class Participants:
         if m.get("op") == "bye":
             self.refused.pop(key, None)
             if launch in self.launches and box in self.launches[launch]["joined"]:
-                self.drop(key)
+                self.drop(key, left=True)
                 return f"bye from {launch}/{box}"
             return None
         if m.get("op") != "hello":
@@ -46,9 +49,10 @@ class Participants:
             self.drop(key)
             return f"hello from {launch}/{box} refused: " + "; ".join(problems)
         self.refused.pop(key, None)
-        info = self.launches.setdefault(launch, {"boxes": set(), "joined": set(), "ns": m.get("ns")})
+        info = self.launches.setdefault(launch, {"boxes": set(), "joined": set(), "left": set(), "ns": m.get("ns")})
         info["boxes"] |= set(m.get("boxes") or [box])
         info["joined"].add(box)
+        info["left"].discard(box)
         if m.get("node"):
             self.nodes[key] = [m["node"], now]
         return f"hello from {launch}/{box} ({len(info['joined'])}/{len(info['boxes'])} of its launch)"
@@ -65,10 +69,24 @@ class Participants:
             return None  # another launch runs in this mode: the hello is refused (hello_problems says why)
         return want if m.get("node") in present else None
 
-    def drop(self, key: tuple[Any, Any]) -> None:
+    def idle_mode(self, mode: str, opened: str, now: float) -> str | None:
+        """The mode to go back to (the one the world was opened in) when no launch has taken part for IDLE_AFTER_S, or
+        None. A world left in lockstep has nobody to step it: it would stand still and look as if it ran. The delay
+        lets a launch that is started again at once, or a box that restarts, find the world as it was."""
+        if self.launches or mode == opened:
+            self.idle_since = None
+            return None
+        if self.idle_since is None:
+            self.idle_since = now
+        return opened if now - self.idle_since >= IDLE_AFTER_S else None
+
+    def drop(self, key: tuple[Any, Any], left: bool = False) -> None:
+        """left: the box took part and ended (a bye, or its node is gone), rather than being refused."""
         launch, box = key
         info = self.launches.get(launch)
         if info:
+            if left:
+                info["left"].add(box)
             info["joined"].discard(box)
             if not info["joined"]:
                 del self.launches[launch]
@@ -81,7 +99,7 @@ class Participants:
             if seen[0] in present:
                 seen[1] = now
             elif now - seen[1] > GONE_AFTER_S:
-                self.drop(key)
+                self.drop(key, left=True)
                 out.append(f"{key[0]}/{key[1]}: node {seen[0]} is gone; no longer waiting for it")
         for key, r in list(self.refused.items()):  # a refused box that went away is not news
             if r.get("node") and r["node"] not in present:
@@ -116,6 +134,7 @@ class Participants:
                     "boxes": sorted(info["boxes"]),
                     "joined": sorted(info["joined"]),
                     "missing": sorted(info["boxes"] - info["joined"]),
+                    "left": sorted(info["left"]),  # of the missing: said hello, then ended
                 }
                 for launch, info in sorted(self.launches.items())
             ],

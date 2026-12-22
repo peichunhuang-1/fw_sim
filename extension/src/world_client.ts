@@ -28,6 +28,7 @@ export interface LaunchInfo {
   boxes: string[];
   joined: string[];
   missing: string[];
+  left?: string[]; // of the missing: said hello, then ended
 }
 
 export interface RefusedHello {
@@ -53,6 +54,7 @@ export interface WorldStatus extends Participants {
   capabilities?: BackendCapabilities;
   objects?: Record<string, WorldObject>; // world.yaml's boxes
   paused: boolean;
+  waiting?: string[]; // what lockstep stands still for
   k: number;
   t_ns: number;
   epoch: number;
@@ -96,15 +98,41 @@ export interface ViewFrameStats {
   dropped?: number;
 }
 
+/** Which boxes of a launch are not there: those that ended, and those that never said hello. "" when all are. */
+export function missingText(l: LaunchInfo): string {
+  const left = l.left ?? [];
+  const none = l.missing.filter((b) => !left.includes(b));
+  return [
+    left.length ? `${left.join(", ")} said hello and has ended: fw's output says why.` : "",
+    none.length ? `No hello yet from ${none.join(", ")}.` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** "waiting for drive (it has ended)": lockstep stands still, or steps only at each timeout. "" while it runs. */
+export function waitingText(status: Pick<WorldStatus, "waiting" | "paused"> | undefined): string {
+  return status && !status.paused && status.waiting?.length ? `waiting for ${status.waiting.join(", ")}` : "";
+}
+
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
   | ({ event: "participants" } & Participants)
-  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean; views?: Record<string, ViewFrameStats> }
+  | {
+      event: "tick";
+      k: number;
+      t_ns: number;
+      rtf: number;
+      paused: boolean;
+      waiting?: string[];
+      views?: Record<string, ViewFrameStats>;
+    }
+  | { event: "mode"; mode: string }
   | { event: "reset" | "start"; epoch: number }
   | { event: "view"; name: string; open: boolean; why?: string };
 
-const WORLD_EVENT_KINDS = new Set(["log", "world", "participants", "tick", "reset", "start", "view"]);
+const WORLD_EVENT_KINDS = new Set(["log", "world", "participants", "tick", "reset", "start", "view", "mode"]);
 
 function isWorldEvent(m: unknown): m is WorldEvent {
   return (

@@ -2,6 +2,7 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
+import { waitingText } from "../world_client";
 import { ControllerState, WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
@@ -46,12 +47,16 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     if (!s.usesDocker && s.phase === "no-image") phase = "not installed: prepare environment";
     if (!s.usesDocker && s.phase === "pulling") phase = "installing environment";
     if (s.phase === "running" && s.compiling) phase = "compiling shaders for the first pictures (minutes, only once)";
+    const waiting = s.phase === "running" && !s.compiling ? waitingText(s.status) : "";
+    if (waiting) phase = waiting;
     const built = s.usesDocker && s.backend !== "isaac"; // MuJoCo / Genesis: an image built here, not pulled
     if (built && s.phase === "no-image") phase = "no image: build it first";
     if (built && s.phase === "pulling") phase = "building the image";
     top.push(
       new WorldTreeItem("World", phase, {
-        iconPath: new vscode.ThemeIcon(s.compiling ? "loading~spin" : s.status?.paused ? "debug-pause" : icon),
+        iconPath: new vscode.ThemeIcon(
+          s.compiling || waiting ? "loading~spin" : s.status?.paused ? "debug-pause" : icon,
+        ),
         tooltip: s.detail ?? phase,
         contextValue: `fwSim.world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
       }),
