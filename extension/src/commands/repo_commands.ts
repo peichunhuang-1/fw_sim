@@ -7,12 +7,12 @@ import * as vscode from "vscode";
 import {
   AssetKind,
   AssetStatus,
+  checkBeforeDelete,
   checkoutAsset,
   cloneAsset,
   commitAsset,
   createWorld,
   deleteAsset,
-  deleteRisks,
   discardAsset,
   enclosingRepo,
   fetchAsset,
@@ -234,11 +234,17 @@ export function registerRepoCommands(
 
   cmd("fwSim.repo.delete", "delete", async (arg) => {
     const s = repoOf(arg);
-    const risks = await deleteRisks(s, inUse(s));
     const text =
-      `Delete ${s.kind} ${s.name} (${s.dir})?` +
-      (risks.length ? `\n\nWhat would be lost:\n- ${risks.join("\n- ")}` : "\n\nIts remote has all its commits.");
+      `Delete ${s.kind} ${s.name} from this computer (${s.dir})?` +
+      (s.repo && s.remote ? `\n\nIt is compared with its remote (${s.remote}) first; the remote is not touched.` : "");
     if (!(await ui.confirm(text, "Delete"))) return;
+    const risks = await busy(`fw sim: checking ${s.name} before deleting it`, () =>
+      checkBeforeDelete(s.kind, s.dir, inUse(s)),
+    );
+    if (risks.length) {
+      const again = `Deleting ${s.kind} ${s.name} cannot be undone:\n- ${risks.join("\n- ")}\n\nDelete it anyway?`;
+      if (!(await ui.confirm(again, "Delete Anyway"))) return;
+    }
     await op("fw sim: deleting", async () => deleteAsset(s.kind, s.dir));
   });
 }

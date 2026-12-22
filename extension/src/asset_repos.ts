@@ -472,7 +472,47 @@ export async function setRemote(dir: string, url: string): Promise<void> {
   await git(dir, has ? ["remote", "set-url", "origin", url] : ["remote", "add", "origin", url]);
 }
 
-/** What deleting the folder would lose: said in the confirmation (empty: nothing). */
+/** Asks the remotes what they have now, for a deletion; why they could not be asked, or undefined. */
+async function askRemotes(dir: string, timeoutMs: number): Promise<string | undefined> {
+  const stop = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<string>((resolve) => {
+    timer = setTimeout(() => {
+      stop.abort();
+      resolve(`no answer in ${timeoutMs / 1000} s`); // not awaited: an ssh that git started can outlive it
+    }, timeoutMs);
+  });
+  const asked = execProcess("git", ["fetch", "-q", "--all", "--prune"], {
+    cwd: dir,
+    env: gitEnv(),
+    signal: stop.signal,
+    killSignal: "SIGTERM",
+  }).then(
+    (r) => (r.code === 0 ? undefined : explainGitError(r.stderr || r.stdout) || `git fetch ended with ${r.code}`),
+    (e: Error) => e.message,
+  );
+  try {
+    return await Promise.race([asked, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** What deleting the folder would lose, checked now: its remotes are asked first, not what the last fetch left. */
+export async function checkBeforeDelete(
+  kind: AssetKind,
+  dir: string,
+  inUse: boolean,
+  timeoutMs = 20_000,
+): Promise<string[]> {
+  const before = await assetStatus(kind, dir);
+  const why = before.repo && before.remote ? await askRemotes(dir, timeoutMs) : undefined;
+  const risks = await deleteRisks(await assetStatus(kind, dir), inUse);
+  if (why) risks.push(`its remote could not be asked (${why}): whether it has everything here is not known`);
+  return risks;
+}
+
+/** What deleting the folder would lose, as of the last fetch: said in the confirmation (empty: nothing). */
 export async function deleteRisks(s: AssetStatus, inUse: boolean): Promise<string[]> {
   const out: string[] = [];
   if (inUse) out.push(`the open world uses ${s.name}`);
@@ -482,7 +522,13 @@ export async function deleteRisks(s: AssetStatus, inUse: boolean): Promise<strin
   }
   if (s.changes) out.push(`${s.changes} changed file(s) not committed`);
   if (!s.remote) out.push("it has no remote: this is its only copy");
-  else if (s.unpushed) out.push(`${s.unpushed} commit(s) no remote has`);
+  else {
+    // The other branches' too, not only what is checked out
+    const n = Number((await gitOk(s.dir, ["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes"])) ?? 0);
+    if (n || s.unpushed) out.push(`${Math.max(n, s.unpushed)} commit(s) no remote has`);
+  }
+  const stashes = ((await gitOk(s.dir, ["stash", "list"])) ?? "").split("\n").filter(Boolean).length;
+  if (stashes) out.push(`${stashes} stash(es)`);
   return out;
 }
 
