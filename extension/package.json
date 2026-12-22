@@ -4,6 +4,7 @@
   "description": "The world side of the fw simulator protocol: Isaac Sim, Genesis, MuJoCo, and Mock headless worlds with Asset Libraries and Visual World Editor",
   "version": "0.2.0",
   "publisher": "fw",
+  "license": "GPL-3.0-only",
   "private": true,
   "engines": {
     "vscode": "^1.90.0",
@@ -981,7 +982,7 @@
     "test:genesis-e2e": "node esbuild.mjs && FW_SIM_E2E_BACKEND=genesis node --test dist/test/backend_e2e.test.js",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test",
     "e2e": "node esbuild.mjs && FW_SIM_E2E_SETTINGS='{\"containerName\":\"fw_sim_e2e\",\"controlPort\":47813,\"viewPort\":47840,\"rosDomainId\":79,\"renderDt\":0}' node dist/test/e2e.js",
-    "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository --skip-license"
+    "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",

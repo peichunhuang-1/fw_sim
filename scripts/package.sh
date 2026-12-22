@@ -13,7 +13,7 @@ import zipfile
 
 z = zipfile.ZipFile(sys.argv[1])
 names = set(z.namelist())
-need = ["dist/extension.js", "dist/world/fw_world/__init__.py", "dist/world/fw_world/authoring/spec/layout.md",
+need = ["dist/extension.js", "LICENSE.txt", "dist/THIRD_PARTY_NOTICES.txt", "dist/world/fw_world/__init__.py", "dist/world/fw_world/authoring/spec/layout.md",
         "dist/docker/Dockerfile.mujoco", "dist/docker/Dockerfile.genesis",
         "dist/world/fw_world/authoring/templates/room/world.yaml"]
 missing = [n for n in need if f"extension/{n}" not in names]
