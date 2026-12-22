@@ -77,6 +77,12 @@ export interface SimulatorRuntime {
   /** Returns the host robots root currently mounted/active in the running world, if applicable. */
   mountedRobotsRoot(config: WorldConfig): Promise<string | undefined>;
 
+  /** Whether the first pictures have shaders to compile: minutes in which the world answers nothing. */
+  shadersPending?(config: WorldConfig): Promise<boolean>;
+
+  /** Pictures came: the shaders are compiled, and later starts need not wait for them. */
+  noteShadersDone?(config: WorldConfig): Promise<void>;
+
   exitInfo?(config: WorldConfig): Promise<string>;
 
   dispose?(): void;

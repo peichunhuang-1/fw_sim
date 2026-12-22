@@ -161,6 +161,10 @@ export class ViewerPanel {
   }
 
   private say(text: string, live = false) {
+    // "connecting…" and "no answer" are what the compile looks like from here
+    if (this.ctl.state.compiling && this.ctl.running && !live && this.panel.visible) {
+      text = "compiling the shaders for the first pictures: several minutes, only the first time";
+    }
     const key = `${live}${text}`;
     if (key === this.said || !this.ready) return;
     this.said = key;
@@ -180,6 +184,10 @@ export class ViewerPanel {
             ? "another folder's world is running"
             : "the world is not running",
       );
+      return;
+    }
+    if (this.client && this.ctl.state.compiling) {
+      this.say("");
       return;
     }
     if (this.client) {

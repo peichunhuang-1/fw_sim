@@ -47,8 +47,12 @@ export function omniPerceptionMount(cacheDir: string): string[] {
 
 /** A start with no shader cache yet compiles the RTX shaders on Kit's worker threads: at least this many then. */
 export const COLD_START_THREADS = 8;
-/** The volume that holds the shader cache: absent, the start is a cold one. */
+/** The volume that holds the shader cache. Docker makes it as the first start begins, so that it is there does not
+ *  say the shaders are compiled: SHADERS_DONE_VOLUME does. */
 export const SHADER_CACHE_VOLUME = "fw_sim_cache_kit";
+/** An empty volume made once a world has shown pictures: the shaders of the image in its label are compiled. */
+export const SHADERS_DONE_VOLUME = "fw_sim_shaders_done";
+const SHADERS_IMAGE_LABEL = "fw_sim.image";
 
 /** Why a world's container died while booting, from its log, when Isaac crashed on the GPU: undefined otherwise.
  *  Seen on this kind of host (2026-11-28): the NVIDIA driver could not allocate host memory (NV_ERR_NO_MEMORY in
@@ -287,6 +291,22 @@ export class Docker {
 
   async volumeExists(name: string): Promise<boolean> {
     return (await this.run(["volume", "inspect", "--format", "{{.Name}}", name])).code === 0;
+  }
+
+  /** Whether an earlier world with `image` compiled its shaders to the end, and the cache is still there. */
+  async shadersDone(image: string): Promise<boolean> {
+    if (!(await this.volumeExists(SHADER_CACHE_VOLUME))) return false;
+    const format = `{{index .Labels "${SHADERS_IMAGE_LABEL}"}}`;
+    const r = await this.run(["volume", "inspect", "--format", format, SHADERS_DONE_VOLUME]);
+    return r.code === 0 && r.stdout.trim() === image;
+  }
+
+  async noteShadersDone(image: string): Promise<void> {
+    await this.run(["volume", "rm", SHADERS_DONE_VOLUME]); // another image's: a volume's label cannot be changed
+    await this.ok(
+      ["volume", "create", "--label", `${SHADERS_IMAGE_LABEL}=${image}`, SHADERS_DONE_VOLUME],
+      `docker volume create ${SHADERS_DONE_VOLUME}`,
+    );
   }
 
   async imageExists(image: string): Promise<boolean> {

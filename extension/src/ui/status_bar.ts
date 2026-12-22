@@ -10,7 +10,9 @@ export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
   const paint = () => {
     const s = ctl.state;
     const tag = s.backend === "isaac" ? "" : ` [${s.backend}]`;
-    if (s.phase === "running" && s.status) {
+    if (s.phase === "running" && s.compiling) {
+      bar.text = `$(loading~spin) sim${tag} compiling shaders (first time)`;
+    } else if (s.phase === "running" && s.status) {
       bar.text = `$(globe) sim${tag} ${s.status.paused ? "paused" : `${s.status.rtf.toFixed(2)}×`} ${formatSeconds(s.status.t_ns)}`;
     } else {
       bar.text = `$(globe) sim${tag} ${s.phase === "no-image" ? "no image" : s.phase}`;

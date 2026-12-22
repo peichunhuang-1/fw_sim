@@ -45,12 +45,13 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     let phase = s.phase === "running" && s.status?.paused ? "paused" : label;
     if (!s.usesDocker && s.phase === "no-image") phase = "not installed: prepare environment";
     if (!s.usesDocker && s.phase === "pulling") phase = "installing environment";
+    if (s.phase === "running" && s.compiling) phase = "compiling shaders for the first pictures (minutes, only once)";
     const built = s.usesDocker && s.backend !== "isaac"; // MuJoCo / Genesis: an image built here, not pulled
     if (built && s.phase === "no-image") phase = "no image: build it first";
     if (built && s.phase === "pulling") phase = "building the image";
     top.push(
       new WorldTreeItem("World", phase, {
-        iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
+        iconPath: new vscode.ThemeIcon(s.compiling ? "loading~spin" : s.status?.paused ? "debug-pause" : icon),
         tooltip: s.detail ?? phase,
         contextValue: `fwSim.world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
       }),

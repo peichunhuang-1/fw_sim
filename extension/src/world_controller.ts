@@ -32,6 +32,15 @@ export { WorldProblem };
 export type Phase =
   "unknown" | "no-image" | "pulling" | "stopped" | "starting" | "running" | "stopping" | "failed" | "elsewhere";
 
+/** While the first pictures compile their shaders the world answers nothing: how long a request waits then. */
+const COMPILE_TIMEOUT_MS = 15 * 60 * 1000;
+/** World ticks (one a second) with pictures in them before the shaders count as compiled: the first picture alone may
+ *  come before the rest of them. */
+const PICTURE_TICKS = 3;
+export const COMPILING_NOTE =
+  "Compiling the shaders for the first pictures: several minutes, only the first time with this Isaac Sim image. " +
+  "The world stands still and answers nothing meanwhile; Pause and Reset take effect once it is done.";
+
 export interface ControllerState {
   phase: Phase;
   detail?: string; // what is going on, or why it failed
@@ -52,6 +61,7 @@ export interface ControllerState {
   worldCandidates: string[]; // the world.yaml files of its folders
   started?: World; // the world as it was when the world started (what a running world was built from)
   applied?: string; // worldKey of what the running world has: world.yaml as it started, or as last applied
+  compiling?: boolean; // the first pictures' shaders are being compiled: the world answers nothing meanwhile
   worldChanged: boolean; // world.yaml changed while the world ran: applied at the next pause
 }
 
@@ -62,6 +72,8 @@ export class WorldController extends EventEmitter {
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
+  private shadersPending = false; // the first pictures of the running world have shaders to compile
+  private pictureTicks = 0;
   state: ControllerState;
 
   /** world.yaml picked when several of the window's folders have one (for this session) */
@@ -487,7 +499,9 @@ export class WorldController extends EventEmitter {
     }
     let status: WorldStatus;
     try {
-      status = await client.status();
+      this.pictureTicks = 0;
+      this.shadersPending = (await rt.shadersPending?.(config).catch(() => false)) ?? false;
+      status = await client.status(this.shadersPending ? COMPILE_TIMEOUT_MS : undefined);
     } catch (e) {
       client.close();
       throw e;
@@ -497,7 +511,7 @@ export class WorldController extends EventEmitter {
     client.on("close", () => {
       this.client = undefined;
       if (!this.stopping) {
-        this.set({ phase: "failed", detail: "lost the connection to the world server" });
+        this.set({ phase: "failed", compiling: false, detail: "lost the connection to the world server" });
         void this.refresh();
       }
     });
@@ -511,13 +525,30 @@ export class WorldController extends EventEmitter {
     }
     this.set({
       phase: "running",
-      detail: undefined,
+      ...this.compileState(Object.keys(status.open_views ?? {}).length > 0),
       status,
       capabilities: status.capabilities ?? DEFAULT_CAPABILITIES,
       instances: status.instances,
       participants: { launches: status.launches, refused: status.refused },
     });
     this.emit("attached", status);
+  }
+
+  /** What the state says of the shaders: compiling once a picture is asked for that needs them. */
+  private compileState(pictureAsked: boolean): Pick<ControllerState, "compiling" | "detail"> {
+    const compiling = this.shadersPending && pictureAsked;
+    return { compiling, detail: compiling ? COMPILING_NOTE : undefined };
+  }
+
+  private notePictures(views: Record<string, { fps: number }>) {
+    if (!this.shadersPending || !Object.values(views).some((v) => v.fps > 0)) return;
+    if (++this.pictureTicks < PICTURE_TICKS) return;
+    this.shadersPending = false;
+    this.log("the shaders are compiled: later starts are faster");
+    this.set(this.compileState(false));
+    this.runtime
+      .noteShadersDone?.(this.state.config)
+      .catch((err: unknown) => this.log(`noting that the shaders are compiled: ${errorMessage(err)}`));
   }
 
   private onEvent(e: WorldEvent) {
@@ -533,7 +564,10 @@ export class WorldController extends EventEmitter {
         status: { ...this.state.status, epoch: e.epoch, ...(e.event === "start" ? { k: 0, t_ns: 0 } : {}) },
       });
     }
-    if (e.event === "tick" && e.views) this.emit("viewStats", e.views);
+    if (e.event === "tick" && e.views) {
+      this.notePictures(e.views);
+      this.emit("viewStats", e.views);
+    }
     if (e.event === "tick" && this.state.status) {
       this.set({ status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused } });
     }
@@ -559,6 +593,7 @@ export class WorldController extends EventEmitter {
       this.logProc = undefined;
       this.set({
         phase: "unknown",
+        ...this.compileState(false),
         status: undefined,
         world: undefined,
         instances: [],
@@ -574,7 +609,11 @@ export class WorldController extends EventEmitter {
 
   async request<T = WorldStatus>(cmd: string, fields: Record<string, unknown> = {}, timeoutMs = 10000): Promise<T> {
     if (!this.client?.connected) throw new Error("the world is not running");
-    const r = await this.client.request<T>(cmd, fields, timeoutMs);
+    if (cmd === "open_view" && this.shadersPending && !this.state.compiling) {
+      this.log(COMPILING_NOTE);
+      this.set(this.compileState(true));
+    }
+    const r = await this.client.request<T>(cmd, fields, this.state.compiling ? COMPILE_TIMEOUT_MS : timeoutMs);
     if (isWorldStatus(r)) {
       this.set({ status: r, capabilities: r.capabilities ?? this.state.capabilities });
     }

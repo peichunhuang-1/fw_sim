@@ -8,15 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultAssetsRoot, effectiveAssetsRoot } from "../assets/store";
 import { defaultOmniPerceptionDir } from "../omniperception";
-import {
-  backendContainerRunArgs,
-  bootCrash,
-  BuildTracker,
-  COLD_START_THREADS,
-  Docker,
-  rosEnv,
-  SHADER_CACHE_VOLUME,
-} from "../docker";
+import { backendContainerRunArgs, bootCrash, BuildTracker, COLD_START_THREADS, Docker, rosEnv } from "../docker";
 import { WorldConfig } from "../settings";
 import { GENESIS_BOOT_TIMEOUT_MS, IN_CONTAINER } from "../shared/constants";
 import { errorMessage } from "../shared/format";
@@ -155,6 +147,14 @@ export class DockerIsaacRuntime extends DockerWorldRuntime {
     }
   }
 
+  async shadersPending(config: WorldConfig): Promise<boolean> {
+    return !(await this.docker.shadersDone(config.image));
+  }
+
+  async noteShadersDone(config: WorldConfig): Promise<void> {
+    await this.docker.noteShadersDone(config.image);
+  }
+
   async prepare(config: WorldConfig, onProgress: (p: PullProgress) => void, signal?: AbortSignal): Promise<void> {
     await this.docker.pull(config.image, onProgress, signal);
   }
@@ -171,10 +171,10 @@ export class DockerIsaacRuntime extends DockerWorldRuntime {
       `starting ${config.containerName} from ${config.image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION})`,
     );
     let run = withAssetsRoot(config);
-    if (config.cpuThreads < COLD_START_THREADS && !(await this.docker.volumeExists(SHADER_CACHE_VOLUME))) {
+    if (config.cpuThreads < COLD_START_THREADS && (await this.shadersPending(config))) {
       run = { ...run, cpuThreads: COLD_START_THREADS };
       onLog(
-        `no shader cache yet: this first start compiles the RTX shaders (minutes) on ${COLD_START_THREADS} threads; ` +
+        `the RTX shaders are not compiled yet: this start compiles them (minutes) on ${COLD_START_THREADS} threads; ` +
           `later starts use fwSim.cpuThreads (${config.cpuThreads})`,
       );
     }
@@ -182,7 +182,7 @@ export class DockerIsaacRuntime extends DockerWorldRuntime {
     await this.docker.start(run, worldDir, robotsRoot, world, ensureHostOmniPerceptionDir());
     const logProcess = this.followLogs(config, onLog, since);
     return {
-      detail: "Isaac Sim is booting (the first start compiles shaders: minutes)",
+      detail: "Isaac Sim is booting",
       bootTimeoutMs: ISAAC_BOOT_TIMEOUT_MS,
       logProcess,
       detectBootCrash: async () =>
