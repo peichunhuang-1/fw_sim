@@ -52,6 +52,8 @@ jobs:
         run: scripts/check.sh
       - name: every module imports
         run: .venv/bin/python tests/check_imports.py
+      - name: the .vsix a release would have
+        run: scripts/package.sh fw-sim-ci.vsix
 
   python39:
     name: Python 3.9 (requires-python)

@@ -6,7 +6,7 @@
 
 | Job | What it checks |
 |---|---|
-| checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff or pyright fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports |
+| checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff or pyright fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports, and `scripts/package.sh`: the `.vsix` a release would have |
 | Python 3.9 | `requires-python` is `>=3.9`: `pip install -e .`, every module imports, the unit tests (those that need an extra are skipped) |
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |
@@ -31,3 +31,15 @@ that touches what they cover:
 | `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency) | the same |
 
 Not tested anywhere: macOS (Metal), for want of a Mac.
+
+## A release
+
+fw_sim has a version of its own (`version` in `extension/package.json`), not fw's. Raise it in a pull request; after
+the merge, once `ci` has passed on `main`, tag the merge commit `vX.Y.Z-rc.N`, and `vX.Y.Z` when that one is good:
+
+```bash
+git tag -a v0.2.0-rc.1 -m "fw_sim 0.2.0-rc.1" && git push origin v0.2.0-rc.1
+```
+
+`.github/workflows/release.yml` checks the tag, packages the extension and publishes `fw-sim-<version>.vsix` with its
+install command. Actions > release > *Run workflow* is a dry run.
