@@ -1,7 +1,9 @@
-// Shared domain types used across world.yaml, robot.yaml, and the control channel.
+// Shared domain types used across world.yaml, robot.yaml, layout, runtimes, and the control channel.
+// Pure leaf module: must never import from higher-level directories (world/, runtime/, assets/, etc.).
 
 import { VIEW_MODES } from "./constants";
 
+export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
 
 export interface GeoOrigin {
@@ -28,6 +30,8 @@ export interface WorldObject {
   static?: boolean;
   mass?: number;
   collision?: CollisionMode;
+  on?: string; // world.yaml: stands on this object's top (its surface_height): z is worked out (world/layout.ts)
+  autoZ?: boolean; // world.yaml gave position as [x, y]: z from the asset's placement (world/layout.ts)
 }
 
 export type AssetScope = "project" | "global";
@@ -46,10 +50,79 @@ export interface WorldRobot {
 
 export type ViewMode = (typeof VIEW_MODES)[number];
 
-/** A spectator camera of the world's (the Views panel; world/fw_world/views.py). */
+/** A spectator camera of the world's (the Views panel; world/fw_world/views.py). A fixed one with free: the viewer
+ *  panel moves it with the mouse while the world runs (move_view), and world.yaml keeps its starting pose. */
 export type WorldView =
-  | { position: Vec3; look_at: Vec3; fov: number }
+  | { position: Vec3; look_at: Vec3; fov: number; free?: boolean }
   | { follow: string; link?: string; mode: ViewMode; offset: Vec3; look_at: Vec3; smooth: number; fov: number };
+
+/** What stands at each spot in a layout entry: an asset (with its own yaw), or any object as a template. */
+export interface LayoutItem {
+  asset?: string;
+  object?: WorldObject;
+}
+
+export interface AlongSpec extends LayoutItem {
+  path: Vec2[];
+  every: number; // m between items, along the path
+  start?: number; // m along the path of the first (every / 2)
+  count?: number; // at most this many
+  offset?: number; // m to the left of the path (negative: right)
+  yaw?: number; // degrees, added to the path's heading (0: the item's +X along the path)
+  both?: boolean; // also on the other side (-offset), turned 180°
+  spin?: number; // degrees added per item (trees that do not all look the same)
+  skip?: Vec2[]; // [from, to] m along the path left empty
+}
+
+export interface RoadSpec {
+  from: Vec2;
+  to: Vec2;
+  tile: string; // an asset whose length runs along its x
+  length?: number; // m a tile covers (its bbox x)
+  skip?: Vec2[];
+  yaw?: number;
+}
+
+export interface DoorSpec {
+  wall: "n" | "s" | "e" | "w";
+  at: number; // m along the wall from the room's centre (x for n/s, y for e/w)
+  width: number;
+  height: number;
+}
+
+export interface RoomSpec {
+  size: Vec2; // inside, m
+  height: number;
+  wall: number; // thickness, m (outside the inside size)
+  at: Vec2; // the room's centre
+  yaw: number;
+  color?: [number, number, number];
+  floor?: [number, number, number] | false; // a thin visual floor (default a wood colour)
+  doors: DoorSpec[];
+}
+
+export interface GridSpec extends LayoutItem {
+  origin: Vec2; // the first item's spot
+  count: [number, number];
+  step: Vec2;
+  yaw?: number;
+}
+
+export type LayoutEntry = { road: RoadSpec } | { along: AlongSpec } | { room: RoomSpec } | { grid: GridSpec };
+
+export type ContainerState = "none" | "running" | "exited" | "created" | "paused" | "restarting" | "dead" | "removing";
+
+export interface PullProgress {
+  layers: number;
+  done: number;
+  line: string;
+}
+
+/** World startup payload: its host folder (mounted at /scene) and compiled WorldIR JSON. */
+export interface WorldRun {
+  folder: string;
+  json: string;
+}
 
 export interface World {
   file: string; // absolute
@@ -64,6 +137,7 @@ export interface World {
   objects: Record<string, WorldObject>; // static/dynamic primitives, assets, files, or groups
   robots: Record<string, WorldRobot>; // instance name (its ROS namespace) -> which robot, where
   views: Record<string, WorldView>; // spectator cameras: no simulation, so they change at once, running or not
+  layout?: Record<string, LayoutEntry>; // roads, rows, rooms, grids standing for many objects (world/layout.ts)
 }
 
 export interface HardwareEntry {
@@ -91,7 +165,7 @@ export type BackendKind = "isaac" | "genesis" | "mujoco" | "mock" | "remote";
 
 export type TopologyEditMode = "in_place" | "rebuild_on_pause" | "restart_required";
 
-export type StreamTransportKind = "rtsp_h264" | "mjpeg_http";
+export type StreamTransportKind = "rtsp_h264" | "h264_http" | "mjpeg_http";
 
 export interface BackendCapabilities {
   lockstep: boolean;

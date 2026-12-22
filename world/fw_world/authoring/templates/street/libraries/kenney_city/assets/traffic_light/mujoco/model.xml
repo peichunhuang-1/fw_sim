@@ -1,0 +1,40 @@
+<mujoco model="traffic_light">
+  <compiler meshdir="." angle="radian"/>
+  <asset>
+    <mesh name="visual_0" file="visual_0.obj" inertia="shell"/>
+    <mesh name="visual_1" file="visual_1.obj" inertia="shell"/>
+    <mesh name="visual_2" file="visual_2.obj" inertia="shell"/>
+    <mesh name="visual_3" file="visual_3.obj" inertia="shell"/>
+    <mesh name="visual_4" file="visual_4.obj" inertia="shell"/>
+    <mesh name="visual_5" file="visual_5.obj" inertia="shell"/>
+    <mesh name="visual_6" file="visual_6.obj" inertia="shell"/>
+    <mesh name="visual_7" file="visual_7.obj" inertia="shell"/>
+    <mesh name="visual_8" file="visual_8.obj" inertia="shell"/>
+    <mesh name="visual_9" file="visual_9.obj" inertia="shell"/>
+    <mesh name="visual_10" file="visual_10.obj" inertia="shell"/>
+    <mesh name="visual_11" file="visual_11.obj" inertia="shell"/>
+    <mesh name="visual_12" file="visual_12.obj" inertia="shell"/>
+    <mesh name="visual_13" file="visual_13.obj" inertia="shell"/>
+    <mesh name="visual_14" file="visual_14.obj" inertia="shell"/>
+    <mesh name="visual_15" file="visual_15.obj" inertia="shell"/>
+  </asset>
+  <worldbody>
+    <geom name="visual_0" type="mesh" mesh="visual_0" rgba="0.387 0.419 0.516 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_1" type="mesh" mesh="visual_1" rgba="0.323 0.323 0.387 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_2" type="mesh" mesh="visual_2" rgba="0.677 0.710 0.839 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_3" type="mesh" mesh="visual_3" rgba="0.645 0.677 0.806 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_4" type="mesh" mesh="visual_4" rgba="0.548 0.581 0.710 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_5" type="mesh" mesh="visual_5" rgba="0.581 0.613 0.742 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_6" type="mesh" mesh="visual_6" rgba="0.516 0.548 0.645 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_7" type="mesh" mesh="visual_7" rgba="1.000 0.677 0.258 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_8" type="mesh" mesh="visual_8" rgba="1.000 0.613 0.226 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_9" type="mesh" mesh="visual_9" rgba="1.000 0.742 0.323 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_10" type="mesh" mesh="visual_10" rgba="0.484 0.516 0.613 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_11" type="mesh" mesh="visual_11" rgba="1.000 0.806 0.387 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_12" type="mesh" mesh="visual_12" rgba="0.613 0.645 0.742 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_13" type="mesh" mesh="visual_13" rgba="0.645 0.677 0.839 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_14" type="mesh" mesh="visual_14" rgba="0.581 0.613 0.710 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="visual_15" type="mesh" mesh="visual_15" rgba="1.000 0.806 0.355 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="collision" type="box" size="0.4704 0.3600 2.0600" pos="0 0 2.0600" rgba="1 0 0 0" group="3"/>
+  </worldbody>
+</mujoco>

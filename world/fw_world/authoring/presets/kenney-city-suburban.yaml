@@ -1,0 +1,17 @@
+# Kenney City Kit (Suburban) (CC0). 1 unit = 8 m, as the roads kit.
+#   fw-sim asset import-pack kenney_city-kit-suburban.zip --preset kenney-city-suburban --world <world> --lib kenney_city
+name: kenney-city-suburban
+title: Kenney City Kit (Suburban)
+url: https://kenney.nl/assets/city-kit-suburban
+author: Kenney (www.kenney.nl)
+license: CC0-1.0
+tags: [kenney, city, suburban]
+glob: "**/*.glb"
+scale: 8
+up: Y
+front: -Y
+defaults: { category: building, placement: floor, collision: box }
+rules:
+  - { match: "^(tree|planter)", category: nature, collision: convex_hull }
+  - { match: "^(driveway|path|fence-?low|grass)", category: ground, placement: ground, layer: 1, collision: none }
+  - { match: "^fence", category: street, collision: box }

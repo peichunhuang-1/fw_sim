@@ -28,9 +28,13 @@ def quat_axis(axis, deg):
 class ViewSpec(unittest.TestCase):
     def test_defaults(self):
         f = protocol.view_spec("top", {"position": [0, 0, 10]})
-        self.assertEqual((f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0))
+        self.assertEqual(
+            (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
+        )
         c = protocol.view_spec("chase", {"follow": "r1"})
-        self.assertEqual((c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0))
+        self.assertEqual(
+            (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
+        )
 
     def test_refused(self):
         bad = [
@@ -47,6 +51,22 @@ class ViewSpec(unittest.TestCase):
         for d, says in bad:
             with self.assertRaisesRegex(ValueError, says, msg=d):
                 protocol.view_spec("x", d)
+
+    def test_free(self):
+        f = protocol.view_spec("orbit", {"position": [0, 0, 10], "free": True})
+        self.assertTrue(f["free"])
+        self.assertFalse(protocol.view_spec("top", {"position": [0, 0, 10]})["free"])
+        with self.assertRaisesRegex(ValueError, "free is for a fixed view"):
+            protocol.view_spec("x", {"follow": "r1", "free": True})
+        with self.assertRaisesRegex(ValueError, "free must be true or false"):
+            protocol.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
+        move = protocol.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
+        self.assertEqual(move, {"position": [1.0, 2.0, 3.0], "look_at": [0.0, 0.0, 0.0]})
+        self.assertIsNone(protocol.view_move(f, "orbit", {"reset": True}))
+        with self.assertRaisesRegex(ValueError, "not free"):
+            protocol.view_move(protocol.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
+        with self.assertRaisesRegex(ValueError, "no view"):
+            protocol.view_move(None, "gone", {"reset": True})
 
     def test_in_the_world(self):
         w = protocol.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
@@ -80,7 +100,9 @@ class Pose(unittest.TestCase):
         np.testing.assert_allclose(up, [0, -1, 0], atol=1e-9)
 
     def test_world_ignores_the_rotation(self):
-        eye, target, _, _ = v.view_pose(self.follow("world", offset=[-3, 0, 1.5], look_at=[1, 0, 0]), ([5, 5, 0], quat_z(137)))
+        eye, target, _, _ = v.view_pose(
+            self.follow("world", offset=[-3, 0, 1.5], look_at=[1, 0, 0]), ([5, 5, 0], quat_z(137))
+        )
         np.testing.assert_allclose([eye, target], [[2, 5, 1.5], [6, 5, 0]])
 
     def test_safe_look(self):
@@ -130,6 +152,30 @@ class Rules(unittest.TestCase):
         self.assertEqual(v.lockstep_period(0.002, 2.0), 33)
         self.assertEqual(v.lockstep_period(0.1, None), 1)
 
+    def test_realtime_grid_rate_subdivides_camera_grid_without_beating(self):
+        # 20 Hz camera grid -> rides 20 Hz at <=39 fps, 40 Hz at 40..59, 60 Hz at 60
+        self.assertIsNone(v.realtime_grid_rate(20.0, 20.0, 1.0))
+        self.assertIsNone(v.realtime_grid_rate(20.0, 35.0, 1.0))
+        self.assertEqual(v.realtime_grid_rate(20.0, 40.0, 1.0), 40.0)
+        self.assertEqual(v.realtime_grid_rate(20.0, 60.0, 1.0), 60.0)
+        # 10 Hz / 15 Hz / 25 Hz / 60 Hz grids
+        self.assertEqual(v.realtime_grid_rate(10.0, 60.0, 1.0), 60.0)
+        self.assertEqual(v.realtime_grid_rate(15.0, 60.0, 1.0), 60.0)
+        self.assertEqual(v.realtime_grid_rate(25.0, 60.0, 1.0), 50.0)
+        self.assertIsNone(v.realtime_grid_rate(60.0, 60.0, 1.0))
+        # No camera grid or unpaced (rtf=0) falls back to wall-clock cadence
+        self.assertIsNone(v.realtime_grid_rate(None, 60.0, 1.0))
+        self.assertIsNone(v.realtime_grid_rate(20.0, 60.0, 0.0))
+        # Every 20 Hz camera render step must also be a 60 Hz subdivided spectator step (zero wasted renders)
+        dt = 0.002
+        rate = v.realtime_grid_rate(20.0, 60.0, 1.0)
+        assert rate is not None
+        cam_steps = {k for k in range(1, 501) if protocol.due(20.0, k, dt)}
+        view_steps = {k for k in range(1, 501) if protocol.due(rate, k, dt)}
+        self.assertEqual(len(cam_steps), 20)
+        self.assertEqual(len(view_steps), 60)
+        self.assertTrue(cam_steps.issubset(view_steps))
+
     def test_pacer_gives_way(self):
         p = v.Pacer()
         self.assertEqual(p.fps, v.FPS_START)
@@ -142,6 +188,48 @@ class Rules(unittest.TestCase):
         p.update(0.96, 1.0)  # in between: as it is
         self.assertEqual(p.fps, v.FPS_MAX)
         self.assertEqual(p.update(3.0, 0.0), v.FPS_UNPACED)  # rtf 0: no target to keep
+
+    def test_pacer_steps_on_the_camera_grid(self):
+        p = v.Pacer()
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 40.0)  # 30 -> the next whole step of the grid
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)
+        self.assertEqual(p.update(0.85, 1.0, quantum=20.0), 40.0)  # one step down, not 60 * 0.7 = 42
+        self.assertEqual(p.ceiling, 60.0)
+
+    def test_pacer_does_not_stutter_against_its_ceiling(self):
+        """Two RTX cameras at 20 Hz: 40 fps keeps up, 60 does not. It used to try 60 every 4 s (30-40 fps,
+        jittering); now it holds 40 and tries 60 again after 10, 20, 40, 80, 120 s."""
+        p = v.Pacer()
+        rates, probes = [], 0
+        for _ in range(300):  # five minutes, an update a second
+            rtf = 0.85 if p.fps >= 60.0 else 1.0
+            probes += rtf < 1.0
+            rates.append(p.update(rtf, 1.0, quantum=20.0))
+        self.assertEqual(probes, 6)  # at about 2, 13, 34, 75, 156, 277 s (it used to be every 4 s: ~60)
+        self.assertGreater(rates[30:].count(40.0) / len(rates[30:]), 0.95)
+
+    def test_pacer_forgets_a_ceiling_it_holds(self):
+        p = v.Pacer()
+        p.update(1.0, 1.0, quantum=20.0)
+        p.update(1.0, 1.0, quantum=20.0)
+        p.update(0.8, 1.0, quantum=20.0)  # 60 failed once (something else was busy)
+        for _ in range(v.Pacer.HOLD_START):
+            self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 40.0)  # held below it
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)  # tries it again, and holds it
+        for _ in range(v.Pacer.STABLE_S):
+            p.update(1.0, 1.0, quantum=20.0)
+        self.assertIsNone(p.ceiling)
+        self.assertEqual(p.backoff, v.Pacer.HOLD_START)
+
+    def test_pacer_climbs_back_after_a_moment_behind(self):
+        """A view opened (a stall of a second) at a rate it had kept: no ceiling, back up at once."""
+        p = v.Pacer()
+        for _ in range(10):
+            p.update(1.0, 1.0, quantum=20.0)
+        self.assertEqual(p.fps, 60.0)
+        p.update(0.8, 1.0, quantum=20.0)
+        self.assertEqual((p.fps, p.ceiling), (40.0, None))
+        self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)
 
     def test_turbo(self):
         t = v.turbo()

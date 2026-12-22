@@ -1,0 +1,15 @@
+# fw sim world (fw_world: 1): what fw_sim builds in the simulator. Edit it while the world is stopped or paused;
+# editing while it runs automatically pauses with a warning. Check it with `fw-sim world check world.yaml` and look
+# at it with `fw-sim world render world.yaml`; `fw-sim guide` shows how to build one (spec/conventions.md: Z up,
+# metres, yaw in degrees from +x, counter-clockwise; every asset's front faces -y at yaw 0).
+fw_world: 1
+name: world
+physics_dt: 0.002 # s, one physics step (fw's shortest period must not be shorter)
+geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488 } # where the world's (0, 0, 0) is on Earth (gps)
+ground: true # a ground plane at z = 0
+light: 1000 # the dome light's intensity
+layout: # roads, rows, rooms and grids of objects (fw-sim spec layout)
+objects: # <name>: { box: [x, y, z] | cylinder: [r, h] | sphere: r | asset: lib/id, position: [x, y(, z)], yaw: deg }
+robots: # <instance>: { robot: <robot.yaml name>, position: [x, y, z], yaw: deg } (the Robots view writes them)
+views:
+  overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5] }

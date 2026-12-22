@@ -1,8 +1,10 @@
 """views' warp kernels (imported only when a view opens: warp is in Isaac, not in the tests' image). Each writes a
 BGRA frame for the RTSP server (omni.kit.livestream.rtsp takes BGRA8 on the GPU), `s` times the source's size."""
 
+from typing import Any
+
 import numpy as np
-import warp as wp
+import warp as wp  # pyright: ignore[reportMissingImports]
 
 
 @wp.kernel
@@ -18,8 +20,13 @@ def rgba(src: wp.array3d(dtype=wp.uint8), dst: wp.array3d(dtype=wp.uint8), s: in
 
 
 @wp.kernel
-def depth(src: wp.array2d(dtype=wp.float32), lut: wp.array2d(dtype=wp.uint8), dst: wp.array3d(dtype=wp.uint8), s: int,
-          far: float):
+def depth(
+    src: wp.array2d(dtype=wp.float32),
+    lut: wp.array2d(dtype=wp.uint8),
+    dst: wp.array3d(dtype=wp.uint8),
+    s: int,
+    far: float,
+):
     """A depth image (m) in false colour (lut: 256 BGR colours, near to far); nothing (inf, nan, 0) black."""
     i, j = wp.tid()
     d = src[i // s, j // s]
@@ -44,16 +51,26 @@ def fill(dst: wp.array3d(dtype=wp.uint8), b: wp.uint8, g: wp.uint8, r: wp.uint8)
     dst[i, j, 3] = wp.uint8(255)
 
 
-def warm_up(device):
+def warm_up(device: Any) -> None:
     """Compile the kernels now (warp compiles at a kernel's first launch), not at a view's first frame."""
     out = wp.zeros((2, 2, 4), dtype=wp.uint8, device=device)
     wp.launch(rgba, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2, 4), dtype=wp.uint8, device=device), out, 1])
-    wp.launch(depth, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2), dtype=wp.float32, device=device),
-                                                         wp.zeros((256, 3), dtype=wp.uint8, device=device), out, 1, 1.0])
+    wp.launch(
+        depth,
+        dim=(2, 2),
+        device=device,
+        inputs=[
+            wp.zeros((2, 2), dtype=wp.float32, device=device),
+            wp.zeros((256, 3), dtype=wp.uint8, device=device),
+            out,
+            1,
+            1.0,
+        ],
+    )
     wp.launch(fill, dim=(2, 2), device=device, inputs=[out, wp.uint8(0), wp.uint8(0), wp.uint8(0)])
     wp.synchronize_device(device)
 
 
-def lut(device, colours):
+def lut(device: Any, colours: np.ndarray) -> Any:
     """The false-colour table on the device: colours (256, 3) RGB uint8, stored BGR."""
     return wp.array(np.ascontiguousarray(colours[:, ::-1]), dtype=wp.uint8, device=device)

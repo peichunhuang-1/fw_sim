@@ -50,6 +50,84 @@ class CoreHelpersTest(unittest.TestCase):
         self.assertIn(b"IDAT", png)
         self.assertTrue(png.endswith(b"IEND\xaeB`\x82"))
 
+    def test_parse_sps_codec_handles_3_and_4_byte_start_codes(self):
+        sps = bytes([0x67, 0x4D, 0x40, 0x1F, 0x95, 0x90])
+        pps = bytes([0x68, 0xEB, 0xE3, 0xCB])
+        stream4 = b"\x00\x00\x00\x01" + sps + b"\x00\x00\x00\x01" + pps
+        stream3 = b"\x00\x00\x01" + sps + b"\x00\x00\x01" + pps
+        self.assertEqual(frame_streamer.parse_sps_codec(stream4), "avc1.4d401f")
+        self.assertEqual(frame_streamer.parse_sps_codec(stream3), "avc1.4d401f")
+        self.assertIsNone(frame_streamer.parse_sps_codec(b"\x00\x00\x00\x01\x65\x88\x84"))
+
+    @unittest.skipUnless(frame_streamer.h264_available(), "PyAV libx264 not installed")
+    def test_h264_http_stream_emits_keyframe_for_late_client(self):
+        import urllib.request
+
+        srv = frame_streamer.FrameStreamServer("127.0.0.1", 0, transport="h264_http")
+        try:
+            self.assertEqual(srv.transport, "h264_http")
+            # Push 3 frames (odd size padded to even) so latest packet is a P-frame before client connects
+            img = np.zeros((65, 97, 3), dtype=np.uint8)
+            for i in range(3):
+                img[10:30, 10 + i * 5 : 30 + i * 5] = (200, 100, 40)
+                nbytes = srv.push_rgb(img, sync=True)
+                self.assertGreater(nbytes, 0)
+            self.assertEqual((srv.width, srv.height), (98, 66))
+            self.assertIsNotNone(srv.codec)
+            self.assertTrue((srv.codec or "").startswith("avc1."))
+
+            with urllib.request.urlopen(srv.url, timeout=3.0) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), frame_streamer.H264_MIME)
+                self.assertEqual(resp.headers.get("X-Video-Codec"), srv.codec)
+                hdr = resp.read(frame_streamer.H264_HDR.size)
+                flags, ts_us, length = frame_streamer.H264_HDR.unpack(hdr)
+                payload = resp.read(length)
+                self.assertEqual(flags & frame_streamer.H264_FLAG_KEY, frame_streamer.H264_FLAG_KEY)
+                self.assertGreater(ts_us, 0)
+                self.assertEqual(frame_streamer.parse_sps_codec(payload), srv.codec)
+        finally:
+            srv.close()
+
+    def test_view_manager_pacer_and_skip_export_state(self):
+        from fw_world.core.server import GenericWorldServer
+
+        class _NoExportBackend(MockBackend):
+            needs_render_state = False
+
+            def __init__(self) -> None:
+                super().__init__()
+                self.export_calls = 0
+
+            def export_state(self, t_ns: int):
+                self.export_calls += 1
+                return super().export_state(t_ns)
+
+        b = _NoExportBackend()
+        ir = protocol.world_spec(
+            {
+                "fw_world": 1,
+                "name": "pace_test",
+                "physics_dt": 0.01,
+                "objects": {},
+                "robots": {},
+                "views": {"overview": {"position": [-4, -4, 3], "look_at": [0, 0, 0.5]}},
+            }
+        )
+        srv = GenericWorldServer(b, ir, port=0, view_port=0, use_ros=False, paused=False)
+        try:
+            srv._open_view("overview", 64, 48)
+            self.assertEqual(b.export_calls, 0, "backends with needs_render_state=False must skip export_state")
+            fps0 = srv.views.pacer.fps
+            for _ in range(10):
+                srv.views.pace(1.0, 1.0)
+            self.assertGreater(srv.views.pacer.fps, fps0)
+            self.assertAlmostEqual(srv.views.pacer.fps, 60.0)
+            srv.views.pace(0.5, 1.0)
+            self.assertLess(srv.views.pacer.fps, 60.0)
+        finally:
+            srv.close()
+
 
 class MockBackendTest(unittest.TestCase):
     def _world_ir(self):
@@ -108,6 +186,96 @@ class MockBackendTest(unittest.TestCase):
         self.assertEqual(b.namespaces(), set())
         self.assertEqual(b.objects_spec(), {})
         b.shutdown()
+
+    def test_generic_server_resolves_robot_camera_views(self):
+        from fw_world.core.server import GenericWorldServer
+
+        b = MockBackend()
+        ir = self._world_ir()
+        recorded: list[tuple[dict, int, int]] = []
+        orig_render = b.render_view
+
+        def spy_render(spec, width, height, t_ns):
+            recorded.append((dict(spec), width, height))
+            return orig_render(spec, width, height, t_ns)
+
+        b.render_view = spy_render  # type: ignore[method-assign]
+        srv = GenericWorldServer(b, ir, port=0, view_port=0, use_ros=False)
+        try:
+            reply = srv._open_view("r1/front", None, None)
+            self.assertEqual(reply["kind"], "camera")
+            self.assertEqual(reply["width"], 64)
+            self.assertEqual(reply["height"], 48)
+            self.assertEqual(len(recorded), 1)
+            spec, w, h = recorded[0]
+            self.assertEqual((w, h), (64, 48))
+            self.assertEqual(spec["follow"], "r1")
+            self.assertEqual(spec["link"], "cam_link")
+            self.assertEqual(spec["mode"], "full")
+            with self.assertRaises(ValueError):
+                srv._open_view("r1/nonexistent", None, None)
+        finally:
+            srv.close()
+
+    def test_generic_server_free_view_moves_and_paused_renders(self):
+        """A free view moves with move_view (not written to the spec); paused, views render only when something
+        changed, and every DRAG_EVERY_S while the mouse moves one."""
+        from fw_world.core import server as core
+
+        b = MockBackend()
+        d = self._world_ir()
+        d["views"]["orbit"] = protocol.view_spec("orbit", {"position": [5, 0, 2], "free": True})
+        rendered: list[dict] = []
+        orig_render = b.render_view
+
+        def spy_render(spec, width, height, t_ns):
+            rendered.append(dict(spec))
+            return orig_render(spec, width, height, t_ns)
+
+        b.render_view = spy_render  # type: ignore[method-assign]
+        srv = core.GenericWorldServer(b, d, port=0, view_port=0, use_ros=False, paused=True)
+        try:
+            reply = srv._open_view("orbit", 64, 48)
+            self.assertEqual(reply["camera"]["free"], True)
+            self.assertEqual(reply["camera"]["position"], [5.0, 0.0, 2.0])
+            ov = srv.open_views["orbit"]
+            n = len(rendered)
+
+            # paused and nothing changed: no renders at all
+            for _ in range(5):
+                srv._tick_views(ov.last_push + 10.0)
+            self.assertEqual(len(rendered), n)
+
+            # moved: renders at the drag period, where the mouse put it; the spec stays world.yaml's
+            moved = srv.handle({"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]})
+            self.assertEqual(moved["position"], [0.0, 5.0, 2.0])
+            self.assertEqual(srv.views_spec["orbit"]["position"], [5.0, 0.0, 2.0])
+            now = ov.moved
+            srv._tick_views(now + core.DRAG_EVERY_S)
+            self.assertEqual(len(rendered), n + 1)
+            self.assertEqual(rendered[-1]["position"], [0.0, 5.0, 2.0])
+            self.assertEqual(rendered[-1]["look_at"], [0.0, 0.0, 1.0])
+            srv._tick_views(now + core.DRAG_EVERY_S + 1.0)
+            self.assertEqual(len(rendered), n + 1)  # clean again
+
+            # a scene change marks it dirty; a status request does not
+            srv.handle({"cmd": "status"})
+            self.assertFalse(ov.dirty)
+            srv.handle({"cmd": "update_object_pose", "name": "wall", "position": [3, 0, 0.5]})
+            self.assertTrue(ov.dirty)
+
+            # kept across a reopen, dropped when world.yaml changes the view, and a fixed view refuses moves
+            self.assertEqual(srv._open_view("orbit", 64, 48)["camera"]["position"], [0.0, 5.0, 2.0])
+            r = srv.handle({"cmd": "set_views", "views": {"orbit": {"position": [5, 0, 3], "free": True}}})
+            self.assertEqual(r["cameras"]["orbit"]["position"], [5.0, 0.0, 3.0])
+            srv.handle({"cmd": "move_view", "name": "orbit", "position": [1, 1, 1], "look_at": [0, 0, 0]})
+            srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})
+            self.assertEqual(srv._view_spec("orbit")["position"], [5.0, 0.0, 3.0])
+            srv.handle({"cmd": "set_views", "views": {"overview": {"position": [-4, -4, 3]}}})
+            with self.assertRaisesRegex(ValueError, "not free"):
+                srv.handle({"cmd": "move_view", "name": "overview", "position": [0, 0, 1], "look_at": [0, 0, 0]})
+        finally:
+            srv.close()
 
 
 if __name__ == "__main__":

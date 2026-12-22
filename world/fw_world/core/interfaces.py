@@ -16,7 +16,7 @@ from typing import Any, Literal
 import numpy as np
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
-StreamTransport = Literal["rtsp_h264", "mjpeg_http"]
+StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,23 @@ class BackendCapabilities:
     model_formats: tuple[str, ...] = (".urdf",)
     sensors: tuple[str, ...] = ("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar")
     particles: bool = False
+    # what becomes of an asset's model (fw-sim spec backends; spec/backends.md): the asset.yaml model key it loads,
+    # the mesh files it reads, whether colours and textures survive, how it makes collision shapes
+    asset_model_key: str = "default"
+    mesh_formats: tuple[str, ...] = ()
+    keeps_colors: str = "yes"
+    keeps_textures: str = "no"
+    collision_approx: str = ""
+
+    def assets_dict(self) -> dict[str, Any]:
+        return {
+            "asset_model_key": self.asset_model_key,
+            "model_formats": list(self.model_formats),
+            "mesh_formats": list(self.mesh_formats),
+            "keeps_colors": self.keeps_colors,
+            "keeps_textures": self.keeps_textures,
+            "collision_approx": self.collision_approx,
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +101,18 @@ class ViewFrame:
     """Rendered RGB image frame (HxWx3 uint8) with simulated timestamp."""
 
     rgb: np.ndarray
+    t_ns: int
+
+
+@dataclass
+class SensorFrame:
+    """One image of a robot's camera or depth sensor, rendered at simulated time `t_ns`.
+
+    camera: `data` is HxWx3 uint8 RGB. depth: `data` is HxW float32, metres to the image plane (inf: nothing seen).
+    """
+
+    kind: str
+    data: np.ndarray
     t_ns: int
 
 
@@ -176,11 +205,21 @@ class PhysicsEngine(ABC):
         """Return (position, quat_xyzw) of a robot link in world coordinates, or None."""
         return None
 
+    def sensor_entries(self, ns: str) -> dict[str, dict[str, Any]]:
+        """robot.yaml's sensor entries (name -> entry) of instance `ns`, or {} when it is not placed."""
+        return {}
+
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
+        """Ranges (m; inf: nothing within range_max) along `lidar`'s current scan rays (its frame) from robot
+        `ns`'s lidar `name` at the current physics state, or None when this engine cannot cast them."""
+        return None
+
 
 class RenderEngine(ABC):
     """Abstract rendering interface consuming `SceneState` (cameras, spectator views)."""
 
     render_backend_name: str = "unknown"
+    needs_render_state: bool = False
 
     @abstractmethod
     def apply_state(self, state: SceneState) -> None:
@@ -189,6 +228,20 @@ class RenderEngine(ABC):
     @abstractmethod
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         """Render one RGB frame (HxWx3 uint8) for a spectator view or robot camera."""
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        """Render robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now.
+
+        Default: a camera through `render_view` along its frame's +x; depth is not supported (None)."""
+        from .. import protocol
+        from .sensor_math import camera_view_spec
+
+        if entry["kind"] != "camera":
+            return None
+        m = protocol.camera_model(entry)
+        w, h = int(m["width"]), int(m["height"])
+        frame = self.render_view(camera_view_spec(ns, entry), w, h, t_ns)
+        return None if frame is None else SensorFrame("camera", frame.rgb, t_ns)
 
 
 class SimBackend(PhysicsEngine, RenderEngine, ABC):

@@ -25,6 +25,11 @@ ISAAC_CAPABILITIES = BackendCapabilities(
     model_formats=(".urdf", ".usd", ".usda", ".usdc"),
     sensors=("imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps"),
     particles=False,
+    asset_model_key="isaac",
+    mesh_formats=(".usd", ".usda", ".usdc", ".glb", ".gltf", ".obj", ".stl"),
+    keeps_colors="yes (UsdPreviewSurface)",
+    keeps_textures="USD: yes; glTF/OBJ through omni.kit.asset_converter (cached, metres, Z up)",
+    collision_approx="PhysX convex decomposition / convex hull / box (asset.yaml collision)",
 )
 
 
@@ -37,30 +42,32 @@ class IsaacBackend(SimBackend):
     def __init__(self, server: Any | None = None) -> None:
         self._server = server
 
+    def _require_server(self) -> Any:
+        if self._server is None:
+            raise RuntimeError("IsaacBackend requires an initialized Isaac WorldServer")
+        return self._server
+
     def capabilities(self) -> BackendCapabilities:
         return ISAAC_CAPABILITIES
 
     def startup(self, world_ir: dict[str, Any]) -> None:
-        if self._server is None:
-            raise RuntimeError("IsaacBackend requires an initialized Isaac WorldServer")
+        self._require_server()
 
     def step(self, dt: float) -> None:
-        assert self._server is not None
-        self._server.sim.step()
+        self._require_server().sim.step()
 
     def reset(self) -> None:
-        assert self._server is not None
-        self._server.reload_physics()
+        self._require_server().reload_physics()
 
     def shutdown(self) -> None:
         if self._server is not None:
             self._server.close()
 
     def export_state(self, t_ns: int) -> SceneState:
-        assert self._server is not None
-        obj_poses = {name: BodyPose(position=list(o["position"])) for name, o in self._server.objects.items()}
+        srv = self._require_server()
+        obj_poses = {name: BodyPose(position=list(o["position"])) for name, o in srv.objects.items()}
         robots: dict[str, RobotState] = {}
-        for ns, inst in self._server.instances.by_ns.items():
+        for ns, inst in srv.instances.by_ns.items():
             robots[ns] = RobotState(ns=ns, root_pose=BodyPose(position=list(inst.position)))
         return SceneState(t_ns=t_ns, objects=obj_poses, robots=robots)
 
@@ -69,27 +76,23 @@ class IsaacBackend(SimBackend):
         return
 
     def objects_spec(self) -> dict[str, Any]:
-        assert self._server is not None
-        return dict(self._server.objects)
+        return dict(self._require_server().objects)
 
     def instances_describe(self) -> list[dict[str, Any]]:
-        assert self._server is not None
-        return self._server.instances.describe()
+        return self._require_server().instances.describe()
 
     def instances_summary(self) -> list[dict[str, Any]]:
-        assert self._server is not None
-        return self._server.instance_summaries()
+        return self._require_server().instance_summaries()
 
     def namespaces(self) -> set[str]:
-        assert self._server is not None
-        return self._server.instances.namespaces()
+        return self._require_server().instances.namespaces()
 
     def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
-        assert self._server is not None
-        if name in self._server.objects:
-            self._server.remove_box(name)
-        path = self._server.make_box(name, spec.get("box", [1, 1, 1]), spec.get("position", [0, 0, 0.5]))
-        self._server.instances_changed()
+        srv = self._require_server()
+        if name in srv.objects:
+            srv.remove_box(name)
+        path = srv.make_box(name, spec.get("box", [1, 1, 1]), spec.get("position", [0, 0, 0.5]))
+        srv.instances_changed()
         return {"path": path}
 
     def update_object_pose(
@@ -99,13 +102,12 @@ class IsaacBackend(SimBackend):
         yaw: float | None = None,
         rotation: list[float] | None = None,
     ) -> dict[str, Any]:
-        assert self._server is not None
-        return self._server.update_box_pose(name, position)
+        return self._require_server().update_box_pose(name, position)
 
     def remove_object(self, name: str) -> None:
-        assert self._server is not None
-        self._server.remove_box(name)
-        self._server.instances_changed()
+        srv = self._require_server()
+        srv.remove_box(name)
+        srv.instances_changed()
 
     def add_instance(
         self,
@@ -114,15 +116,13 @@ class IsaacBackend(SimBackend):
         position: list[float] | None = None,
         yaw: float = 0.0,
     ) -> dict[str, Any]:
-        assert self._server is not None
-        res = self._server.handle(
+        res = self._require_server().handle(
             {"cmd": "add_instance", "robot_yaml": robot_yaml, "ns": ns, "position": position, "yaw": yaw}
         )
         return res["instance"]
 
     def remove_instance(self, ns: str) -> None:
-        assert self._server is not None
-        self._server.handle({"cmd": "remove_instance", "ns": ns})
+        self._require_server().handle({"cmd": "remove_instance", "ns": ns})
 
     def reload_world(self, world_ir: dict[str, Any]) -> None:
         raise NotImplementedError("IsaacBackend supports in_place edits; full reload is unnecessary")

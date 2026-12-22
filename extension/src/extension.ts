@@ -5,6 +5,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { registerAssetCommands } from "./commands/asset_commands";
+import { registerAuthoringCommands } from "./commands/authoring_commands";
 import { registerRobotCommands } from "./commands/robot_commands";
 import { registerViewCommands } from "./commands/view_commands";
 import { createWorldActions, registerWorldCommands } from "./commands/world_commands";
@@ -18,10 +19,14 @@ import { AssetsView } from "./views/assets_view";
 import { InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { ObjectsView } from "./views/objects_view";
+import { SidebarView } from "./views/sidebar_view";
+import { ReposView } from "./views/repos_view";
 import { ViewsView } from "./views/views_view";
 import { WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
+import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
+import { registerRepoCommands, START_ON_OPEN } from "./commands/repo_commands";
 
 export { ui };
 
@@ -41,33 +46,70 @@ export function activate(ctx: vscode.ExtensionContext) {
     instances: new InstancesView(ctl, robots),
     launches: new LaunchesView(ctl),
     views: new ViewsView(ctl, viewers),
+    repos: new ReposView(),
+  };
+  // one tree for all seven: one scrollbar, and a section opens in place (sidebar_view.ts)
+  const sidebar = new SidebarView(ctl, views);
+  const sidebarTree = vscode.window.createTreeView("fwSim.sidebar", {
+    treeDataProvider: sidebar,
+    showCollapseAll: true,
+  });
+  const problems = new WorldProblems();
+  const refreshWorldUi = () => {
+    problems.update(ctl.state.worldFile, ctl.state.backend);
+    views.objects.reload();
+    views.assets.reload();
+    editor.reload();
   };
   editor.setChangeHook(() => {
+    problems.update(ctl.state.worldFile, ctl.state.backend);
     views.objects.reload();
     views.assets.reload();
   });
   ctx.subscriptions.push(
-    vscode.window.registerTreeDataProvider("fwSim.world", views.world),
-    vscode.window.registerTreeDataProvider("fwSim.objects", views.objects),
-    vscode.window.registerTreeDataProvider("fwSim.assets", views.assets),
-    vscode.window.registerTreeDataProvider("fwSim.instances", views.instances),
-    vscode.window.registerTreeDataProvider("fwSim.views", views.views),
-    vscode.window.registerTreeDataProvider("fwSim.launches", views.launches),
+    sidebarTree,
+    sidebar,
+    ...Object.values(views),
+    vscode.window.registerFileDecorationProvider(sidebar),
+    sidebar.onDidChangeProblems((n) => {
+      sidebarTree.badge = n ? { value: n, tooltip: `fw sim: ${n} warning(s) or error(s)` } : undefined;
+    }),
     { dispose: () => viewers.dispose() },
     { dispose: () => editor.dispose() },
   );
 
-  ctl.on("attached", async () => {
+  ctl.on("attached", () => {
     const missing = robots.missing();
     for (const m of missing) out.appendLine(`world.yaml's ${m} is not in the world (see the log above)`);
     if (missing.length) {
-      const pick = await vscode.window.showWarningMessage(
-        `fw sim: ${missing.length} robot(s) of world.yaml are not in the world: ${missing[0]}`,
-        "Show log",
-      );
-      if (pick) out.show(true);
+      void ui
+        .warn(`fw sim: ${missing.length} robot(s) of world.yaml are not in the world: ${missing[0]}`, "Show log")
+        .then(
+          (pick) => {
+            if (pick) out.show(true);
+          },
+          () => {
+            /* ignore dismissed/disposed warning */
+          },
+        );
     }
   });
+
+  // world.yaml's problems (overlaps, walls, missing assets...) in the Problems panel, kept in step with the file
+  let checked: string | undefined; // the world file and the backend last checked (its models are checked for it)
+  ctl.on("change", () => {
+    const key = `${ctl.state.worldFile}|${ctl.state.backend}`;
+    if (key !== checked) {
+      checked = key;
+      problems.update(ctl.state.worldFile, ctl.state.backend);
+    }
+  });
+  ctx.subscriptions.push(
+    problems,
+    vscode.workspace.onDidSaveTextDocument((d) => {
+      if (d.uri.fsPath === ctl.state.worldFile) problems.update(d.uri.fsPath);
+    }),
+  );
 
   const bar = createStatusBar(ctl);
   ctx.subscriptions.push(bar);
@@ -75,17 +117,18 @@ export function activate(ctx: vscode.ExtensionContext) {
   // Late-bound offerLegacy so createWorldActions and setupWorldWatcher compose cleanly without a cycle
   let offerLegacyRef: () => Promise<void> = async () => {};
   const worldActions = createWorldActions({ ctx, ctl, out, offerLegacy: () => offerLegacyRef() });
-  const run = createCommandRunner({ ctl, out, setRoot: worldActions.setRoot, createWorld: worldActions.createWorld });
+  const run = createCommandRunner({
+    ctl,
+    out,
+    revealRoot: worldActions.revealRoot,
+    createWorld: worldActions.createWorld,
+  });
   const { offerLegacy } = setupWorldWatcher({
     ctx,
     ctl,
     robots,
     viewsView: views.views,
-    onWorldChanged: () => {
-      views.objects.reload();
-      views.assets.reload();
-      editor.reload();
-    },
+    onWorldChanged: refreshWorldUi,
     out,
     run,
   });
@@ -94,25 +137,38 @@ export function activate(ctx: vscode.ExtensionContext) {
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
   registerViewCommands(ctx, ctl, views.views, viewers, out, run);
-  registerAssetCommands(ctx, ctl, robots, views.objects, views.assets, editor, out, run);
+  registerAssetCommands(ctx, ctl, robots, refreshWorldUi, editor, out, run);
+  registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
+  registerRepoCommands(ctx, ctl, robots, views.repos, run);
 
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
-      void ctl.refresh();
+      void ctl.refresh().catch(() => {});
+      views.assets.reload(); // the global libraries' folder may have moved
       if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
-        void vscode.window
-          .showInformationMessage("fw sim: the new settings apply when the world restarts.", "Restart")
-          .then((p) => p && vscode.commands.executeCommand("fwSim.restart"));
+        void ui.info("fw sim: the new settings apply when the world restarts.", "Restart").then(
+          (p) => p && vscode.commands.executeCommand("fwSim.restart"),
+          () => {},
+        );
       }
     }),
   );
 
-  void ctl.refresh().then(offerLegacy);
+  // a world opened from Shared robots & worlds starts in the window it opened in
+  const startOnOpen = ctx.globalState.get<string>(START_ON_OPEN);
+  const here = vscode.workspace.workspaceFolders?.map((f) => path.resolve(f.uri.fsPath)) ?? [];
+  const startHere = !!startOnOpen && here.includes(path.resolve(startOnOpen));
+  if (startHere) void ctx.globalState.update(START_ON_OPEN, undefined);
+  void ctl
+    .refresh()
+    .then(offerLegacy)
+    .then(() => (startHere && !ctl.running ? vscode.commands.executeCommand("fwSim.start") : undefined))
+    .catch(() => {});
 
   // the VS Code tests (test/vscode) reach the parts through this; nothing else gets it.
   if (ctx.extensionMode === vscode.ExtensionMode.Test || process.env.FW_SIM_TEST_API === "1") {
-    return { ctl, robots, views, viewers, editor, bar, ui };
+    return { ctl, robots, views, sidebar, viewers, editor, bar, ui };
   }
   return undefined;
 }

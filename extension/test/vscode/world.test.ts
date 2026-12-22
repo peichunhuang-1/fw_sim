@@ -92,7 +92,7 @@ suite("fw sim in VS Code", () => {
     assert.deepStrictEqual(missing, []);
   });
 
-  test("no world: the World view shows its welcome; Create a default world here writes this window's world.yaml", async () => {
+  test("no world: the World section's hover says so; Create a default world here writes this window's world.yaml", async () => {
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     const file = path.join(ws, "world.yaml");
     assert.ok(!fs.existsSync(file), "the test workspace starts without a world");
@@ -103,7 +103,24 @@ suite("fw sim in VS Code", () => {
       30_000,
     );
     assert.deepStrictEqual(api.views.world.getChildren(), [], "no items: the view's welcome shows");
+    // the sidebar is one tree: seven sections, and a section with nothing shows its hints (here: create a world)
+    const sections = api.sidebar.getChildren();
+    assert.deepStrictEqual(
+      sections.map((i: vscode.TreeItem) => i.label),
+      ["World", "Objects", "Asset Libraries", "Robots", "Views", "Shared robots & worlds", "fw launches"],
+    );
+    // what a section has to say is text in its header's hover, apart from its buttons
+    assert.ok(api.sidebar.notes("world").some((n: { text: string }) => /No world/.test(n.text)));
+    const tip = api.sidebar.getTreeItem(sections[0]).tooltip as vscode.MarkdownString;
+    assert.ok(/No world/.test(tip.value) && !/command:/.test(tip.value), tip.value);
+    // it asks blank or a template (room, street, warehouse): blank
+    let offered: string[] = [];
+    api.ui.pickItem = async (items: vscode.QuickPickItem[]) => {
+      offered = items.map((i) => i.label);
+      return items.find((i) => i.label === "Blank");
+    };
     await vscode.commands.executeCommand("fwSim.createWorld");
+    assert.deepStrictEqual(offered, ["Blank", "room", "street", "warehouse"]);
     assert.ok(fs.existsSync(file) && /^fw_world: 1$/m.test(fs.readFileSync(file, "utf8")), "a default world.yaml");
     assert.strictEqual(api.ctl.state.worldFile, file);
     assert.ok(labels(api.views.world.getChildren()).includes(`world.yaml = ${file}`));
@@ -129,12 +146,26 @@ suite("fw sim in VS Code", () => {
     assert.ok(envl.includes("ROS_DOMAIN_ID = 80") && envl.includes("Control port = 47814"), envl.join(" | "));
   });
 
-  test("Set the robots root…: the folder picked is fwSim.robotsRoot", async () => {
-    const c = () => vscode.workspace.getConfiguration("fwSim");
-    await c().update("robotsRoot", "", vscode.ConfigurationTarget.Global);
-    api.ui.pickFolder = async () => root;
-    await vscode.commands.executeCommand("fwSim.setRobotsRoot");
-    assert.strictEqual(c().get("robotsRoot"), root);
+  test("the robots root is the assets folder's robots/ (FW_ASSETS_DIR here), with no setting for it", async () => {
+    assert.strictEqual(await api.robots.root(), root);
+    assert.strictEqual(vscode.workspace.getConfiguration("fwSim").inspect("robotsRoot")?.defaultValue, undefined);
+  });
+
+  test("Shared robots & worlds: the robots root's rover is listed (not a repository yet), its commands are there", async () => {
+    await api.views.repos.reload();
+    const groups = api.views.repos.getChildren();
+    assert.deepStrictEqual(labels(groups), ["Robots = 1", "Worlds = none yet"]);
+    const rows = api.views.repos.getChildren(groups[0]);
+    assert.deepStrictEqual(
+      rows.map((r: vscode.TreeItem) => `${String(r.label)}: ${String(r.description)}`),
+      ["rover: not a git repository"],
+    );
+    const section = api.sidebar.section("repos");
+    assert.strictEqual(section.spec.label, "Shared robots & worlds");
+    const all = await vscode.commands.getCommands(true);
+    for (const c of ["clone", "import", "createWorld", "fetchAll", "commit", "push", "pull", "switch", "delete"]) {
+      assert.ok(all.includes(`fwSim.repo.${c}`), c);
+    }
   });
 
   test("Start: running, the time moves in the status bar", async () => {
@@ -306,6 +337,22 @@ suite("fw sim in VS Code", () => {
     );
     ch.panel.dispose();
     assert.deepStrictEqual(await closedInWorld(), []);
+
+    // Edit (the item's pencil): one change after another, until Escape
+    const answers = ["Mode: yaw", "full", "Field of view: 70°", undefined];
+    api.ui.pick = async () => answers.shift();
+    api.ui.ask = async () => "90";
+    await vscode.commands.executeCommand(
+      "fwSim.editView",
+      api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1"),
+    );
+    assert.match(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1: \{ follow: r1, mode: full,.*fov: 90/);
+
+    // Remove (the item's trash button): out of world.yaml and the list
+    const item = api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1");
+    await vscode.commands.executeCommand("fwSim.removeView", item);
+    assert.doesNotMatch(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1:/);
+    assert.ok(!labels(api.views.views.getChildren()).some((l) => l.startsWith("chase_r1")));
   });
 
   test("fw launches: a box that said hello, and one the world refused with its reason", async () => {

@@ -2,11 +2,8 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
-import { formatSeconds, secs } from "../shared/format";
 import { ControllerState, WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
-
-export { secs };
 
 class WorldTreeItem extends BaseTreeItem<WorldTreeItem> {
   constructor(
@@ -48,21 +45,23 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     let phase = s.phase === "running" && s.status?.paused ? "paused" : label;
     if (!s.usesDocker && s.phase === "no-image") phase = "not installed: prepare environment";
     if (!s.usesDocker && s.phase === "pulling") phase = "installing environment";
+    const built = s.usesDocker && s.backend !== "isaac"; // MuJoCo / Genesis: an image built here, not pulled
+    if (built && s.phase === "no-image") phase = "no image: build it first";
+    if (built && s.phase === "pulling") phase = "building the image";
     top.push(
       new WorldTreeItem("World", phase, {
         iconPath: new vscode.ThemeIcon(s.status?.paused ? "debug-pause" : icon),
         tooltip: s.detail ?? phase,
-        contextValue: `world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
+        contextValue: `fwSim.world.${s.phase}${s.status?.paused ? ".paused" : ""}`,
       }),
       new WorldTreeItem("Backend", `${s.backendLabel} · click to switch`, {
         iconPath: new vscode.ThemeIcon("layers"),
         command: { command: "fwSim.selectBackend", title: "Select simulator backend" },
         tooltip: "Click to switch simulator backend (isaac / genesis / mujoco / mock / remote)",
-        contextValue: "world.backend",
+        contextValue: "fwSim.world.backend",
       }),
     );
-    if (s.detail)
-      top.push(new WorldTreeItem("", s.detail, { iconPath: new vscode.ThemeIcon("info"), tooltip: s.detail }));
+    // s.detail is a note in the World section's header (sidebar_view.ts)
     if (s.worldFile) {
       top.push(
         new WorldTreeItem("world.yaml", s.worldFile + (s.worldChanged ? " · changed: applies at the next pause" : ""), {
@@ -76,15 +75,16 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
     }
     if (s.status) {
       const st = s.status;
+      // the live clock and speed are the status bar's: here they would refresh the tree every second
       top.push(
-        new WorldTreeItem("Time", `${formatSeconds(st.t_ns)} · step ${st.k} · epoch ${st.epoch}`, {
-          iconPath: new vscode.ThemeIcon("clock"),
-        }),
-      );
-      top.push(
-        new WorldTreeItem("Speed", `${st.rtf.toFixed(2)}× realtime (target ${st.rtf_target || "max"})`, {
-          iconPath: new vscode.ThemeIcon("dashboard"),
-        }),
+        new WorldTreeItem(
+          "Time",
+          `epoch ${st.epoch} · target ${st.rtf_target ? `${st.rtf_target}×` : "max"} realtime · live in the status bar`,
+          {
+            iconPath: new vscode.ThemeIcon("clock"),
+            tooltip: "The simulated time and the speed are shown live in the status bar (bottom left).",
+          },
+        ),
       );
       top.push(
         new WorldTreeItem(
@@ -100,7 +100,7 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
       runtimeItems.push(
         new WorldTreeItem("Image", s.image, {
           iconPath: new vscode.ThemeIcon(s.imagePresent ? "check" : "cloud-download"),
-          tooltip: s.imagePresent ? "present" : "not pulled",
+          tooltip: s.imagePresent ? "present" : s.backend === "isaac" ? "not pulled" : "not built",
         }),
         new WorldTreeItem("Container", `${c.containerName} (${s.container})`, { iconPath: new vscode.ThemeIcon("vm") }),
       );

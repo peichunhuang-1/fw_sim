@@ -14,8 +14,7 @@ import sys
 
 from . import protocol
 from .core.interfaces import SimBackend
-
-WORLD_ENV = "FW_SIM_WORLD"
+from .main import WORLD_ENV, add_common_server_args
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -28,15 +27,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"], help="Genesis device")
     p.add_argument("--renderer", default="rasterizer", choices=["rasterizer", "raytracer"], help="Genesis renderer")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=47811)
-    p.add_argument("--view-port", type=int, default=47820)
-    p.add_argument("--render-dt", type=float, default=0.0)
-    p.add_argument("--rtf", type=float, default=1.0)
-    p.add_argument("--paused", action="store_true")
-    p.add_argument("--mode", choices=["realtime", "lockstep"], default="realtime")
-    p.add_argument("--step-timeout", type=float, default=2.0)
-    p.add_argument("--reset-timeout", type=float, default=10.0)
+    add_common_server_args(p)
     p.add_argument(
         "--no-ros",
         action="store_true",

@@ -36,6 +36,8 @@ keywords = ["experience", "app", "isaacsim"]
 "omni.physx.fabric" = {}    # physics results go to Fabric, where RTX renders from (see physics.updateToUsd)
 # robots: import and articulations
 "isaacsim.asset.importer.urdf" = {}
+# raw .glb / .obj / .stl objects (file:): converted to USD once, cached (main.py); imported assets bring their own USD
+"omni.kit.asset_converter" = {}
 "isaacsim.robot.schema" = {}
 # sensors: IMU (physics), cameras and RTX lidar (rendered)
 "isaacsim.sensors.experimental.physics" = {}
@@ -69,6 +71,14 @@ physics.updateVelocitiesToUsd = false
 renderer.asyncInit = true
 renderer.gpuEnumeration.glInterop.enabled = false
 rtx-transient.dlssg.enabled = false
+# DLSS Quality (2) renders at about 2/3 of the image's size and upscales. The default, Auto (3), picks native
+# resolution for images this small. Measured on room_world with an RTX 5070 Ti (a 960x540 view plus two 752x480
+# cameras at 20 Hz): Auto costs about 30 ms of GPU per render, so the view held 20 fps, and the cameras' frames
+# reached their annotators about 200 ms late, with one skipped now and then. Quality costs about 16 ms per render,
+# the view runs at 60 fps, and the frames arrive about 30 ms late with none skipped. Sharpness is a little lower
+# (ORB keypoints -6%). This is the default for any render product: the robots' cameras and the views set their
+# own (fw_world/views_math.py CAMERA_DLSS, VIEW_DLSS).
+rtx.post.dlss.execMode = 2
 rtx.hydra.supportMultiTickRate = true                    # each sensor renders at its own rate
 rtx.rendering.perSensorTickTlas = true
 rtx.spg.enabled = true

@@ -1,14 +1,19 @@
 // Unit tests for RuntimeProvider implementations, SessionRegistry, and capability-aware WorldSync.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { backendContainerRunArgs, BuildTracker } from "../src/docker";
+import { backendImage, DockerBackendRuntime, DockerIsaacRuntime, dockerfileOf } from "../src/runtime/docker_runtime";
 import { localProcessArgs, LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { createRuntime } from "../src/runtime/registry";
 import { RemoteRuntime } from "../src/runtime/remote_runtime";
 import { SessionRegistry } from "../src/runtime/session_registry";
 import { DEFAULTS } from "../src/settings";
-import { BackendCapabilities, World, WorldIR } from "../src/shared/types";
+import { BackendCapabilities, DEFAULT_CAPABILITIES, World, WorldIR } from "../src/shared/types";
 import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
 
 test("DockerIsaacRuntime maps robot.yaml to /robots/<name>/robot.yaml", () => {
@@ -53,6 +58,75 @@ test("createRuntime returns matching runtime for every BackendKind", () => {
     const rt = createRuntime(kind);
     assert.equal(rt.kind, kind);
   }
+  // MuJoCo and Genesis run in Docker with ROS 2 Humble: without ROS on the host the world would join no DDS graph
+  for (const kind of ["genesis", "mujoco"] as const) {
+    const rt = createRuntime(kind);
+    assert.equal(rt.usesDocker, true);
+    assert.equal(rt.prepareVerb, "build");
+  }
+});
+
+test("backendContainerRunArgs applies extraEnv defaults while letting fwSim.env override them", () => {
+  const args = backendContainerRunArgs(
+    { ...DEFAULTS, env: { MUJOCO_GL: "osmesa" } },
+    "fw-sim-mujoco:humble-abc",
+    "/w",
+    { gpu: true, extraEnv: { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" } },
+  );
+  assert.ok(args.includes("--gpus"));
+  assert.ok(args.includes("NVIDIA_DRIVER_CAPABILITIES=all"));
+  assert.ok(args.includes("MUJOCO_GL=osmesa"));
+  assert.ok(!args.includes("MUJOCO_GL=egl"));
+
+  const gpuDefault = backendContainerRunArgs(DEFAULTS, "fw-sim-mujoco:humble-abc", "/w", {
+    gpu: true,
+    extraEnv: { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" },
+  });
+  assert.ok(gpuDefault.includes("MUJOCO_GL=egl"));
+});
+
+test("DockerBackendRuntime maps paths as Isaac does: /robots, /scene, /assets/global", () => {
+  const rt = new DockerBackendRuntime("mujoco");
+  assert.equal(
+    rt.mapRobotYaml("diffbot", "/data/robots/diffbot/robot.yaml", "/data/robots/diffbot"),
+    "/robots/diffbot/robot.yaml",
+  );
+  assert.equal(rt.mapSceneFile("./meshes/wall.obj", "/w"), "/scene/meshes/wall.obj");
+  assert.equal(rt.mapAssetPath("/g/lib/a/m.obj", "global", "/w", "/g"), "/assets/global/lib/a/m.obj");
+});
+
+test("backendImage is tagged by its Dockerfile and requirements: a change to either asks for a new build", () => {
+  const dist = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-img-"));
+  try {
+    const worldDir = path.join(dist, "world");
+    fs.mkdirSync(path.join(worldDir, "requirements"), { recursive: true });
+    fs.mkdirSync(path.join(dist, "docker"));
+    fs.writeFileSync(dockerfileOf("mujoco", worldDir), "FROM ros:humble-ros-base\n");
+    fs.writeFileSync(path.join(worldDir, "requirements", "base.txt"), "numpy\n");
+    fs.writeFileSync(path.join(worldDir, "requirements", "mujoco.txt"), "mujoco>=3.2\n");
+    const a = backendImage("mujoco", worldDir);
+    assert.match(a, /^fw-sim-mujoco:humble-[0-9a-f]{12}$/);
+    assert.equal(backendImage("mujoco", worldDir), a);
+    fs.writeFileSync(path.join(worldDir, "requirements", "mujoco.txt"), "mujoco>=3.3\n");
+    assert.notEqual(backendImage("mujoco", worldDir), a);
+    assert.notEqual(backendImage("genesis", worldDir).split(":")[0], a.split(":")[0]);
+  } finally {
+    fs.rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+test("BuildTracker counts the Dockerfile's steps from docker build --progress=plain", () => {
+  const t = new BuildTracker();
+  assert.deepEqual(t.feed("#1 [internal] load build definition from Dockerfile.mujoco"), {
+    layers: 0,
+    done: 0,
+    line: "#1 [internal] load build definition from Dockerfile.mujoco",
+  });
+  assert.equal(t.feed("#5 [2/4] RUN apt-get update").done, 1);
+  const p = t.feed("#7 [4/4] RUN pip3 install");
+  assert.equal(p.layers, 4);
+  assert.equal(p.done, 3);
+  assert.equal(t.feed("#5 0.512 Get:1 http://archive.ubuntu.com").done, 3);
 });
 
 test("SessionRegistry allocates non-overlapping control and view port blocks", () => {
@@ -127,4 +201,57 @@ test("syncWorldToRunning uses reload_world when backend requires rebuild_on_paus
   );
   assert.deepEqual(calls[0].fields.world, ir);
   assert.match(lines[0], /rebuilt scene/);
+});
+
+test("syncWorldToRunning (in place): a new object is the only change, though the server keeps objects in its own form", async () => {
+  // what the world asks for (the extension's IR: its key order, IR-only keys, cylinder/sphere shorthands) ...
+  const want: Record<string, Record<string, unknown>> = {
+    sofa: {
+      file: "/assets/k/sofa/model.usda",
+      collision: "box",
+      static: true,
+      mass: undefined,
+      position: [1, 2, 0],
+      yaw: 90,
+    },
+    pole: { cylinder: [0.05, 2], position: [0, 0, 1], color: [0.5, 0.5, 0.5] },
+    ball: { sphere: 0.2, position: [3, 0, 0.2] },
+    shelf: {
+      group: { b: { box: [1, 0.3, 0.02], position: [0, 0, 1] }, a: { box: [1, 0.3, 0.02], position: [0, 0, 0.5] } },
+      position: [2, 2, 0],
+    },
+  };
+  // ... as the real server keeps it (protocol.object_spec): the world it was started with
+  const py = process.env.FW_SIM_TEST_PYTHON || "python3";
+  const r = spawnSync(
+    py,
+    [
+      "-c",
+      "import json,sys; sys.path.insert(0, sys.argv[1]); from fw_world import protocol as p; " +
+        "print(json.dumps({n: p.object_spec(n, o) for n, o in json.loads(sys.stdin.read()).items()}))",
+      path.resolve(__dirname, "../../../world"),
+    ],
+    { input: JSON.stringify(want), encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  const kept = JSON.parse(r.stdout) as Record<string, unknown>;
+  const calls: string[] = [];
+  const ctl: SyncableWorld = {
+    state: { instances: [] },
+    capabilities: { ...DEFAULT_CAPABILITIES, hot_edit_topology: "in_place" },
+    async request(cmd: string, fields: Record<string, unknown> = {}) {
+      if (cmd === "status") return { objects: kept };
+      calls.push(`${cmd} ${String(fields.name)}`);
+      return {};
+    },
+  };
+  const objects = { ...want, potted_plant: { file: "/assets/k/plant/model.usda", position: [0, 1, 0] } };
+  const world = { objects, robots: {} } as unknown as World;
+  await syncWorldToRunning(
+    ctl,
+    world,
+    async () => {},
+    () => ({ objects }) as unknown as WorldIR,
+  );
+  assert.deepEqual(calls, ["upsert_object potted_plant"]);
 });

@@ -15,8 +15,6 @@ export const SETTINGS = {
   "fwSim.controlPort": 47814,
   "fwSim.viewPort": 47850,
   "fwSim.rosDomainId": 80,
-  // the tests' own robots root (test_vscode.sh), never the user's
-  "fwSim.robotsRoot": process.env.FW_SIM_WORK ? path.join(process.env.FW_SIM_WORK, "robots") : "",
 };
 
 async function main() {
@@ -38,6 +36,13 @@ async function main() {
     FW_SIM_REPO: path.resolve(ext, ".."),
     FW_TEST_GREP: process.env.FW_TEST_GREP ?? "",
     FW_SIM_WORK: process.env.FW_SIM_WORK ?? "",
+    // the tests' own assets folder (test_vscode.sh made its robots/), never the user's
+    FW_ASSETS_DIR: process.env.FW_SIM_WORK || path.join(scratch, "assets"),
+    // the world's docker run mounts the OmniPerception tables from the host: a host folder (FW_SIM_WORK), not the
+    // test container's /root, which the host's docker cannot find
+    ...(process.env.FW_SIM_WORK
+      ? { FW_SIM_OMNIPERCEPTION_DIR: path.join(process.env.FW_SIM_WORK, "omniperception") }
+      : {}),
   };
   if (vsix) {
     const extDir = process.env.FW_SIM_EXT_DIR!;

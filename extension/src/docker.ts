@@ -1,64 +1,48 @@
-// The docker side of the world: pull the Isaac Sim image, run the world server in a container with
+// The docker side of the world: pull the Isaac Sim image or build a backend's, run the world server in a container with
 // the robots root mounted read-only, stop it, follow its log. Talks to the docker CLI; nothing here
 // imports vscode, so the argument building is unit-tested (test/unit.test.ts).
 
 import { ChildProcess, spawn } from "node:child_process";
 import * as path from "node:path";
-import { ROBOTS_ROOT } from "./shared/constants";
+import { IN_CONTAINER, robotDir } from "./shared/constants";
 import { RootProblem } from "./shared/errors";
+import { execProcess, ExecResult } from "./shared/process";
 import { createLineSplitter } from "./shared/streams";
+import { ContainerState, PullProgress, WorldRun } from "./shared/types";
 import { WorldConfig } from "./settings";
 
-export { RootProblem };
-
-/** Where things live inside the container. */
-export const IN_CONTAINER = {
-  world: "/fw_sim/world", // the world server's code (the extension's dist/world)
-  robots: ROBOTS_ROOT, // the robots root, mounted read-only: /robots/<name> (robotDir)
-  assets: "/assets/global", // global asset libraries, mounted read-only
-  scene: "/scene", // the world's folder (its world.yaml and what it refers to), read-only
-  isaac: "/isaac-sim",
-};
+export { IN_CONTAINER, robotDir, RootProblem };
+export type { ContainerState, PullProgress, WorldRun };
 
 /** The container's label that says whose world it is: the world's folder on this machine. */
 export const WORLD_LABEL = "fw_sim.world";
-
-/** The world a container is started with: its folder (mounted at /scene) and what the server builds, as JSON
- *  (world_file.ts wire; the server reads it from FW_SIM_WORLD, not an argument: Isaac's python.sh preloads libcarb,
- *  which reads the command line itself and crashed on the JSON there). */
-export interface WorldRun {
-  folder: string;
-  json: string;
-}
-
-/** The robots root (fwSim.robotsRoot, one folder per robot, named as its robot.yaml's name) is
- *  mounted read-only at /robots, so a robot under it is at /robots/<name> in the world, the same
- *  path fw mounts the root at (plan D10). A robot folder outside the root is not placed. */
-export const robotDir = (robotName: string) => `${IN_CONTAINER.robots}/${robotName}`;
 
 /** docker --mount's value is CSV: a field with a comma or a quote is quoted, quotes doubled. */
 function csvField(f: string): string {
   return /[",\n]/.test(f) ? `"${f.replace(/"/g, '""')}"` : f;
 }
 
-/** The read-only bind mount of the robots root at /robots; none without a root. */
-export function rootMount(root: string): string[] {
-  if (!root) return [];
+function roMount(source: string, target: string): string[] {
+  if (!source) return [];
   return [
     "--mount",
-    ["type=bind", `source=${path.resolve(root)}`, `target=${IN_CONTAINER.robots}`, "readonly"].map(csvField).join(","),
+    ["type=bind", `source=${path.resolve(source)}`, `target=${target}`, "readonly"].map(csvField).join(","),
   ];
+}
+
+/** The read-only bind mount of the robots root at /robots; none without a root. */
+export function rootMount(root: string): string[] {
+  return roMount(root, IN_CONTAINER.robots);
 }
 
 /** The read-only bind mount of the global asset libraries folder at /assets/global. */
 export function assetsMount(assetsRoot: string): string[] {
-  if (!assetsRoot) return [];
-  return [
-    "--mount",
-    ["type=bind", `source=${path.resolve(assetsRoot)}`, `target=${IN_CONTAINER.assets}`, "readonly"]
-      .map(csvField)
-      .join(","),
-  ];
+  return roMount(assetsRoot, IN_CONTAINER.assets);
+}
+
+/** The read-only bind mount of the host OmniPerception scan-table cache at /opt/omniperception. */
+export function omniPerceptionMount(cacheDir: string): string[] {
+  return roMount(cacheDir, IN_CONTAINER.omniperception);
 }
 
 /** A start with no shader cache yet compiles the RTX shaders on Kit's worker threads: at least this many then. */
@@ -103,6 +87,53 @@ export function rosEnv(c: WorldConfig, hostEnv: NodeJS.ProcessEnv = process.env)
   return { ...env, ...c.env };
 }
 
+function buildContainerArgs(
+  c: WorldConfig,
+  worldDir: string,
+  opts: {
+    gpu: boolean;
+    root: string;
+    world?: WorldRun;
+    omniPerceptionDir?: string;
+    volumes?: Record<string, string>;
+    env: Record<string, string>;
+    preImageArgs?: string[];
+    image: string;
+    serverArgs: string[];
+  },
+): string[] {
+  const env: Record<string, string> = {
+    ...(opts.omniPerceptionDir ? { FW_SIM_OMNIPERCEPTION_DIR: IN_CONTAINER.omniperception } : {}),
+    ...opts.env,
+    ...(opts.world ? { FW_SIM_WORLD: opts.world.json } : {}),
+  };
+  const args = [
+    "run",
+    "-d",
+    "--name",
+    c.containerName,
+    ...(opts.gpu ? ["--gpus", "all"] : []),
+    "--network",
+    "host",
+    "--ipc",
+    "host", // the protocol's advice for containers on one machine
+    "--label",
+    "fw_sim=world",
+    ...(opts.world ? ["--label", `${WORLD_LABEL}=${opts.world.folder}`] : []),
+    "-v",
+    `${worldDir}:${IN_CONTAINER.world}:ro`,
+    ...rootMount(opts.root),
+    ...assetsMount(c.assetsRoot),
+    ...omniPerceptionMount(opts.omniPerceptionDir ?? ""),
+    ...(opts.world ? roMount(opts.world.folder, IN_CONTAINER.scene) : []),
+  ];
+  for (const [vol, target] of Object.entries(opts.volumes ?? {})) args.push("-v", `${vol}:${target}:rw`);
+  for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
+  args.push(...c.extraDockerArgs, ...(opts.preImageArgs ?? []), opts.image, ...opts.serverArgs);
+  if (c.startPaused) args.push("--paused");
+  return args;
+}
+
 /** The `docker run` arguments for the world container. `worldDir` is the world server's source on the
  *  host; `root` the robots root to mount ("": none; the caller checks that it exists). */
 export function runArgs(
@@ -111,6 +142,7 @@ export function runArgs(
   hostEnv: NodeJS.ProcessEnv = process.env,
   root = "",
   world?: WorldRun,
+  omniPerceptionDir = "",
 ): string[] {
   const env: Record<string, string> = {
     ACCEPT_EULA: "Y",
@@ -121,54 +153,30 @@ export function runArgs(
     OMNICLIENT_HUB_MODE: "disabled",
     ...rosEnv(c, hostEnv),
   };
-  const args = [
-    "run",
-    "-d",
-    "--name",
-    c.containerName,
-    "--gpus",
-    "all",
-    "--network",
-    "host",
-    "--ipc",
-    "host", // the protocol's advice for containers on one machine
-    "--label",
-    "fw_sim=world",
-    ...(world ? ["--label", `${WORLD_LABEL}=${world.folder}`] : []),
-    "-v",
-    `${worldDir}:${IN_CONTAINER.world}:ro`,
-    ...rootMount(root),
-    ...assetsMount(c.assetsRoot),
-    ...(world
-      ? [
-          "--mount",
-          ["type=bind", `source=${path.resolve(world.folder)}`, `target=${IN_CONTAINER.scene}`, "readonly"]
-            .map(csvField)
-            .join(","),
-        ]
-      : []),
-  ];
-  if (world) env.FW_SIM_WORLD = world.json;
-  for (const [vol, path] of Object.entries(CACHE_VOLUMES)) args.push("-v", `${vol}:${path}:rw`);
-  for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
-  args.push(...c.extraDockerArgs);
-  args.push("--entrypoint", `${IN_CONTAINER.isaac}/python.sh`, c.image);
-  args.push(
-    "-m",
-    "fw_world.main",
-    "--port",
-    String(c.controlPort),
-    "--view-port",
-    String(c.viewPort),
-    "--render-dt",
-    String(c.renderDt),
-    "--rtf",
-    String(c.rtf),
-    "--cpu-threads",
-    String(c.cpuThreads),
-  );
-  if (c.startPaused) args.push("--paused");
-  return args;
+  return buildContainerArgs(c, worldDir, {
+    gpu: true,
+    root,
+    world,
+    omniPerceptionDir,
+    volumes: CACHE_VOLUMES,
+    env,
+    preImageArgs: ["--entrypoint", `${IN_CONTAINER.isaac}/python.sh`],
+    image: c.image,
+    serverArgs: [
+      "-m",
+      "fw_world.main",
+      "--port",
+      String(c.controlPort),
+      "--view-port",
+      String(c.viewPort),
+      "--render-dt",
+      String(c.renderDt),
+      "--rtf",
+      String(c.rtf),
+      "--cpu-threads",
+      String(c.cpuThreads),
+    ],
+  });
 }
 
 /** `docker run` arguments for a lightweight per-backend container (e.g. fw-sim-mujoco:humble, fw-sim-genesis:humble). */
@@ -176,54 +184,41 @@ export function backendContainerRunArgs(
   c: WorldConfig,
   image: string,
   worldDir: string,
-  opts: { gpu?: boolean; root?: string; world?: WorldRun; hostEnv?: NodeJS.ProcessEnv } = {},
+  opts: {
+    gpu?: boolean;
+    root?: string;
+    world?: WorldRun;
+    omniPerceptionDir?: string;
+    hostEnv?: NodeJS.ProcessEnv;
+    extraEnv?: Record<string, string>; // backend defaults (overridden by fwSim.env)
+    volumes?: Record<string, string>; // named volume -> path in the container
+  } = {},
 ): string[] {
   const env: Record<string, string> = {
     PYTHONPATH: IN_CONTAINER.world,
+    ...(opts.extraEnv ?? {}),
     ...rosEnv(c, opts.hostEnv ?? process.env),
   };
   delete env.LD_LIBRARY_PATH; // non-Isaac containers use standard /opt/ros/humble libs
-  const args = [
-    "run",
-    "-d",
-    "--name",
-    c.containerName,
-    ...(opts.gpu ? ["--gpus", "all"] : []),
-    "--network",
-    "host",
-    "--ipc",
-    "host",
-    "--label",
-    "fw_sim=world",
-    ...(opts.world ? ["--label", `${WORLD_LABEL}=${opts.world.folder}`] : []),
-    "-v",
-    `${worldDir}:${IN_CONTAINER.world}:ro`,
-    ...rootMount(opts.root ?? ""),
-    ...(opts.world
-      ? [
-          "--mount",
-          ["type=bind", `source=${path.resolve(opts.world.folder)}`, `target=${IN_CONTAINER.scene}`, "readonly"]
-            .map(csvField)
-            .join(","),
-        ]
-      : []),
-  ];
-  if (opts.world) env.FW_SIM_WORLD = opts.world.json;
-  for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
-  args.push(...c.extraDockerArgs);
-  args.push(
+  return buildContainerArgs(c, worldDir, {
+    gpu: !!opts.gpu,
+    root: opts.root ?? "",
+    world: opts.world,
+    omniPerceptionDir: opts.omniPerceptionDir,
+    volumes: opts.volumes,
+    env,
     image,
-    "--port",
-    String(c.controlPort),
-    "--view-port",
-    String(c.viewPort),
-    "--render-dt",
-    String(c.renderDt),
-    "--rtf",
-    String(c.rtf),
-  );
-  if (c.startPaused) args.push("--paused");
-  return args;
+    serverArgs: [
+      "--port",
+      String(c.controlPort),
+      "--view-port",
+      String(c.viewPort),
+      "--render-dt",
+      String(c.renderDt),
+      "--rtf",
+      String(c.rtf),
+    ],
+  });
 }
 
 /** The image runs as isaac-sim (1234) and the cache paths do not exist in it, so a new named volume
@@ -235,12 +230,19 @@ export function prepareArgs(image: string): string[] {
   return [...args, image, ISAAC_UID, ...Object.values(CACHE_VOLUMES)];
 }
 
-export type ContainerState = "none" | "running" | "exited" | "created" | "paused" | "restarting" | "dead" | "removing";
+/** Follows `docker build --progress=plain` output and counts the Dockerfile's finished steps ("#7 [3/6] RUN ..."). */
+export class BuildTracker {
+  private step = 0;
+  private steps = 0;
 
-export interface PullProgress {
-  layers: number;
-  done: number;
-  line: string;
+  feed(line: string): PullProgress {
+    const m = /^#\d+ \[(?:[\w-]+ )?(\d+)\/(\d+)\]/.exec(line.trim());
+    if (m) {
+      this.step = Math.max(this.step, Number(m[1]) - 1);
+      this.steps = Number(m[2]);
+    }
+    return { layers: this.steps, done: this.step, line: line.trim() };
+  }
 }
 
 /** Follows `docker pull` output (not a TTY: one line per layer event) and counts finished layers. */
@@ -259,38 +261,13 @@ export class PullTracker {
   }
 }
 
-export interface RunResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
+export type RunResult = ExecResult;
 
 export class Docker {
   constructor(private readonly bin = "docker") {}
 
   run(args: string[], onLine?: (line: string) => void, signal?: AbortSignal): Promise<RunResult> {
-    return new Promise((resolve, reject) => {
-      const p = spawn(this.bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-      let stdout = "";
-      let stderr = "";
-      const splitter = onLine ? createLineSplitter(onLine, true) : undefined;
-      p.stdout.setEncoding("utf8").on("data", (d: string) => {
-        stdout += d;
-        splitter?.feed(d);
-      });
-      p.stderr.setEncoding("utf8").on("data", (d: string) => {
-        stderr += d;
-        splitter?.feed(d);
-      });
-      const abort = () => p.kill("SIGINT");
-      signal?.addEventListener("abort", abort);
-      p.on("error", (e) => reject(new Error(`cannot run ${this.bin}: ${e.message}`)));
-      p.on("close", (code) => {
-        signal?.removeEventListener("abort", abort);
-        splitter?.flush();
-        resolve({ code: code ?? 1, stdout, stderr });
-      });
-    });
+    return execProcess(this.bin, args, { onLine, stripAnsi: true, signal });
   }
 
   private async ok(args: string[], what: string): Promise<string> {
@@ -323,15 +300,37 @@ export class Docker {
     if (r.code !== 0) throw new Error(`docker pull ${image}: ${(r.stderr || r.stdout).trim().split("\n").pop()}`);
   }
 
+  /** Builds `tag` from `dockerfile` with `context` as the build context. */
+  async build(
+    tag: string,
+    dockerfile: string,
+    context: string,
+    onLine: (line: string) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const r = await this.run(["build", "--progress=plain", "-f", dockerfile, "-t", tag, context], onLine, signal);
+    if (signal?.aborted) throw new Error("build cancelled");
+    if (r.code !== 0) {
+      const tail = (r.stderr || r.stdout).trim().split("\n").slice(-3).join(" | ");
+      throw new Error(`docker build ${tag}: ${tail}`);
+    }
+  }
+
   async state(name: string): Promise<ContainerState> {
     const r = await this.run(["container", "inspect", "--format", "{{.State.Status}}", name]);
     return r.code === 0 ? (r.stdout.trim() as ContainerState) : "none";
   }
 
-  async start(c: WorldConfig, worldDir: string, root = "", world?: WorldRun): Promise<string> {
+  async start(c: WorldConfig, worldDir: string, root = "", world?: WorldRun, omniPerceptionDir = ""): Promise<string> {
     if ((await this.state(c.containerName)) !== "none") await this.remove(c.containerName);
     await this.ok(prepareArgs(c.image), "preparing the cache volumes");
-    return this.ok(runArgs(c, worldDir, process.env, root, world), "docker run");
+    return this.ok(runArgs(c, worldDir, process.env, root, world, omniPerceptionDir), "docker run");
+  }
+
+  /** Runs a world container from `docker run` arguments, after removing any container of the same name. */
+  async runWorld(name: string, args: string[]): Promise<string> {
+    if ((await this.state(name)) !== "none") await this.remove(name);
+    return this.ok(args, "docker run");
   }
 
   /** The world's folder a container was started with (its WORLD_LABEL), or "" (none, or started without one). */
@@ -366,6 +365,8 @@ export class Docker {
     const splitter = createLineSplitter(onLine);
     p.stdout.setEncoding("utf8").on("data", (d: string) => splitter.feed(d));
     p.stderr.setEncoding("utf8").on("data", (d: string) => splitter.feed(d));
+    p.on("error", (e) => onLine(`cannot follow logs (${this.bin}): ${e.message}`));
+    p.on("close", () => splitter.flush());
     return p;
   }
 

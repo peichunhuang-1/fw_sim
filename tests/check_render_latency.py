@@ -53,7 +53,7 @@ def main():
 
     def on_depth(m):
         img = np.frombuffer(bytes(m.data), dtype=np.float32).reshape(m.height, m.width)
-        c = img[m.height // 2 - 2:m.height // 2 + 2, m.width // 2 - 2:m.width // 2 + 2]
+        c = img[m.height // 2 - 2 : m.height // 2 + 2, m.width // 2 - 2 : m.width // 2 + 2]
         st["images"].append((ns(m.header.stamp), float(np.median(c))))
 
     def on_scan(m):
@@ -62,8 +62,12 @@ def main():
         st["scans"].append((ns(m.header.stamp), float(np.median(wall[:, 0])) if len(wall) else math.nan))
 
     node.create_subscription(PointCloud2, f"/{a.ns}/lidar", on_scan, big)
-    node.create_subscription(String, "/fw_sim/world", lambda m: st.__setitem__("world", json.loads(m.data)),
-                             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    node.create_subscription(
+        String,
+        "/fw_sim/world",
+        lambda m: st.__setitem__("world", json.loads(m.data)),
+        QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
     node.create_subscription(Odometry, f"/{a.ns}/truth/base_link", on_truth, big)
     node.create_subscription(Image, f"/{a.ns}/depth", on_depth, big)
     base = node.create_publisher(Twist, f"/{a.ns}/base/cmd", rel)
@@ -100,18 +104,25 @@ def main():
             want = a.wall_x - (x + offset)
             lags.append((reading - want) / v)  # > 0: older than its stamp
             if a.show:
-                print(f"  {what} t {stamp / 1e9:7.3f} s: {reading:.4f} m, the truth's {want:.4f} m (x {x:.4f}, v {v:.3f})")
+                print(
+                    f"  {what} t {stamp / 1e9:7.3f} s: {reading:.4f} m, the truth's {want:.4f} m (x {x:.4f}, v {v:.3f})"
+                )
         if len(lags) < 5:
             print(f"FAIL: {what}: only {len(lags)} readings while moving ({len(readings)} in all)")
             return False
         lag = statistics.median(lags)
         spread = statistics.pstdev(lags)
         print(f"{what}: {len(lags)} readings at {hz} Hz while driving at {a.speed} m/s; physics_dt {dt * 1e3:g} ms")
-        print(f"  older than its stamp by {lag * 1e3:+.2f} ms (median; spread {spread * 1e3:.2f} ms) = "
-              f"{lag / dt:+.2f} physics steps = {lag * hz:+.3f} periods")
+        print(
+            f"  older than its stamp by {lag * 1e3:+.2f} ms (median; spread {spread * 1e3:.2f} ms) = "
+            f"{lag / dt:+.2f} physics steps = {lag * hz:+.3f} periods"
+        )
         good = math.isfinite(lag) and abs(lag) <= dt
-        print(f"  OK: each {what} reading is the scene of its own step" if good else
-              f"  FAIL: the {what} reading is not the scene of its stamp's step")
+        print(
+            f"  OK: each {what} reading is the scene of its own step"
+            if good
+            else f"  FAIL: the {what} reading is not the scene of its stamp's step"
+        )
         return good
 
     ok = lag_of("depth", st["images"], a.cam_x, rate)

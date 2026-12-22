@@ -27,7 +27,13 @@ export class AssetTreeItem extends BaseTreeItem<AssetTreeItem> {
 export class AssetsView extends ReactiveTreeProvider<AssetTreeItem> {
   constructor(private readonly ctl: WorldController) {
     super();
-    ctl.on("change", () => this.fire());
+    // the libraries are on disk: read again when the world changes, or on reload(), not on every tick of the world
+    let file = ctl.state.worldFile;
+    ctl.on("change", () => {
+      if (ctl.state.worldFile === file) return;
+      file = ctl.state.worldFile;
+      this.fire();
+    });
   }
 
   reload(): void {

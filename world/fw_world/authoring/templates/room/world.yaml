@@ -1,0 +1,53 @@
+# fw sim world (fw_world: 1): what fw_sim builds in the simulator. Edit it while the world is stopped or paused;
+# editing while it runs automatically pauses with a warning. Check it with `fw-sim world check world.yaml` and look
+# at it with `fw-sim world render world.yaml` (spec/conventions.md: Z up, metres, yaw in degrees from +x, counter-
+# clockwise; every asset's front faces -y at yaw 0, so yaw 90 faces +x, 180 faces +y, -90 faces -x).
+#
+# A furnished studio room, 8 m x 6 m inside (x -4..4, y -3..3), walls 2.5 m high, a door in the south wall at x 2.9.
+# Furniture: libraries/kenney_furniture (Kenney Furniture Kit, CC0). An object's position [x, y] puts it on the floor
+# (or, for a flat asset such as the rug, just above it); `on: <object>` stands it on that object's top surface.
+fw_world: 1
+name: room
+physics_dt: 0.002 # s, one physics step (fw's shortest period must not be shorter)
+geo_origin: { lat: 47.3977, lon: 8.5456, alt: 488 } # where the world's (0, 0, 0) is on Earth (gps)
+ground: true # a ground plane at z = 0
+light: 1000 # the dome light's intensity
+layout:
+  # the room: a thin visual floor and walls outside its inside size, the south wall cut for the door (a lintel above)
+  studio: { room: { size: [8, 6], height: 2.5, wall: 0.1, doors: [{ wall: s, at: 2.9, width: 1 }] } }
+objects:
+  # sleeping corner (north-east)
+  bed: { asset: kenney_furniture/bed_double, position: [2.9, 1.8], yaw: 0 }
+  floor_lamp: { asset: kenney_furniture/floor_lamp, position: [1.5, 2.7], yaw: 0 }
+  potted_plant: { asset: kenney_furniture/potted_plant, position: [0.95, 2.7], yaw: 0 }
+  bookcase: { asset: kenney_furniture/bookcase, position: [-0.2, 2.68], yaw: 0 }
+  # living area (west): the sofa faces +x, the TV faces back at it
+  rug: { asset: kenney_furniture/rug, position: [-2.3, 1], yaw: 90 }
+  sofa: { asset: kenney_furniture/sofa, position: [-3.5, 1], yaw: 90 }
+  coffee_table: { asset: kenney_furniture/coffee_table, position: [-2.4, 1], yaw: 90 }
+  tv_cabinet: { asset: kenney_furniture/tv_cabinet, position: [-1.1, 1], yaw: -90 }
+  tv: { asset: kenney_furniture/tv, position: [-1.1, 1], on: tv_cabinet, yaw: -90 }
+  # kitchen along the south wall (facing +y, into the room), a dining table in front of it
+  fridge: { asset: kenney_furniture/fridge, position: [-3.45, -2.5], yaw: 180 }
+  kitchen_cabinet_1: { asset: kenney_furniture/kitchen_cabinet, position: [-2.45, -2.5], yaw: 180 }
+  kitchen_sink: { asset: kenney_furniture/kitchen_sink, position: [-1.55, -2.5], yaw: 180 }
+  kitchen_stove: { asset: kenney_furniture/kitchen_stove, position: [-0.65, -2.5], yaw: 180 }
+  kitchen_cabinet_2: { asset: kenney_furniture/kitchen_cabinet, position: [0.25, -2.5], yaw: 180 }
+  dining_table: { asset: kenney_furniture/dining_table, position: [-2, -1], yaw: 0 }
+  chair_1: { asset: kenney_furniture/chair, position: [-2.4, -0.25], yaw: 0 }
+  chair_2: { asset: kenney_furniture/chair, position: [-1.6, -0.25], yaw: 0 }
+  chair_3: { asset: kenney_furniture/chair, position: [-2.4, -1.75], yaw: 180 }
+  chair_4: { asset: kenney_furniture/chair, position: [-1.6, -1.75], yaw: 180 }
+  # work corner (east, by the door): the desk against the east wall, the screen on it
+  desk: { asset: kenney_furniture/desk, position: [3.55, -1.3], yaw: -90 }
+  desk_chair: { asset: kenney_furniture/desk_chair, position: [2.7, -1.3], yaw: 90 }
+  computer_screen: { asset: kenney_furniture/computer_screen, position: [3.75, -1.3], on: desk, yaw: -90 }
+  trashcan: { asset: kenney_furniture/trashcan, position: [3.7, -0.25], yaw: 0 }
+  coat_rack: { asset: kenney_furniture/coat_rack, position: [1.9, -2.6], yaw: 0 }
+robots: {}
+views:
+  # spectator cameras (the Views panel); they change at once, running or not:
+  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+  #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
+  overview: { position: [0, -6.5, 8], look_at: [0, 0, 0], fov: 70 }
+  corner: { position: [3.6, -2.6, 2.2], look_at: [-1.5, 1, 0.4], fov: 80 }

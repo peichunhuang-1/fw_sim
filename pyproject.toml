@@ -10,17 +10,40 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-  "ruff>=0.9",
-  "pyright>=1.1",
+  # pinned: a newer ruff formats and lints differently, and scripts/check.sh holds the code to one of them
+  "ruff>=0.17,<0.18",
+  "pyright>=1.1.414,<1.2",
+  "types-usd>=24.5",  # pxr has no types of its own: pyright knew none of its names
 ]
 mock = []
 mujoco = [
   "mujoco>=3.2",
+  "av>=12.0",
+  "warp-lang>=1.4",
 ]
 genesis = [
   "torch>=2.2",
   "genesis-world>=0.2",
+  "warp-lang>=1.4",
 ]
+authoring = [
+  "trimesh>=4.0",
+  "usd-core>=24.0",
+  "pillow>=10.0",
+  "matplotlib>=3.7",
+  "scipy>=1.10",
+  "mcp>=1.2",
+  "mujoco>=3.2",
+]
+
+[project.scripts]
+fw-sim = "fw_world.authoring.cli:main"
+
+# The package is world/fw_world: setuptools' discovery refused the repo's several top-level folders, so
+# `pip install -e .[authoring]` (docs/quickstart.md) failed
+[tool.setuptools.packages.find]
+where = ["world"]
+include = ["fw_world*"]
 
 [tool.ruff]
 target-version = "py39"
@@ -46,16 +69,10 @@ line-ending = "lf"
 [tool.pyright]
 pythonVersion = "3.9"
 include = [
-  "world/fw_world/__main__.py",
-  "world/fw_world/common.py",
-  "world/fw_world/control.py",
-  "world/fw_world/coordination.py",
-  "world/fw_world/kinematics.py",
-  "world/fw_world/participants.py",
-  "world/fw_world/protocol.py",
-  "world/fw_world/core",
-  "world/fw_world/backends",
+  "world/fw_world",
 ]
 extraPaths = ["world"]
 typeCheckingMode = "basic"
+# warp kernels: compiled by warp, which checks them when it loads them (wp.array(dtype=...) is warp's, not Python's typing)
+ignore = ["world/fw_world/camkernels.py", "world/fw_world/raykernels.py", "world/fw_world/viewkernels.py"]
 reportMissingImports = "warning"

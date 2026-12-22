@@ -1,0 +1,15 @@
+fw_asset: 2
+name: Desk
+category: furniture
+tags: [office]
+model: { default: model.glb, isaac: model.usdc, mujoco: mujoco/model.xml, genesis: mujoco/model.xml }
+bbox: [1.5, 0.8, 0.75]
+up_axis: Z
+front: -Y
+placement: floor
+surface_height: 0.75
+clearance: { front: 0.7 }
+static: true
+collision: box
+license: CC0-1.0
+source: { url: https://example.com/desk }

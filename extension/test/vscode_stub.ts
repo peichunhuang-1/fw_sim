@@ -24,6 +24,13 @@ export enum ProgressLocation {
   Notification = 15,
 }
 
+export enum ViewColumn {
+  Active = -1,
+  Beside = -2,
+  One = 1,
+  Two = 2,
+}
+
 export const window = {
   withProgress: async <R>(
     _o: unknown,
@@ -35,7 +42,14 @@ export const window = {
   showWarningMessage: async (..._a: unknown[]) => undefined,
   showErrorMessage: async (..._a: unknown[]) => undefined,
   showInformationMessage: async (..._a: unknown[]) => undefined,
+  showQuickPick: async (..._a: unknown[]) => undefined,
+  showInputBox: async (..._a: unknown[]) => undefined,
+  showOpenDialog: async (..._a: unknown[]) => undefined,
 };
+
+export const commands = { executeCommand: async (..._a: unknown[]) => undefined };
+
+export class CancellationError extends Error {}
 
 export class Memento {
   private m = new Map<string, unknown>();

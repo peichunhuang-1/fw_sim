@@ -1,0 +1,33 @@
+# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in
+# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.
+fw_asset: 2
+name: House C
+category: street
+tags:
+- kenney
+- city
+model:
+  default: model.glb
+  isaac: model.usdc
+  mujoco: mujoco/model.xml
+  genesis: mujoco/model.xml
+bbox:
+- 10.291
+- 8.225
+- 8.268
+up_axis: Z
+front: -Y
+placement: floor
+static: true
+collision: box
+license: CC0-1.0
+source:
+  text: 'Kenney City Kit (Roads), City Kit (Suburban), Nature Kit: building-type-c.glb
+    x8'
+import:
+  file: src/model.usda
+  sha256: 6e5f1000935d6a25831cf52c4cb03a26f66ba686a5352555afd22c8bfcab9abf
+  src_up: Z
+  meters_per_unit: 1.0
+  front: -Y
+  factor: 1.0

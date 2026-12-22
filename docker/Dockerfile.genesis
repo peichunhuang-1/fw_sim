@@ -1,16 +1,19 @@
 # Isolated Genesis + CUDA + ROS 2 Humble runtime (~6-8 GB, fully separate from Isaac Sim).
 # Only engine + ROS 2 dependencies live in the image; fw_world code is bind-mounted at /fw_sim/world:ro.
 #
-# Build:
-#   docker build -f docker/Dockerfile.genesis -t fw-sim-genesis:humble .
+# The extension builds it on Prepare (tag fw-sim-genesis:humble-<hash of this file and the requirements>), with
+# the world server's code as the context. By hand, from the repo:
+#   docker build -f docker/Dockerfile.genesis -t fw-sim-genesis:humble world
 
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 
 ENV DEBIAN_FRONTEND=noninteractive \
+    PYOPENGL_PLATFORM=egl \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     ROS_DISTRO=humble
 
+# ros-base without recommends has no DDS: both of fwSim.rmw's (Fast DDS, the default, and Cyclone) are installed
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl gnupg2 lsb-release ca-certificates \
     python3 python3-pip \
@@ -25,13 +28,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-humble-sensor-msgs \
     ros-humble-nav-msgs \
     ros-humble-geometry-msgs \
+    ros-humble-rmw-fastrtps-cpp \
     ros-humble-rmw-cyclonedds-cpp \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
-COPY world/requirements/base.txt world/requirements/genesis.txt /tmp/req/
+COPY requirements/base.txt requirements/genesis.txt /tmp/req/
 RUN uv pip install --system --no-cache -r /tmp/req/genesis.txt && rm -rf /tmp/req
 
-COPY world /fw_sim/world
 ENV PYTHONPATH=/fw_sim/world
 ENTRYPOINT ["bash", "-c", "source /opt/ros/humble/setup.bash && exec python3 -m fw_world --backend genesis \"$@\"", "--"]

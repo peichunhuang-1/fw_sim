@@ -5,7 +5,11 @@ truth S2) is added stage by stage, and /fw_sim/world lists only what was built, 
 requires (fw goes by that list).
 """
 
+from __future__ import annotations
+
 import os
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from . import protocol
 
@@ -13,38 +17,72 @@ USD_OUT = "/tmp/fw_sim/usd"  # where URDFs are imported to: the world makes it a
 
 
 class Instance:
-    def __init__(self, ns, robot, prim, usd, position=(0.0, 0.0, 0.0), yaw=0.0):
+    def __init__(
+        self,
+        ns: str,
+        robot: dict[str, Any],
+        prim: str,
+        usd: str,
+        position: Sequence[float] = (0.0, 0.0, 0.0),
+        yaw: float = 0.0,
+    ) -> None:
         self.ns, self.robot, self.prim, self.usd = ns, robot, prim, usd
-        self.position, self.yaw = [float(x) for x in position], float(yaw)  # where it was placed (world.yaml)
-        self.sensors, self.actuators, self.truth = [], [], []  # names actually built
+        self.position = [float(x) for x in position]
+        self.yaw = float(yaw)
+        self.sensors: list[str] = []
+        self.actuators: list[str] = []
+        self.truth: list[str] = []
 
-    def describe(self):
+    def describe(self) -> dict[str, Any]:
         return protocol.describe_instance(self.ns, self.robot, self.sensors, self.actuators, self.truth)
 
-    def summary(self):
+    def summary(self) -> dict[str, Any]:
         r = self.robot
-        return {"ns": self.ns, "robot": r["name"], "path": r["path"], "prim": self.prim, "position": self.position, "yaw": self.yaw,
-                "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
-                "topics": protocol.instance_topics(self.ns, r),
-                # the built cameras and depths: what a view can show ("<ns>/<name>", views.CameraView)
-                "cameras": {n: {"kind": e["kind"], "width": int(e.get("width", 640)), "height": int(e.get("height", 480)),
-                                "rate": e.get("rate")}
-                            for n, e in sorted(r["sensors"].items()) if n in self.sensors and e["kind"] in ("camera", "depth")},
-                "declared": {"sensors": sorted(r["sensors"]), "actuators": sorted(r["actuators"]), "truth": r["truth"]}}
+        return {
+            "ns": self.ns,
+            "robot": r["name"],
+            "path": r["path"],
+            "prim": self.prim,
+            "position": self.position,
+            "yaw": self.yaw,
+            "built": {"sensors": self.sensors, "actuators": self.actuators, "truth": self.truth},
+            "topics": protocol.instance_topics(self.ns, r),
+            "cameras": {
+                n: {
+                    "kind": e["kind"],
+                    "width": int(protocol.camera_model(e)["width"]),
+                    "height": int(protocol.camera_model(e)["height"]),
+                    "rate": e.get("rate"),
+                }
+                for n, e in sorted(r["sensors"].items())
+                if n in self.sensors and e["kind"] in ("camera", "depth")
+            },
+            "declared": {
+                "sensors": sorted(r["sensors"]),
+                "actuators": sorted(r["actuators"]),
+                "truth": r["truth"],
+            },
+        }
 
 
 class Instances:
-    def __init__(self, log):
+    def __init__(self, log: Callable[..., None]) -> None:
         self.log = log
-        self.by_ns = {}
+        self.by_ns: dict[str, Instance] = {}
 
-    def namespaces(self):
+    def namespaces(self) -> set[str]:
         return set(self.by_ns)
 
-    def describe(self):
+    def describe(self) -> list[dict[str, Any]]:
         return [self.by_ns[ns].describe() for ns in sorted(self.by_ns)]
 
-    def add(self, robot_yaml, ns=None, position=None, yaw=0.0):
+    def add(
+        self,
+        robot_yaml: str,
+        ns: str | None = None,
+        position: Sequence[float] | None = None,
+        yaw: float = 0.0,
+    ) -> Instance:
         robot = protocol.load_robot(robot_yaml)
         ns = ns or protocol.next_ns(self.namespaces())
         if not protocol.NAME.match(ns):
@@ -53,63 +91,57 @@ class Instances:
             raise ValueError(f"instance {ns!r} is already in the world")
         usd = self.model_usd(robot, ns)
         prim = f"/World/{ns}"
-        if position is None:
-            position = [0.0, 1.0 * len(self.by_ns), 0.0]  # side by side, 1 m apart
-        self.place(usd, prim, position, yaw)
-        inst = Instance(ns, robot, prim, usd, position, yaw)
+        pos = list(position) if position is not None else [0.0, 1.0 * len(self.by_ns), 0.0]
+        self.place(usd, prim, pos, yaw)
+        inst = Instance(ns, robot, prim, usd, pos, yaw)
         self.by_ns[ns] = inst
-        self.log(f"placed {robot['name']} as {ns} at {prim} ({position[0]:g}, {position[1]:g}, {position[2]:g}), yaw {yaw:g}°")
+        self.log(f"placed {robot['name']} as {ns} at {prim} ({pos[0]:g}, {pos[1]:g}, {pos[2]:g}), yaw {yaw:g}°")
         return inst
 
-    def model_usd(self, robot, ns):
-        model = robot["model"]
+    def model_usd(self, robot: dict[str, Any], ns: str) -> str:
+        model: str = robot["model"]
         if not model.lower().endswith(".urdf"):
             return model
-        from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig
+        from isaacsim.asset.importer.urdf import URDFImporter, URDFImporterConfig  # pyright: ignore[reportMissingImports]
 
         out = os.path.join(USD_OUT, ns)
         os.makedirs(out, exist_ok=True)
         config = URDFImporterConfig(urdf_path=model, usd_path=out, fix_base=False)
-        usd = URDFImporter(config).import_urdf()
+        usd: str = URDFImporter(config).import_urdf()
         self.log(f"{robot['name']}: imported {os.path.basename(model)} to {usd}")
         return usd
 
-    def place(self, usd, prim, position, yaw=0.0):
-        import isaacsim.core.experimental.utils.stage as stage_utils
-        from pxr import Gf, UsdGeom
+    def place(self, usd: str, prim: str, position: Sequence[float], yaw: float = 0.0) -> None:
+        import isaacsim.core.experimental.utils.stage as stage_utils  # pyright: ignore[reportMissingImports]
+        from pxr import Gf, UsdGeom  # pyright: ignore[reportMissingImports]
 
         p = stage_utils.add_reference_to_stage(usd_path=usd, path=prim)
-        # The URDF importer puts rigid bodies, joints and the articulation root behind a "Physics"
-        # variant set (mujoco / none / physics / physx) with nothing selected: without "physx" the
-        # robot is not in PhysX at all. A user's .usd with that set gets the same choice.
         vsets = p.GetVariantSets()
         if "Physics" in vsets.GetNames() and "physx" in vsets.GetVariantSet("Physics").GetVariantNames():
             vsets.GetVariantSet("Physics").SetVariantSelection("physx")
         xf = UsdGeom.XformCommonAPI(p)
         xf.SetTranslate(Gf.Vec3d(*[float(x) for x in position]))
-        xf.SetRotate(Gf.Vec3f(0.0, 0.0, float(yaw)))  # degrees about z
+        xf.SetRotate(Gf.Vec3f(0.0, 0.0, float(yaw)))
 
-    def get(self, ns):
+    def get(self, ns: str) -> Instance:
         inst = self.by_ns.get(ns)
         if inst is None:
             raise ValueError(f"no instance {ns!r} (there are: {', '.join(sorted(self.by_ns)) or 'none'})")
         return inst
 
-    def link_path(self, ns, link):
-        """The prim of the link named `link` in instance `ns`: robot.yaml's `frame`. The URDF importer
-        nests links (/World/r1/Geometry/base_link/fl_wheel), so it is found by name in the subtree."""
-        import isaacsim.core.experimental.utils.stage as stage_utils
-        from pxr import Usd, UsdGeom
+    def link_path(self, ns: str, link: str) -> str:
+        import isaacsim.core.experimental.utils.stage as stage_utils  # pyright: ignore[reportMissingImports]
+        from pxr import Usd, UsdGeom  # pyright: ignore[reportMissingImports]
 
         inst = self.get(ns)
         root = stage_utils.get_current_stage().GetPrimAtPath(inst.prim)
         for prim in Usd.PrimRange(root):
-            if prim.GetName() == link and prim.IsA(UsdGeom.Xformable):
+            if prim.GetName() == link and prim.IsA(UsdGeom.Xformable):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
                 return str(prim.GetPath())
         raise ValueError(f"{ns}: no link {link!r} under {inst.prim}")
 
-    def remove(self, ns):
-        import isaacsim.core.experimental.utils.stage as stage_utils
+    def remove(self, ns: str) -> Instance:
+        import isaacsim.core.experimental.utils.stage as stage_utils  # pyright: ignore[reportMissingImports]
 
         inst = self.by_ns.pop(ns, None)
         if inst is None:

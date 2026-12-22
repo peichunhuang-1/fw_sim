@@ -26,7 +26,7 @@ export interface WorldConfig {
   discoveryServer: string;
   env: Record<string, string>;
   extraDockerArgs: string[];
-  robotsRoot: string; // host folder of the robot repositories, mounted at /robots; "": none
+  robotsRoot: string; // not a setting: the assets folder's robots/ (assets_dir.ts), mounted at /robots
   assetsRoot: string; // host folder of global asset libraries, mounted at /assets/global; "": default ~/.local/share/fw_sim/libraries
 }
 
@@ -44,11 +44,11 @@ export const DEFAULTS: WorldConfig = {
   startPaused: false,
   cpuThreads: 1,
   rosDomainId: null,
-  rmw: "rmw_fastrtps_cpp",
+  rmw: "rmw_cyclonedds_cpp", // fw's default (Humble's Fast DDS can crash when processes stop at once)
   discoveryServer: "",
   env: {},
   extraDockerArgs: [],
-  robotsRoot: "", // required: no default folder (the user picks it)
+  robotsRoot: "", // not a setting: readConfig fills it in (assets_dir.ts)
   assetsRoot: "", // empty: defaults to ~/.local/share/fw_sim/libraries
 };
 

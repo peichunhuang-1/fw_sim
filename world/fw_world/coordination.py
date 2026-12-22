@@ -1,6 +1,6 @@
 """Waiting for fw: reset (P2) and, later, lockstep (P3). Pure Python, no Isaac, no ROS.
 
-reset (sim-protocol.md "reset 與 start"; fw's tools/fw_sim_mock.py begin_reset / finish_reset_if_ready):
+reset (sim-protocol.md "reset and start"; fw's tools/fw_sim_mock.py begin_reset / finish_reset_if_ready):
   1. the world stops stepping and publishes {"op": "reset", "epoch": e}, e the new epoch
   2. each taking-part box stops and answers {"op": "ready", "launch", "box", "epoch": e}; in
      lockstep also "cmds": the commands it sent world-ward in the ending epoch, its stop values included
@@ -84,7 +84,6 @@ class LockstepGate:
         self.dones: dict[tuple[Any, Any], dict[str, Any]] = {}  # (launch, box) -> its last done for this epoch
         self.link_offset: dict[tuple[Any, Any], int] = {}  # (launch, link) -> messages counted as arrived
         self.cmd_offset: dict[str, int] = {}  # topic -> commands counted as arrived
-        self.short: dict[tuple[Any, ...], int] = {}
         self.waited_since = 0.0
         self.lost_seen: dict[tuple[Any, Any], Any] = {}
 
@@ -110,11 +109,12 @@ class LockstepGate:
             return f"{key[0]}/{key[1]} lost {lost} at step {m.get('k')} (this run is not deterministic)"
         return None
 
-    def blockers(self, launches: dict[str, Any], k: int, cmd_received: dict[str, int]) -> list[str]:
-        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is
-        still waiting on before step k+1; empty when it may step."""
+    def _inspect(
+        self, launches: dict[str, Any], k: int, cmd_received: dict[str, int]
+    ) -> tuple[list[str], dict[tuple[Any, ...], int]]:
+        """Pure inspection returning `(blocker_messages, shortfalls)` without mutating gate state."""
         if not launches:
-            return ["no fw box has said hello"]
+            return ["no fw box has said hello"], {}
         out: list[str] = []
         for launch, info in sorted(launches.items()):
             missing = info["boxes"] - info["joined"]
@@ -137,17 +137,23 @@ class LockstepGate:
                         cur[1] = r
                 for topic, n in (d.get("cmds") or {}).items():
                     cmds[topic] = cmds.get(topic, 0) + n
-        self.short = {}
+        short: dict[tuple[Any, ...], int] = {}
         for (launch, name), (s, r) in sorted(links.items()):
             r = (r or 0) + self.link_offset.get((launch, name), 0)
             if s is not None and r < s:
                 out.append(f"link {name}: {s} sent, {r} received")
-                self.short[("link", launch, name)] = s - r
+                short[("link", launch, name)] = s - r
         for topic, n in sorted(cmds.items()):
             got = cmd_received.get(topic, 0) + self.cmd_offset.get(topic, 0)
             if got < n:
                 out.append(f"{topic}: {n} commands sent, {got} arrived")
-                self.short[("cmd", topic)] = n - got
+                short[("cmd", topic)] = n - got
+        return out, short
+
+    def blockers(self, launches: dict[str, Any], k: int, cmd_received: dict[str, int]) -> list[str]:
+        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is
+        still waiting on before step k+1; empty when it may step."""
+        out, _ = self._inspect(launches, k, cmd_received)
         return out
 
     def may_step(
@@ -158,11 +164,11 @@ class LockstepGate:
         now: float,
     ) -> tuple[bool, str | None]:
         """(may step, log line or None). Steps on past the timeout when only links / commands are short."""
-        b = self.blockers(launches, k, cmd_received)
+        b, short = self._inspect(launches, k, cmd_received)
         if not b:
             return True, None
         if now - self.waited_since > self.timeout and not any(x.startswith("no ") for x in b):
-            for key, n in self.short.items():
+            for key, n in short.items():
                 if key[0] == "link":
                     link_key = (key[1], key[2])
                     self.link_offset[link_key] = self.link_offset.get(link_key, 0) + n
@@ -171,7 +177,3 @@ class LockstepGate:
                     self.cmd_offset[cmd_topic] = self.cmd_offset.get(cmd_topic, 0) + n
             return True, f"step {k}: lost: " + "; ".join(b) + "; stepping on (this run is not deterministic)"
         return False, None
-
-    def next_ns(self) -> int | None:
-        ns = [int(v) for d in self.dones.values() if (v := d.get("next_ns")) is not None]
-        return min(ns) if ns else None

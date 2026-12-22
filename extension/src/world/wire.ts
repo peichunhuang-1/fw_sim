@@ -1,0 +1,85 @@
+// WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
+
+import { CollisionMode, Vec3, World, WorldIR, WorldObject } from "../shared/types";
+
+/** Resolves an object tree for WorldIR wire serialization (translating `asset:` and relative `file:` paths). */
+export function resolveObjectForWire(
+  obj: WorldObject,
+  resolveAsset?: (ref: string) => { file: string; collision?: CollisionMode; static?: boolean; mass?: number },
+  resolveFile?: (relOrAbs: string) => string,
+): WorldObject {
+  if (obj.group) {
+    const group: Record<string, WorldObject> = {};
+    for (const [k, child] of Object.entries(obj.group)) {
+      group[k] = resolveObjectForWire(child, resolveAsset, resolveFile);
+    }
+    return { ...obj, group };
+  }
+  if (obj.asset && resolveAsset) {
+    const resolved = resolveAsset(obj.asset);
+    const out: WorldObject = {
+      ...obj,
+      file: resolved.file,
+      ...(obj.collision === undefined && resolved.collision !== undefined ? { collision: resolved.collision } : {}),
+      ...(obj.static === undefined && resolved.static !== undefined ? { static: resolved.static } : {}),
+      ...(obj.mass === undefined && resolved.mass !== undefined ? { mass: resolved.mass } : {}),
+    };
+    delete out.asset;
+    return out;
+  }
+  if (obj.file && resolveFile) {
+    return { ...obj, file: resolveFile(obj.file) };
+  }
+  return obj;
+}
+
+/** What the world server builds (its FW_SIM_WORLD, JSON): robot.yaml and asset/file paths resolved for the runtime. */
+export function wire(
+  w: World,
+  robotYaml: (robot: string) => string,
+  resolveAsset?: (ref: string) => { file: string; collision?: CollisionMode; static?: boolean; mass?: number },
+  resolveFile?: (relOrAbs: string) => string,
+): WorldIR {
+  const objects = Object.fromEntries(
+    Object.entries(w.objects).map(([name, obj]) => [name, resolveObjectForWire(obj, resolveAsset, resolveFile)]),
+  );
+  return {
+    fw_world: w.version,
+    name: w.name,
+    physics_dt: w.physicsDt,
+    geo_origin: w.geoOrigin,
+    ground: w.ground,
+    light: w.light,
+    objects,
+    views: w.views,
+    robots: Object.fromEntries(
+      Object.entries(w.robots).map(([ns, r]) => [
+        ns,
+        { robot_yaml: robotYaml(r.robot), position: r.position, yaw: r.yaw },
+      ]),
+    ),
+  };
+}
+
+/** What of a world a running world has to be told of at a pause (or a restart): all but its views. */
+export function worldKey(w: World): string {
+  return JSON.stringify([
+    w.version,
+    w.name,
+    w.physicsDt,
+    w.geoOrigin,
+    w.ground,
+    w.light,
+    w.objects,
+    w.robots,
+    w.layout ?? {},
+  ]);
+}
+
+/** A free spot for a new robot: on the y axis, 1 m apart, the first y no robot of the world stands at. */
+export function freeSpot(w: World): Vec3 {
+  const taken = new Set(Object.values(w.robots).map((r) => `${r.position[0]},${r.position[1]}`));
+  let y = 0;
+  while (taken.has(`0,${y}`)) y++;
+  return [0, y, 0];
+}

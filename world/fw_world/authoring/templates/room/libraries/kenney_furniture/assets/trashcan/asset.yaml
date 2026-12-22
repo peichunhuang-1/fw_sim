@@ -1,0 +1,32 @@
+# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in
+# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.
+fw_asset: 2
+name: Trash can
+category: furniture
+tags:
+- kenney
+- furniture
+model:
+  default: model.glb
+  isaac: model.usdc
+  mujoco: mujoco/model.xml
+  genesis: mujoco/model.xml
+bbox:
+- 0.436
+- 0.492
+- 0.899
+up_axis: Z
+front: -Y
+placement: floor
+static: true
+collision: box
+license: CC0-1.0
+source:
+  text: 'Kenney Furniture Kit: trashcan.glb x2.1'
+import:
+  file: src/model.usda
+  sha256: e997c1784a643ad7d5883a5e9ac5b802e65290b64c99a78b1261c705ebe00127
+  src_up: Z
+  meters_per_unit: 1.0
+  front: -Y
+  factor: 1.0

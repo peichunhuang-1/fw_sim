@@ -47,6 +47,7 @@ test("views: fixed and following, their defaults, what is refused, and what the 
       fw_world: 1,
       views: {
         top: { position: [0, 0, 10] },
+        orbit: { position: [5, 0, 2], free: true },
         chase: { follow: "r1", smooth: 0.5 },
         cockpit: { follow: "r1", link: "cam_link", mode: "full", offset: [0, 0, 0.1], look_at: [1, 0, 0], fov: 90 },
       },
@@ -64,6 +65,8 @@ test("views: fixed and following, their defaults, what is refused, and what the 
   });
   assert.equal((w.views.cockpit as { link: string }).link, "cam_link");
   assert.equal(describeView(w.views.top), "fixed at (0, 0, 10)");
+  assert.deepEqual(w.views.orbit, { position: [5, 0, 2], look_at: [0, 0, 0], fov: 70, free: true });
+  assert.equal(describeView(w.views.orbit), "free from (5, 0, 2)");
   assert.equal(describeView(w.views.cockpit), "follows r1's cam_link (full)");
   assert.deepEqual(wire(w, (r) => r).views, w.views);
   const bad: [unknown, RegExp][] = [
@@ -75,6 +78,8 @@ test("views: fixed and following, their defaults, what is refused, and what the 
     [{ follow: "r1", fov: 200 }, /fov must be degrees in \[1, 170\]/],
     [{ follow: "r1", smooth: -1 }, /smooth must be seconds/],
     [{ follow: "r1", zoom: 2 }, /unknown key zoom/],
+    [{ follow: "r1", free: true }, /free is for a fixed view/],
+    [{ position: [0, 0, 1], free: "yes" }, /free must be true or false/],
   ];
   for (const [v, says] of bad) {
     assert.throws(
@@ -181,4 +186,10 @@ test("which world a window has", () => {
   const two = locateWorld([a, b]);
   assert.ok(!two.file && /several folders/.test(two.problem!) && two.candidates.length === 2);
   assert.equal(locateWorld([a, b], path.join(b, WORLD_FILE)).file, path.join(b, WORLD_FILE));
+});
+
+test("checkWorld rejects non-object geo_origin values", () => {
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: "bad" }, "/w/world.yaml"), /geo_origin/);
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: 42 }, "/w/world.yaml"), /geo_origin/);
+  assert.throws(() => checkWorld({ fw_world: 1, geo_origin: [1, 2, 3] }, "/w/world.yaml"), /geo_origin/);
 });

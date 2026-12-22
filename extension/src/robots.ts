@@ -1,8 +1,9 @@
 // The robots of the world: world.yaml's `robots` (instance name -> which robot, where), each a robot repository in
-// the robots root (fwSim.robotsRoot, one folder per robot named as its robot.yaml's name), which the world mounts
+// the robots root (the assets folder's robots/, one folder per robot named as its robot.yaml's name), which the world mounts
 // read-only at /robots. Importing a robot writes it into world.yaml; the world places every robot of world.yaml when
 // it starts. Mutating a running world automatically pauses it with a warning notification first.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
@@ -10,8 +11,9 @@ import { checkRobotFolder, checkRoot } from "./robot_root";
 import { loadRobotFolder, nextNs } from "./robot_yaml";
 import { NAME, ROBOT_NAME_RULE } from "./shared/constants";
 import { PauseProblem, RootProblem } from "./shared/errors";
+import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
-import { World, WorldRobot } from "./shared/types";
+import { Robot, World, WorldRobot } from "./shared/types";
 import { ensurePausedForEdit, WarnHandler } from "./world/auto_pause";
 import { syncWorldToRunning } from "./world/world_sync";
 import type { WorldController } from "./world_controller";
@@ -34,8 +36,8 @@ export class Robots {
     private readonly warn: WarnHandler = (msg) => vscode.window.showWarningMessage(msg),
   ) {}
 
-  /** The robots root robots are placed from: the setting's folder, which must be there and, while the world runs,
-   *  be what the world has at /robots. Throws a RootProblem otherwise. */
+  /** The robots root robots are placed from: the assets folder's robots/, made when it is not there, which while
+   *  the world runs must be what the world has at /robots. Throws a RootProblem otherwise. */
   async root(): Promise<string> {
     const root = readConfig().robotsRoot;
     checkRoot(root);
@@ -49,7 +51,7 @@ export class Robots {
       }
       if (realPath(mounted) !== realPath(root)) {
         throw new RootProblem(
-          `the world has ${mounted} at /robots, but the robots root (fwSim.robotsRoot) is now ${root}: ` +
+          `the world has ${mounted} at /robots, but the robots root is now ${root} (FW_ASSETS_DIR changed?): ` +
             "restart the world to mount it",
           true,
         );
@@ -86,6 +88,7 @@ export class Robots {
     const folder = path.join(root, entry.robot);
     const robot = loadRobotFolder(folder);
     checkRobotFolder(robot, folder, root);
+    await this.ctl.ensureSensorData([robot]);
     const yaml = this.ctl.mapRobotYaml(robot.name, robot.file, folder);
     await this.ctl.request("add_instance", { robot_yaml: yaml, ns, position: entry.position, yaw: entry.yaw }, 300_000);
   }
@@ -108,6 +111,7 @@ export class Robots {
       }
     }
     checkRobotFolder(robot, folder, root);
+    await this.ctl.ensureSensorData([robot]);
     await ensurePausedForEdit(this.ctl, `import ${robot.name} (${ns})`, this.warn);
     const entry: WorldRobot = { robot: robot.name, position: freeSpot(w), yaw: 0 };
     if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
@@ -163,6 +167,8 @@ export class Robots {
     if (!entry) throw new Error(`${ns} is not in world.yaml`);
     await ensurePausedForEdit(this.ctl, `reload ${ns}`, this.warn);
     if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
+      const root = await this.root();
+      await this.ctl.ensureSensorData([loadRobotFolder(path.join(root, entry.robot))]);
       await this.apply();
     } else {
       if (this.ctl.state.instances.some((i) => i.ns === ns)) {
@@ -174,13 +180,41 @@ export class Robots {
   }
 
   /** Brings the paused world in line with world.yaml (objects and robots). Delegates to world_sync.ts. */
-  async apply(): Promise<string[]> {
+  apply(): Promise<string[]> {
+    // one at a time: the World Editor applies the world.yaml it writes, and the watcher sees that write and applies
+    // too; two at once both removed the same objects ("no box …"). The later one finds nothing left to change.
+    const next = this.applying.catch(() => undefined).then(() => this.applyNow());
+    this.applying = next;
+    return next;
+  }
+
+  private applying: Promise<unknown> = Promise.resolve();
+
+  private async applyNow(): Promise<string[]> {
     const cfg = readConfig();
+    const w = this.world();
+    if (cfg.robotsRoot) {
+      const seen = new Set<string>();
+      const loaded: Robot[] = [];
+      for (const r of Object.values(w.robots)) {
+        if (seen.has(r.robot)) continue;
+        seen.add(r.robot);
+        const folder = path.join(cfg.robotsRoot, r.robot);
+        if (fs.existsSync(path.join(folder, "robot.yaml"))) {
+          try {
+            loaded.push(loadRobotFolder(folder));
+          } catch {
+            // let syncWorldToRunning / server report any malformed robot.yaml
+          }
+        }
+      }
+      if (loaded.length) await this.ctl.ensureSensorData(loaded);
+    }
     return syncWorldToRunning(
       this.ctl,
-      this.world(),
+      w,
       (ns, entry) => this.place(ns, entry),
-      (w) => this.ctl.compileWorldIR(w, cfg.robotsRoot, cfg.assetsRoot),
+      (world) => this.ctl.compileWorldIR(world, cfg.robotsRoot, cfg.assetsRoot),
     );
   }
 
@@ -212,7 +246,7 @@ export class Robots {
         this.write(s.ns, { robot: robot.name, position: freeSpot(this.world()), yaw: 0 });
         out.push(`${s.ns} (${robot.name})`);
       } catch (e) {
-        out.push(`${s.ns} (${s.folder}): not added: ${(e as Error).message}`);
+        out.push(`${s.ns} (${s.folder}): not added: ${errorMessage(e)}`);
       }
     }
     await this.memento.update(LEGACY_KEY, undefined);

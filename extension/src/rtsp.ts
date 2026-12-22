@@ -6,6 +6,7 @@
 
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
+import { connectTcp } from "./shared/net";
 
 export interface AccessUnit {
   data: Uint8Array; // Annex B: each NAL unit after 00 00 00 01
@@ -121,7 +122,7 @@ export class RtspClient extends EventEmitter {
   private sock: net.Socket | undefined;
   private buf: Buffer = Buffer.alloc(0);
   private cseq = 0;
-  private waiting: ((r: Reply) => void) | undefined;
+  private waiting: { resolve: (r: Reply) => void; reject: (e: Error) => void } | undefined;
   private depay = new H264Depacketizer();
   private playing = false;
   private session = "";
@@ -136,37 +137,32 @@ export class RtspClient extends EventEmitter {
   async start(timeoutMs = 10_000): Promise<void> {
     const u = new URL(this.url.replace(/^rtsp:/, "http:"));
     const port = Number(u.port || 554);
-    await new Promise<void>((resolve, reject) => {
-      const s = net.createConnection({ host: u.hostname, port });
-      const timer = setTimeout(() => {
-        s.destroy();
-        reject(new Error(`${this.url}: no connection within ${timeoutMs / 1000} s`));
-      }, timeoutMs);
-      s.once("connect", () => {
-        clearTimeout(timer);
-        if (s.localPort === s.remotePort && s.localAddress === s.remoteAddress) {
-          // a TCP self-connect: nothing listens
-          s.destroy();
-          reject(new Error(`nothing listens on ${port}`));
-          return;
-        }
-        this.sock = s;
-        resolve();
-      });
-      s.once("error", (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-      s.on("data", (d: Buffer) => this.data(d));
-      s.on("close", () => this.finish(this.closed ? undefined : "the world's stream ended"));
+    const s = await connectTcp({
+      host: u.hostname,
+      port,
+      timeoutMs,
+      timeoutMessage: `${this.url}: no connection within ${timeoutMs / 1000} s`,
+      selfConnectMessage: `nothing listens on ${port}`,
     });
-    const timed = <T>(p: Promise<T>, what: string) =>
-      Promise.race([
-        p,
-        new Promise<T>((_, rej) =>
-          setTimeout(() => rej(new Error(`${what}: no answer from the world within ${timeoutMs / 1000} s`)), timeoutMs),
-        ),
-      ]);
+    this.sock = s;
+    s.on("data", (d: Buffer) => this.data(d));
+    s.on("close", () => this.finish(this.closed ? undefined : "the world's stream ended"));
+    const timed = async <T>(p: Promise<T>, what: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          p,
+          new Promise<T>((_, rej) => {
+            timer = setTimeout(
+              () => rej(new Error(`${what}: no answer from the world within ${timeoutMs / 1000} s`)),
+              timeoutMs,
+            );
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
     await timed(this.request("OPTIONS", this.url), "OPTIONS");
     const d = await timed(this.request("DESCRIBE", this.url, { Accept: "application/sdp" }), "DESCRIBE");
     const sps = spsOf(d.body);
@@ -202,13 +198,16 @@ export class RtspClient extends EventEmitter {
     onOk?: () => void,
   ): Promise<Reply> {
     return new Promise((resolve, reject) => {
-      this.waiting = (r) => {
-        if (r.status === 200) {
-          onOk?.();
-          resolve(r);
-        } else {
-          reject(new Error(`${method} ${target}: ${r.line}`));
-        }
+      this.waiting = {
+        resolve: (r) => {
+          if (r.status === 200) {
+            onOk?.();
+            resolve(r);
+          } else {
+            reject(new Error(`${method} ${target}: ${r.line}`));
+          }
+        },
+        reject,
       };
       this.send(method, target, headers);
     });
@@ -247,13 +246,16 @@ export class RtspClient extends EventEmitter {
       const status = Number(/^RTSP\/1\.0 (\d+)/.exec(lines[0])?.[1] ?? 0);
       const w = this.waiting;
       this.waiting = undefined;
-      w?.({ status, line: lines[0], headers, body });
+      w?.resolve({ status, line: lines[0], headers, body });
     }
   }
 
   private finish(why: string | undefined) {
     if (this.keepAlive) clearInterval(this.keepAlive);
     this.keepAlive = undefined;
+    const w = this.waiting;
+    this.waiting = undefined;
+    w?.reject(new Error(why ?? "RTSP connection closed"));
     if (!this.sock) return;
     this.sock = undefined;
     this.playing = false;

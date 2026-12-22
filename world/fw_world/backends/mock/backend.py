@@ -14,22 +14,32 @@ import numpy as np
 
 from ... import kinematics as km
 from ... import protocol
-from ...common import parse_vec3
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
     RobotState,
     SceneState,
-    SimBackend,
+    SensorFrame,
     ViewFrame,
 )
-from ..base import flatten_objects, rgba_from_spec
+from ..base import SceneBackedSimBackend, flatten_objects, rgba_from_spec
+
+MOCK_CAPABILITIES = BackendCapabilities(
+    lockstep=True,
+    hot_edit_pose=True,
+    hot_edit_topology="in_place",
+    views_stream=("mjpeg_http",),
+    model_formats=(".urdf", ".usd", ".usda", ".usdc", ".xml"),
+    sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
+    particles=False,
+    asset_model_key="mock",
+    keeps_colors="n/a (nothing is drawn: boxes stand in)",
+    collision_approx="its bounding box",
+)
 
 
 @dataclass
-class _MockRobot:
-    ns: str
-    robot: dict[str, Any]
+class _MockRobotState:
     init_pos: list[float]
     init_yaw_deg: float
     pos: list[float]
@@ -48,78 +58,69 @@ class _MockRobot:
             self.joint_pos[j] = 0.0
             self.joint_vel[j] = 0.0
 
-    def built_names(self) -> tuple[list[str], list[str], list[str]]:
-        sensors = sorted(n for n, e in self.robot["sensors"].items() if e["kind"] != "custom")
-        actuators = sorted(n for n, e in self.robot["actuators"].items() if e["kind"] != "custom")
-        truth = list(self.robot["truth"])
-        return sensors, actuators, truth
 
-    def describe(self) -> dict[str, Any]:
-        sensors, actuators, truth = self.built_names()
-        return protocol.describe_instance(self.ns, self.robot, sensors, actuators, truth)
-
-    def summary(self) -> dict[str, Any]:
-        sensors, actuators, truth = self.built_names()
-        r = self.robot
-        return {
-            "ns": self.ns,
-            "robot": r["name"],
-            "path": r["path"],
-            "prim": f"/Mock/{self.ns}",
-            "position": list(self.init_pos),
-            "yaw": self.init_yaw_deg,
-            "built": {"sensors": sensors, "actuators": actuators, "truth": truth},
-            "topics": protocol.instance_topics(self.ns, r),
-            "cameras": {
-                n: {
-                    "kind": e["kind"],
-                    "width": int(e.get("width", 640)),
-                    "height": int(e.get("height", 480)),
-                    "rate": e.get("rate"),
-                }
-                for n, e in sorted(r["sensors"].items())
-                if n in sensors and e["kind"] in ("camera", "depth")
-            },
-            "declared": {
-                "sensors": sorted(r["sensors"]),
-                "actuators": sorted(r["actuators"]),
-                "truth": list(r["truth"]),
-            },
-        }
-
-
-class MockBackend(SimBackend):
+class MockBackend(SceneBackedSimBackend):
     """Pure-Python kinematic physics & synthetic top-down RGB renderer."""
 
     backend_name = "mock"
     render_backend_name = "mock"
+    needs_render_state = True
 
     def __init__(self) -> None:
-        self._objects: dict[str, dict[str, Any]] = {}
-        self._robots: dict[str, _MockRobot] = {}
-        self._render_state: SceneState | None = None
+        super().__init__()
+        self._kin: dict[str, _MockRobotState] = {}
 
     def capabilities(self) -> BackendCapabilities:
-        return BackendCapabilities(
-            lockstep=True,
-            hot_edit_pose=True,
-            hot_edit_topology="in_place",
-            views_stream=("mjpeg_http",),
-            model_formats=(".urdf", ".usd", ".usda", ".usdc", ".xml"),
-            sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
-            particles=False,
+        return MOCK_CAPABILITIES
+
+    def _prim_prefix(self) -> str:
+        return "/Mock"
+
+    def _make_kin_state(self, meta: dict[str, Any]) -> _MockRobotState:
+        robot = meta["robot"]
+        joints: dict[str, float] = {}
+        for entry in (*robot["sensors"].values(), *robot["actuators"].values()):
+            for j in entry.get("joints") or []:
+                joints[j] = 0.0
+        pos = list(meta["position"])
+        yaw = float(meta["yaw"])
+        return _MockRobotState(
+            init_pos=list(pos),
+            init_yaw_deg=yaw,
+            pos=pos,
+            yaw_rad=math.radians(yaw),
+            joint_pos=dict(joints),
+            joint_vel=dict(joints),
         )
 
+    def _build_scene(self) -> None:
+        # Synchronize kinematic states with `_robots_meta`, preserving existing robots on topology edits.
+        for ns in list(self._kin):
+            if ns not in self._robots_meta:
+                del self._kin[ns]
+        for ns, meta in self._robots_meta.items():
+            if ns not in self._kin:
+                self._kin[ns] = self._make_kin_state(meta)
+
+    def reload_world(self, world_ir: dict[str, Any]) -> None:
+        self._kin.clear()
+        super().reload_world(world_ir)
+
     def startup(self, world_ir: dict[str, Any]) -> None:
-        self._objects.clear()
-        self._robots.clear()
-        for name, obj in (world_ir.get("objects") or {}).items():
-            self.upsert_object(name, obj)
-        for ns, r in (world_ir.get("robots") or {}).items():
-            self.add_instance(r["robot_yaml"], ns=ns, position=r.get("position"), yaw=float(r.get("yaw", 0.0)))
+        self._kin.clear()
+        super().startup(world_ir)
+
+    def _move_object_in_place(
+        self,
+        name: str,
+        position: list[float],
+        yaw: float | None = None,
+        rotation: list[float] | None = None,
+    ) -> None:
+        return  # `_objects` is already updated by SceneBackedSimBackend.update_object_pose
 
     def step(self, dt: float) -> None:
-        for r in self._robots.values():
+        for r in self._kin.values():
             vx, vy, vz = r.linear_vel
             _, _, wz = r.angular_vel
             cy, sy = math.cos(r.yaw_rad), math.sin(r.yaw_rad)
@@ -131,18 +132,21 @@ class MockBackend(SimBackend):
                 r.joint_pos[j] = r.joint_pos.get(j, 0.0) + vel * dt
 
     def reset(self) -> None:
-        for r in self._robots.values():
+        self._held_cmds.clear()
+        for r in self._kin.values():
             r.reset()
 
     def shutdown(self) -> None:
         self._objects.clear()
-        self._robots.clear()
+        self._robots_meta.clear()
+        self._kin.clear()
+        self._held_cmds.clear()
         self._render_state = None
 
     def export_state(self, t_ns: int) -> SceneState:
         obj_poses = {name: BodyPose(position=list(o["position"])) for name, o in self._objects.items()}
         robot_states: dict[str, RobotState] = {}
-        for ns, r in self._robots.items():
+        for ns, r in self._kin.items():
             q = km.yaw_quat(r.yaw_rad).tolist()
             robot_states[ns] = RobotState(
                 ns=ns,
@@ -154,97 +158,10 @@ class MockBackend(SimBackend):
             )
         return SceneState(t_ns=t_ns, objects=obj_poses, robots=robot_states)
 
-    def apply_state(self, state: SceneState) -> None:
-        self._render_state = state
-
-    def objects_spec(self) -> dict[str, Any]:
-        return {name: dict(o) for name, o in self._objects.items()}
-
-    def instances_describe(self) -> list[dict[str, Any]]:
-        return [self._robots[ns].describe() for ns in sorted(self._robots)]
-
-    def instances_summary(self) -> list[dict[str, Any]]:
-        return [self._robots[ns].summary() for ns in sorted(self._robots)]
-
-    def namespaces(self) -> set[str]:
-        return set(self._robots)
-
-    def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
-        if not protocol.NAME.match(name):
-            raise ValueError(f"object name '{name}': {protocol.NAME_RULE}")
-        if not any(k in spec for k in ("box", "cylinder", "sphere", "plane", "file", "group")):
-            spec = {**spec, "box": [1.0, 1.0, 1.0]}
-        entry = protocol.object_spec(name, spec)
-        self._objects[name] = entry
-        return {"path": f"/Mock/objects/{name}", "object": entry}
-
-    def update_object_pose(
-        self,
-        name: str,
-        position: list[float],
-        yaw: float | None = None,
-        rotation: list[float] | None = None,
-    ) -> dict[str, Any]:
-        if name not in self._objects:
-            raise ValueError(f"no object {name!r}")
-        self._objects[name]["position"] = parse_vec3(position, f"objects.{name}.position")
-        if yaw is not None:
-            self._objects[name]["yaw"] = float(yaw)
-        if rotation is not None:
-            self._objects[name]["rotation"] = parse_vec3(rotation, f"objects.{name}.rotation")
-        return {"object": dict(self._objects[name])}
-
-    def remove_object(self, name: str) -> None:
-        if name not in self._objects:
-            raise ValueError(f"no object {name!r}")
-        del self._objects[name]
-
-    def add_instance(
-        self,
-        robot_yaml: str,
-        ns: str | None = None,
-        position: list[float] | None = None,
-        yaw: float = 0.0,
-    ) -> dict[str, Any]:
-        robot = protocol.load_robot(robot_yaml)
-        ns = ns or protocol.next_ns(self.namespaces())
-        if not protocol.NAME.match(ns):
-            raise ValueError(f"instance name '{ns}': {protocol.ROBOT_NAME_RULE}")
-        if ns in self._robots:
-            raise ValueError(f"instance {ns!r} is already in the world")
-        pos = [float(x) for x in position] if position is not None else [0.0, float(len(self._robots)), 0.0]
-        joints: dict[str, float] = {}
-        for entry in (*robot["sensors"].values(), *robot["actuators"].values()):
-            for j in entry.get("joints") or []:
-                joints[j] = 0.0
-        inst = _MockRobot(
-            ns=ns,
-            robot=robot,
-            init_pos=list(pos),
-            init_yaw_deg=float(yaw),
-            pos=list(pos),
-            yaw_rad=math.radians(float(yaw)),
-            joint_pos=dict(joints),
-            joint_vel=dict(joints),
-        )
-        self._robots[ns] = inst
-        return inst.summary()
-
-    def remove_instance(self, ns: str) -> None:
-        if ns not in self._robots:
-            raise ValueError(f"no instance {ns!r}")
-        del self._robots[ns]
-
-    def reload_world(self, world_ir: dict[str, Any]) -> None:
-        self.startup(world_ir)
-
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
-        r = self._robots.get(ns)
-        if r is None:
-            raise ValueError(f"no instance {ns!r}")
-        entry = r.robot["actuators"].get(actuator)
-        if entry is None:
-            raise ValueError(f"{ns}: unknown actuator {actuator!r}")
+        super().set_command(ns, actuator, payload)
+        r = self._kin[ns]
+        entry = self._robots_meta[ns]["robot"]["actuators"][actuator]
         if entry["kind"] == "base_twist":
             lin, ang = payload
             r.linear_vel = [float(lin[0]), float(lin[1]), float(lin[2])]
@@ -255,10 +172,30 @@ class MockBackend(SimBackend):
                     r.joint_vel[j] = float(v)
 
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
-        r = self._robots.get(ns)
+        r = self._kin.get(ns)
         if r is None:
             return None
         return np.array(r.pos, dtype=float), km.yaw_quat(r.yaw_rad)
+
+    def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
+        """camera: the top-down map; depth: a wall 5 m ahead everywhere (the pipeline, not the picture, is tested)."""
+        if entry["kind"] == "depth":
+            m = protocol.camera_model(entry)
+            w, h = int(m["width"]), int(m["height"])
+            return SensorFrame("depth", np.full((h, w), 5.0, dtype=np.float32), t_ns)
+        return super().render_sensor(ns, name, entry, t_ns)
+
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
+        """Nothing within range: an empty world for the lidar (advances rolling patterns deterministically)."""
+        if ns not in self._kin:
+            return None
+        if hasattr(lidar, "next_cpu_rays"):
+            _, dirs = lidar.next_cpu_rays(rng)
+            pose = self.link_pose(ns)
+            if pose is not None:
+                lidar.last_frame_q = pose[1]
+            return np.full(len(dirs), np.inf, dtype=np.float32)
+        return np.full(lidar.n, np.inf, dtype=np.float32)
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame:
         """Render a crisp top-down synthetic 2D map (1 m grid, cyan boxes, orange robots)."""
@@ -266,20 +203,17 @@ class MockBackend(SimBackend):
         cx, cy = width // 2, height // 2
         ppm = max(12.0, min(width, height) / 12.0)  # pixels per metre (~12 m view span)
 
-        # 1 m grid lines
         step = max(1, round(ppm))
         for x in range(cx % step, width, step):
             img[:, x] = (40, 46, 58)
         for y in range(cy % step, height, step):
             img[y, :] = (40, 46, 58)
-        # Origin axes (x red, y green)
         img[max(0, cy - 1) : min(height, cy + 1), cx : min(width, cx + step)] = (210, 70, 70)
         img[max(0, cy - step) : cy, max(0, cx - 1) : min(width, cx + 1)] = (70, 200, 90)
 
         def to_px(wx: float, wy: float) -> tuple[int, int]:
             return round(cx + wx * ppm), round(cy - wy * ppm)
 
-        # Draw scene objects (boxes, cylinders, spheres, planes, files, flattened groups)
         for name, obj in flatten_objects(self._objects):
             pos = (
                 self._render_state.objects[name].position
@@ -303,9 +237,8 @@ class MockBackend(SimBackend):
             x1, y0 = to_px(pos[0] + sx / 2, pos[1] + sy / 2)
             img[max(0, y0) : min(height, y1), max(0, x0) : min(width, x1)] = col
 
-        # Draw robots
         robots = self._render_state.robots if self._render_state else {}
-        for ns, r in self._robots.items():
+        for ns, r in self._kin.items():
             pos = robots[ns].root_pose.position if ns in robots else r.pos
             px, py = to_px(pos[0], pos[1])
             rad = max(5, round(0.25 * ppm))

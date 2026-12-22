@@ -2,11 +2,32 @@
 //   npm test
 
 import assert from "node:assert/strict";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as http from "node:http";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { bootCrash, CACHE_VOLUMES, PullTracker, prepareArgs, rootMount, rosEnv, runArgs } from "../src/docker";
+import {
+  backendContainerRunArgs,
+  bootCrash,
+  CACHE_VOLUMES,
+  PullTracker,
+  prepareArgs,
+  rootMount,
+  rosEnv,
+  runArgs,
+} from "../src/docker";
+import {
+  ensureLivoxPatterns,
+  fetchLivoxPattern,
+  missingLivoxPatterns,
+  requiredLivoxPatterns,
+  scanModeFilePath,
+} from "../src/omniperception";
 import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
+import { createLineSplitter, stripAnsi } from "../src/shared/streams";
+import { Robot } from "../src/shared/types";
 
 const config: WorldConfig = {
   ...DEFAULTS,
@@ -121,16 +142,20 @@ test("prepareArgs hands every cache volume to the image's user, as root, and not
   for (const v of Object.keys(CACHE_VOLUMES)) assert.ok(a.some((x) => x.startsWith(`${v}:`)));
 });
 
-test("rosEnv: Fast DDS over UDP only (shared memory does not cross users); not for Cyclone", () => {
-  assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
-  assert.equal(rosEnv({ ...config, rmw: "rmw_cyclonedds_cpp" }, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+test("rosEnv: Cyclone DDS by default, as fw; Fast DDS over UDP only (shared memory does not cross users)", () => {
+  assert.equal(rosEnv(config, {}).RMW_IMPLEMENTATION, "rmw_cyclonedds_cpp");
+  assert.equal(rosEnv(config, {}).FASTRTPS_DEFAULT_PROFILES_FILE, undefined);
+  const fast = rosEnv({ ...config, rmw: "rmw_fastrtps_cpp" }, {});
+  assert.equal(fast.FASTRTPS_DEFAULT_PROFILES_FILE, "/fw_sim/world/fastdds_udp.xml");
 });
 
 test("the settings' defaults are package.json's", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")); // from dist/test
   const props: Record<string, { default: unknown }> = pkg.contributes.configuration.properties;
   const declared = Object.fromEntries(Object.entries(props).map(([k, v]) => [k.replace(/^fwSim\./, ""), v.default]));
-  assert.deepEqual(declared, DEFAULTS);
+  const { robotsRoot, ...settings } = DEFAULTS; // not a setting: the fixed assets folder's robots/
+  assert.equal(robotsRoot, "");
+  assert.deepEqual(declared, settings);
 });
 
 test("configProblems: the defaults pass; bad values are named", () => {
@@ -157,4 +182,97 @@ test("bootCrash: Isaac's crash while starting is told apart from other exits", (
     undefined,
   );
   assert.equal(bootCrash("[fw_sim t=0.000s k=0 epoch=0] world 'fw_sim' up\n"), undefined);
+});
+
+test("stripAnsi & createLineSplitter clean ANSI color codes from process output", () => {
+  const esc = String.fromCharCode(0x1b);
+  const raw = `${esc}[38;5;159m[Genesis] [INFO] Building scene ${esc}[38;5;121m${esc}[3m<31ef029>${esc}[0m${esc}[38;5;159m...${esc}[0m`;
+  assert.equal(stripAnsi(raw), "[Genesis] [INFO] Building scene <31ef029>...");
+
+  const lines: string[] = [];
+  const s = createLineSplitter((l) => lines.push(l), true);
+  s.feed(`${raw}\n${esc}[0m   \nplain line`);
+  s.flush();
+  assert.deepEqual(lines, ["[Genesis] [INFO] Building scene <31ef029>...", "plain line"]);
+});
+
+test("omniPerception cache bind-mounts read-only at /opt/omniperception and sets FW_SIM_OMNIPERCEPTION_DIR", () => {
+  const isaac = runArgs(config, "/w", {}, "", undefined, "/home/u/.local/share/fw_sim/packages/omniperception");
+  const isaacMounts = isaac.filter((_, i) => isaac[i - 1] === "--mount");
+  assert.deepEqual(isaacMounts, [
+    "type=bind,source=/home/u/.local/share/fw_sim/packages/omniperception,target=/opt/omniperception,readonly",
+  ]);
+  assert.equal(envOf(isaac).FW_SIM_OMNIPERCEPTION_DIR, "/opt/omniperception");
+
+  const mj = backendContainerRunArgs(config, "fw-sim-mujoco:humble", "/w", {
+    omniPerceptionDir: "/home/u/.local/share/fw_sim/packages/omniperception",
+  });
+  const mjMounts = mj.filter((_, i) => mj[i - 1] === "--mount");
+  assert.deepEqual(mjMounts, [
+    "type=bind,source=/home/u/.local/share/fw_sim/packages/omniperception,target=/opt/omniperception,readonly",
+  ]);
+  assert.equal(envOf(mj).FW_SIM_OMNIPERCEPTION_DIR, "/opt/omniperception");
+});
+
+test("omniperception: requiredLivoxPatterns, missingLivoxPatterns, and SHA-256 verified HTTP download", async () => {
+  const mkRobot = (sensors: Robot["sensors"]): Robot => ({
+    name: "bot",
+    file: "/robots/bot/robot.yaml",
+    model: "/robots/bot/bot.urdf",
+    sensors,
+    actuators: {},
+    truth: [],
+  });
+  const pats = requiredLivoxPatterns([
+    mkRobot({
+      l1: { kind: "lidar", pattern: "mid360" },
+      l2: { kind: "lidar", pattern: "HAP" },
+      l3: { kind: "lidar", pattern: "vlp32" },
+      l4: { kind: "lidar" },
+      imu: { kind: "imu" },
+    }),
+  ]);
+  assert.deepEqual(pats, ["hap", "mid360"]);
+
+  const payload = Buffer.from("fake-livox-table-payload");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "fwsim-omni-"));
+  const server = http.createServer((req, res) => {
+    if (req.url === "/mid360.npy") {
+      res.writeHead(200, { "Content-Type": "application/octet-stream" });
+      res.end(payload);
+    } else {
+      res.writeHead(404);
+      res.end("not found");
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  try {
+    assert.deepEqual(missingLivoxPatterns(["mid360"], tmpDir), ["mid360"]);
+    // Mismatched SHA-256 must reject and leave no partial file
+    await assert.rejects(
+      () => fetchLivoxPattern("mid360", { cacheDir: tmpDir, urlBase: `http://127.0.0.1:${port}`, verifySha256: true }),
+      /SHA-256 mismatch/,
+    );
+    assert.equal(fs.existsSync(scanModeFilePath("mid360", tmpDir)), false);
+
+    // Downloading with verifySha256=false succeeds, writes manifest.json, and marks pattern cached
+    const downloaded = await ensureLivoxPatterns(["mid360"], {
+      cacheDir: tmpDir,
+      urlBase: `http://127.0.0.1:${port}`,
+      verifySha256: false,
+    });
+    assert.deepEqual(downloaded, ["mid360"]);
+    assert.deepEqual(missingLivoxPatterns(["mid360"], tmpDir), []);
+    const onDisk = fs.readFileSync(scanModeFilePath("mid360", tmpDir));
+    assert.equal(
+      crypto.createHash("sha256").update(onDisk).digest("hex"),
+      crypto.createHash("sha256").update(payload).digest("hex"),
+    );
+    assert.ok(fs.existsSync(path.join(tmpDir, "manifest.json")));
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

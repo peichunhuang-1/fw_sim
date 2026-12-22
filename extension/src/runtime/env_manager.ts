@@ -2,25 +2,27 @@
 // Keeps each simulator backend's Python dependencies cleanly separated under
 // ~/.local/share/fw_sim/envs/<backend> so Genesis, MuJoCo, and Mock never conflict.
 
-import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PullProgress } from "../docker";
-import { createLineSplitter } from "../shared/streams";
-import { BackendKind } from "../shared/types";
+import { errorMessage } from "../shared/format";
+import { execProcess, ExecResult } from "../shared/process";
+import { BackendKind, PullProgress } from "../shared/types";
 
 export type LocalBackendKind = Exclude<BackendKind, "isaac" | "remote">;
+/** A managed environment: a local backend's, or the world authoring tools' (fw-sim CLI / MCP server). */
+export type EnvKind = LocalBackendKind | "authoring";
 
-export const REQUIRED_MODULES: Record<LocalBackendKind, readonly string[]> = {
+export const REQUIRED_MODULES: Record<EnvKind, readonly string[]> = {
   mock: ["yaml", "numpy"],
   mujoco: ["yaml", "numpy", "mujoco"],
   genesis: ["yaml", "numpy", "genesis"],
+  authoring: ["yaml", "numpy", "trimesh", "pxr", "PIL", "matplotlib", "mcp"],
 };
 
 export const PREFERRED_PYTHON_MINOR = "3.12";
 
-export function minPythonVersion(backend: LocalBackendKind, platform = process.platform): [number, number] {
+export function minPythonVersion(backend: EnvKind, platform = process.platform): [number, number] {
   // Genesis's `quadrants` compiler provides macOS ARM64 wheels starting at Python 3.12
   if (backend === "genesis" && platform === "darwin") return [3, 12];
   return [3, 10];
@@ -34,23 +36,17 @@ export function defaultEnvsRoot(home = os.homedir()): string {
   return process.env.FW_SIM_ENVS_DIR || path.join(home, ".local", "share", "fw_sim", "envs");
 }
 
-export function managedEnvDir(backend: LocalBackendKind, envsRoot = defaultEnvsRoot()): string {
+export function managedEnvDir(backend: EnvKind, envsRoot = defaultEnvsRoot()): string {
   return path.join(envsRoot, backend);
 }
 
-export function managedPythonPath(backend: LocalBackendKind, envsRoot = defaultEnvsRoot()): string {
+export function managedPythonPath(backend: EnvKind, envsRoot = defaultEnvsRoot()): string {
   const dir = managedEnvDir(backend, envsRoot);
   return process.platform === "win32" ? path.join(dir, "Scripts", "python.exe") : path.join(dir, "bin", "python");
 }
 
-export function requirementsFile(worldDir: string, backend: LocalBackendKind): string {
+export function requirementsFile(worldDir: string, backend: EnvKind): string {
   return path.join(worldDir, "requirements", `${backend}.txt`);
-}
-
-interface ExecResult {
-  code: number;
-  stdout: string;
-  stderr: string;
 }
 
 function execStreaming(
@@ -59,28 +55,7 @@ function execStreaming(
   onLine?: (line: string) => void,
   signal?: AbortSignal,
 ): Promise<ExecResult> {
-  return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    const splitter = onLine ? createLineSplitter(onLine, true) : undefined;
-    p.stdout.setEncoding("utf8").on("data", (d: string) => {
-      stdout += d;
-      splitter?.feed(d);
-    });
-    p.stderr.setEncoding("utf8").on("data", (d: string) => {
-      stderr += d;
-      splitter?.feed(d);
-    });
-    const abort = () => p.kill("SIGINT");
-    signal?.addEventListener("abort", abort);
-    p.on("error", (e) => reject(new Error(`cannot run ${bin}: ${e.message}`)));
-    p.on("close", (code) => {
-      signal?.removeEventListener("abort", abort);
-      splitter?.flush();
-      resolve({ code: code ?? 1, stdout, stderr });
-    });
-  });
+  return execProcess(bin, args, { onLine, stripAnsi: true, signal });
 }
 
 async function hasBinary(bin: string): Promise<boolean> {
@@ -120,9 +95,19 @@ export async function probePythonVersion(bin: string): Promise<[number, number] 
   }
 }
 
+/** Checks whether a Python binary has a usable `pip` module (partial or uv-created venvs may omit it). */
+export async function probePythonHasPip(bin: string): Promise<boolean> {
+  try {
+    const r = await execStreaming(bin, ["-m", "pip", "--version"]);
+    return r.code === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Finds a host Python meeting `minPythonVersion(backend)` (scanning Homebrew/Framework/PATH locations). */
 export async function findSuitablePython(
-  backend: LocalBackendKind,
+  backend: EnvKind,
   explicitBase?: string,
   platform = process.platform,
 ): Promise<{ bin: string; version: [number, number] } | undefined> {
@@ -159,7 +144,7 @@ export interface EnvCheckResult {
 }
 
 /** Checks whether `pythonBin` can import all modules required by `backend`. */
-export async function checkBackendImports(pythonBin: string, backend: LocalBackendKind): Promise<EnvCheckResult> {
+export async function checkBackendImports(pythonBin: string, backend: EnvKind): Promise<EnvCheckResult> {
   const mods = REQUIRED_MODULES[backend];
   const script =
     "import importlib, json, sys; " +
@@ -177,7 +162,7 @@ export async function checkBackendImports(pythonBin: string, backend: LocalBacke
     const missing = JSON.parse(r.stdout.trim() || "[]") as string[];
     return { ok: missing.length === 0, python: pythonBin, missing };
   } catch (e) {
-    return { ok: false, python: pythonBin, missing: [...mods], error: (e as Error).message };
+    return { ok: false, python: pythonBin, missing: [...mods], error: errorMessage(e) };
   }
 }
 
@@ -188,12 +173,13 @@ export async function checkBackendImports(pythonBin: string, backend: LocalBacke
  * - Falls back to scanning Homebrew / Framework / PATH Python (>= 3.12 for Genesis on macOS, >= 3.10 otherwise).
  */
 export async function installBackendEnv(
-  backend: LocalBackendKind,
+  backend: EnvKind,
   worldDir: string,
   onProgress: (p: PullProgress) => void,
   signal?: AbortSignal,
   envsRoot = defaultEnvsRoot(),
   basePython?: string,
+  uvBinOverride?: string | null,
 ): Promise<string> {
   const req = requirementsFile(worldDir, backend);
   if (!fs.existsSync(req)) {
@@ -204,42 +190,54 @@ export async function installBackendEnv(
   fs.mkdirSync(path.dirname(envDir), { recursive: true });
 
   const min = minPythonVersion(backend);
-  const uvBin = await findUvBinary();
+  const uvBin = uvBinOverride === undefined ? await findUvBinary() : (uvBinOverride ?? undefined);
   const emit = (done: number, line: string) => onProgress({ layers: 3, done, line });
 
-  // Recreate existing venv if its Python version is too old (e.g. accidental macOS 3.9 venv)
+  // Recreate existing venv if its Python is unusable/too old, or missing pip when installing without uv
+  // (e.g. a prior `python -m venv` failed in ensurepip after creating bin/python, or a uv venv without pip).
   if (fs.existsSync(py)) {
     const existingVer = await probePythonVersion(py);
     if (!existingVer || !versionAtLeast(existingVer, min)) {
       emit(0, `recreating ${backend} environment (existing Python < ${min.join(".")})…`);
       fs.rmSync(envDir, { recursive: true, force: true });
+    } else if (!uvBin && !(await probePythonHasPip(py))) {
+      emit(0, `recreating ${backend} environment (existing venv is missing pip)…`);
+      fs.rmSync(envDir, { recursive: true, force: true });
     }
+  } else if (fs.existsSync(envDir)) {
+    fs.rmSync(envDir, { recursive: true, force: true });
   }
 
   if (!fs.existsSync(py)) {
-    if (uvBin) {
-      emit(0, `creating isolated ${backend} Python ${PREFERRED_PYTHON_MINOR} environment via uv at ${envDir}…`);
-      const r = await execStreaming(
-        uvBin,
-        ["venv", "--python", PREFERRED_PYTHON_MINOR, envDir],
-        (l) => emit(0, l),
-        signal,
-      );
-      if (signal?.aborted) throw new Error("installation cancelled");
-      if (r.code !== 0) throw new Error(`creating venv via uv failed: ${(r.stderr || r.stdout).trim()}`);
-    } else {
-      const found = await findSuitablePython(backend, basePython);
-      if (!found) {
-        const hint =
-          process.platform === "darwin"
-            ? "Install uv ('brew install uv') or Python 3.12 ('brew install python@3.12'), then retry."
-            : "Install uv (https://docs.astral.sh/uv/) or Python 3.12, then retry.";
-        throw new Error(`no Python >= ${min.join(".")} found for ${backend}. ${hint}`);
+    try {
+      if (uvBin) {
+        emit(0, `creating isolated ${backend} Python ${PREFERRED_PYTHON_MINOR} environment via uv at ${envDir}…`);
+        const r = await execStreaming(
+          uvBin,
+          ["venv", "--python", PREFERRED_PYTHON_MINOR, envDir],
+          (l) => emit(0, l),
+          signal,
+        );
+        if (signal?.aborted) throw new Error("installation cancelled");
+        if (r.code !== 0) throw new Error(`creating venv via uv failed: ${(r.stderr || r.stdout).trim()}`);
+      } else {
+        const found = await findSuitablePython(backend, basePython);
+        if (!found) {
+          const hint =
+            process.platform === "darwin"
+              ? "Install uv ('brew install uv') or Python 3.12 ('brew install python@3.12'), then retry."
+              : "Install uv (https://docs.astral.sh/uv/) or Python 3.12, then retry.";
+          throw new Error(`no Python >= ${min.join(".")} found for ${backend}. ${hint}`);
+        }
+        emit(0, `creating isolated ${backend} environment at ${envDir} (${found.bin} ${found.version.join(".")})…`);
+        const r = await execStreaming(found.bin, ["-m", "venv", envDir], (l) => emit(0, l), signal);
+        if (signal?.aborted) throw new Error("installation cancelled");
+        if (r.code !== 0) throw new Error(`creating venv failed: ${(r.stderr || r.stdout).trim()}`);
       }
-      emit(0, `creating isolated ${backend} environment at ${envDir} (${found.bin} ${found.version.join(".")})…`);
-      const r = await execStreaming(found.bin, ["-m", "venv", envDir], (l) => emit(0, l), signal);
-      if (signal?.aborted) throw new Error("installation cancelled");
-      if (r.code !== 0) throw new Error(`creating venv failed: ${(r.stderr || r.stdout).trim()}`);
+    } catch (e) {
+      // Remove any half-created venv (e.g. Debian/Ubuntu `python -m venv` creates bin/python before ensurepip fails)
+      fs.rmSync(envDir, { recursive: true, force: true });
+      throw e;
     }
   }
 

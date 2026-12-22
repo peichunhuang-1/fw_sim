@@ -1,0 +1,702 @@
+"""The world authoring tools (world/fw_world/authoring): import normalisation, per-backend exports, asset.yaml v2,
+kit presets, Poly Haven parsing, templates, and the fw-sim CLI over worldc (when node and the bundle are there).
+
+Needs the authoring extra (trimesh, usd-core, pillow, matplotlib): skipped without it."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "world"))
+
+HAS_AUTHORING = all(importlib.util.find_spec(m) for m in ("trimesh", "pxr", "PIL", "matplotlib", "numpy", "yaml"))
+HAS_MUJOCO = importlib.util.find_spec("mujoco") is not None
+HAS_MCP = importlib.util.find_spec("mcp") is not None
+WORLDC = ROOT / "world" / "fw_world" / "authoring" / "worldc.cjs"
+HAS_WORLDC = WORLDC.exists() and shutil.which("node") is not None
+FIXTURES = ROOT / "tests" / "fixtures" / "assets"
+
+if HAS_AUTHORING:
+    import numpy as np
+    import trimesh
+
+    from fw_world.authoring import export, importer, manifest, packs, polyhaven, templates
+    from fw_world.authoring.mesh import (
+        Mesh,
+        ground_surface,
+        load,
+        normalise,
+        parse_scale_to,
+        quantise_colors,
+        top_surface,
+    )
+
+
+def door_glb(path: Path) -> None:
+    """A Y-up glTF "door": 1 wide (x), 2 tall (y), 0.1 deep (z), a red knob on its +z side (glTF's front)."""
+    door = trimesh.creation.box(extents=[1, 2, 0.1])
+    door.visual.face_colors = [120, 80, 40, 255]
+    knob = trimesh.creation.box(extents=[0.1, 0.1, 0.1])
+    knob.apply_translation([0.35, 0, 0.1])
+    knob.visual.face_colors = [220, 20, 20, 255]
+    trimesh.Scene([door, knob]).export(str(path))
+
+
+def knob_dir(mesh: Mesh) -> np.ndarray:
+    """Where the red faces are, from the centre: the knob shows which way the door's front went."""
+    red = mesh.face_rgb[:, 0] > 0.8
+    return mesh.verts[mesh.faces[red]].reshape(-1, 3).mean(axis=0)
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class NormaliseTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.glb = self.tmp / "door.glb"
+        door_glb(self.glb)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_a_file_with_no_triangles_says_so(self):
+        # a point cloud: trimesh.load gave it as it is, with no scene graph, and loading it failed on .graph
+        ply = self.tmp / "points.ply"
+        trimesh.PointCloud([[0, 0, 0], [1, 0, 0], [0, 1, 0]]).export(str(ply))
+        with self.assertRaisesRegex(ValueError, "no triangles"):
+            load(ply)
+
+    def test_glb_is_y_up_in_metres(self):
+        m, info = load(self.glb)
+        self.assertEqual((info.up, info.meters_per_unit), ("Y", 1.0))
+        n, _ = normalise(m, up="Y")
+        np.testing.assert_allclose(n.size, [1.0, 0.2, 2.0], atol=1e-6)  # 2 m tall in z now
+        self.assertAlmostEqual(float(n.lo[2]), 0.0)  # base at z = 0
+        np.testing.assert_allclose((n.lo[:2] + n.hi[:2]) / 2, [0, 0], atol=1e-9)  # centred
+        self.assertLess(knob_dir(n)[1], -0.05)  # glTF's +z front is now -y
+
+    def test_scale_to_height_and_front(self):
+        m, _ = load(self.glb)
+        n, f = normalise(m, up="Y", scale_to=parse_scale_to("height=2.1"))
+        self.assertAlmostEqual(float(n.size[2]), 2.1, places=6)
+        self.assertAlmostEqual(f, 1.05, places=6)
+        # declaring its front is +X turns +X to -Y: the knob (truly at -Y) goes to -X
+        n2, _ = normalise(m, up="Y", front="+X")
+        self.assertLess(knob_dir(n2)[0], -0.05)
+        n3, _ = normalise(m, up="Y", front="+Y")
+        self.assertGreater(knob_dir(n3)[1], 0.05)
+
+    def test_scale_to_rejects_nonsense(self):
+        with self.assertRaises(ValueError):
+            parse_scale_to("tall=2")
+        with self.assertRaises(ValueError):
+            parse_scale_to("height=-1")
+
+    def test_quantise_keeps_most_used(self):
+        rgb = np.array([[1, 0, 0]] * 10 + [[0.98, 0.01, 0]] * 2 + [[0, 0, 1]] * 5, dtype=float)
+        pal, idx = quantise_colors(rgb, 2)
+        self.assertEqual(len(pal), 2)
+        self.assertEqual(len(set(idx[:12].tolist())), 1)  # the near-red joins red
+
+    def test_surfaces(self):
+        # a "road": a 0.08 slab of asphalt with 0.16 kerbs along its edges
+        slab = trimesh.creation.box(extents=[8, 8, 0.08])
+        slab.apply_translation([0, 0, 0.04])
+        kerb = trimesh.creation.box(extents=[8, 0.5, 0.16])
+        kerb.apply_translation([0, 3.75, 0.08])
+        tm = trimesh.util.concatenate([slab, kerb])
+        mesh = Mesh(np.asarray(tm.vertices), np.asarray(tm.faces), np.ones((len(tm.faces), 3)) * 0.5)
+        self.assertAlmostEqual(ground_surface(mesh), 0.08, places=3)
+        self.assertAlmostEqual(top_surface(mesh), 0.08, places=3)  # the kerb is under a quarter of the footprint
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class ImportTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.glb = self.tmp / "door.glb"
+        door_glb(self.glb)
+        self.lib = self.tmp / "world" / "libraries" / "props"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_import_writes_every_backend(self):
+        r = importer.import_asset(self.glb, library_dir=self.lib, scale_to="height=2.1", category="structure")
+        self.assertEqual(r["ref"], "props/door")
+        self.assertEqual(r["bbox"], [1.05, 0.21, 2.1])
+        d = Path(r["dir"])
+        for f in (
+            "asset.yaml",
+            "model.usdc",
+            "model.glb",
+            "mujoco/model.xml",
+            "thumbnail.png",
+            "views.png",
+            "src/door.glb",
+        ):
+            self.assertTrue((d / f).exists(), f)
+        raw = manifest.read_yaml(d / "asset.yaml")
+        self.assertEqual(raw["fw_asset"], 2)
+        self.assertEqual(manifest.check_asset(raw, "door"), [])
+        self.assertEqual(raw["import"]["src_up"], "Y")
+        # the USD: Z up, metres, a material per colour
+        from pxr import Usd, UsdGeom
+
+        st = Usd.Stage.Open(str(d / "model.usdc"))
+        self.assertEqual(UsdGeom.GetStageUpAxis(st), UsdGeom.Tokens.z)
+        self.assertEqual(UsdGeom.GetStageMetersPerUnit(st), 1.0)
+        subsets = UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(st.GetPrimAtPath("/Asset/mesh")))
+        self.assertEqual(len(subsets), 2)
+        # reading it back gives the same size and colours
+        m, info = load(d / "model.usdc")
+        np.testing.assert_allclose(m.size, [1.05, 0.21, 2.1], atol=1e-4)
+        self.assertLess(knob_dir(m)[1], -0.05)
+        # the glTF is standard: Y up again
+        g, ginfo = load(d / "model.glb")
+        self.assertEqual(ginfo.up, "Y")
+        np.testing.assert_allclose(g.size, [1.05, 2.1, 0.21], atol=1e-4)
+
+    def test_reimport_changes_front_from_the_source(self):
+        r = importer.import_asset(self.glb, library_dir=self.lib)
+        r2 = importer.reimport(r["dir"], front="+X")
+        self.assertEqual(r2["bbox"], [0.2, 1.0, 2.0])
+        self.assertEqual(manifest.read_yaml(Path(r["dir"]) / "asset.yaml")["import"]["front"], "+X")
+        self.assertTrue((Path(r["dir"]) / "src" / "door.glb").exists())
+
+    def test_ground_placement_records_its_surface(self):
+        r = importer.import_asset(self.glb, library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
+        raw = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
+        self.assertEqual(raw["collision"], "none")
+        self.assertEqual(raw["layer"], 1)
+        self.assertIn("surface_height", raw)
+
+    def test_refuses_to_overwrite(self):
+        importer.import_asset(self.glb, library_dir=self.lib)
+        with self.assertRaises(FileExistsError):
+            importer.import_asset(self.glb, library_dir=self.lib)
+
+    @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
+    def test_mjcf_compiles_with_a_geom_per_colour(self):
+        import mujoco
+
+        r = importer.import_asset(self.glb, library_dir=self.lib)
+        m = mujoco.MjModel.from_xml_path(str(Path(r["dir"]) / "mujoco" / "model.xml"))
+        visual = [i for i in range(m.ngeom) if m.geom_contype[i] == 0]
+        self.assertEqual(len(visual), 2)
+        self.assertEqual(m.ngeom, 3)  # and its collision box
+
+    @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
+    def test_mjcf_merges_a_colour_on_a_lone_triangle(self):
+        import mujoco
+
+        box = trimesh.creation.box(extents=[1, 1, 1])
+        rgb = np.tile([0.5, 0.5, 0.5], (len(box.faces), 1))
+        rgb[0] = [1, 0, 0]  # one triangle of its own colour: 3 vertices, which MuJoCo refuses
+        out = self.tmp / "m"
+        export.write_mjcf(out, Mesh(np.asarray(box.vertices), np.asarray(box.faces), rgb), name="b", collision="box")
+        mujoco.MjModel.from_xml_path(str(out / "model.xml"))
+
+    def test_upgrade_rebuilds_a_v1_asset(self):
+        lib = self.tmp / "old"
+        shutil.copytree(FIXTURES / "libraries" / "fixlib", lib)
+        res = importer.upgrade(lib)
+        refs = {r["ref"]: r for r in res["upgraded"]}
+        self.assertIn("old/crate", refs)  # the v1 one
+        self.assertEqual(manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")["fw_asset"], 2)
+        self.assertEqual({s["asset"] for s in res["skipped"]}, {"desk", "road"})  # v2 already
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class ManifestTest(unittest.TestCase):
+    def test_shared_fixtures(self):
+        """The same answers as extension/test/assets.test.ts on tests/fixtures/assets."""
+        expected = json.loads((FIXTURES / "expected.json").read_text())
+        for ref, exp in expected.items():
+            raw = manifest.read_yaml(FIXTURES / "libraries" / "fixlib" / "assets" / ref.split("/")[1] / "asset.yaml")
+            self.assertEqual(manifest.check_asset(raw, ref), [], ref)
+            models = manifest.models_of(raw)
+            self.assertEqual(models, exp["models"], ref)
+            self.assertEqual(raw.get("fw_asset", 1), exp["version"], ref)
+            self.assertEqual(manifest.model_for(models, "isaac"), exp["isaac"], ref)
+            self.assertEqual(manifest.model_for(models, "mujoco"), exp["mujoco"], ref)
+            self.assertEqual(raw.get("placement", "floor"), exp["placement"], ref)
+
+    def test_check_asset_names_the_problem(self):
+        errs = manifest.check_asset({"model": {"unreal": "x"}, "front": "up", "layer": 12}, "a")
+        self.assertEqual(len(errs), 3)
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class SourcesTest(unittest.TestCase):
+    def test_preset_rules(self):
+        p = packs.preset("kenney-furniture")
+        self.assertEqual(packs.settings_for(p, "rugRounded")["placement"], "ground")
+        self.assertEqual(packs.settings_for(p, "desk").get("surface_height"), "auto")
+        self.assertIsNone(packs.settings_for(p, "desk_chair").get("surface_height"))
+        self.assertEqual(packs.settings_for(p, "floor_lamp")["category"], "furniture")
+        roads = packs.preset("kenney-city-roads")
+        self.assertEqual(packs.settings_for(roads, "road-straight")["layer"], 2)
+
+    def test_import_pack_from_a_folder(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            kit = tmp / "kit" / "Models" / "GLB format"
+            kit.mkdir(parents=True)
+            door_glb(kit / "doorway.glb")
+            door_glb(kit / "rugSquare.glb")
+            res = packs.import_pack(tmp / "kit", preset="kenney-furniture", library_dir=tmp / "libs" / "kf")
+            got = {r["ref"]: r for r in res["imported"]}
+            self.assertEqual(set(got), {"kf/doorway", "kf/rugsquare"})
+            self.assertAlmostEqual(got["kf/doorway"]["bbox"][2], 4.2, places=3)  # 2 units x 2.1
+            self.assertEqual(got["kf/rugsquare"]["placement"], "ground")
+            self.assertTrue((tmp / "libs" / "kf" / "LICENSE.txt").exists())
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_polyhaven_parsing(self):
+        index = {
+            "chair_a": {"name": "Wooden Chair", "categories": ["furniture"], "tags": ["seat"], "download_count": 5},
+            "lamp_b": {"name": "Lamp", "categories": ["lighting"], "tags": [], "download_count": 50},
+        }
+        self.assertEqual([r["ref"] for r in polyhaven.search("chair", index=index)], ["polyhaven:chair_a"])
+        self.assertEqual(len(polyhaven.search("", index=index)), 2)
+        files = {
+            "gltf": {
+                "1k": {
+                    "gltf": {
+                        "url": "https://x/a.gltf",
+                        "include": {"a.bin": {"url": "https://x/a.bin"}, "textures/t.jpg": {"url": "https://x/t.jpg"}},
+                    }
+                }
+            }
+        }
+        url, inc = polyhaven.gltf_files(files)
+        self.assertEqual(url, "https://x/a.gltf")
+        self.assertEqual(set(inc), {"a.bin", "textures/t.jpg"})
+        with self.assertRaises(ValueError):
+            polyhaven.gltf_files({})
+
+
+@unittest.skipUnless(HAS_AUTHORING and HAS_WORLDC, "needs the authoring extra, node, and worldc.cjs (npm run build)")
+class WorldToolsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def cli(self, *args: str) -> tuple[int, dict]:
+        r = subprocess.run(
+            [sys.executable, "-m", "fw_world.authoring", "--json", *args],
+            cwd=ROOT / "world",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return r.returncode, json.loads(r.stdout)
+
+    def test_templates_check_clean(self):
+        for t in templates.names():
+            w = self.tmp / t
+            templates.new_world(w, template=t)
+            code, res = self.cli("world", "check", str(w / "world.yaml"))
+            self.assertEqual(code, 0, (t, res))
+            self.assertEqual(res["errors"] + res["warnings"], [], t)
+
+    def test_check_finds_a_box_in_a_wall_and_render_marks_it(self):
+        w = self.tmp / "w"
+        templates.new_world(w, template="empty")
+        self.assertEqual(
+            self.cli(
+                "world",
+                "set",
+                str(w / "world.yaml"),
+                "layout",
+                "lab",
+                '{"room": {"size": [6, 4], "doors": [{"wall": "s", "at": 0, "width": 1}]}}',
+            )[0],
+            0,
+        )
+        self.assertEqual(
+            self.cli(
+                "world", "set", str(w / "world.yaml"), "objects", "box1", '{"box": [1, 1, 1], "position": [2.6, 0]}'
+            )[0],
+            0,
+        )
+        code, res = self.cli("world", "check", str(w / "world.yaml"))
+        self.assertEqual(code, 1)
+        self.assertEqual([e["code"] for e in res["errors"]], ["in_wall"])
+        code, r = self.cli("world", "render", str(w / "world.yaml"), "--out", str(self.tmp / "top.png"))
+        self.assertEqual(code, 0)
+        self.assertTrue((self.tmp / "top.png").stat().st_size > 1000)
+        self.assertIn("box1", r["flagged"])
+
+    def test_set_refuses_what_checkWorld_refuses(self):
+        w = self.tmp / "w"
+        templates.new_world(w, template="empty")
+        before = (w / "world.yaml").read_text()
+        code, res = self.cli("world", "set", str(w / "world.yaml"), "objects", "bad", '{"box": [1, 1]}')
+        self.assertNotEqual(code, 0)
+        self.assertIn("box", res["error"])
+        self.assertEqual((w / "world.yaml").read_text(), before)
+
+    def test_asset_list_reads_the_world_libraries(self):
+        w = self.tmp / "room"
+        templates.new_world(w, template="room")
+        code, assets = self.cli("asset", "list", "--world", str(w))
+        self.assertEqual(code, 0)
+        desk = next(a for a in assets if a["ref"] == "kenney_furniture/desk")
+        self.assertEqual(desk["front"], "-Y")
+        self.assertAlmostEqual(desk["surface_height"], desk["bbox"][2], places=2)
+
+    @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
+    def test_room_template_loads_in_mujoco(self):
+        from fw_world.authoring import loadtest
+
+        w = self.tmp / "room"
+        templates.new_world(w, template="room")
+        res = loadtest.run(w / "world.yaml", backend="mujoco", steps=50)
+        self.assertTrue(res["loaded"], res)
+        self.assertTrue(res["ok"], res)
+
+
+def chair_glb(path: Path) -> None:
+    """A Y-up glTF box 0.4 wide, 1.0 tall, 0.6 deep: Z up it is 0.4 x 0.6 x 1.0."""
+    m = trimesh.creation.box(extents=(0.4, 1.0, 0.6))
+    m.visual.face_colors = [200, 50, 50, 255]
+    m.export(str(path))
+
+
+@unittest.skipUnless(HAS_AUTHORING and HAS_WORLDC, "needs the authoring extra, node, and worldc.cjs (npm run build)")
+class CliTest(unittest.TestCase):
+    """The fw-sim commands an LLM (or the VS Code extension) runs, as they are run: a process, --json."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.glb = self.tmp / "chair.glb"
+        chair_glb(self.glb)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def cli(self, *args: str) -> tuple[int, Any]:
+        r = subprocess.run(
+            [sys.executable, "-m", "fw_world.authoring", "--json", "--assets-root", str(self.tmp / "global"), *args],
+            cwd=ROOT / "world",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        try:
+            return r.returncode, json.loads(r.stdout)
+        except json.JSONDecodeError:
+            self.fail(f"not JSON (exit {r.returncode}): {r.stdout[-500:]} {r.stderr[-1500:]}")
+
+    def test_inspect_guesses_and_takes_up_and_unit(self):
+        code, r = self.cli("asset", "inspect", str(self.glb), "--views", str(self.tmp / "v.png"))
+        self.assertEqual(code, 0)
+        self.assertEqual((r["up"], r["up_from"]), ("Y", "the file"))
+        self.assertEqual([round(v, 3) for v in r["size_m"]], [0.4, 0.6, 1.0])
+        self.assertTrue(Path(r["views"]).stat().st_size > 1000)
+        code, r = self.cli(
+            "asset", "inspect", str(self.glb), "--views", str(self.tmp / "v2.png"), "--up", "Z", "--unit", "0.5"
+        )
+        self.assertEqual((r["up"], r["up_from"], r["unit_from"]), ("Z", "given", "given"))
+        self.assertEqual([round(v, 3) for v in r["size_m"]], [0.2, 0.5, 0.3])  # as it lies, half size
+
+    def test_import_then_reimport_and_views_through_the_cli(self):
+        w = self.tmp / "w"
+        self.assertEqual(self.cli("world", "new", str(w), "--name", "lab")[0], 0)
+        self.assertRegex((w / "world.yaml").read_text(), r"(?m)^name: lab$")
+        code, r = self.cli(
+            "asset",
+            "import",
+            str(self.glb),
+            "--world",
+            str(w),
+            "--id",
+            "chair",
+            "--front",
+            "-X",
+            "--scale-to",
+            "height=0.9",
+            "--surface-height",
+            "auto",
+            "--dynamic",
+            "--mass",
+            "4",
+        )
+        self.assertEqual(code, 0, r)
+        self.assertEqual(r["ref"], "local_assets/chair")
+        self.assertEqual([round(v, 3) for v in r["bbox"]], [0.54, 0.36, 0.9])  # the dialog's sizeAfter says the same
+        self.assertEqual(
+            manifest.read_yaml(w / "libraries" / "local_assets" / "assets" / "chair" / "asset.yaml")["import"]["front"],
+            "-X",
+        )  # "--front -X" as two words (argparse would take -X for a flag)
+        y = manifest.read_yaml(w / "libraries" / "local_assets" / "assets" / "chair" / "asset.yaml")
+        self.assertEqual((y["static"], y["mass"]), (False, 4.0))
+        code, again = self.cli("asset", "import", str(self.glb), "--world", str(w), "--id", "chair")
+        self.assertEqual(code, 2)
+        self.assertIn("exists", again["error"])  # the extension asks to replace on this word
+        code, r = self.cli("asset", "reimport", "local_assets/chair", "--world", str(w), "--front", "-Y")
+        self.assertEqual(code, 0, r)
+        self.assertEqual([round(v, 3) for v in r["bbox"]], [0.36, 0.54, 0.9])  # same height, turned back
+        code, a = self.cli("asset", "views", "local_assets/chair", "--world", str(w))
+        self.assertTrue(Path(a["views"]).exists())
+
+    def test_spec_guide_presets_and_errors(self):
+        for topic in ("conventions", "world", "asset", "backends", "layout", "guide"):
+            r = subprocess.run(
+                [sys.executable, "-m", "fw_world.authoring", "spec", topic],
+                cwd=ROOT / "world",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 0, topic)
+            self.assertGreater(len(r.stdout), 200, topic)
+        code, ps = self.cli("asset", "presets")
+        self.assertIn("kenney-furniture", ps)
+        code, r = self.cli("asset", "inspect", str(self.tmp / "nothing.glb"))
+        self.assertEqual(code, 2)
+        self.assertFalse(r["ok"])
+
+    def test_world_test_on_the_mock_backend(self):
+        w = self.tmp / "w"
+        templates.new_world(w, template="warehouse")
+        code, r = self.cli("world", "test", str(w / "world.yaml"), "--backend", "mock", "--steps", "10")
+        self.assertEqual(code, 0, r)
+        self.assertTrue(r["loaded"] and r["ok"], r)
+
+
+@unittest.skipUnless(HAS_AUTHORING and HAS_WORLDC and HAS_MCP, "needs the authoring extra (mcp), node and worldc.cjs")
+class McpTest(unittest.TestCase):
+    """The MCP tools: called as functions (what each does), then over a real stdio session (that it serves)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.glb = self.tmp / "chair.glb"
+        chair_glb(self.glb)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def test_the_tools_build_a_world(self):
+        from fw_world.authoring import mcp_server as m
+
+        self.assertIn("world_check", m.guide())
+        self.assertIn("along", m.spec("layout"))
+        w = self.tmp / "w"
+        json.loads(m.world_new(str(w), template="empty", name="lab"))
+        info, pic = m.asset_inspect(str(self.glb))
+        self.assertEqual(json.loads(info)["up"], "Y")
+        self.assertTrue(Path(pic.path).exists())
+        res, views = m.asset_import(
+            str(self.glb),
+            str(w),
+            front="+X",
+            scale_to="height=0.9",
+            surface_height="auto",
+            asset_id="chair",
+            category="furniture",
+        )
+        res = json.loads(res)
+        self.assertEqual([round(v, 3) for v in res["bbox"]], [0.54, 0.36, 0.9])
+        self.assertAlmostEqual(res["surface_height"], 0.9, places=2)
+        listed = json.loads(m.asset_list(world=str(w)))
+        self.assertEqual([a["ref"] for a in listed if a["ref"].startswith("local_assets/")], ["local_assets/chair"])
+        res, _ = m.asset_reimport("local_assets/chair", world=str(w), front="-Y")
+        self.assertEqual([round(v, 3) for v in json.loads(res)["bbox"]], [0.36, 0.54, 0.9])
+        self.assertTrue(json.loads(m.asset_views("local_assets/chair", world=str(w))[0])["views"])
+        yaml_ = str(w / "world.yaml")
+        json.loads(m.world_set(yaml_, "objects", "chair", '{"asset": "local_assets/chair", "position": [1, 0]}'))
+        json.loads(m.world_set(yaml_, "objects", "crate", '{"box": [1, 1, 1], "position": [1, 0.2]}'))
+        check = json.loads(m.world_check(yaml_))
+        self.assertEqual([e["code"] for e in check["warnings"]], ["overlap"])
+        out, img = m.world_render(yaml_, view="iso")
+        self.assertIn("chair", json.loads(out)["flagged"])
+        self.assertTrue(Path(img.path).stat().st_size > 1000)
+
+    def test_serves_over_stdio(self):
+        import anyio
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        async def session() -> tuple[list[str], dict, str]:
+            p = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "fw_world.authoring", "mcp"],
+                env={"PYTHONPATH": str(ROOT / "world"), "PATH": os.environ.get("PATH", "")},
+            )
+            async with stdio_client(p) as (r, w), ClientSession(r, w) as s:
+                await s.initialize()
+                tools = (await s.list_tools()).tools
+                schema = next(t for t in tools if t.name == "asset_import")
+                schema = getattr(schema, "input_schema", None) or schema.inputSchema
+                res = await s.call_tool("spec", {"topic": "conventions"})
+                return sorted(t.name for t in tools), schema, res.content[0].text
+
+        names, schema, text = anyio.run(session)
+        self.assertEqual(
+            names,
+            [
+                "asset_import",
+                "asset_inspect",
+                "asset_list",
+                "asset_reimport",
+                "asset_views",
+                "guide",
+                "spec",
+                "world_check",
+                "world_new",
+                "world_render",
+                "world_set",
+                "world_test",
+            ],
+        )
+        types = {t.get("type") for t in schema["properties"]["surface_height"]["anyOf"]}
+        self.assertIn("string", types)  # "auto", as the CLI takes it
+        self.assertIn("**Front facing -Y**", text)
+
+
+@unittest.skipUnless(HAS_AUTHORING and HAS_MUJOCO, "needs the authoring extra and mujoco")
+class MujocoGlbTest(unittest.TestCase):
+    """A .glb given straight to MuJoCo (file: in world.yaml, or a v1 asset): Z up, a geom per colour, cached."""
+
+    def test_prepare_mujoco_asset_turns_a_glb_into_coloured_mjcf(self):
+        import mujoco
+
+        from fw_world.core.asset_cache import prepare_mujoco_asset
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            glb = tmp / "door.glb"
+            door_glb(glb)
+            res = prepare_mujoco_asset(str(glb), cache_root=tmp / "cache", collision="box")
+            self.assertEqual(res["kind"], "mjcf")
+            m = mujoco.MjModel.from_xml_path(res["path"])
+            visual = [m.geom_rgba[i][:3] for i in range(m.ngeom) if m.geom_contype[i] == 0]
+            self.assertEqual(len(visual), 2)  # wood and knob: a geom per colour
+            self.assertTrue(any(c[0] > 0.8 and c[1] < 0.15 for c in visual), visual)  # the red knob kept
+            d = mujoco.MjData(m)
+            mujoco.mj_forward(m, d)
+            # the door was 2 tall along glTF's y: now along z
+            lo = m.mesh_vert.min(axis=0)
+            hi = m.mesh_vert.max(axis=0)
+            self.assertAlmostEqual(float(hi[2] - lo[2]), 2.0, places=2)
+            again = prepare_mujoco_asset(str(glb), cache_root=tmp / "cache", collision="box")
+            self.assertEqual((again["path"], again["cached"]), (res["path"], True))
+        finally:
+            shutil.rmtree(tmp)
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs the authoring extra")
+class LoadTestAndDocsTest(unittest.TestCase):
+    def test_docker_run_is_read_only_offline_and_mounts_what_the_world_uses(self):
+        from unittest import mock
+
+        from fw_world.authoring import loadtest
+
+        ir = {
+            "objects": {"g": {"group": {"a": {"file": "/libs/x/assets/a/mujoco/model.xml"}}}},
+            "robots": {"r1": {"robot_yaml": "/robots/rover/robot.yaml"}},
+        }
+        self.assertEqual(loadtest._paths_in(ir), {"/libs/x/assets/a/mujoco", "/robots"})
+        seen: list[list[str]] = []
+
+        def fake_run(argv, **_):
+            seen.append(argv)
+            if argv[:2] == ["docker", "images"]:
+                return subprocess.CompletedProcess(
+                    argv, 0, "fw-sim-mujoco:humble-2\t2026-12-02\nfw-sim-mujoco:humble-1\t2026-11-01\n", ""
+                )
+            return subprocess.CompletedProcess(argv, 0, 'log\n{"ok": true, "loaded": true, "backend": "mujoco"}\n', "")
+
+        with (
+            mock.patch.object(loadtest.shutil, "which", return_value="/usr/bin/docker"),
+            mock.patch.object(loadtest.subprocess, "run", side_effect=fake_run),
+        ):
+            res = loadtest.run_docker(ir, backend="mujoco", steps=5, render=None)
+        self.assertEqual((res["ok"], res["docker_image"]), (True, "fw-sim-mujoco:humble-2"))
+        argv = seen[-1]
+        self.assertEqual(argv[argv.index("--network") + 1], "none")
+        mounts = [argv[i + 1] for i, a in enumerate(argv) if a == "-v"]
+        for p in ("/libs/x/assets/a/mujoco", "/robots", str(loadtest.WORLD_CODE)):
+            self.assertIn(f"{p}:{p}:ro", mounts)
+        self.assertNotIn("-p", argv)  # no ports: the user's world keeps its own
+
+    def test_format_result(self):
+        from fw_world.authoring import loadtest
+
+        self.assertIn(
+            "did not load: boom", loadtest.format_result({"backend": "mujoco", "loaded": False, "error": "boom"})
+        )
+        text = loadtest.format_result(
+            {
+                "backend": "mujoco",
+                "loaded": True,
+                "ok": False,
+                "objects": 2,
+                "steps": 10,
+                "seconds": 0.02,
+                "moved": [{"object": "crate", "what": "flew off", "from": [0, 0, 0], "to": [9, 0, 0]}],
+                "robots": {},
+                "notes": ["robots left out"],
+            }
+        )
+        self.assertIn("PROBLEMS", text)
+        self.assertIn("crate: flew off", text)
+        self.assertIn("note: robots left out", text)
+
+    @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
+    def test_run_ir_reports_what_falls_through_the_floor(self):
+        from fw_world.authoring import loadtest
+
+        # no ground: the loose crate falls; the static one stays
+        ir = {
+            "fw_world": 1,
+            "name": "t",
+            "physics_dt": 0.002,
+            "ground": False,
+            "light": 1000,
+            "geo_origin": {"lat": 0, "lon": 0, "alt": 0},
+            "robots": {},
+            "views": {},
+            "objects": {
+                "rest": {"box": [0.5, 0.5, 0.5], "position": [0, 0, 0.25]},
+                "under": {"box": [0.5, 0.5, 0.5], "position": [3, 0, 0.25], "static": False, "mass": 1},
+            },
+        }
+        res = loadtest.run_ir(ir, backend="mujoco", steps=300, render=None)
+        self.assertTrue(res["loaded"], res)
+        self.assertFalse(res["ok"])
+        self.assertEqual([(m["object"], m["what"]) for m in res["moved"]], [("under", "fell through the floor")])
+
+    def test_spec_backends_md_is_what_the_capabilities_say(self):
+        from fw_world.authoring import backends
+
+        self.assertEqual(
+            (ROOT / "spec" / "backends.md").read_text().strip(),
+            backends.markdown().strip(),
+            "regenerate: python -m fw_world.authoring.backends > spec/backends.md",
+        )
+
+    def test_every_template_is_described(self):
+        for t in templates.names():
+            if t == "empty":
+                continue
+            self.assertGreater(len(templates.describe(t)), 20, t)
+
+
+if __name__ == "__main__":
+    unittest.main()

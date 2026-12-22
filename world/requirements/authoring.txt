@@ -1,0 +1,9 @@
+# World authoring tools (fw-sim CLI, MCP server): import models as assets, check and draw worlds, load-test them
+-r base.txt
+trimesh>=4.0
+usd-core>=24.0
+pillow>=10.0
+matplotlib>=3.7
+scipy>=1.10
+mcp>=1.2
+mujoco>=3.2

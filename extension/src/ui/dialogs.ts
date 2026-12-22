@@ -9,14 +9,37 @@ import { WorldController } from "../world_controller";
 export const ui = {
   pickFolder: async (o: vscode.OpenDialogOptions): Promise<string | undefined> =>
     (await vscode.window.showOpenDialog(o))?.[0]?.fsPath,
+  pickFile: async (o: vscode.OpenDialogOptions): Promise<string | undefined> =>
+    (await vscode.window.showOpenDialog(o))?.[0]?.fsPath,
   ask: (o: vscode.InputBoxOptions): Thenable<string | undefined> => vscode.window.showInputBox(o),
   confirm: (text: string, yes: string): Thenable<string | undefined> =>
     vscode.window.showWarningMessage(text, { modal: true }, yes),
+  confirmChoice: (text: string, ...choices: string[]): Thenable<string | undefined> =>
+    vscode.window.showWarningMessage(text, { modal: true }, ...choices),
   pick: (items: string[], title: string): Thenable<string | undefined> => vscode.window.showQuickPick(items, { title }),
+  /** A pick among items with descriptions (a world template). */
+  pickItem: <T extends vscode.QuickPickItem>(items: T[], o: vscode.QuickPickOptions): Thenable<T | undefined> =>
+    vscode.window.showQuickPick(items, o),
+  /** Multi-select quick pick among items with descriptions. */
+  pickItems: <T extends vscode.QuickPickItem>(
+    items: T[],
+    o: Omit<vscode.QuickPickOptions, "canPickMany">,
+  ): Thenable<T[] | undefined> => vscode.window.showQuickPick(items, { ...o, canPickMany: true }),
+  info: (text: string, ...actions: string[]): Thenable<string | undefined> =>
+    vscode.window.showInformationMessage(text, ...actions),
   warn: (text: string, ...actions: string[]): Thenable<string | undefined> =>
     vscode.window.showWarningMessage(text, ...actions),
   error: (text: string, ...actions: string[]): Thenable<string | undefined> =>
     vscode.window.showErrorMessage(text, ...actions),
+  withProgress: <T>(
+    title: string,
+    task: (
+      progress: vscode.Progress<{ message?: string; increment?: number }>,
+      token: vscode.CancellationToken,
+    ) => Thenable<T>,
+    cancellable = false,
+  ): Thenable<T> =>
+    vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable }, task),
 };
 
 export type CommandHandler = (...args: unknown[]) => Promise<unknown>;
@@ -25,22 +48,23 @@ export type CommandRunner = (what: string, f: CommandHandler) => (...args: unkno
 export interface RecoveryDeps {
   ctl: WorldController;
   out: vscode.OutputChannel;
-  setRoot: () => Promise<boolean>;
+  revealRoot: () => Promise<void>;
   createWorld: () => Promise<void>;
 }
 
 /** Wraps async commands with unified logging and actionable error recovery buttons. */
 export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
-  const { ctl, out, setRoot, createWorld } = deps;
+  const { ctl, out, revealRoot, createWorld } = deps;
   const run: CommandRunner =
     (what, f) =>
     async (...args: unknown[]): Promise<void> => {
       try {
         await f(...args);
       } catch (e) {
+        if (e instanceof vscode.CancellationError) return; // the user said no on the way
         const msg = errorMessage(e);
         out.appendLine(`${what}: ${msg}`);
-        const set = "Set robots root…";
+        const set = "Open the robots folder";
         const restart = "Restart the world";
         const pause = "Pause the world";
         const create = "Create a default world here";
@@ -58,7 +82,7 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
                 : [];
         const pick = await ui.error(`fw sim: ${what}: ${msg}`, ...actions, "Show log");
         if (pick === set) {
-          if (await setRoot()) await run(what, f)(...args);
+          await revealRoot();
         } else if (pick === restart) {
           await run("restart", async () => {
             await ctl.stop();

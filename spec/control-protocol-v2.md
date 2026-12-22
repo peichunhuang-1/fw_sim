@@ -47,6 +47,7 @@ Every v2 server supports `cmd: "capabilities"` and also embeds `capabilities` + 
 | `update_object_pose` | `{name, position, yaw?, rotation?}` | Fast pose-only update while paused (no rebuild required). |
 | `remove_object` | `{name}` | Removes an object by name (alias of `remove_box`). |
 | `reload_world` | `{world}` | Replaces scene objects/robots from a full `WorldIR` while paused (used by `"rebuild_on_pause"` backends). |
-| `open_view` | `{name, width?, height?}` | Returns `{url, transport, width, height, kind}` where `transport` is `"rtsp_h264"` (default if omitted) or `"mjpeg_http"`. |
+| `open_view` | `{name, width?, height?}` | Returns `{url, transport, width, height, kind, camera?}` (`camera`: a world.yaml view's `{free, position, look_at, fov}` now) where `transport` is `"rtsp_h264"` (default if omitted) or `"mjpeg_http"`. |
 | `close_view` | `{name}` | Closes the view stream and stops rendering it. |
-| `set_views` | `{views}` | Updates spectator view specs (takes effect immediately, running or paused). |
+| `set_views` | `{views}` | Updates spectator view specs (takes effect immediately, running or paused). Returns `cameras`: each free view's pose now (world.yaml's again for one whose spec changed). |
+| `move_view` | `{name, position, look_at}` or `{name, reset: true}` | Moves a free view (`free: true` in world.yaml) for the viewer panel's mouse, running or paused; kept until the world stops or world.yaml changes that view, never written back. Paused, the view renders every ~33 ms while it moves, and not at all while nothing changes. Returns `{name, free, position, look_at, fov}`. |

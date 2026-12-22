@@ -46,8 +46,12 @@ def main():
         st["t"] = m.header.stamp.sec + m.header.stamp.nanosec * 1e-9
 
     node.create_subscription(Odometry, f"/{a.ns}/truth/base_link", on_truth, rel)
-    node.create_subscription(String, "/fw_sim/world", lambda m: st.__setitem__("world", json.loads(m.data)),
-                             QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    node.create_subscription(
+        String,
+        "/fw_sim/world",
+        lambda m: st.__setitem__("world", json.loads(m.data)),
+        QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+    )
     base = node.create_publisher(Twist, f"/{a.ns}/base/cmd", rel)
 
     def spin(cond, timeout):
@@ -96,7 +100,9 @@ def main():
     refused = request(a.port, "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[0, 0, 0])
     if refused.get("ok") or "paused" not in str(refused.get("error")):
         problems.append(f"a change while the world runs was not refused: {refused}")
-    r = paused("add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[before[0] - 2.0, before[1] - 2.0, 0.1])
+    r = paused(
+        "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[before[0] - 2.0, before[1] - 2.0, 0.1]
+    )
     if not r.get("ok"):
         problems.append(f"add a box: {r.get('error')}")
     jumped("adding a box")

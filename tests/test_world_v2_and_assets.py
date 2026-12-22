@@ -53,10 +53,19 @@ class WorldV2ProtocolAndCacheTests(unittest.TestCase):
                 "fw_world": 2,
                 "name": "v2_scene",
                 "objects": {
-                    "pillar": {"cylinder": {"radius": 0.2, "height": 2.0}, "position": [1, 0, 1], "color": [0.8, 0.2, 0.2]},
+                    "pillar": {
+                        "cylinder": {"radius": 0.2, "height": 2.0},
+                        "position": [1, 0, 1],
+                        "color": [0.8, 0.2, 0.2],
+                    },
                     "ball": {"sphere": 0.3, "position": [0, 2, 0.3], "static": False, "mass": 1.2},
                     "pad": {"plane": [3.0, 2.0], "position": [0, -3, 0.05]},
-                    "mesh": {"file": "/tmp/crate.obj", "position": [-2, 0, 0.5], "scale": [1, 1, 2], "collision": "coacd"},
+                    "mesh": {
+                        "file": "/tmp/crate.obj",
+                        "position": [-2, 0, 0.5],
+                        "scale": [1, 1, 2],
+                        "collision": "coacd",
+                    },
                     "table": {
                         "position": [2.0, 0.0, 0.0],
                         "yaw": 90.0,
@@ -213,14 +222,22 @@ class WorldV2ProtocolAndCacheTests(unittest.TestCase):
                         "ground": True,
                         "objects": {
                             "pillar": {"cylinder": {"radius": 0.3, "height": 2.0}, "position": [0.0, 3.0, 1.0]},
-                            "ball": {"sphere": {"radius": 0.2}, "position": [0.0, -3.0, 1.0], "static": False, "mass": 1.0},
+                            "ball": {
+                                "sphere": {"radius": 0.2},
+                                "position": [0.0, -3.0, 1.0],
+                                "static": False,
+                                "mass": 1.0,
+                            },
                             "crate": {"file": str(obj), "position": [3.0, 0.0, 0.5], "collision": "convex_hull"},
                             "table": {
                                 "position": [-3.0, 0.0, 0.0],
                                 "yaw": 0.0,
                                 "group": {
                                     "top": {"box": [1.0, 0.6, 0.05], "position": [0.0, 0.0, 0.75]},
-                                    "leg": {"cylinder": {"radius": 0.04, "height": 0.75}, "position": [0.4, 0.0, 0.375]},
+                                    "leg": {
+                                        "cylinder": {"radius": 0.04, "height": 0.75},
+                                        "position": [0.4, 0.0, 0.375],
+                                    },
                                 },
                             },
                         },

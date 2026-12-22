@@ -22,7 +22,7 @@ class RtspError(Exception):
 
 def receive(url, seconds, connect_s=10.0, describe_s=10.0):
     """Plays url for `seconds`. Returns {"sdp", "aus": [(arrival s, bytes, NAL types, rtp ts)]}."""
-    rest = url[len("rtsp://"):]
+    rest = url[len("rtsp://") :]
     hostport, _, path = rest.partition("/")
     host, _, port = hostport.partition(":")
     s = socket.create_connection((host, int(port or 554)), timeout=connect_s)
@@ -73,7 +73,7 @@ def receive(url, seconds, connect_s=10.0, describe_s=10.0):
                 continue  # RTCP
             cc, marker, seq = pkt[0] & 0x0F, pkt[1] >> 7, struct.unpack(">H", pkt[2:4])[0]
             ts = struct.unpack(">I", pkt[4:8])[0]
-            pay = pkt[12 + 4 * cc:]
+            pay = pkt[12 + 4 * cc :]
             if last_seq is not None and seq != (last_seq + 1) & 0xFFFF:
                 cur, fu = [], None  # a packet lost: this access unit is not whole
             last_seq = seq
@@ -89,14 +89,21 @@ def receive(url, seconds, connect_s=10.0, describe_s=10.0):
             elif t == 24:  # STAP-A
                 i = 1
                 while i + 2 <= len(pay):
-                    m = struct.unpack(">H", pay[i:i + 2])[0]
-                    cur.append(pay[i + 2:i + 2 + m])
+                    m = struct.unpack(">H", pay[i : i + 2])[0]
+                    cur.append(pay[i + 2 : i + 2 + m])
                     i += 2 + m
             else:
                 cur.append(pay)
             if marker:
                 if cur:
-                    aus.append((time.monotonic(), b"".join(b"\x00\x00\x00\x01" + x for x in cur), sorted({x[0] & 0x1F for x in cur}), ts))
+                    aus.append(
+                        (
+                            time.monotonic(),
+                            b"".join(b"\x00\x00\x00\x01" + x for x in cur),
+                            sorted({x[0] & 0x1F for x in cur}),
+                            ts,
+                        )
+                    )
                 cur = []
     except socket.timeout:
         pass
@@ -111,10 +118,14 @@ def summary(r):
     aus = r["aus"]
     span = aus[-1][0] - aus[0][0] if len(aus) > 1 else 0.0
     sizes = sorted(len(a[1]) for a in aus)
-    return {"aus": len(aus), "first_nal_types": aus[0][2] if aus else None,
-            "keys": sum(1 for a in aus if 5 in a[2]), "fps": round((len(aus) - 1) / span, 1) if span else 0.0,
-            "median_bytes": sizes[len(sizes) // 2] if sizes else 0,
-            "fmtp": next((ln for ln in r["sdp"].splitlines() if ln.startswith("a=fmtp")), None)}
+    return {
+        "aus": len(aus),
+        "first_nal_types": aus[0][2] if aus else None,
+        "keys": sum(1 for a in aus if 5 in a[2]),
+        "fps": round((len(aus) - 1) / span, 1) if span else 0.0,
+        "median_bytes": sizes[len(sizes) // 2] if sizes else 0,
+        "fmtp": next((ln for ln in r["sdp"].splitlines() if ln.startswith("a=fmtp")), None),
+    }
 
 
 def main():

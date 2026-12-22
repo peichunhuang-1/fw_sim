@@ -1,6 +1,6 @@
-// The robots root (fwSim.robotsRoot) and a robot's folder in it: what must hold before the world places a robot.
-// The root is mounted read-only at /robots, so a robot is at /robots/<its robot.yaml's name> in the world, the
-// same path fw mounts the root at (plan D10). Nothing here imports vscode.
+// The robots root (the assets folder's robots/, assets_dir.ts) and a robot's folder in it: what must hold before the
+// world places a robot. The root is mounted read-only at /robots, so a robot is at /robots/<its robot.yaml's name>
+// in the world, the same path fw mounts the root at (plan D10). Nothing here imports vscode.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -10,17 +10,16 @@ import { Robot } from "./shared/types";
 
 export { realPath as real };
 
-/** The robots root must be set and there: the world mounts it at /robots, fw mounts the same folder, and robots
- *  are placed only from it. */
+/** The robots root is there and others may enter it: the world mounts it at /robots, fw mounts the same folder,
+ *  and robots are placed only from it. A root that is not there is made (empty), as fw's dev container makes it. */
 export function checkRoot(root: string): void {
-  if (!root) {
-    throw new RootProblem(
-      "no robots root is set (fwSim.robotsRoot): set the folder that holds your robot repositories " +
-        "(one folder per robot, named as its robot.yaml's name). The world mounts it at /robots; set the same folder for fw.",
-    );
-  }
-  if (!fs.existsSync(root)) {
-    throw new RootProblem(`the robots root ${root} (fwSim.robotsRoot) is not there: create it, or set another folder`);
+  if (!root) throw new RootProblem("no robots root: the assets folder could not be found (is HOME set?)");
+  try {
+    fs.mkdirSync(root, { recursive: true, mode: 0o755 });
+    const mode = fs.statSync(root).mode;
+    if ((mode & 0o005) !== 0o005) fs.chmodSync(root, (mode & 0o7777) | 0o005);
+  } catch (e) {
+    throw new RootProblem(`the robots root ${root} cannot be made or opened to others: ${(e as Error).message}`);
   }
 }
 
@@ -29,8 +28,7 @@ export function checkRoot(root: string): void {
 export function checkRobotFolder(robot: Robot, folder: string, root: string): void {
   if (path.dirname(realPath(folder)) !== realPath(root)) {
     throw new RootProblem(
-      `${folder} is not in the robots root ${root}: move it there as ${path.join(root, robot.name)}, ` +
-        "or set the robots root to the folder that holds it",
+      `${folder} is not in the robots root ${root}: copy or move it there as ${path.join(root, robot.name)}`,
     );
   }
   if (path.basename(path.resolve(folder)) !== robot.name) {

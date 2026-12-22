@@ -1,0 +1,237 @@
+"""The fw-sim tools over MCP (stdio): the same functions as the CLI, pictures returned as images so a model can look
+at what it built. Start it with `fw-sim mcp` (or `python -m fw_world.authoring mcp`); register it, e.g. .mcp.json:
+
+  {"mcpServers": {"fw-sim": {"command": "<authoring env>/bin/python", "args": ["-m", "fw_world.authoring", "mcp"],
+                             "env": {"PYTHONPATH": "<fw_sim>/world"}}}}
+"""
+
+from __future__ import annotations
+
+import atexit
+import json
+import shutil
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+try:  # mcp 2.x
+    from mcp.server.mcpserver import Image, MCPServer  # pyright: ignore[reportMissingImports]
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as MCPServer  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
+    from mcp.server.fastmcp import Image  # pyright: ignore[reportMissingImports, reportAttributeAccessIssue]
+
+from . import catalog, importer, world_tools, worldc
+
+INSTRUCTIONS = """Build fw_sim simulation worlds (world.yaml) from 3D assets.
+Start with the `guide` tool (the workflow) and `spec` (conventions: Z up, metres, yaw degrees counter-clockwise from +X,
+every asset's front faces -Y at yaw 0, an asset's position is its base centre). Then: asset_list to see what can be
+placed (sizes, placement, surface heights); asset_inspect + asset_import to add a model (look at its views to pick
+--front); write world.yaml (world_set for one entry, or edit the file; `layout:` for roads, rows, rooms, grids);
+world_check after every change and fix what it reports; world_render to look at it."""
+
+server = MCPServer("fw-sim", instructions=INSTRUCTIONS)
+_TMP_DIR: Path | None = None
+
+
+def _tmp_path(stem: str, suffix: str = ".png") -> Path:
+    global _TMP_DIR
+    if _TMP_DIR is None:
+        _TMP_DIR = Path(tempfile.mkdtemp(prefix="fw-sim-mcp-"))
+        atexit.register(shutil.rmtree, _TMP_DIR, ignore_errors=True)
+    return _TMP_DIR / f"{stem}_{uuid.uuid4().hex[:8]}{suffix}"
+
+
+def _j(x: Any) -> str:
+    return json.dumps(x, indent=1, ensure_ascii=False)
+
+
+@server.tool()
+def guide() -> str:
+    """How to build a world with these tools, step by step, with examples. Read it first."""
+    return catalog.spec_text("guide")
+
+
+@server.tool()
+def spec(topic: str = "conventions") -> str:
+    """The rules. topic: conventions (axes, units, yaw, front, positions), world (world.yaml JSON schema), asset
+    (asset.yaml schema), layout (roads, rows, rooms, grids, automatic heights), backends (what each backend keeps)."""
+    return catalog.spec_text(topic)
+
+
+@server.tool()
+def asset_list(world: str | None = None, category: str | None = None, search: str | None = None) -> str:
+    """Installed assets (the world folder's libraries/ and the global ones): ref (for `asset:` in world.yaml),
+    bbox [x, y, z] m (centred in x/y, base at z = 0), placement, surface_height (where things stand on it), front."""
+    return _j(catalog.list_assets(world, None, category, search))
+
+
+@server.tool()
+def asset_inspect(file: str, up: str | None = None, unit: float | None = None) -> list[Any]:
+    """A model file before importing it: raw size, up axis and unit (said by the file or guessed), size in metres,
+    and a picture of its four sides: the side showing its front is the --front to import it with. When the model
+    lies on its side in the picture, inspect again with the other up ("Y" or "Z"); unit = metres per file unit."""
+    views = _tmp_path(f"{Path(file).stem}_views")
+    res = importer.inspect(file, views, up=up, unit=unit)
+    return [_j(res), Image(path=str(views))]
+
+
+@server.tool()
+def asset_import(
+    file: str,
+    world: str,
+    lib: str = "local_assets",
+    front: str = "-Y",
+    scale_to: str | None = None,
+    scale: float | None = None,
+    up: str | None = None,
+    unit: float | None = None,
+    asset_id: str | None = None,
+    name: str | None = None,
+    category: str = "general",
+    tags: list[str] | None = None,
+    placement: str = "floor",
+    collision: str | None = None,
+    static: bool = True,
+    mass: float | None = None,
+    surface_height: float | str | None = None,
+    layer: int | None = None,
+    license: str | None = None,
+    source: str | None = None,
+    overwrite: bool = False,
+) -> list[Any]:
+    """Import a model into <world>/libraries/<lib>: Z up, metres, base at z = 0, centred, its front turned to -Y,
+    written for every backend (USD, glTF, MJCF). front: where its front faces in asset_inspect's views (-Y, +X, +Y,
+    -X). scale_to: its real size, e.g. "height=2.1" (or width= depth= max=). placement: floor | ground (flat: roads,
+    lawns; no collision) | wall | on_top | ceiling. surface_height: m above its base that things stand on (a table), or
+    "auto" to find its top.
+    Returns its ref, bbox and its four sides as now imported: check the -Y panel shows its front."""
+    lib_dir = Path(world).resolve() / "libraries" / lib
+    res = importer.import_asset(
+        file,
+        library_dir=lib_dir,
+        asset_id=asset_id,
+        name=name,
+        category=category,
+        tags=tags,
+        up=up,
+        unit=unit,
+        scale=scale,
+        scale_to=scale_to,
+        front=front,
+        placement=placement,
+        collision=collision,
+        static=static,
+        mass=mass,
+        surface_height=surface_height,
+        layer=layer,
+        license=license,
+        source=source,
+        overwrite=overwrite,
+    )
+    return [_j(res), Image(path=res["views"])]
+
+
+@server.tool()
+def asset_reimport(
+    ref: str,
+    world: str | None = None,
+    front: str | None = None,
+    scale_to: str | None = None,
+    scale: float | None = None,
+    up: str | None = None,
+    unit: float | None = None,
+    placement: str | None = None,
+    collision: str | None = None,
+    surface_height: float | str | None = None,
+    layer: int | None = None,
+) -> list[Any]:
+    """Rebuild an imported asset from its source with some settings changed (front facing the wrong way, wrong size).
+    front is relative to the ORIGINAL file, as in asset_import."""
+    a = catalog.find_asset(ref, world)
+    asset_dir = catalog.resolve_asset_dir(a)
+    res = importer.reimport(
+        asset_dir,
+        front=front,
+        scale_to=scale_to,
+        scale=scale,
+        up=up,
+        unit=unit,
+        placement=placement,
+        collision=collision,
+        surface_height=surface_height,
+        layer=layer,
+    )
+    return [_j(res), Image(path=res["views"])]
+
+
+@server.tool()
+def asset_views(ref: str, world: str | None = None) -> list[Any]:
+    """An installed asset's four sides and top (its front should be the -Y panel), and its thumbnail."""
+    a = catalog.find_asset(ref, world)
+    out: list[Any] = [_j(a)]
+    if a.get("views"):
+        out.append(Image(path=a["views"]))
+    elif a.get("thumbnail"):
+        out.append(Image(path=a["thumbnail"]))
+    return out
+
+
+@server.tool()
+def world_new(folder: str, template: str = "empty", name: str | None = None) -> str:
+    """Create a world folder with a world.yaml from a template: empty, room, street, warehouse."""
+    from . import templates
+
+    return _j(templates.new_world(folder, template=template, name=name))
+
+
+@server.tool()
+def world_check(world_yaml: str, backend: str | None = None) -> str:
+    """Everything likely wrong with a world.yaml: schema errors (with the key), missing assets or files, objects
+    overlapping or inside walls, robots spawning inside something, floor objects floating or sunk, flickering flat
+    pieces, and whether the world server accepts it. ok: true when there are no errors; fix warnings too."""
+    return _j(world_tools.check(world_yaml, backend=backend))
+
+
+@server.tool()
+def world_render(
+    world_yaml: str,
+    view: str = "top",
+    azimuth: float | None = None,
+    elevation: float | None = None,
+) -> list[Any]:
+    """A picture of the world: view top (x right, y up, names on objects, robots with their heading), iso, front,
+    side; or azimuth/elevation in degrees. Objects with problems are outlined in red."""
+    out = _tmp_path(f"{Path(world_yaml).resolve().parent.name}_{view}")
+    res = world_tools.render(world_yaml, out, view=view, azimuth=azimuth, elevation=elevation)
+    return [_j(res), Image(path=str(out))]
+
+
+@server.tool()
+def world_set(world_yaml: str, section: str, name: str, value_json: str) -> str:
+    """Write one entry of world.yaml, keeping its comments: section objects | robots | views | libraries | layout;
+    value_json the entry as JSON (e.g. {"asset": "lib/chair", "position": [1, 2], "yaw": 90}), or null to remove it.
+    Refused (nothing written) when the world would not pass the schema."""
+    return _j(worldc.run("set", str(Path(world_yaml).resolve()), section, name, value_json))
+
+
+@server.tool()
+def world_test(world_yaml: str, backend: str = "mujoco", steps: int = 500) -> list[Any]:
+    """Load the world in a simulator backend (headless, apart from any running sim), step it, and report objects
+    that fall, fly off or sink, with a picture from the backend when it can render."""
+    from . import loadtest
+
+    out = _tmp_path(f"{Path(world_yaml).resolve().parent.name}_{backend}")
+    res = loadtest.run(world_yaml, backend=backend, steps=steps, render=str(out))
+    parts: list[Any] = [_j(res)]
+    if res.get("image"):
+        parts.append(Image(path=res["image"]))
+    return parts
+
+
+def serve() -> None:
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    serve()

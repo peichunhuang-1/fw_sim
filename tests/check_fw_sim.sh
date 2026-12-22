@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # End to end with fw (plan S5): a test world of its own (tests/test_world.sh: fw_sim_test, port
 # 47812, ROS_DOMAIN_ID 78), the rover at the origin, then fw's own stage check against it
 # (fw/docker/isaac_smoke.sh, from fw's checkout), then the world is removed. The robots root is set
@@ -13,7 +13,7 @@
 # lockstep from the boxes' hello (it runs in the mode of the launch that connects, sim-protocol.md).
 # FW_SIM_VIEW=1: a view following r1 is open the whole run (tests/rtsp_client.py watches it), so the world renders it
 # too: on wall time in realtime, on the simulated-time grid in lockstep (s7 must still be the same in both epochs).
-set -eo pipefail
+set -euo pipefail
 FW=${1:?usage: $0 <fw checkout> [stage] [--keep]}
 STAGE=${2:-s5}
 KEEP=${3:-}
@@ -26,14 +26,16 @@ export FW_SIM_TEST_ROBOTS="$HERE/../examples"
 ROBOTS=$(cd "$FW_SIM_TEST_ROBOTS" && pwd)
 [ -f "$FW/docker/isaac_smoke.sh" ] || { echo "$FW has no docker/isaac_smoke.sh"; exit 2; }
 
-cleanup() { [ -n "$VIEWER" ] && kill "$VIEWER" 2>/dev/null; [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
+cleanup() { [ -n "${VIEWER:-}" ] && kill "$VIEWER" 2>/dev/null; [ "$KEEP" = --keep ] || "$HERE/test_world.sh" stop; }
 trap cleanup EXIT
 "$HERE/test_world.sh" start
 "$HERE/test_world.sh" rover r1 > /dev/null
-if [ -n "$FW_SIM_VIEW" ]; then
+if [ -n "${FW_SIM_VIEW:-}" ]; then
     python3 "$HERE/world_ctl.py" --port 47812 set_views 'views={"chase": {"follow": "r1", "offset": [-2, 0, 1]}}' > /dev/null
     url=$(python3 "$HERE/world_ctl.py" --port 47812 open_view name=chase width=640 height=360 | python3 -c 'import json, sys; print(json.load(sys.stdin)["url"])')
     python3 "$HERE/rtsp_client.py" "$url" --seconds 900 > /dev/null & VIEWER=$!
 fi
-docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
-    fw-dev:humble bash /src/docker/isaac_smoke.sh "$STAGE"
+# The test world's RMW (test_world.sh: fw's default, Cyclone DDS); FW_DEV_IMAGE: an fw-dev built from fw's Dockerfile
+docker run --rm --network host -e ROS_DOMAIN_ID="$DOMAIN" -e RMW_IMPLEMENTATION="${FW_SIM_TEST_RMW:-rmw_cyclonedds_cpp}" \
+    -v "$CACHE":/cache -v "$(cd "$FW" && pwd)":/src:ro -v "$ROBOTS":/robots:ro \
+    "${FW_DEV_IMAGE:-fw-dev:humble}" bash /src/docker/isaac_smoke.sh "$STAGE"

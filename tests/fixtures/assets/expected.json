@@ -1,0 +1,5 @@
+{
+  "fixlib/crate": { "version": 1, "models": { "default": "model.obj" }, "front": "-Y", "placement": "floor", "bbox": [0.6, 0.4, 0.5], "collision": "box", "isaac": "model.obj", "mujoco": "model.obj" },
+  "fixlib/desk": { "version": 2, "models": { "default": "model.glb", "isaac": "model.usdc", "mujoco": "mujoco/model.xml", "genesis": "mujoco/model.xml" }, "front": "-Y", "placement": "floor", "bbox": [1.5, 0.8, 0.75], "surface_height": 0.75, "collision": "box", "isaac": "model.usdc", "mujoco": "mujoco/model.xml" },
+  "fixlib/road": { "version": 2, "models": { "default": "model.glb", "mujoco": "mujoco/model.xml" }, "front": "-Y", "placement": "ground", "bbox": [8, 8, 0.16], "surface_height": 0.08, "layer": 2, "collision": "none", "isaac": "model.glb", "mujoco": "mujoco/model.xml" }
+}

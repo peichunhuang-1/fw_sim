@@ -5,10 +5,11 @@
 
 world/fw_world/protocol.py holds what the world speaks: the versions, the control topics with their QoS
 (TOPICS), the sensor and actuator kinds with their message types and topics, the robots root, the name rules
-and the hardware units. This reads the same from the contract's tables and lines and names every difference.
+and the hardware units; and the extension's robots root and host assets folder (extension/src/shared/constants.ts). This reads the same from the contract's tables and lines and names every difference.
 It reads only fw's docs (the contract), never fw's code; the table of control messages is parsed with fw's own
 regex (fw's tests/check_sim_protocol.py), whose format fw's tests hold fixed. Plain python3, no ROS.
 """
+
 import ast
 import os
 import re
@@ -74,15 +75,20 @@ def check(doc, text):
 
     # the data topics (sensors, truth, commands): reliable in lockstep and, since fw 21ff02e, in realtime too, at the
     # depth fw's bridges subscribe with (data_qos: reliable, keep_last DATA_DEPTH; no setting changes it)
-    for mode, pattern in (("lockstep", r"^(?:lockstep 時|In lockstep)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
-                          ("realtime", r"^(?:realtime 時|In realtime too)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)")):
+    for mode, pattern in (
+        ("lockstep", r"^(?:lockstep 時|In lockstep)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
+        ("realtime", r"^(?:realtime 時|In realtime too)[,，][^\n]*\*\*reliable\*\*[^\n]*(?:depth|深度) (\d+)"),
+    ):
         depth = first(pattern, text, f"the {mode} rule for data topics (reliable, depth N)", got, int)
         if depth is not None and depth != p.DATA_DEPTH:
             say(f"{mode} data topics are reliable at depth {depth}; protocol.py DATA_DEPTH is {p.DATA_DEPTH}")
 
     # sensor and actuator kinds: their message type and their topics
     rows = kind_rows(text)
-    for side, table, topic in (("sensors", p.SENSOR_TYPES, p.sensor_topic), ("actuators", p.ACTUATOR_TYPES, p.actuator_topic)):
+    for side, table, topic in (
+        ("sensors", p.SENSOR_TYPES, p.sensor_topic),
+        ("actuators", p.ACTUATOR_TYPES, p.actuator_topic),
+    ):
         doc_kinds = rows[side]
         if list(doc_kinds) != list(table):
             say(f"{side} kinds are {list(doc_kinds)}; protocol.py has {list(table)}")
@@ -91,7 +97,9 @@ def check(doc, text):
             if (types[0] if types else None) != table[kind]:
                 say(f"{side} kind {kind} is {types[0] if types else 'the entry type:'}; protocol.py has {table[kind]}")
             want = [t.replace("<ns>", "NS").replace("<name>", "NAME") for t in topics_]
-            ours = [topic("NS", "NAME")] + ([topic("NS", "NAME") + "/camera_info"] if kind in ("camera", "depth") else [])
+            ours = [topic("NS", "NAME")] + (
+                [topic("NS", "NAME") + "/camera_info"] if kind in ("camera", "depth") else []
+            )
             if want != ours:
                 say(f"{side} kind {kind} publishes on {want}; the world on {ours}")
     lidar = rows["sensors"].get("lidar", ([], []))[1]
@@ -107,6 +115,16 @@ def check(doc, text):
     root = first(r"(?:唯讀掛在|read-only at) `(/\w+)`", text, "the robots root", got)
     if root and root != p.ROBOTS_ROOT:
         say(f"the robots root is {root}; protocol.py has {p.ROBOTS_ROOT}")
+    # The extension's copies (shared/constants.ts): the robots root and the host's assets folder, which the extension
+    # alone uses (it fetches and manages the robots there); fw's own tests hold sim_protocol.hpp to the same lines
+    ts = (HERE.parent / "extension/src/shared/constants.ts").read_text()
+    ts_root = first(r'^export const ROBOTS_ROOT = "([^"]+)";', ts, "ROBOTS_ROOT in shared/constants.ts", got)
+    if root and ts_root and ts_root != root:
+        say(f"the robots root is {root}; shared/constants.ts ROBOTS_ROOT is {ts_root}")
+    host = first(r"`~/([\w./-]+?)/?`", text, "the host's assets folder", got)
+    ts_host = first(r'^export const HOST_ASSETS_REL = "([^"]+)";', ts, "HOST_ASSETS_REL in shared/constants.ts", got)
+    if host and ts_host and ts_host != host:
+        say(f"the host's assets folder is ~/{host}; shared/constants.ts HOST_ASSETS_REL is {ts_host}")
     hw_name = first(r"`(\[A-Za-z_\][^`]*)`", text, "the hardware name rule", got)
     if hw_name and f"^{hw_name}$" != p.HW_NAME.pattern:
         say(f"a hardware name matches {hw_name}; protocol.py HW_NAME is {p.HW_NAME.pattern}")
@@ -114,8 +132,11 @@ def check(doc, text):
     if units and units.split() + ["1"] != list(p.UNITS):
         say(f"the units are {units} and 1; protocol.py UNITS is {' '.join(p.UNITS)}")
     radius = first(r"R = (\d+)", text, "the gps radius", got, float)
-    kin = {n.targets[0].id: n.value for n in ast.parse((HERE.parent / "world/fw_world/kinematics.py").read_text()).body
-           if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)}
+    kin = {
+        n.targets[0].id: n.value
+        for n in ast.parse((HERE.parent / "world/fw_world/kinematics.py").read_text()).body
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+    }
     ours = ast.literal_eval(kin["EARTH_R"]) if "EARTH_R" in kin else None
     if radius is not None and radius != ours:
         say(f"the gps conversion uses R = {radius:g}; kinematics.py EARTH_R is {ours}")

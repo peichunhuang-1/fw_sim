@@ -32,7 +32,9 @@ def check_d10(i, minor):
     if minor < 1:
         return [f"instance {ns!r}: proto_minor {minor}, want >= 1 (hardware, robot_dir)"] if from_root else []
     if from_root and i.get("robot_dir") != f"/robots/{i.get('robot')}":
-        out.append(f"instance {ns!r}: built from {i.get('robot_yaml')}, robot_dir {i.get('robot_dir')!r}, want '/robots/{i.get('robot')}'")
+        out.append(
+            f"instance {ns!r}: built from {i.get('robot_yaml')}, robot_dir {i.get('robot_dir')!r}, want '/robots/{i.get('robot')}'"
+        )
     if not from_root and "robot_dir" in i:
         out.append(f"instance {ns!r}: robot_dir {i['robot_dir']!r} for a robot not in the robots root")
     for n, e in (i.get("hardware") or {}).items():
@@ -41,8 +43,10 @@ def check_d10(i, minor):
         elif isinstance(e["value"], (bool, str)) == ("unit" in e) or ("unit" in e and e["unit"] not in UNITS):
             out.append(f"instance {ns!r}: hardware.{n}: value {e['value']!r} with unit {e.get('unit')!r}")
     hw = i.get("hardware")
-    print(f"{ns}: robot_dir {i.get('robot_dir', '(none)')}, hardware "
-          + (", ".join(f"{n} {e.get('value')} {e.get('unit', '')}".strip() for n, e in hw.items()) if hw else "(none)"))
+    print(
+        f"{ns}: robot_dir {i.get('robot_dir', '(none)')}, hardware "
+        + (", ".join(f"{n} {e.get('value')} {e.get('unit', '')}".strip() for n, e in hw.items()) if hw else "(none)")
+    )
     return out
 
 
@@ -52,8 +56,13 @@ def main():
     p.add_argument("--timeout", type=float, default=10.0, help="how long to wait for /fw_sim/world")
     p.add_argument("--min-rtf", type=float, default=0.0, help="fail when the world runs slower than this")
     p.add_argument("--show", action="store_true", help="print the /fw_sim/world message")
-    p.add_argument("--instance", action="append", default=[], metavar="NS",
-                   help="fail unless the world lists this instance (repeatable)")
+    p.add_argument(
+        "--instance",
+        action="append",
+        default=[],
+        metavar="NS",
+        help="fail unless the world lists this instance (repeatable)",
+    )
     p.add_argument("--at-rest", action="store_true", help="the robots stand still: check what the IMU reads")
     args = p.parse_args()
 
@@ -67,8 +76,12 @@ def main():
     world, clocks, problems = [], [], []
     latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     node.create_subscription(String, "/fw_sim/world", lambda m: world.append(m.data), latched)
-    node.create_subscription(Clock, "/clock", lambda m: clocks.append((m.clock.sec * 1_000_000_000 + m.clock.nanosec, time.monotonic())),
-                             QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE))
+    node.create_subscription(
+        Clock,
+        "/clock",
+        lambda m: clocks.append((m.clock.sec * 1_000_000_000 + m.clock.nanosec, time.monotonic())),
+        QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE),
+    )
 
     end = time.monotonic() + args.timeout
     while not world and time.monotonic() < end:
@@ -95,8 +108,10 @@ def main():
                 problems.append(f"/fw_sim/world: instance {i.get('ns')!r} has no {key}")
         problems += check_d10(i, w.get("proto_minor", 0))
     dt_ns = round(w.get("physics_dt", 0) * 1e9)
-    print(f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "
-          f"{len(w.get('instances', []))} instance(s)")
+    print(
+        f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "
+        f"{len(w.get('instances', []))} instance(s)"
+    )
 
     topics = watch_sensors(node, w)
     clocks.clear()
@@ -117,8 +132,10 @@ def main():
         wall = clocks[-1][1] - clocks[0][1]
         rtf = sim / wall if wall > 0 else 0
         per_sim_s = (len(clocks) - 1) / sim if sim > 0 else 0
-        print(f"/clock: {len(clocks)} messages, {sim:.3f} sim s in {wall:.3f} wall s (rtf {rtf:.2f}), "
-              f"{per_sim_s:.1f} per sim s (want {1e9 / dt_ns:.1f})")
+        print(
+            f"/clock: {len(clocks)} messages, {sim:.3f} sim s in {wall:.3f} wall s (rtf {rtf:.2f}), "
+            f"{per_sim_s:.1f} per sim s (want {1e9 / dt_ns:.1f})"
+        )
         if back:
             problems.append(f"/clock went back {back} time(s)")
         if off:
@@ -132,18 +149,27 @@ def main():
     return 1 if problems else 0
 
 
-TYPES = {"sensor_msgs/msg/Imu": ("sensor_msgs.msg", "Imu"), "sensor_msgs/msg/JointState": ("sensor_msgs.msg", "JointState"),
-         "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry"), "sensor_msgs/msg/Image": ("sensor_msgs.msg", "Image"),
-         "sensor_msgs/msg/PointCloud2": ("sensor_msgs.msg", "PointCloud2"), "sensor_msgs/msg/LaserScan": ("sensor_msgs.msg", "LaserScan"),
-         "sensor_msgs/msg/CameraInfo": ("sensor_msgs.msg", "CameraInfo"), "sensor_msgs/msg/NavSatFix": ("sensor_msgs.msg", "NavSatFix")}
+TYPES = {
+    "sensor_msgs/msg/Imu": ("sensor_msgs.msg", "Imu"),
+    "sensor_msgs/msg/JointState": ("sensor_msgs.msg", "JointState"),
+    "nav_msgs/msg/Odometry": ("nav_msgs.msg", "Odometry"),
+    "sensor_msgs/msg/Image": ("sensor_msgs.msg", "Image"),
+    "sensor_msgs/msg/PointCloud2": ("sensor_msgs.msg", "PointCloud2"),
+    "sensor_msgs/msg/LaserScan": ("sensor_msgs.msg", "LaserScan"),
+    "sensor_msgs/msg/CameraInfo": ("sensor_msgs.msg", "CameraInfo"),
+    "sensor_msgs/msg/NavSatFix": ("sensor_msgs.msg", "NavSatFix"),
+}
 
 
 def from_navsat(m, origin):
     """The protocol's gps formula inverted: (x east, y north, z up) in m from a NavSatFix."""
     R = 6378137.0
     lat0, lon0, alt0 = origin["lat"], origin["lon"], origin["alt"]
-    return (math.radians(m.longitude - lon0) * R * math.cos(math.radians(lat0)),
-            math.radians(m.latitude - lat0) * R, m.altitude - alt0)
+    return (
+        math.radians(m.longitude - lon0) * R * math.cos(math.radians(lat0)),
+        math.radians(m.latitude - lat0) * R,
+        m.altitude - alt0,
+    )
 
 
 def check_gps(topic, got, origin, truth, at_rest):
@@ -152,14 +178,18 @@ def check_gps(topic, got, origin, truth, at_rest):
     out, m = [], got[-1]
     c = list(m.position_covariance)
     if (m.status.status, m.status.service, m.position_covariance_type) != (0, 1, 2):
-        out.append(f"{topic}: status {m.status.status}, service {m.status.service}, covariance type {m.position_covariance_type}, want 0, 1, 2")
+        out.append(
+            f"{topic}: status {m.status.status}, service {m.status.service}, covariance type {m.position_covariance_type}, want 0, 1, 2"
+        )
     if c[0] != c[4] or any(c[i] for i in (1, 2, 3, 5, 6, 7)):
         out.append(f"{topic}: covariance {c}, want diag(h², h², v²)")
     pts = [from_navsat(x, origin) for x in got]
     mean = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
     h = math.sqrt(c[0])
     spread = math.sqrt(sum((p[0] - mean[0]) ** 2 + (p[1] - mean[1]) ** 2 for p in pts) / (2 * max(1, len(pts) - 1)))
-    print(f"  mean fix ({mean[0]:.3f}, {mean[1]:.3f}, {mean[2]:.3f}) m from geo_origin, horizontal spread {spread:.3f} m (sigma {h:g})")
+    print(
+        f"  mean fix ({mean[0]:.3f}, {mean[1]:.3f}, {mean[2]:.3f}) m from geo_origin, horizontal spread {spread:.3f} m (sigma {h:g})"
+    )
     if at_rest and truth:
         tp = truth[-1].pose.pose.position
         off = math.hypot(mean[0] - tp.x, mean[1] - tp.y)
@@ -179,8 +209,17 @@ def watch_sensors(node, w):
     topics = {}
     for i in w.get("instances", []):
         entries = [(n, e["topic"], e["type"], e["kind"], e.get("rate")) for n, e in i.get("sensors", {}).items()]
-        entries += [(n + "/camera_info", e["topic"] + "/camera_info", "sensor_msgs/msg/CameraInfo", "camera_info", e.get("rate"))
-                    for n, e in i.get("sensors", {}).items() if e["kind"] in ("camera", "depth")]
+        entries += [
+            (
+                n + "/camera_info",
+                e["topic"] + "/camera_info",
+                "sensor_msgs/msg/CameraInfo",
+                "camera_info",
+                e.get("rate"),
+            )
+            for n, e in i.get("sensors", {}).items()
+            if e["kind"] in ("camera", "depth")
+        ]
         entries += [(link, t, "nav_msgs/msg/Odometry", "truth", None) for link, t in i.get("truth", {}).items()]
         for name, topic, type_name, kind, rate in entries:
             if type_name not in TYPES:
@@ -188,8 +227,12 @@ def watch_sensors(node, w):
             mod, cls = TYPES[type_name]
             got = []
             topics[topic] = {"kind": kind, "name": name, "rate": rate, "got": got}
-            node.create_subscription(getattr(__import__(mod, fromlist=[cls]), cls), topic, got.append,
-                                     QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE))
+            node.create_subscription(
+                getattr(__import__(mod, fromlist=[cls]), cls),
+                topic,
+                got.append,
+                QoSProfile(depth=1000, reliability=ReliabilityPolicy.RELIABLE),
+            )
     return topics
 
 
@@ -214,7 +257,9 @@ def check_sensors(topics, dt_ns, at_rest, origin=None):
         m = got[-1]
         kind = t["kind"]
         if kind == "truth" and (m.header.frame_id != "world" or m.child_frame_id != t["name"]):
-            problems.append(f"{topic}: frames {m.header.frame_id!r} -> {m.child_frame_id!r}, want 'world' -> {t['name']!r}")
+            problems.append(
+                f"{topic}: frames {m.header.frame_id!r} -> {m.child_frame_id!r}, want 'world' -> {t['name']!r}"
+            )
         if kind == "odometry" and m.header.frame_id != "odom":
             problems.append(f"{topic}: frame {m.header.frame_id!r}, want 'odom'")
         if kind == "joint_state" and (not m.name or len(m.position) != len(m.name) or len(m.velocity) != len(m.name)):

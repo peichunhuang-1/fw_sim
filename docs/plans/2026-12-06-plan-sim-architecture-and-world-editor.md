@@ -202,6 +202,7 @@ world/fw_world/
 1. **實作 `core/hybrid.py`（參考 MetaSim `HybridSimHandler`）**：
    - 支援 `physics: mujoco` + `renderer: isaac | genesis`（或 `physics: genesis` + `renderer: isaac`）。
    - 僅在相機或觀眾視角到期時才執行 `state = physics.export_state()` → `renderer.apply_state(state)` → `renderer.render()`，兼顧物理速度與視覺畫質。
+   - **輕量 RTX 渲染路線**：待 NVIDIA 嵌入式 RTX SDK **`ovrtx` + `ovstage`** 脫離 pre-release 後，評估以其取代整包 Isaac Sim Kit 作為 Hybrid Mode 的獨立 `RenderEngine`（詳見 [2026-12-11-plan-isaac-camera-rendering.md](./2026-12-11-plan-isaac-camera-rendering.md) Phase 2–3）。
 2. **多物理與未來引擎擴充**：
    - 需剛體+粒子/軟體雙向互動時，直接啟用 **Genesis 內建 `MPMSolver` / `SPHSolver` / `FEMSolver` + `Coupler`**；中長期追蹤 Linux Foundation **Newton** 成熟度，必要時以一個新 `backends/newton/` 掛入（零動到上層）。
 

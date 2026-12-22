@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # The physics' step cost against the number of robots, on the CPU and on the GPU pipeline (the world's
 # --physics-device): where one becomes cheaper than the other. A test world of its own (tests/test_world.sh) with a
 # robots root of this script's own: rover_plain, the example rover with only its joints, base_twist and truth (no
@@ -8,7 +8,7 @@
 # pub_ms (the messages), rtf.
 #
 #   tests/bench_physics.sh [counts, default "1 4 16 32"] [devices, default "cpu gpu"]
-set -eo pipefail
+set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 COUNTS=${1:-1 4 16 32}
 DEVICES=${2:-cpu gpu}
@@ -41,7 +41,8 @@ for dev in $DEVICES; do
   for n in $COUNTS; do
     world_json rover_plain "$n" > "$ROOT/world.json"
     FW_SIM_TEST_ROBOTS="$ROOT" FW_SIM_TEST_WORLD="$ROOT/world.json" "$HERE/test_world.sh" start --physics-device "$dev" --rtf 0 >/dev/null
-    docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" ros:humble-ros-base bash -c "
+    docker run --rm --network host -e ROS_DOMAIN_ID="${FW_SIM_TEST_DOMAIN:-78}" -e RMW_IMPLEMENTATION="${FW_SIM_TEST_RMW:-rmw_cyclonedds_cpp}" \
+      "$("$HERE/ros_client_image.sh")" bash -c "
       source /opt/ros/humble/setup.bash
       python3 -c '
 import rclpy, time

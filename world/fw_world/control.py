@@ -60,6 +60,8 @@ class ControlServer:
             req = json.loads(line)
         except ValueError:
             return {"ok": False, "error": "not JSON"}
+        if not isinstance(req, dict):
+            return {"ok": False, "error": "request must be a JSON object"}
         rid = req.get("id")
         try:
             reply = handle(req) or {}

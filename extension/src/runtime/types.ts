@@ -2,9 +2,8 @@
 // Nothing here imports vscode so every runtime can be unit-tested in plain Node.
 
 import { ChildProcess } from "node:child_process";
-import { ContainerState, PullProgress, WorldRun } from "../docker";
 import { WorldConfig } from "../settings";
-import { AssetScope, BackendKind } from "../shared/types";
+import { AssetScope, BackendKind, ContainerState, PullProgress, WorldRun } from "../shared/types";
 
 export interface RuntimeEndpoint {
   host: string;
@@ -32,6 +31,12 @@ export interface SimulatorRuntime {
   readonly label: string;
   readonly usesDocker: boolean;
   readonly requiresRobotsRoot: boolean;
+
+  /** Docker runtimes: how prepare() gets the image (pull it, or build it here). */
+  readonly prepareVerb?: "pull" | "build";
+
+  /** Docker runtimes: the image the world runs in. `worldDir` is the world server's code (dist/world). */
+  image?(config: WorldConfig, worldDir?: string): string;
 
   endpoint(config: WorldConfig): RuntimeEndpoint;
 

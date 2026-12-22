@@ -53,7 +53,7 @@ class Participants:
             self.nodes[key] = [m["node"], now]
         return f"hello from {launch}/{box} ({len(info['joined'])}/{len(info['boxes'])} of its launch)"
 
-    def takes_mode(self, m, mode, present):
+    def takes_mode(self, m: dict[str, Any], mode: str, present: set[str]) -> str | None:
         """The mode a hello switches the world to, or None. The world runs in the mode of the fw launch that connects
         (sim-protocol.md, hello): a hello in the other mode switches it when no other launch takes part. Not a bye, nor
         a mode it does not know, nor an old hello (transient_local) of a node that is no longer in the ROS graph
@@ -65,7 +65,7 @@ class Participants:
             return None  # another launch runs in this mode: the hello is refused (hello_problems says why)
         return want if m.get("node") in present else None
 
-    def drop(self, key):
+    def drop(self, key: tuple[Any, Any]) -> None:
         launch, box = key
         info = self.launches.get(launch)
         if info:
@@ -74,9 +74,9 @@ class Participants:
                 del self.launches[launch]
         self.nodes.pop(key, None)
 
-    def prune(self, present, now):
+    def prune(self, present: set[str], now: float) -> list[str]:
         """Drop boxes whose node has been out of the ROS graph for GONE_AFTER_S. Returns log lines."""
-        out = []
+        out: list[str] = []
         for key, seen in list(self.nodes.items()):
             if seen[0] in present:
                 seen[1] = now
@@ -88,9 +88,9 @@ class Participants:
                 del self.refused[key]
         return out
 
-    def recheck(self, mode, namespaces):
+    def recheck(self, mode: str, namespaces: set[str]) -> list[str]:
         """An instance went away or the mode changed: boxes that no longer fit are refused."""
-        out = []
+        out: list[str] = []
         for launch, info in list(self.launches.items()):
             m = {"ros_distro": protocol.ROS_DISTRO, "mode": mode, "ns": info["ns"]}
             problems = protocol.hello_problems(m, mode, namespaces)

@@ -1,6 +1,7 @@
 // The world's settings, read from VS Code (fwSim.*); their shape, defaults and checks are settings.ts.
 
 import * as vscode from "vscode";
+import { robotsDir } from "./assets_dir";
 import { DEFAULTS, expandHome, WorldConfig } from "./settings";
 
 export const SECTION = "fwSim";
@@ -27,7 +28,7 @@ export function readConfig(): WorldConfig {
     discoveryServer: get("discoveryServer"),
     env: get("env"),
     extraDockerArgs: get("extraDockerArgs"),
-    robotsRoot: expandHome(get("robotsRoot")),
+    robotsRoot: robotsDir(),
     assetsRoot: expandHome(get("assetsRoot")),
   };
 }

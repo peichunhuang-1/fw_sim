@@ -4,9 +4,12 @@ import * as vscode from "vscode";
 import { loadRobotFolder, nextNs } from "../robot_yaml";
 import { Robots } from "../robots";
 import { NAME, ROBOT_NAME_RULE } from "../shared/constants";
-import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
+import { CommandRunner, ui } from "../ui/dialogs";
 import { InstanceItem } from "../views/instances_view";
+import { RepoItem } from "../views/repos_view";
 import { WorldController } from "../world_controller";
+import { loadWorld } from "../world_file";
+import { makeCommandRegistrar } from "./common";
 
 export function registerRobotCommands(
   ctx: vscode.ExtensionContext,
@@ -14,19 +17,22 @@ export function registerRobotCommands(
   robots: Robots,
   run: CommandRunner,
 ): void {
-  const cmd = (id: string, what: string, f: CommandHandler) =>
-    ctx.subscriptions.push(vscode.commands.registerCommand(id, run(what, f)));
+  const cmd = makeCommandRegistrar(ctx, run);
 
-  cmd("fwSim.addRobot", "import robot", async () => {
+  cmd("fwSim.addRobot", "import robot", async (arg?: unknown) => {
     const root = await robots.root(); // before the dialog: robots come only from the root
-    const folder = await ui.pickFolder({
-      canSelectFolders: true,
-      canSelectFiles: false,
-      canSelectMany: false,
-      openLabel: "Import robot",
-      title: "A robot repository: a folder with robot.yaml at its root",
-      defaultUri: vscode.Uri.file(root),
-    });
+    // from a robot's row in Shared robots & worlds: that robot
+    const fromRow = arg instanceof RepoItem && arg.repo.kind === "robot" ? arg.repo.dir : undefined;
+    const folder =
+      fromRow ??
+      (await ui.pickFolder({
+        canSelectFolders: true,
+        canSelectFiles: false,
+        canSelectMany: false,
+        openLabel: "Import robot",
+        title: "A robot repository: a folder with robot.yaml at its root",
+        defaultUri: vscode.Uri.file(root),
+      }));
     if (!folder) return;
     const robot = loadRobotFolder(folder); // report a bad robot.yaml before asking anything else
     const used = new Set([...robots.saved.map((s) => s.ns), ...ctl.state.instances.map((i) => i.ns)]);
@@ -62,7 +68,20 @@ export function registerRobotCommands(
 
   cmd("fwSim.removeInstance", "remove robot", async (arg?: unknown) => {
     const ns = await nsOf(arg as InstanceItem | undefined);
-    if (ns) await robots.remove(ns);
+    if (!ns) return;
+    await robots.remove(ns);
+    // world.yaml's views that follow it would follow nothing now
+    const following = Object.entries(loadWorld(ctl.worldFile()).views)
+      .filter(([, v]) => "follow" in v && v.follow === ns)
+      .map(([n]) => n);
+    if (!following.length) return;
+    const yes = following.length === 1 ? "Remove the view" : "Remove the views";
+    const pick = await ui.confirm(
+      `${ns} is removed. world.yaml's ${following.length === 1 ? "view" : "views"} ${following.join(", ")} ${following.length === 1 ? "follows" : "follow"} it: remove ${following.length === 1 ? "it" : "them"} too?`,
+      yes,
+    );
+    if (pick !== yes) return;
+    for (const n of following) await vscode.commands.executeCommand("fwSim.removeView", n);
   });
 
   cmd("fwSim.keepInstance", "keep robot", async (arg?: unknown) => {

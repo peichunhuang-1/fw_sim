@@ -1,0 +1,220 @@
+#usda 1.0
+(
+    defaultPrim = "Asset"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+def Xform "Asset"
+{
+    def Mesh "mesh" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        uniform bool doubleSided = 1
+        float3[] extent = [(-4, -4, 0), (4, 4, 0.16)]
+        int[] faceVertexCounts = [3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3]
+        int[] faceVertexIndices = [2, 1, 0, 1, 2, 3, 6, 5, 4, 5, 6, 7, 10, 9, 8, 9, 10, 11, 14, 13, 12, 13, 14, 15, 18, 17, 16, 17, 18, 19, 22, 21, 20, 21, 22, 23, 26, 25, 24, 25, 26, 27, 30, 29, 28, 31, 29, 30, 31, 32, 29, 31, 33, 32, 31, 34, 33, 31, 35, 34, 31, 36, 35, 37, 36, 31, 37, 38, 36, 38, 37, 39, 42, 41, 40, 43, 41, 42, 44, 41, 43, 45, 41, 44, 46, 41, 45, 47, 41, 46, 48, 41, 47, 48, 49, 41, 49, 48, 50, 51, 50, 48, 54, 53, 52, 53, 54, 55, 58, 57, 56, 57, 58, 59, 62, 61, 60, 61, 62, 63, 66, 65, 64, 65, 66, 67, 70, 69, 68, 69, 70, 71]
+        point3f[] points = [(4, 3.2, 0.08), (-4, 3.2, 0.08), (4, 3.2, 0.16), (-4, 3.2, 0.16), (-4, 4, 0), (4, 4, 0), (-4, 4, 0.16), (4, 4, 0.16), (-4, -3.2, 0.08), (4, -3.2, 0.08), (-4, -3.2, 0.16), (4, -3.2, 0.16), (4, -4, 0), (4, 4, 0), (-4, -4, 0), (-4, 4, 0), (4, 4, 0.16), (4, 3.2, 0.16), (-4, 4, 0.16), (-4, 3.2, 0.16), (4, -4, 0), (-4, -4, 0), (4, -4, 0.16), (-4, -4, 0.16), (4, -3.2, 0.16), (4, -4, 0.16), (-4, -3.2, 0.16), (-4, -4, 0.16), (4, -3.2, 0.16), (4, -3.2, 0.08), (4, -4, 0.16), (4, -4, 0), (4, -2.4, 0.08), (4, -0.08, 0.08), (4, 0.08, 0.08), (4, 2.4, 0.08), (4, 3.2, 0.08), (4, 4, 0), (4, 3.2, 0.16), (4, 4, 0.16), (-4, -4, 0.16), (-4, -4, 0), (-4, -3.2, 0.16), (-4, -3.2, 0.08), (-4, -2.4, 0.08), (-4, -0.08, 0.08), (-4, 0.08, 0.08), (-4, 2.4, 0.08), (-4, 3.2, 0.08), (-4, 4, 0), (-4, 4, 0.16), (-4, 3.2, 0.16), (4, -2.4, 0.08), (-4, -2.4, 0.08), (4, -0.08, 0.08), (-4, -0.08, 0.08), (4, 2.4, 0.08), (4, 0.08, 0.08), (-4, 2.4, 0.08), (-4, 0.08, 0.08), (4, 3.2, 0.08), (4, 2.4, 0.08), (-4, 3.2, 0.08), (-4, 2.4, 0.08), (4, -2.4, 0.08), (4, -3.2, 0.08), (-4, -2.4, 0.08), (-4, -3.2, 0.08), (4, 0.08, 0.08), (4, -0.08, 0.08), (-4, 0.08, 0.08), (-4, -0.08, 0.08)]
+        color3f[] primvars:displayColor = [(0.39157248, 0.43415365, 0.65140563), (0.4507858, 0.49693298, 0.7454042), (0.28744084, 0.31854677, 0.47353148), (0.39157248, 0.43415365, 0.65140563), (0.39157248, 0.43415365, 0.65140563), (0.4507858, 0.49693298, 0.7454042), (0.20507874, 0.22322796, 0.33245152), (0.20507874, 0.22322796, 0.33245152), (0.50888133, 0.5647115, 0.8549926), (0.50888133, 0.5647115, 0.8549926), (0.28744084, 0.31854677, 0.47353148), (0.39157248, 0.43415365, 0.65140563), (0.50888133, 0.5647115, 0.8549926), (0.50888133, 0.5647115, 0.8549926), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.13286832, 0.14702727, 0.2158605), (0.08228271, 0.09084171, 0.13286832), (0.08228271, 0.09084171, 0.13286832), (0.08228271, 0.09084171, 0.13286832), (0.08228271, 0.09084171, 0.13286832), (0.2704978, 0.30054379, 0.4507858), (0.2704978, 0.30054379, 0.4507858)] (
+            interpolation = "uniform"
+        )
+        uniform token subdivisionScheme = "none"
+
+        def GeomSubset "c0" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [38, 39, 40, 41]
+            rel material:binding = </Asset/Looks/m0>
+        }
+
+        def GeomSubset "c1" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
+            rel material:binding = </Asset/Looks/m1>
+        }
+
+        def GeomSubset "c2" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [6, 7]
+            rel material:binding = </Asset/Looks/m2>
+        }
+
+        def GeomSubset "c3" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [42, 43]
+            rel material:binding = </Asset/Looks/m3>
+        }
+
+        def GeomSubset "c4" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [2, 10]
+            rel material:binding = </Asset/Looks/m4>
+        }
+
+        def GeomSubset "c5" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [0, 3, 4, 11]
+            rel material:binding = </Asset/Looks/m5>
+        }
+
+        def GeomSubset "c6" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [1, 5]
+            rel material:binding = </Asset/Looks/m6>
+        }
+
+        def GeomSubset "c7" (
+            prepend apiSchemas = ["MaterialBindingAPI"]
+        )
+        {
+            uniform token elementType = "face"
+            uniform token familyName = "materialBind"
+            int[] indices = [8, 9, 12, 13]
+            rel material:binding = </Asset/Looks/m7>
+        }
+    }
+
+    def "Looks"
+    {
+        def Material "m0"
+        {
+            token outputs:surface.connect = </Asset/Looks/m0/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.08228271, 0.09084171, 0.13286832)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m1"
+        {
+            token outputs:surface.connect = </Asset/Looks/m1/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.13286832, 0.14702727, 0.2158605)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m2"
+        {
+            token outputs:surface.connect = </Asset/Looks/m2/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.20507874, 0.22322796, 0.33245152)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m3"
+        {
+            token outputs:surface.connect = </Asset/Looks/m3/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.2704978, 0.30054379, 0.4507858)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m4"
+        {
+            token outputs:surface.connect = </Asset/Looks/m4/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.28744084, 0.31854677, 0.47353148)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m5"
+        {
+            token outputs:surface.connect = </Asset/Looks/m5/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.39157248, 0.43415365, 0.65140563)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m6"
+        {
+            token outputs:surface.connect = </Asset/Looks/m6/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.4507858, 0.49693298, 0.7454042)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+
+        def Material "m7"
+        {
+            token outputs:surface.connect = </Asset/Looks/m7/shader.outputs:surface>
+
+            def Shader "shader"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.50888133, 0.5647115, 0.8549926)
+                float inputs:metallic = 0
+                float inputs:roughness = 0.75
+                token outputs:surface
+            }
+        }
+    }
+}
+

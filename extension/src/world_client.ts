@@ -3,6 +3,8 @@
 
 import { EventEmitter } from "node:events";
 import * as net from "node:net";
+import { errorMessage } from "./shared/format";
+import { connectTcp } from "./shared/net";
 import { BackendCapabilities, StreamTransportKind, Vec3, WorldObject } from "./shared/types";
 
 export interface InstanceSummary {
@@ -79,13 +81,40 @@ export interface WorldStatus extends Participants {
   view_fps?: number; // the rate the views render at in realtime (they give way to the simulation)
 }
 
+/** Where an open view's frames go in the world over the last second: frames made per second, the ms rendering one,
+ *  and (the generic server: Genesis, MuJoCo, mock) encoding it as PNG and its size; Isaac encodes on the GPU (NVENC,
+ *  null) and says how many frames its encoder dropped. */
+export interface ViewFrameStats {
+  fps: number;
+  /** Its frames per simulated second, measured from their stamps (null: too few to tell, e.g. paused). */
+  sim_hz?: number | null;
+  render_ms: number;
+  /** "cpu": render_ms is the render call's time on the CPU only; the GPU renders behind it (Isaac's RTX). */
+  render_scope?: "cpu";
+  encode_ms: number | null;
+  kib: number | null;
+  dropped?: number;
+}
+
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
   | ({ event: "participants" } & Participants)
-  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean }
+  | { event: "tick"; k: number; t_ns: number; rtf: number; paused: boolean; views?: Record<string, ViewFrameStats> }
   | { event: "reset" | "start"; epoch: number }
   | { event: "view"; name: string; open: boolean; why?: string };
+
+const WORLD_EVENT_KINDS = new Set(["log", "world", "participants", "tick", "reset", "start", "view"]);
+
+function isWorldEvent(m: unknown): m is WorldEvent {
+  return (
+    typeof m === "object" &&
+    m !== null &&
+    "event" in m &&
+    typeof (m as { event?: unknown }).event === "string" &&
+    WORLD_EVENT_KINDS.has((m as { event: string }).event)
+  );
+}
 
 export class WorldClient extends EventEmitter {
   private sock: net.Socket | undefined;
@@ -104,56 +133,41 @@ export class WorldClient extends EventEmitter {
     return !!this.sock && !this.sock.destroyed && !this.sock.connecting;
   }
 
-  connect(timeoutMs = 2000): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const s = net.createConnection({ host: this.host, port: this.port });
-      const timer = setTimeout(() => {
-        s.destroy();
-        reject(new Error("timed out"));
-      }, timeoutMs);
-      s.setEncoding("utf8");
-      s.once("connect", () => {
-        clearTimeout(timer);
-        if (s.localPort === s.remotePort && s.localAddress === s.remoteAddress) {
-          // a TCP self-connect: nothing listens yet and the kernel gave this socket the world's port as its source
-          // (47811 is in the ephemeral range). Held open, it would keep the booting world from binding that port.
-          s.destroy();
-          reject(new Error(`nothing listens on ${this.port} (the connection reached itself)`));
-          return;
-        }
-        this.sock = s;
-        resolve();
-      });
-      s.once("error", (e) => {
-        clearTimeout(timer);
-        reject(e);
-      });
-      s.on("data", (d: string) => this.data(d));
-      s.on("close", () => {
-        if (this.sock === s) {
-          this.sock = undefined;
-          for (const p of this.pending.values()) p.reject(new Error("the world closed the connection"));
-          this.pending.clear();
-          this.emit("close");
-        }
-      });
+  async connect(timeoutMs = 2000): Promise<void> {
+    if (this.connected) return;
+    const s = await connectTcp({
+      host: this.host,
+      port: this.port,
+      timeoutMs,
+      encoding: "utf8",
+      selfConnectMessage: `nothing listens on ${this.port} (the connection reached itself)`,
+    });
+    this.sock = s;
+    s.on("data", (d: string) => this.data(d));
+    s.on("close", () => {
+      if (this.sock === s) {
+        this.sock = undefined;
+        for (const p of this.pending.values()) p.reject(new Error("the world closed the connection"));
+        this.pending.clear();
+        this.emit("close");
+      }
     });
   }
 
   /** Tries to connect until `deadlineMs` passes (the world takes a while to boot). */
   async connectWithin(deadlineMs: number, cancelled: () => boolean = () => false): Promise<void> {
     const end = Date.now() + deadlineMs;
-    let last: Error = new Error("no attempt");
+    let lastMsg = "no attempt";
     while (Date.now() < end && !cancelled()) {
       try {
         await this.connect();
         return;
       } catch (e) {
-        last = e as Error;
+        lastMsg = errorMessage(e);
         await new Promise((r) => setTimeout(r, 1000));
       }
     }
-    throw new Error(`the world server did not answer on ${this.host}:${this.port}: ${last.message}`);
+    throw new Error(`the world server did not answer on ${this.host}:${this.port}: ${lastMsg}`);
   }
 
   private data(d: string) {
@@ -169,13 +183,15 @@ export class WorldClient extends EventEmitter {
       } catch {
         continue;
       }
-      if (m.event) {
-        this.emit("event", m as unknown as WorldEvent);
-      } else if (typeof m.id === "number" && this.pending.has(m.id)) {
-        const p = this.pending.get(m.id)!;
-        this.pending.delete(m.id);
-        if (m.ok) p.resolve(m);
-        else p.reject(new Error(typeof m.error === "string" ? m.error : "the world refused the request"));
+      if (isWorldEvent(m)) {
+        this.emit("event", m);
+      } else if (typeof m.id === "number") {
+        const p = this.pending.get(m.id);
+        if (p) {
+          this.pending.delete(m.id);
+          if (m.ok) p.resolve(m);
+          else p.reject(new Error(typeof m.error === "string" ? m.error : "the world refused the request"));
+        }
       }
     }
   }
@@ -185,7 +201,8 @@ export class WorldClient extends EventEmitter {
     fields: Record<string, unknown> = {},
     timeoutMs = 10000,
   ): Promise<T> {
-    if (!this.sock) return Promise.reject(new Error("not connected to the world"));
+    const sock = this.sock;
+    if (!sock) return Promise.reject(new Error("not connected to the world"));
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -202,7 +219,7 @@ export class WorldClient extends EventEmitter {
           reject(e);
         },
       });
-      this.sock!.write(JSON.stringify({ id, cmd, ...fields }) + "\n");
+      sock.write(JSON.stringify({ id, cmd, ...fields }) + "\n");
     });
   }
 

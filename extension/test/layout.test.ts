@@ -1,0 +1,377 @@
+// world.yaml's layout: (roads, rows, grids, rooms), automatic heights ([x, y] positions, on:), and lint.
+
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { test } from "node:test";
+import { listLibraries, modelFor, resolveAsset } from "../src/assets/store";
+import { Vec3, WorldObject } from "../src/shared/types";
+import { checkWorldFile, lineOf, problemLine } from "../src/world/check";
+import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout";
+import { AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
+import { copyTemplate, templateDescription, worldTemplates } from "../src/world/templates";
+import { checkWorld, setEntry, wire } from "../src/world_file";
+
+const FIXTURES = path.resolve(__dirname, "../../../tests/fixtures/assets");
+
+const world = (d: Record<string, unknown>) => checkWorld({ fw_world: 1, ...d }, "/tmp/w/world.yaml");
+const assets = new Map<string, AssetInfo>([
+  ["lib/desk", { bbox: [1.5, 0.8, 0.75], placement: "floor", surfaceHeight: 0.75, collision: "box" }],
+  ["lib/road", { bbox: [8, 8, 0.16], placement: "ground", surfaceHeight: 0.08, layer: 2, collision: "none" }],
+  ["lib/tree", { bbox: [1.6, 1.6, 6], placement: "floor", collision: "box" }],
+  ["lib/screen", { bbox: [0.8, 0.2, 0.6], placement: "on_top", collision: "box" }],
+]);
+const near = (a: number[], b: number[], eps = 1e-6) =>
+  assert.ok(
+    a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) < eps),
+    `${JSON.stringify(a)} ≈ ${JSON.stringify(b)}`,
+  );
+
+test("a room reproduces room_world's hand-written walls, door and lintel", () => {
+  const r = expandRoom({
+    size: [8, 6],
+    height: 2.5,
+    wall: 0.1,
+    at: [0, 0],
+    yaw: 0,
+    doors: [{ wall: "s", at: 2.9, width: 1, height: 2.1 }],
+  });
+  // room_world/world.yaml, written by hand
+  const want: Record<string, { position: Vec3; box: Vec3 }> = {
+    wall_n: { position: [0, 3.05, 1.25], box: [8.2, 0.1, 2.5] },
+    wall_w: { position: [-4.05, 0, 1.25], box: [0.1, 6.2, 2.5] },
+    wall_e: { position: [4.05, 0, 1.25], box: [0.1, 6.2, 2.5] },
+    wall_s_1: { position: [-0.85, -3.05, 1.25], box: [6.5, 0.1, 2.5] },
+    wall_s_2: { position: [3.75, -3.05, 1.25], box: [0.7, 0.1, 2.5] },
+    lintel_s_1: { position: [2.9, -3.05, 2.3], box: [1, 0.1, 0.4] },
+  };
+  for (const [k, v] of Object.entries(want)) {
+    near(r[k].position, v.position);
+    near(r[k].box as number[], v.box);
+  }
+  assert.equal(r.floor.collision, "none");
+  assert.throws(
+    () =>
+      expandRoom({
+        size: [2, 2],
+        height: 2.5,
+        wall: 0.1,
+        at: [0, 0],
+        yaw: 0,
+        doors: [{ wall: "n", at: 1, width: 1, height: 2 }],
+      }),
+    /does not fit/,
+  );
+});
+
+test("a road lays tiles end to end, skipping what is asked, sunk by layer to its asphalt", () => {
+  const w = expandWorld(
+    world({ layout: { main: { road: { from: [-36, 0], to: [36, 0], tile: "lib/road", skip: [[27, 45]] } } } }),
+    assets,
+  );
+  const tiles = w.objects.main.group as Record<string, WorldObject>;
+  assert.deepEqual(
+    Object.values(tiles).map((t) => t.position[0]),
+    [-32, -24, -16, 16, 24, 32],
+  ); // street_world's main road
+  const z = 0.002 * 3 - 0.08; // layer 2: its asphalt 6 mm above the floor
+  assert.ok(Object.values(tiles).every((t) => Math.abs(t.position[2] - z) < 1e-9 && t.yaw === 0));
+  const side = expandWorld(
+    world({ layout: { s: { road: { from: [0, -28], to: [0, 28], tile: "lib/road" } } } }),
+    assets,
+  );
+  assert.ok(Object.values(side.objects.s.group as Record<string, WorldObject>).every((t) => t.yaw === 90));
+  assert.throws(
+    () => expandWorld(world({ layout: { r: { road: { from: [0, 0], to: [8, 0], tile: "lib/nosize" } } } }), assets),
+    /length/,
+  );
+});
+
+test("along: both sides, left offset, yaw relative to the path, spin", () => {
+  const w = expandWorld(
+    world({
+      layout: {
+        trees: {
+          along: {
+            path: [
+              [-36, 0],
+              [36, 0],
+            ],
+            every: 8,
+            start: 4,
+            offset: 7.2,
+            both: true,
+            spin: 10,
+            skip: [[21, 51]],
+            asset: "lib/tree",
+          },
+        },
+      },
+    }),
+    assets,
+  );
+  const g = w.objects.trees.group as Record<string, WorldObject>;
+  // numbered as placed (the skipped spots take no number): x -32, -24, -16, 16, 24, 32 on each side
+  assert.deepEqual(Object.keys(g).sort(), ["a1", "a2", "a3", "a4", "a5", "a6", "b1", "b2", "b3", "b4", "b5", "b6"]);
+  near(g.a4.position, [16, 7.2, 0]);
+  near(g.a1.position, [-32, 7.2, 0]); // left of +x is +y
+  near(g.b1.position, [-32, -7.2, 0]);
+  assert.equal(g.a1.yaw, 0);
+  assert.equal(g.b1.yaw, -180);
+  assert.equal(g.a2.yaw, 10);
+  // a path turning a corner: spots continue along it
+  const spots = spotsAlong(
+    [
+      [0, 0],
+      [10, 0],
+      [10, 10],
+    ],
+    5,
+    2.5,
+  );
+  assert.deepEqual(
+    spots.map(([x, y]) => [x, y]),
+    [
+      [2.5, 0],
+      [7.5, 0],
+      [10, 2.5],
+      [10, 7.5],
+    ],
+  );
+});
+
+test("grid of object templates; [x, y] positions and on: work their heights out", () => {
+  const w = expandWorld(
+    world({
+      layout: {
+        racks: {
+          grid: { origin: [0, 0], count: [2, 2], step: [3, 2], object: { box: [1, 1, 2], position: [0, 0, 1] } },
+        },
+      },
+      objects: {
+        desk: { asset: "lib/desk", position: [5, 5], yaw: 90 },
+        screen: { asset: "lib/screen", position: [5, 5.1], on: "desk" },
+        crate: { box: [0.4, 0.4, 0.4], position: [1, 1] },
+        on_rack: { box: [0.2, 0.2, 0.2], position: [3, 2, 0], on: "racks/r2_c2" },
+      },
+    }),
+    assets,
+  );
+  const g = w.objects.racks.group as Record<string, WorldObject>;
+  near(g.r2_c2.position, [3, 2, 1]);
+  near(w.objects.desk.position, [5, 5, 0]);
+  near(w.objects.screen.position, [5, 5.1, 0.75]);
+  near(w.objects.crate.position, [1, 1, 0.2]);
+  near(w.objects.on_rack.position, [3, 2, 2]);
+  assert.equal(w.objects.screen.on, undefined); // not sent on
+  assert.equal(autoZ(assets.get("lib/road")), -0.074);
+  assert.throws(
+    () =>
+      expandWorld(
+        world({
+          objects: {
+            a: { box: [1, 1, 1], position: [0, 0], on: "later" },
+            later: { box: [1, 1, 1], position: [0, 0] },
+          },
+        }),
+        assets,
+      ),
+    /before it/,
+  );
+});
+
+test("checkWorld refuses bad layout entries and a layout name also in objects", () => {
+  assert.throws(() => world({ layout: { x: { tower: {} } } }), /road/);
+  assert.throws(() => world({ layout: { x: { room: { size: [8] } } } }), /size/);
+  assert.throws(
+    () => world({ layout: { x: { along: { path: [[0, 0]], every: 1, asset: "lib/tree" } } } }),
+    /two points/,
+  );
+  assert.throws(
+    () =>
+      world({
+        layout: {
+          x: {
+            along: {
+              path: [
+                [0, 0],
+                [1, 0],
+              ],
+              every: 1,
+            },
+          },
+        },
+      }),
+    /asset/,
+  );
+  assert.throws(
+    () => world({ layout: { x: { room: { size: [8, 6] } } }, objects: { x: { box: [1, 1, 1] } } }),
+    /one name/,
+  );
+  assert.throws(() => world({ objects: { a: { box: [1, 1, 1], on: "No Such" } } }), /on must/);
+});
+
+test("lint: overlap, into a wall, a blocked spawn, floating, sunk, flickering; parts of one object do not count", () => {
+  const w = expandWorld(
+    world({
+      layout: { room: { room: { size: [6, 4], doors: [] } } },
+      objects: {
+        a: { box: [1, 1, 1], position: [0, 0] },
+        b: { box: [1, 1, 1], position: [0.5, 0] }, // half into a
+        c: { box: [1, 1, 1], position: [2.6, 1] }, // 0.1 into the east wall (x = 3)
+        desk: { asset: "lib/desk", position: [-2, 1, 0.4] }, // floating
+        sunk: { asset: "lib/desk", position: [-2, -1, -0.3] },
+        f1: { box: [2, 2, 0.002], position: [0, -1.5, 0.001], collision: "none" }, // same height as the room floor
+        table: {
+          group: {
+            top: { box: [1, 1, 0.05], position: [0, 0, 0.7] },
+            leg: { box: [0.05, 0.05, 0.7], position: [0.45, 0.45, 0.35] },
+          },
+          position: [-1, -1, 0],
+        },
+      },
+      robots: { r1: { robot: "bot", position: [0.2, 0, 0] } },
+    }),
+    assets,
+  );
+  const d = lintWorld(w, assets, { rows: new Set(["room"]) });
+  const codes = (code: string) => d.filter((x) => x.code === code).map((x) => x.objects.join(","));
+  assert.deepEqual(codes("overlap"), ["a,b"]);
+  assert.deepEqual(codes("in_wall"), ["c,room/wall_e"]);
+  assert.deepEqual(codes("spawn_blocked").sort(), ["r1,a", "r1,b"]);
+  assert.deepEqual(codes("floating"), ["desk"]);
+  assert.deepEqual(codes("sunk"), ["sunk"]);
+  assert.deepEqual(codes("z_fighting"), ["room/floor,f1"]);
+  assert.equal(d[0].severity, "error");
+  // yawed footprints
+  assert.equal(
+    footprintOverlap({ c: [0, 0, 0], h: [1, 0.1, 1], yaw: 0 }, { c: [0, 0.5, 0], h: [1, 0.1, 1], yaw: 0 }),
+    0,
+  );
+  assert.ok(
+    footprintOverlap({ c: [0, 0, 0], h: [1, 0.1, 1], yaw: 0 }, { c: [0, 0.5, 0], h: [1, 0.1, 1], yaw: Math.PI / 2 }) >
+      0,
+  );
+});
+
+test("asset.yaml v1 and v2 from the shared fixtures (tests/fixtures/assets, test_authoring.py reads the same)", () => {
+  const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, "expected.json"), "utf8"));
+  const libs = listLibraries(FIXTURES, path.join(os.tmpdir(), "fw-sim-no-global-libs"));
+  const all = new Map(libs.flatMap((l) => l.assets.map((a) => [a.ref, a] as const)));
+  for (const [ref, exp] of Object.entries<Record<string, unknown>>(expected)) {
+    const a = all.get(ref);
+    assert.ok(a, ref);
+    const m = a.manifest;
+    assert.equal(m.version, exp.version, ref);
+    assert.deepEqual(m.models, exp.models, ref);
+    assert.equal(m.front, exp.front, ref);
+    assert.equal(m.placement, exp.placement, ref);
+    assert.deepEqual(m.bbox, exp.bbox, ref);
+    assert.equal(m.surface_height, exp.surface_height, ref);
+    assert.equal(m.layer, exp.layer, ref);
+    assert.equal(modelFor(m.models, "isaac"), exp.isaac, ref);
+    assert.equal(
+      path.relative(a.assetDir, resolveAsset(ref, FIXTURES, "/nonexistent", "mujoco").modelPath),
+      exp.mujoco,
+      ref,
+    );
+  }
+  assert.equal(assetInfos(FIXTURES, "/nonexistent").get("fixlib/road")?.surfaceHeight, 0.08);
+});
+
+test("wire sends expanded, resolved objects; setEntry writes [x, y] back as two numbers", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-layout-"));
+  const file = path.join(dir, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\nobjects:\n  desk: { box: [1, 1, 1], position: [1, 2] } # a desk\n");
+  const w = checkWorld({ fw_world: 1, objects: { desk: { box: [1, 1, 1], position: [1, 2] } } }, file);
+  assert.equal(w.objects.desk.autoZ, true);
+  setEntry(file, "objects", "desk", { ...w.objects.desk, yaw: 90 });
+  const text = fs.readFileSync(file, "utf8");
+  assert.match(text, /position: \[ 1, 2 \]/);
+  assert.doesNotMatch(text, /autoZ/);
+  const ir = wire(expandWorld(w, assets), () => "");
+  near(ir.objects.desk.position, [1, 2, 0.5]);
+  assert.equal(ir.objects.desk.autoZ, undefined);
+});
+
+test("lineOf finds an object, a group child, and stays on a layout entry for its generated children", () => {
+  const text = [
+    "fw_world: 1",
+    "layout:",
+    "  trees:",
+    "    along: {}",
+    "objects:",
+    "  table:",
+    "    box: [1, 1, 1]",
+    "  shelf:",
+    "    group:",
+    "      table:",
+    "        box: [1, 1, 1]",
+  ].join("\n");
+  assert.equal(lineOf(text, "table"), 5);
+  assert.equal(lineOf(text, "shelf/table"), 9);
+  assert.equal(lineOf(text, "trees/3"), 2);
+  assert.equal(lineOf(text, "nowhere"), 0);
+});
+
+test("every shipped world template is described, copies with its name set, and checks clean", () => {
+  const worldDir = path.resolve(__dirname, "../../../world");
+  const ts = worldTemplates(worldDir);
+  assert.deepEqual(
+    ts.map((t) => t.name),
+    ["room", "street", "warehouse"],
+  );
+  for (const t of ts) {
+    assert.ok(t.description.length > 20, `${t.name}: ${t.description}`);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), `fw-tpl-${t.name}-`));
+    copyTemplate(t.dir, dir, "my_world");
+    assert.match(fs.readFileSync(path.join(dir, "world.yaml"), "utf8"), /^name: my_world$/m);
+    const res = checkWorldFile(path.join(dir, "world.yaml"), { assetsRoot: path.join(dir, "no-global") });
+    assert.deepEqual([...res.errors, ...(res.warnings ?? [])], [], `${t.name}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.ok(
+    templateDescription(path.join(worldDir, "fw_world/authoring/templates/room/world.yaml")).includes("studio"),
+  );
+});
+
+test("a problem goes on its object's line; a schema error on the entry its message names, after the file path", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-problem-"));
+  const file = path.join(dir, "world.yaml");
+  const text =
+    "fw_world: 1\nobjects:\n  table: { box: [1, 1, 1], position: [0, 0, 0.5] }\n  desk: { box: [1, -1, 1], position: [0, 0, 0] }\n";
+  fs.writeFileSync(file, text);
+  const res = checkWorldFile(file, { assetsRoot: path.join(dir, "g") });
+  assert.equal(res.errors[0].code, "schema");
+  assert.match(res.errors[0].message, /^\/.*world\.yaml: objects\.desk\.box/);
+  assert.equal(problemLine(text, res.errors[0]), 3);
+  assert.equal(problemLine(text, { objects: ["table"], message: "x" }), 2);
+  assert.equal(problemLine(text, { objects: [], message: "name must be text" }), 0);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a USD model (an asset made for Isaac) is an error for MuJoCo and Genesis, not for Isaac", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-usd-"));
+  const a = path.join(dir, "libraries", "lib", "assets", "sofa");
+  fs.mkdirSync(a, { recursive: true });
+  fs.writeFileSync(path.join(dir, "libraries", "lib", "library.yaml"), "fw_asset_lib: 1\nname: lib\n");
+  fs.writeFileSync(path.join(a, "asset.yaml"), "name: Sofa\ncategory: furniture\nmodel: model.usda\nbbox: [2, 1, 1]\n");
+  fs.writeFileSync(path.join(a, "model.usda"), "#usda 1.0\n");
+  const file = path.join(dir, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\nobjects:\n  sofa: { asset: lib/sofa, position: [0, 0] }\n");
+  try {
+    for (const backend of ["mujoco", "genesis"]) {
+      const res = checkWorldFile(file, { assetsRoot: path.join(dir, "g"), backend });
+      assert.deepEqual(
+        res.errors.map((e) => e.code),
+        ["backend_model"],
+        backend,
+      );
+      assert.match(res.errors[0].message, /model\.usda is USD.*fw-sim asset upgrade/);
+    }
+    assert.deepEqual(checkWorldFile(file, { assetsRoot: path.join(dir, "g"), backend: "isaac" }).errors, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
