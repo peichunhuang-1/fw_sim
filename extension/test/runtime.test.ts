@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { backendContainerRunArgs, BuildTracker } from "../src/docker";
+import { backendContainerRunArgs, BuildTracker, Docker } from "../src/docker";
 import { backendImage, DockerBackendRuntime, DockerIsaacRuntime, dockerfileOf } from "../src/runtime/docker_runtime";
 import { localProcessArgs, LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { createRuntime } from "../src/runtime/registry";
@@ -254,4 +254,27 @@ test("syncWorldToRunning (in place): a new object is the only change, though the
     () => ({ objects }) as unknown as WorldIR,
   );
   assert.deepEqual(calls, ["upsert_object potted_plant"]);
+});
+
+test("the shader cache counts as warm only once a world showed pictures with this image, not once its volume exists", async () => {
+  // a docker that keeps volumes as docker does: name and label
+  const volumes = new Map<string, string>([["fw_sim_cache_kit", ""]]); // the first start made it, and was stopped
+  const docker = new Docker();
+  docker.run = async (args: string[]) => {
+    const name = args[args.length - 1];
+    if (args[1] === "inspect" && volumes.has(name)) {
+      return { code: 0, stdout: `${args[3].includes("Labels") ? volumes.get(name) : name}\n`, stderr: "" };
+    }
+    if (args[1] === "rm") volumes.delete(name);
+    if (args[1] === "create") volumes.set(name, args[3].split("=")[1]);
+    return { code: args[1] === "inspect" ? 1 : 0, stdout: "", stderr: "" };
+  };
+  assert.equal(await docker.shadersDone("isaac:1"), false);
+  await docker.noteShadersDone("isaac:1");
+  assert.equal(await docker.shadersDone("isaac:1"), true);
+  assert.equal(await docker.shadersDone("isaac:2"), false, "another image compiles its own");
+  await docker.noteShadersDone("isaac:2");
+  assert.equal(await docker.shadersDone("isaac:2"), true);
+  volumes.delete("fw_sim_cache_kit");
+  assert.equal(await docker.shadersDone("isaac:2"), false, "the cache was removed");
 });

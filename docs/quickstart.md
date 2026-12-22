@@ -83,7 +83,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 ## 啟動與停止
 
 1. 如果 World 顯示 *no image*，先按 **Pull the image**。後端是 MuJoCo 或 Genesis（`fwSim.backend`）時，image 是在本機 build 的（裡面有 ROS 2 Humble，主機不用裝 ROS），第一次要幾分鐘；目前只支援 Ubuntu。
-2. 按 World 標題列的 ▶ **Start**。**第一次啟動要編譯 shader，需要好幾分鐘**，之後約 30 秒。看到 *running*、狀態列顯示 `sim 1.00×` 就好了。
+2. 按 World 標題列的 ▶ **Start**。看到 *running*、狀態列顯示 `sim 1.00×` 就好了，約 30 秒。**第一次打開視角時要編譯 shader，需要好幾分鐘**：這段時間世界停著、不回應任何要求，World、狀態列和視角的 panel 都會寫 *compiling shaders*，按下的 Pause 或 Reset 等編完才生效。中途按 Stop 的話，下次啟動會接著編。
 3. 標題列還有 ⏸ 暫停、↺ Reset（見下方）、⟳ 重啟、■ 停止，以及顯示 log。
 
 ## 設定（Settings → fw sim）
@@ -93,7 +93,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 | `fwSim.rosDomainId` | **必須和 fw 端相同**。留空時沿用本機的 `ROS_DOMAIN_ID`，沒有的話是 0。 |
 | `fwSim.rmw` | 預設 `rmw_cyclonedds_cpp`，也要和 fw 端相同（fw 0.3 起預設也是 Cyclone DDS：Humble 的 Fast DDS 在多個行程同時結束時可能崩潰）。 |
 | `fwSim.rtf` | 1 是即時；0 是盡可能快。 |
-| `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。第一次啟動（還沒有 shader 快取）會自動用 8 條來編譯 shader。 |
+| `fwSim.cpuThreads` | 預設 1：Isaac 閒著的 worker 執行緒會空轉，每條約佔 0.6 顆核心，而世界不需要它們。shader 還沒編完以前（第一次使用，或換了 Isaac 的 image），啟動時會自動用 8 條來編譯。 |
 | `fwSim.viewPort` | 預設 47820：觀眾視角串流用的 port，從這個開始共 8 個，一個打開的 panel 用一個（見「觀眾視角」）。 |
 
 改了設定要重啟世界才會生效（會跳出提示）。世界本身的東西（名字、physics 的步長、`geo_origin`、地面、光、物件、機器人）在 `world.yaml`，不在設定裡。
@@ -269,7 +269,7 @@ robots:
 | fw 說找不到 `/fw_sim/world` | `ROS_DOMAIN_ID` 或 RMW 兩邊不同；或世界還沒到 *running*；或世界跑在沒有 `rclpy` 的本機 Python（log 有 `rclpy not found`），沒有上 ROS。 |
 | fw 說實例不存在，或資源沒建 | 看 Robots 裡的實例名稱，以及資源是否已建好。 |
 | fw launches 出現 *refused* | 展開它就能看到原因，例如 mode、ns 或 ros_distro 不符。 |
-| 第一次 Start 很久、CPU 滿載 | 正在編譯 shader，只會發生一次。 |
+| 第一次打開視角很久沒畫面、CPU 滿載、顯示 *compiling shaders* | 正在編譯 shader，要好幾分鐘，每個 Isaac image 只會發生一次。等它編完就好。 |
 | log 說 Isaac 在 GPU 上當掉，接著自己又啟動一次 | 主機記憶體零碎時，NVIDIA driver 偶爾在 Isaac 開機時配不到記憶體（多半是一天的第一次）。extension 會自動再啟動一次，通常就好了。常發生的話，啟動前先 `sudo sysctl -w vm.compact_memory=1`。 |
 | 機器人匯入失敗 | 看 log。常見原因：robot.yaml 格式錯、`model` 指的檔案不在資料夾內。 |
 | 跨電腦連不上 | 要在同一個網段；跨網段請設 `fwSim.discoveryServer`，fw 端也要設同一個。 |

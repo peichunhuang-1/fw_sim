@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
@@ -359,4 +360,65 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
   assert.deepEqual(calls, ["upsert_object plant"]);
   assert.equal(a.length + b.length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("while the first pictures compile their shaders the state says so and a request waits instead of failing", async () => {
+  let send: (m: unknown) => void = () => undefined;
+  const held: number[] = []; // requests the world, busy compiling, has not answered
+  const server = net.createServer((s) => {
+    send = (m) => s.write(`${JSON.stringify(m)}\n`);
+    s.on("error", () => undefined);
+    s.on("data", (d) => {
+      for (const l of d.toString().split("\n").filter(Boolean)) {
+        const r = JSON.parse(l) as { id: number; cmd: string };
+        if (r.cmd === "status") {
+          send({ id: r.id, ok: true, mode: "realtime", instances: [], launches: [], refused: [], paused: false });
+        } else held.push(r.id);
+      }
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  let noted = 0;
+  const runtime = {
+    kind: "isaac",
+    label: "fake",
+    usesDocker: true,
+    endpoint: () => ({ host: "127.0.0.1", port: (server.address() as net.AddressInfo).port }),
+    followLogs: () => undefined,
+    isRunning: async () => true,
+    inspect: async () => ({ available: true, needsPrepare: false, running: true, containerState: "running" }),
+    shadersPending: async () => true,
+    noteShadersDone: async () => {
+      noted++;
+    },
+  };
+  const out = { appendLine: () => undefined };
+  const ctl = new WorldController("", out as never, () => [], runtime as never);
+  try {
+    await ctl.refresh();
+    assert.equal(ctl.state.phase, "running");
+    assert.equal(ctl.state.compiling, false, "no picture asked for yet");
+    const view = ctl.request("open_view", { name: "v" }, 50);
+    const pause = ctl.request("pause", {}, 50);
+    assert.equal(ctl.state.compiling, true);
+    assert.match(ctl.state.detail ?? "", /only the first time/);
+    await new Promise((r) => setTimeout(r, 200)); // four times what they would have waited
+    for (const id of held) send({ id, ok: true });
+    await Promise.all([view, pause]);
+    const seen = async (fps: number) => {
+      const got = new Promise((r) => ctl.once("viewStats", r));
+      send({ event: "tick", k: 1, t_ns: 1, rtf: 1, paused: false, views: { v: { fps } } });
+      await got;
+    };
+    for (const fps of [0, 5, 5]) await seen(fps);
+    assert.equal(ctl.state.compiling, true, "the first pictures alone do not say it is over");
+    await seen(5);
+    assert.equal(ctl.state.compiling, false);
+    assert.equal(ctl.state.detail, undefined);
+    assert.equal(noted, 1);
+    await assert.rejects(ctl.request("pause", {}, 50), /no answer from the world/);
+  } finally {
+    ctl.dispose();
+    server.close();
+  }
 });

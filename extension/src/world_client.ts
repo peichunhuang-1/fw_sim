@@ -223,8 +223,8 @@ export class WorldClient extends EventEmitter {
     });
   }
 
-  status(): Promise<WorldStatus> {
-    return this.request<WorldStatus>("status");
+  status(timeoutMs?: number): Promise<WorldStatus> {
+    return this.request<WorldStatus>("status", {}, timeoutMs);
   }
 
   close() {
