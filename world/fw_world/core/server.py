@@ -20,7 +20,7 @@ from functools import partial
 from typing import Any
 
 from .. import protocol, world_schema
-from ..common import StepMetrics
+from ..common import StepMetrics, punctual
 from ..control import ControlServer
 from ..coordination import LockstepGate, ResetWait
 from ..kinematics import FrameState
@@ -605,6 +605,7 @@ class WorldServer(ABC):
 
     def run(self) -> None:
         self._thread = threading.get_ident()
+        punctual()
         self.open()
         while self.running():
             self.turn()

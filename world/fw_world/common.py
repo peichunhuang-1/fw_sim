@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import math
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any
@@ -18,6 +21,21 @@ class WarnOnceMixin:
         if key not in self.warned:
             self.warned.add(key)
             self.log(text, "warn")
+
+
+PR_SET_TIMERSLACK = 29  # linux/prctl.h
+
+
+def punctual() -> None:
+    """Have this thread, and those it starts from now on, go on when they should: a world that steps every 2 ms notices
+    each of these. What is there by now is no garbage: looking through it all again takes several ms. A thread that
+    wants to run Python waits 0.1 ms for the one that does, not 5. And a sleep ends when it was told to, where Linux lets
+    it take 50 us longer."""
+    gc.collect()
+    gc.freeze()
+    sys.setswitchinterval(1e-4)
+    if sys.platform.startswith("linux"):
+        ctypes.CDLL(None).prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
 
 
 def is_finite_number(x: Any) -> bool:
