@@ -82,7 +82,10 @@ class IsaacServer(WorldServer):
                     return t_ns
         return None
 
-    def publish_data(self) -> None:
+    def readable(self) -> list[str]:
+        return [ns for ns in self.topics if self.scene.robots[ns].view is not None]
+
+    def look(self) -> None:
         k, dt = self.k, self.dt
         render = (
             self.cameras.due(k, dt)
@@ -98,7 +101,6 @@ class IsaacServer(WorldServer):
                 self.topics[s.ns].pubs.send_image(s.name, *camera.messages(ros_msgs.make_stamp(camera.shot)))
         if self.ros.robots:
             stamp = ros_msgs.make_stamp(self.t_ns)
-            self.publish_robots([ns for ns in self.topics if self.scene.robots[ns].view is not None])
             lidars = [key for key, s in self.sampler.sensors.items() if s.kind == "lidar"]
             for sample in self.sampler.sample(self.sampler.due(k, dt, lidars), self.t_ns):
                 self.publish_scan(sample, stamp)

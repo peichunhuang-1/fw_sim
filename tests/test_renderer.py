@@ -84,12 +84,14 @@ class Beside(unittest.TestCase):
         self.w.switch_mode("lockstep", "a test")
         self.ros.log.clear()
         self.b.gate.clear()
-        t = self.in_a_thread(lambda: (self.steps(2), self.w.publish_step()))
+        t = self.in_a_thread(lambda: self.steps(2))
         t.join(0.2)
-        self.assertEqual(self.order(TOPIC, "/clock", "/fw_sim/step"), ["/clock"], "the second step waits")
+        self.assertEqual(
+            self.order(TOPIC, "/clock", "/fw_sim/step"), ["/clock", "/fw_sim/step"], "the second step waits"
+        )
         self.b.gate.set()
         t.join(10.0)
-        self.assertEqual(self.order(TOPIC, "/clock", "/fw_sim/step"), ["/clock", TOPIC, "/clock", "/fw_sim/step"])
+        self.assertEqual(self.order(TOPIC, "/clock", "/fw_sim/step")[2:], [TOPIC, "/clock", "/fw_sim/step"])
         self.assertEqual(self.ros.msgs("/fw_sim/step")[-1]["sent"][TOPIC], 1)
 
     def test_an_epochs_pictures_are_out_before_anybody_hears_of_its_end(self):

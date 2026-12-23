@@ -169,8 +169,8 @@ class WorldServer(ABC):
         """The simulator and how it runs, for the log."""
 
     @abstractmethod
-    def publish_data(self) -> None:
-        """What the robots' sensors and the truth say at step k, rendered first where they or the views need it."""
+    def look(self) -> None:
+        """What the cameras, depths and lidars due at step k see, published, and what the views need rendered."""
 
     @abstractmethod
     def rebind(self) -> None:
@@ -207,10 +207,16 @@ class WorldServer(ABC):
                 tell = partial(self.scene.set_command, ns)
                 self.topics[ns] = RobotTopics(inst, self.ros, self.geo_origin, tell, self.log)
 
-    def publish_robots(self, namespaces: Iterable[str]) -> None:
+    def readable(self) -> Iterable[str]:
+        """The robots whose sensors can be read."""
+        return self.topics
+
+    def publish_robots(self) -> None:
         """The proprioceptive sensors due at step k, and the truth."""
-        for ns in namespaces:
+        t0 = time.perf_counter()
+        for ns in self.readable():
             self.topics[ns].pubs.publish(self.k, self.dt, self.t_ns, _Robot(self.scene, ns))
+        self.cost.publish += time.perf_counter() - t0
 
     def publish_scan(self, sample: Sample, stamp: Any) -> None:
         s = sample.sensor
@@ -241,19 +247,14 @@ class WorldServer(ABC):
         self.ros.publish_world(msg)
         self.control.broadcast({"event": "world", "world": msg, "instances": self.scene.instances_summary()})
 
-    def publish_step(self) -> None:
-        """Lockstep: after the step's data and /clock, the step itself, with what was sent this epoch."""
-        self.ros.publish_step(
-            {
-                "proto": protocol.PROTO,
-                "op": "step",
-                "epoch": self.epoch,
-                "k": self.k,
-                "t_ns": self.t_ns,
-                "sent": self.sent(),
-            }
-        )
-        self.gate.stepped(time.monotonic())
+    def tell(self) -> None:
+        """Where the world is, once the step's data is out: /clock, and then in lockstep the step itself, with what was
+        sent this epoch."""
+        self.ros.publish_clock(self.t_ns)
+        if self.mode == "lockstep":
+            step = {"epoch": self.epoch, "k": self.k, "t_ns": self.t_ns, "sent": self.sent()}
+            self.ros.publish_step({"proto": protocol.PROTO, "op": "step", **step})
+            self.gate.stepped(time.monotonic())
 
     def broadcast_participants(self) -> None:
         self.control.broadcast({"event": "participants", **self.participants.snapshot()})
@@ -396,9 +397,7 @@ class WorldServer(ABC):
         self.log("start")
         if announce:
             self.ros.publish_control({"proto": protocol.PROTO, "op": "start", "epoch": self.epoch})
-        self.ros.publish_clock(self.t_ns)
-        if self.mode == "lockstep":
-            self.publish_step()
+        self.tell()
         self.control.broadcast({"event": "start", "epoch": self.epoch})
 
     # -- the control channel -----------------------------------------------------------------------
@@ -547,12 +546,19 @@ class WorldServer(ABC):
         self.scene.reset()
 
     def step(self) -> None:
-        """One physics step, its data, then its /clock (the order lockstep needs)."""
+        """One physics step, its data and its /clock. In realtime that does not wait for the pictures and scans, which
+        take long. In lockstep all the data comes before it."""
         self.step_physics()
         self.k += 1
         self.t_ns += self.dt_ns
-        self.publish_data()
-        self.ros.publish_clock(self.t_ns)
+        self.publish_robots()
+        if self.mode == "lockstep":
+            self.look()
+            self.settle()
+            self.tell()
+        else:
+            self.tell()
+            self.look()
         self.views.stepped()
         self.cost.steps += 1
 
@@ -563,13 +569,13 @@ class WorldServer(ABC):
         return self.gate.waiting_for(self.participants.launches, self.k, self.received(), time.monotonic())
 
     def _lockstep_tick(self, now: float) -> None:
+        """A step, once fw is done with the last one."""
         launches, received = self.participants.launches, self.received()
         go, line = self.gate.may_step(launches, self.k, received, now, self._unmatched)
         if line:
             self.log(line, "warn")
         if go:
             self.step()
-            self.publish_step()
             return
         if now - max(self.gate.waited_since, self._waiting_logged) > 5:
             self._waiting_logged = now
@@ -613,9 +619,7 @@ class WorldServer(ABC):
     def open(self) -> None:
         """What it says first, and the control channel."""
         self.publish_world()
-        self.ros.publish_clock(self.t_ns)
-        if self.mode == "lockstep":
-            self.publish_step()
+        self.tell()
         self.control.listen(self.cfg.host, self.cfg.port)
         self.log(f"world '{self.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, {self.about()}")
         self._next_wall = time.monotonic()

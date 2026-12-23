@@ -39,17 +39,12 @@ class BackendServer(WorldServer):
         self.sampler.rebuild()
         self.render_grid = self.sampler.grid(self.dt)
 
-    def publish_data(self) -> None:
-        t0, t_ns = time.perf_counter(), self.t_ns
-        if self.ros.robots:
-            self.publish_robots(self.topics)
-        self.cost.publish += time.perf_counter() - t0
+    def look(self) -> None:
         # Without ROS 2 there are only the views to sample for
         due = self.sampler.due(self.k, self.dt, None if self.ros.robots else self.views.cameras_shown())
         if due:
+            t_ns = self.t_ns
             self.renderer.do(t_ns, lambda: self._sample(due, t_ns))
-        if self.mode == "lockstep":  # a step's data comes before its /clock
-            self.settle()
 
     def _sample(self, due: list[PerceptionSensor], t_ns: int) -> None:
         """What the cameras, depths and lidars `due` see: published, and shown in the views open on them."""

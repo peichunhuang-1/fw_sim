@@ -386,6 +386,28 @@ class Lockstep(ServerCase):
         self.assertEqual(s.backend.joint_state("r1", ["fl"])[1], [2.0])
 
 
+class Order(ServerCase):
+    """What a step publishes, one after the other: the tenth, at which the rover's camera and lidar are due too."""
+
+    def topics(self, mode: str) -> list[str]:
+        self.srv.switch_mode(mode, "a test")
+        while self.srv.k % 10 != 9:
+            self.srv.step()
+        self.ros.log.clear()
+        self.srv.step()
+        return [t for t, _ in self.ros.log]
+
+    SEEN = ["/r1/front/camera_info", "/r1/front", "/r1/lidar"]
+
+    def test_in_realtime_the_clock_does_not_wait_for_pictures_and_scans(self):
+        topics = self.topics("realtime")
+        self.assertEqual(topics[-4:], ["/clock", *self.SEEN])
+        self.assertIn("/r1/joints", topics[:-4])
+
+    def test_in_lockstep_all_the_data_comes_before_the_clock(self):
+        self.assertEqual(self.topics("lockstep")[-5:], [*self.SEEN, "/clock", "/fw_sim/step"])
+
+
 class CommandsIn(ServerCase):
     def tell(self, **fields: Any) -> None:
         self.ros.subscriptions["/r1/wheels/cmd"](message("sensor_msgs/JointState", **fields))
