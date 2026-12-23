@@ -1,7 +1,8 @@
 // Shared protocol, world, and robot constants (Single Source of Truth for the extension).
 // Contract values are verified against tests/fixtures/contract.yaml in test/robot_yaml.test.ts.
 
-export const FW_ROBOT = 1;
+export const FW_ROBOT = 2; // the newest; as protocol.py
+export const FW_ROBOT_SUPPORTED = [1, 2] as const;
 export const FW_WORLD = 1;
 export const FW_WORLD_SUPPORTED = [1, 2] as const;
 export const WORLD_FILE = "world.yaml";

@@ -121,6 +121,8 @@ export class Robots {
       if (this.ctl.running) await this.place(ns, entry);
       this.write(ns, entry);
     }
+    for (const w of robot.warnings) this.ctl.log(w);
+    if (robot.warnings.length) void this.warn(`${robot.name}: ${robot.warnings.join("; ")}`);
     this.ctl.log(
       `imported ${robot.name} from ${folder} as ${ns} at (${entry.position.join(", ")})` +
         `${this.ctl.running ? "" : " (placed when the world starts)"}; written to ${w.file}`,

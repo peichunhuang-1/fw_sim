@@ -159,6 +159,7 @@ export interface Robot {
   actuators: Record<string, RobotEntry>;
   truth: string[];
   hardware?: Record<string, HardwareEntry>; // D10; absent: no section
+  warnings: string[]; // the entries skipped for a kind this fw_sim does not know, a line each
 }
 
 export type BackendKind = "isaac" | "genesis" | "mujoco" | "mock" | "remote";

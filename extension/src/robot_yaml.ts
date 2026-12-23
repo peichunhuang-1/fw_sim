@@ -1,4 +1,4 @@
-// robot.yaml (fw_robot: 1), checked the same way as world/fw_world/protocol.py's check_robot, so a
+// robot.yaml (fw_robot: 1 and 2), checked the same way as world/fw_world/protocol.py's check_robot, so a
 // bad file is reported when the folder is picked, not when the world places it. Both run the cases of
 // tests/fixtures/contract.yaml (test/robot_yaml.test.ts and tests/test_protocol.py).
 
@@ -13,6 +13,7 @@ import {
   CAMERA_PRESET_DEFAULTS,
   CAMERA_PRESETS,
   FW_ROBOT,
+  FW_ROBOT_SUPPORTED,
   HEIGHT_ALIGN_MODES,
   HW_NAME,
   LIDAR_DEFAULT_RANGES,
@@ -37,6 +38,7 @@ export {
   CAMERA_DLSS_MODES,
   CAMERA_PRESETS,
   FW_ROBOT,
+  FW_ROBOT_SUPPORTED,
   HEIGHT_ALIGN_MODES,
   HW_NAME,
   LIDAR_PATTERNS,
@@ -459,10 +461,11 @@ export function checkHardware(section: unknown, file = "robot.yaml"): Record<str
 export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   if (!isPlainObject(doc)) throw new RobotError(`${file}: expected a map at the top`);
   if (doc.fw_robot === undefined || doc.fw_robot === null) {
-    throw new RobotError(`${file}: fw_robot is required (fw_robot: ${FW_ROBOT})`);
+    throw new RobotError(`${file}: fw_robot is required (fw_robot: ${FW_ROBOT_SUPPORTED[0]})`);
   }
-  if (doc.fw_robot !== FW_ROBOT) {
-    throw new RobotError(`${file}: fw_robot is ${formatValue(doc.fw_robot)}, this world reads fw_robot: ${FW_ROBOT}`);
+  if (!(FW_ROBOT_SUPPORTED as readonly unknown[]).includes(doc.fw_robot)) {
+    const reads = FW_ROBOT_SUPPORTED.join(" or ");
+    throw new RobotError(`${file}: fw_robot is ${formatValue(doc.fw_robot)}, this world reads fw_robot: ${reads}`);
   }
   if (doc.name === undefined || doc.name === null) {
     throw new RobotError(`${file}: name is required: the robot's kind, e.g. name: rover`);
@@ -476,6 +479,7 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
     throw new RobotError(`${file}: model must be a .urdf or .usd file, got ${formatValue(doc.model)}`);
   }
   const seen = new Set<string>();
+  const warnings: string[] = [];
   const entries = (key: string, kinds: string[]): Record<string, RobotEntry> => {
     const section = doc[key] ?? {};
     if (!isPlainObject(section)) throw new RobotError(`${file}: ${key} must be a map: name -> {kind: ...}`);
@@ -485,8 +489,12 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
       if (!NAME.test(n)) throw new RobotError(`${where}: ${NAME_RULE}`);
       if (seen.has(n)) throw new RobotError(`${where}: the name is used twice`);
       seen.add(n);
-      if (!isPlainObject(e) || typeof e.kind !== "string" || !kinds.includes(e.kind)) {
+      if (!isPlainObject(e) || typeof e.kind !== "string") {
         throw new RobotError(`${where}: kind must be one of ${kinds.join(", ")}`);
+      }
+      if (!kinds.includes(e.kind)) {
+        warnings.push(`${where} is skipped: this fw_sim does not know the kind ${e.kind} (${kinds.join(", ")})`);
+        continue;
       }
       const entry = e as RobotEntry;
       if (entry.kind === "custom") {
@@ -533,6 +541,7 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
     actuators,
     truth,
     ...(hardware ? { hardware } : {}),
+    warnings,
   };
 }
 
