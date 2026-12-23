@@ -657,6 +657,20 @@ class Pace(ServerCase):
         s.run()
         self.assertAlmostEqual(s.k, 50, delta=5)
 
+    def test_it_says_how_late_the_latest_step_of_a_second_began(self):
+        s, now = self.srv, time.monotonic()
+        for late in (0.0, 0.02, 0.005):
+            s._next_wall = now - late
+            s._realtime_step(now)
+        s._window = (now, 0)
+        s._measure(now + 1.0)
+        tick = next(e for e in s.events if e.get("event") == "tick")
+        self.assertEqual((tick["late_ms"], s.cmd_status({})["late_ms"]), (20.0, 20.0))
+        s._next_wall = time.monotonic() + 0.01
+        s._realtime_step(time.monotonic())  # it waits for its time
+        s._measure(now + 2.0)
+        self.assertLess(s.cmd_status({})["late_ms"], 5.0)
+
 
 class ControlChannelTest(unittest.TestCase):
     """JSON lines over TCP: replies carry the request's id; a refusal is ok: false with its reason."""

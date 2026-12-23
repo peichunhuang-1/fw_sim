@@ -625,6 +625,7 @@ class WorldServer(ABC):
                 "rtf": self.rtf,
                 "paused": self.paused,
                 "waiting": self.waiting_for(),
+                "late_ms": self.timings["late_ms"],
                 "step_ms": self.timings["step_ms"],
                 "render_ms": self.timings["render_ms"],
                 "views": self.views.take_stats(window_s),
@@ -673,6 +674,8 @@ class WorldServer(ABC):
         if self.cfg.rtf > 0:
             if now < self._next_wall:
                 time.sleep(self._next_wall - now)
+                now = time.monotonic()
+            self.cost.late = max(self.cost.late, now - self._next_wall)
             self._next_wall += self.dt / self.cfg.rtf
         self.step()
         if time.monotonic() - self._next_wall > LATE_S:

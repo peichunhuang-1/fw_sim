@@ -14,7 +14,7 @@ import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/impor
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import { missingText, waitingText } from "../src/world_client";
+import { lateText, missingText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
 import { settings } from "./vscode_stub";
@@ -526,7 +526,8 @@ test("lockstep that stands still says what it waits for, and a box that ended is
     s.on("data", (d) => {
       for (const l of d.toString().split("\n").filter(Boolean)) {
         const r = JSON.parse(l) as { id: number };
-        send({ id: r.id, ok: true, mode: "lockstep", instances: [], launches: [], refused: [], paused: false });
+        const world = { mode: "lockstep", rtf_target: 1, instances: [], launches: [], refused: [], paused: false };
+        send({ id: r.id, ok: true, ...world });
       }
     });
   });
@@ -559,6 +560,11 @@ test("lockstep that stands still says what it waits for, and a box that ended is
     assert.equal(waitingText(ctl.state.status), "");
     await got(tick); // a world from before: it does not say
     assert.equal(waitingText(ctl.state.status), "");
+    assert.equal(lateText(ctl.state.status), "");
+    await got({ ...tick, late_ms: 0.43 });
+    assert.equal(lateText(ctl.state.status), "the latest step of the last second began 0.4 ms late");
+    await got({ ...tick, late_ms: 0.43, paused: true });
+    assert.equal(lateText(ctl.state.status), "");
   } finally {
     ctl.dispose();
     server.close();

@@ -63,6 +63,7 @@ export interface WorldStatus extends Participants {
   render_dt: number;
   rtf_target: number;
   rtf: number;
+  late_ms?: number; // realtime: how long after its time the latest step of the last second began
   step_ms?: number;
   render_ms?: number;
   renders_per_s?: number;
@@ -115,6 +116,13 @@ export function waitingText(status: Pick<WorldStatus, "waiting" | "paused"> | un
   return status && !status.paused && status.waiting?.length ? `waiting for ${status.waiting.join(", ")}` : "";
 }
 
+/** "the latest step of the last second began 0.4 ms late": what a controller hears as jitter. "" where no step has its
+ *  time (lockstep, as fast as it goes) or none is taken. */
+export function lateText(status: WorldStatus | undefined): string {
+  if (!status || status.paused || status.mode !== "realtime" || !status.rtf_target || !status.late_ms) return "";
+  return `the latest step of the last second began ${status.late_ms.toFixed(1)} ms late`;
+}
+
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
@@ -126,6 +134,7 @@ export type WorldEvent =
       rtf: number;
       paused: boolean;
       waiting?: string[];
+      late_ms?: number;
       views?: Record<string, ViewFrameStats>;
     }
   | { event: "mode"; mode: string }

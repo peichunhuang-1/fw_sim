@@ -48,11 +48,12 @@ class CommonHelpers(unittest.TestCase):
 
     def test_step_metrics(self):
         m = common.StepMetrics(
-            steps=10, apply=0.01, step=0.02, publish=0.03, renders=2, render=0.04, scans=4, lidar=0.002
+            steps=10, late=0.0015, apply=0.01, step=0.02, publish=0.03, renders=2, render=0.04, scans=4, lidar=0.002
         )
         self.assertEqual(
             m.means(0.5),
             {
+                "late_ms": 1.5,
                 "step_ms": 2.0,
                 "apply_ms": 1.0,
                 "publish_ms": 3.0,

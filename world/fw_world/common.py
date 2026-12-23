@@ -76,6 +76,7 @@ class StepMetrics:
     """Wall time (s) the world spent, and on how many of what, since the last reset."""
 
     steps: int = 0
+    late: float = 0.0  # how long after its time the latest of them began, in realtime
     apply: float = 0.0  # giving the simulator the commands
     step: float = 0.0  # its physics
     publish: float = 0.0  # the sensors and the truth of the step
@@ -91,6 +92,7 @@ class StepMetrics:
             return 1e3 * total / n if n else 0.0
 
         return {
+            "late_ms": round(1e3 * self.late, 3),
             "step_ms": round(ms(self.step, self.steps), 3),
             "apply_ms": round(ms(self.apply, self.steps), 3),
             "publish_ms": round(ms(self.publish, self.steps), 3),

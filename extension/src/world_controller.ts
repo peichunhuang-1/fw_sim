@@ -564,7 +564,15 @@ export class WorldController extends EventEmitter {
     }
     if (e.event === "tick" && this.state.status) {
       this.set({
-        status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused, waiting: e.waiting },
+        status: {
+          ...this.state.status,
+          k: e.k,
+          t_ns: e.t_ns,
+          rtf: e.rtf,
+          paused: e.paused,
+          waiting: e.waiting,
+          late_ms: e.late_ms,
+        },
       });
     }
     if (e.event === "mode" && this.state.status) {

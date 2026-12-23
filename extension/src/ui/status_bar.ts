@@ -2,7 +2,7 @@
 
 import * as vscode from "vscode";
 import { formatSeconds } from "../shared/format";
-import { waitingText } from "../world_client";
+import { lateText, waitingText } from "../world_client";
 import { type WorldController } from "../world_controller";
 
 export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
@@ -18,7 +18,7 @@ export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
     } else {
       bar.text = `$(globe) sim${tag} ${s.phase === "no-image" ? "no image" : s.phase}`;
     }
-    bar.tooltip = s.detail ?? `fw sim (${s.backendLabel}): ${s.phase}`;
+    bar.tooltip = s.detail ?? [`fw sim (${s.backendLabel}): ${s.phase}`, lateText(s.status)].filter(Boolean).join("\n");
     void vscode.commands.executeCommand("setContext", "fwSim.phase", s.phase);
     void vscode.commands.executeCommand("setContext", "fwSim.paused", !!s.status?.paused);
     void vscode.commands.executeCommand("setContext", "fwSim.world", s.worldFile ? "found" : "none");
