@@ -4,8 +4,8 @@ fw_sim 是一個 VS Code extension：它在 docker 裡跑 Isaac Sim headless，�
 
 ## 需要什麼
 
-- Linux、NVIDIA GPU、docker，以及 NVIDIA Container Toolkit。
-- 第一次使用要下載 Isaac Sim 映像，約 10 GB。
+- Linux 和 docker。Isaac Sim 還要 NVIDIA GPU 與 NVIDIA Container Toolkit；MuJoCo 和 Genesis 沒有 GPU 也能跑，有的話由它畫畫面，快很多。
+- 第一次使用 Isaac Sim 要下載映像，約 10 GB。
 
 ## 安裝
 
@@ -160,7 +160,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
   - **傳統旋轉式型號**：`hdl64`（Velodyne HDL-64，64 線 -24.9°–2°）、`vlp32`（Velodyne VLP-32 非均勻 32 線）、`os128`（Ouster OS-128）、`bpearl`（RoboSense RS-Bpearl 360°×90° 補盲），皆可用 `samples` 與 `downsample` 覆寫。
   - **Height Scanner（`pattern: height_scanner`）**：平行向下地形掃描網格，參數有 `size: [lx, ly]`、`resolution`、`offset: [x, y]`、`height`、`direction`、`align: yaw | full | world`（預設 `yaw`，隨航向轉動但不受車身俯仰傾斜影響）。
 - **自遮擋（`self_occlusion:`）**：預設 `false`（光線穿透自己這台機器人）；設為 `true` 時，自身連桿碰撞形狀會遮擋 LiDAR（Isaac、Genesis Warp 與 MuJoCo CPU/Warp 一致生效）。
-- **由誰算**：Isaac 與 Genesis 用 GPU（Warp 的 `RayScene`）。MuJoCo 一次掃描在 32768 條射線以內用自己的 CPU 光線（`mj_multiRay`），在另一條執行緒上算，不佔物理步的時間；更大的掃描在有 CUDA GPU 且裝了 `warp-lang` 時才交給 Warp（它一載入就多佔約 340 MB 記憶體）。
+- **由誰算**：小的掃描都在 CPU 上算，大的才用 GPU；Isaac 與 Genesis 用 Warp，MuJoCo 用自己的光線。界線與實測耗時見 [感測器教學第 5 節](./sensors-guide.md#5-各後端支援矩陣與由誰計算)。
 - **雜訊模型（`noise:`）**：皆為確定性亂數（每次 Reset 從頭開始，可重現）：
   - `range`：固定高斯測距標準差（m）；`range_scale`：隨距離線性增加的標準差係數（$\sigma = \text{range} + \text{range\_scale} \cdot d$）。
   - `angle`：射線角度高斯擾動標準差（度）；`dropout`：隨機掉點機率 $[0, 1)$。

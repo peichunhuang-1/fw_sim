@@ -15,7 +15,10 @@ __all__ = ["CAPABILITIES", "GenesisBackend", "add_arguments", "run"]
 def add_arguments(p: argparse.ArgumentParser) -> None:
     backend_server.add_arguments(p)
     p.add_argument(
-        "--device", choices=["auto", "cpu", "cuda", "metal"], default="auto", help="where it computes (default: a GPU)"
+        "--device",
+        choices=["auto", "cpu", "cuda", "metal"],
+        default="auto",
+        help="where it computes (default: the CPU, faster than a GPU for one world)",
     )
     p.add_argument("--renderer", choices=["rasterizer", "raytracer"], default="rasterizer")
 

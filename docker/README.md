@@ -5,8 +5,8 @@ Each simulator backend keeps its own isolated, minimal runtime environment inste
 | Backend | Image / Runtime | Approx. Size | GPU Required | Build / Pull |
 |---|---|---|---|---|
 | **Isaac Sim** | `nvcr.io/nvidia/isaac-sim:6.1.0` | ~10 GB download | Yes (NVIDIA) | `docker pull nvcr.io/nvidia/isaac-sim:6.1.0` |
-| **Genesis** | `fw-sim-genesis:humble-<hash>` (`Dockerfile.genesis`) | ~6–8 GB | Yes (NVIDIA, CUDA) | Built by the extension on first start (`docker build -f docker/Dockerfile.genesis -t fw-sim-genesis:humble world` by hand) |
-| **MuJoCo** | `fw-sim-mujoco:humble-<hash>` (`Dockerfile.mujoco`) | ~1.2 GB | No (OSMesa) | Built by the extension on first start (`docker build -f docker/Dockerfile.mujoco -t fw-sim-mujoco:humble world` by hand) |
+| **Genesis** | `fw-sim-genesis:humble-<hash>` (`Dockerfile.genesis`) | ~18 GB | No; one draws the pictures faster | Built by the extension on first start (`docker build -f docker/Dockerfile.genesis -t fw-sim-genesis:humble world` by hand) |
+| **MuJoCo** | `fw-sim-mujoco:humble-<hash>` (`Dockerfile.mujoco`) | ~1.2 GB | No; one draws the pictures faster | Built by the extension on first start (`docker build -f docker/Dockerfile.mujoco -t fw-sim-mujoco:humble world` by hand) |
 | **Mock** | Isolated venv `~/.local/share/fw_sim/envs/mock` | ~25 MB | No | Auto-installed by extension (`Prepare / Install`); no ROS 2 |
 
 MuJoCo and Genesis run in Docker, not in a local Python, so the world has ROS 2 Humble whatever the host has:
