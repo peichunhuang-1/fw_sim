@@ -2,11 +2,12 @@
 // bridges the 2D/3D canvas webview, Undo/Redo history, lossless world.yaml writes,
 // auto-pause on edit, and live in-place simulator pose previews.
 
+import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
 import { type Robots } from "../robots";
 import { errorMessage, roundNum } from "../shared/format";
-import { type Vec3 } from "../shared/types";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
 import {
   EDITOR_COMMANDS,
@@ -17,25 +18,33 @@ import {
 import { notifyAutoPaused, ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
-import { loadWorld } from "../world/io";
+import { loadWorld, parseWorld } from "../world/io";
 import {
   arrangeObjects,
   arrayObject,
   createPaletteObject,
+  type EditorSceneState,
   estimateObjectBBox,
   expandWorldPieces,
   nextUniqueName,
   snapToWall,
   wallSegments,
 } from "./editor_geometry";
-import { EditorHistory, type EditorSceneState } from "./editor_history";
+import { EditorHistory } from "./editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
+
+/** What an edit leaves behind: what is selected then, and the pose when nothing else changed. */
+interface EditResult {
+  select?: SelectionRef;
+  poseOnly?: { name: string; position: Vec3; yaw: number };
+}
 
 export class WorldEditor {
   private panel: vscode.WebviewPanel | undefined;
   private ready = false;
-  private readonly history = new EditorHistory(50);
+  /** By world.yaml: a window with several folders can open another one. */
+  private readonly histories = new Map<string, EditorHistory>();
   private pendingFocus: string | undefined;
   private onSceneChanged: (() => void) | undefined;
   /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
@@ -96,6 +105,12 @@ export class WorldEditor {
     });
   }
 
+  private history(worldFile: string): EditorHistory {
+    let history = this.histories.get(worldFile);
+    if (!history) this.histories.set(worldFile, (history = new EditorHistory(50)));
+    return history;
+  }
+
   /** Called when world.yaml or Asset Libraries change externally. */
   reload(): void {
     this.pushSnapshot();
@@ -113,6 +128,7 @@ export class WorldEditor {
     try {
       const world = loadWorld(worldFile);
       const caps = this.ctl.capabilities;
+      const history = this.history(worldFile);
       const snapshot = buildEditorSnapshot(
         world,
         readConfig().assetsRoot,
@@ -123,7 +139,7 @@ export class WorldEditor {
           hotEditPose: caps.hot_edit_pose,
           hotEditTopology: caps.hot_edit_topology,
         },
-        { canUndo: this.history.canUndo, canRedo: this.history.canRedo },
+        { canUndo: !!history.last("undo"), canRedo: !!history.last("redo") },
       );
       this.panel.title = `World Editor: ${world.name}`;
       this.post({ type: "snapshot", snapshot, ...(select ? { select } : {}) });
@@ -137,23 +153,23 @@ export class WorldEditor {
   }
 
   /** One edit of the scene: the world paused, world.yaml written, and the world brought in line with it. */
-  private async commitMutation(
-    actionLabel: string,
-    mutate: (scene: EditorSceneState) => {
-      select?: { kind: "object" | "robot"; name: string };
-      poseOnly?: { name: string; position: Vec3; yaw: number };
-    },
-    recordHistory = true,
-  ): Promise<void> {
+  private async commitMutation(actionLabel: string, mutate: (scene: EditorSceneState) => EditResult): Promise<void> {
     const worldFile = this.ctl.worldFile();
     await ensurePausedForEdit(this.ctl, actionLabel, notifyAutoPaused);
     // from the file as it is now to the file as it will be without a pause between: another edit may be under way
-    const { objects, robots, layout = {} } = loadWorld(worldFile);
+    const before = fs.readFileSync(worldFile, "utf8");
+    const { objects, robots, layout = {} } = parseWorld(before, worldFile);
     const next = structuredClone({ objects, robots, layout });
     const res = mutate(next);
-    if (recordHistory) this.history.record({ objects, robots, layout });
-    const updatedWorld = applySceneStateToWorldFile(worldFile, next);
+    const world = applySceneStateToWorldFile(worldFile, next);
+    const after = fs.readFileSync(worldFile, "utf8");
+    if (after === before) return this.pushSnapshot(res.select); // Apply with nothing changed: no step for Undo
+    this.history(worldFile).record({ before, after });
+    await this.bringInLine(world, res);
+  }
 
+  /** The world, if it runs, and all that shows it follow what was written to world.yaml. */
+  private async bringInLine(written: World, res: EditResult = {}): Promise<void> {
     if (this.ctl.running) {
       if (res.poseOnly && this.ctl.capabilities.hot_edit_pose) {
         await this.ctl
@@ -168,10 +184,24 @@ export class WorldEditor {
       } else {
         for (const line of await this.robots.apply()) this.out.appendLine(`world editor: ${line}`);
       }
-      this.ctl.noteApplied(updatedWorld);
+      this.ctl.noteApplied(written);
     }
     this.onSceneChanged?.();
     this.pushSnapshot(res.select);
+  }
+
+  /** One edit of one object; nothing if it is gone by now (a second click, before the page heard of the first). */
+  private editObject(
+    actionLabel: string,
+    name: string,
+    edit: (o: WorldObject, scene: EditorSceneState) => Omit<EditResult, "select"> & { select?: string },
+  ): Promise<void> {
+    return this.commitMutation(actionLabel, (scene) => {
+      const o = scene.objects[name];
+      if (!o) return {};
+      const { select = name, ...res } = edit(o, scene);
+      return { ...res, ...(scene.objects[select] ? { select: { kind: "object", name: select } } : {}) };
+    });
   }
 
   private async handleSnapToWall(name: string): Promise<void> {
@@ -190,25 +220,26 @@ export class WorldEditor {
       );
       return;
     }
-    await this.commitMutation(`snap ${name} to the wall`, (scene) => {
-      const obj = scene.objects[name];
-      if (!obj) return {};
+    await this.editObject(`snap ${name} to the wall`, name, (obj) => {
       obj.position = pose.position;
       obj.yaw = pose.yaw;
-      return { select: { kind: "object", name } };
+      return {};
     });
   }
 
-  private async handleUndoRedo(direction: "undo" | "redo"): Promise<void> {
-    if (!(direction === "undo" ? this.history.canUndo : this.history.canRedo)) return;
-    await this.commitMutation(
-      direction,
-      (scene) => {
-        Object.assign(scene, direction === "undo" ? this.history.undo(scene) : this.history.redo(scene));
-        return {};
-      },
-      false,
-    );
+  private async handleUndoRedo(way: "undo" | "redo"): Promise<void> {
+    const worldFile = this.ctl.worldFile();
+    const history = this.history(worldFile);
+    if (!history.last(way)) return;
+    await ensurePausedForEdit(this.ctl, way, notifyAutoPaused);
+    const step = history.last(way);
+    if (!step) return; // another one took it meanwhile
+    const [from, to] = way === "undo" ? [step.after, step.before] : [step.before, step.after];
+    if (fs.readFileSync(worldFile, "utf8") === from) fs.writeFileSync(worldFile, to);
+    // edited since by hand or from the sidebar: that stays, and only what this step changed is changed back
+    else applySceneStateToWorldFile(worldFile, parseWorld(to, worldFile), parseWorld(from, worldFile));
+    history.gone(way);
+    await this.bringInLine(loadWorld(worldFile));
   }
 
   private async handleMessage(m: EditorToHostMessage): Promise<void> {
@@ -228,27 +259,22 @@ export class WorldEditor {
         case "addObject":
           await this.commitMutation(`place ${m.ref ?? m.kind}`, (scene) => {
             const base = m.kind === "asset" && m.ref ? (m.ref.split("/").pop() ?? "asset") : m.kind;
-            const name = nextUniqueName(base, scene.objects);
+            const name = nextUniqueName(base, { ...scene.objects, ...scene.layout });
             scene.objects[name] = createPaletteObject(m.kind, m.x, m.y, m.ref);
             return { select: { kind: "object", name } };
           });
           return;
         case "commitPose":
-          await this.commitMutation(`move ${m.name}`, (scene) => {
-            const obj = scene.objects[m.name];
-            if (!obj) return {};
+          await this.editObject(`move ${m.name}`, m.name, (obj) => {
             obj.position = [roundNum(m.position[0]), roundNum(m.position[1]), roundNum(m.position[2])];
             if (m.yaw !== 0 || obj.yaw !== undefined) obj.yaw = roundNum(m.yaw);
-            return {
-              select: { kind: "object", name: m.name },
-              poseOnly: { name: m.name, position: obj.position, yaw: obj.yaw ?? 0 },
-            };
+            return { poseOnly: { name: m.name, position: obj.position, yaw: obj.yaw ?? 0 } };
           });
           return;
         case "updateObject":
-          await this.commitMutation(`edit ${m.name}`, (scene) => {
+          await this.editObject(`edit ${m.name}`, m.name, (_obj, scene) => {
             scene.objects[m.name] = m.object;
-            return { select: { kind: "object", name: m.name } };
+            return {};
           });
           return;
         case "updateRobot":
@@ -264,14 +290,12 @@ export class WorldEditor {
           });
           return;
         case "duplicateObject":
-          await this.commitMutation(`duplicate ${m.name}`, (scene) => {
-            const src = scene.objects[m.name];
-            if (!src) return {};
-            const copy = structuredClone(src);
+          await this.editObject(`duplicate ${m.name}`, m.name, (obj, scene) => {
+            const copy = structuredClone(obj);
             copy.position = [roundNum(copy.position[0] + 0.5), roundNum(copy.position[1] + 0.5), copy.position[2]];
-            const newName = nextUniqueName(m.name, scene.objects);
+            const newName = nextUniqueName(m.name, { ...scene.objects, ...scene.layout });
             scene.objects[newName] = copy;
-            return { select: { kind: "object", name: newName } };
+            return { select: newName };
           });
           return;
         case "snapToWall":
@@ -284,7 +308,7 @@ export class WorldEditor {
           });
           return;
         case "arrayObject":
-          await this.commitMutation(`repeat ${m.name} in a row`, (scene) => {
+          await this.editObject(`repeat ${m.name} in a row`, m.name, (_obj, scene) => {
             arrayObject(scene, m.name, m.count, m.step);
             return {};
           });

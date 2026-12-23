@@ -2,7 +2,19 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Document, isMap, parse, parseDocument, YAMLMap } from "yaml";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type Document,
+  isCollection,
+  isMap,
+  isNode,
+  type Node,
+  parse,
+  parseDocument,
+  visit,
+  YAMLMap,
+  type YAMLSeq,
+} from "yaml";
 import { GEO_ORIGIN, WORLD_FILE } from "../shared/constants";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
@@ -18,9 +30,20 @@ import {
 import { checkWorld } from "./schema";
 
 export function loadWorld(file: string): World {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    throw new WorldError(`${file}: ${errorMessage(e)}`);
+  }
+  return parseWorld(text, file);
+}
+
+/** The world that a world.yaml of this text at `file` is. */
+export function parseWorld(text: string, file: string): World {
   let d: unknown;
   try {
-    d = parse(fs.readFileSync(file, "utf8"));
+    d = parse(text);
   } catch (e) {
     throw new WorldError(`${file}: ${errorMessage(e)}`);
   }
@@ -91,6 +114,31 @@ export function forYaml(o: WorldObject): YamlWorldObject {
   return out;
 }
 
+/** The document with { a: 1 } and [1, 2, 3], as world.yaml is written by hand, and an entry on one line, however long.
+ * (The yaml package pads both or neither, so that one edit would change every list of the file.) */
+function handwritten(doc: Document): string {
+  const pad = (flowCollectionPadding: string) => (_key: unknown, node: YAMLMap | YAMLSeq) => {
+    const { toString } = node;
+    node.toString = (ctx, ...rest) => toString.call(node, ctx && { ...ctx, flowCollectionPadding }, ...rest);
+  };
+  visit(doc, { Map: pad(" "), Seq: pad("") });
+  return doc.toString({ lineWidth: 0 });
+}
+
+/** Edits world.yaml in place, keeping its comments and all that the edit leaves alone; one that changes nothing writes
+ * nothing. */
+export function editWorldFile(file: string, edit: (doc: Document) => void): World {
+  const text = fs.readFileSync(file, "utf8");
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new WorldError(`${file}: ${doc.errors[0].message}`);
+  const before = doc.toJS() as unknown;
+  edit(doc);
+  const after = doc.toJS() as unknown;
+  const world = checkWorld(after, file); // never writes a world it would refuse
+  if (!isDeepStrictEqual(after, before)) fs.writeFileSync(file, handwritten(doc));
+  return world;
+}
+
 function section(doc: Document, key: string): YAMLMap {
   let m = doc.get(key);
   if (!isMap(m)) {
@@ -98,6 +146,35 @@ function section(doc: Document, key: string): YAMLMap {
     doc.set(key, m); // an empty `robots:` (null) becomes a block map; its comment stays on the key
   }
   return m as YAMLMap;
+}
+
+type Entries = Record<string, unknown>;
+const isEntries = (v: unknown): v is Entries => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Writes to a section what differs between `before` and `after`: an entry that is the same stays as it is written, and
+ * so does every key of one that is not. */
+export function changeSection(
+  doc: Document,
+  key: "robots" | "objects" | "layout",
+  before: Entries,
+  after: Entries,
+): void {
+  const put = (map: YAMLMap, was: Entries, next: Entries) => {
+    for (const k of Object.keys(was)) if (next[k] === undefined) map.delete(k);
+    for (const [k, value] of Object.entries(next)) {
+      if (value === undefined || isDeepStrictEqual(was[k], value)) continue;
+      const written = map.get(k, true);
+      if (isMap(written) && isEntries(was[k]) && isEntries(value)) {
+        put(written, was[k], value);
+        continue;
+      }
+      const node = doc.createNode(value) as Node;
+      if (isCollection(node)) node.flow = true;
+      if (isNode(written)) node.comment = written.comment;
+      map.set(k, node);
+    }
+  };
+  if (Object.keys(before).length || Object.keys(after).length) put(section(doc, key), before, after);
 }
 
 /** Writes one entry of `robots`, `objects`, `views`, `libraries` or `layout` (undefined: removes it), keeping
@@ -108,17 +185,14 @@ export function setEntry(
   name: string,
   entry: WorldRobot | WorldObject | WorldView | WorldLibraryDecl | LayoutEntry | undefined,
 ): void {
-  const doc = parseDocument(fs.readFileSync(file, "utf8"));
-  if (doc.errors.length) throw new WorldError(`${file}: ${doc.errors[0].message}`);
-  const m = section(doc, key);
-  if (entry === undefined) {
-    m.delete(name);
-  } else {
-    const serialized = key === "objects" ? forYaml(entry as WorldObject) : entry;
-    const node = doc.createNode(serialized);
+  editWorldFile(file, (doc) => {
+    const m = section(doc, key);
+    if (entry === undefined) {
+      m.delete(name);
+      return;
+    }
+    const node = doc.createNode(key === "objects" ? forYaml(entry as WorldObject) : entry);
     node.flow = true;
     m.set(name, node);
-  }
-  checkWorld(doc.toJS(), file); // never writes a world it would refuse
-  fs.writeFileSync(file, doc.toString({ lineWidth: 0 })); // an entry on one line, however long
+  });
 }

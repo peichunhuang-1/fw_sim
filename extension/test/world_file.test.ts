@@ -151,12 +151,12 @@ test("an edit writes one entry and keeps the rest of the file, comments too", ()
   assert.match(text, /# spectator cameras/);
   assert.match(
     text,
-    /^ {2}chase: \{ follow: r2, mode: yaw, offset: \[ -3, 0, 1\.5 \], look_at: \[ 0, 0, 0 \], smooth: 0\.3, fov: 70 \}$/m,
+    /^ {2}chase: \{ follow: r2, mode: yaw, offset: \[-3, 0, 1\.5\], look_at: \[0, 0, 0\], smooth: 0\.3, fov: 70 \}$/m,
     "one line",
   );
   assert.deepEqual(Object.keys(loadWorld(file).views), ["overview", "chase"]);
   assert.match(text, /# where the world's \(0, 0, 0\) is on Earth/);
-  assert.match(text, /r2: \{ robot: rover, position: \[ 0, 1, 0 \], yaw: 0 \}/);
+  assert.match(text, /r2: \{ robot: rover, position: \[0, 1, 0\], yaw: 0 \}/);
   const w = loadWorld(file);
   assert.deepEqual(Object.keys(w.robots), ["r2"]);
   assert.deepEqual(w.objects.wall, { box: [0.2, 4, 2], position: [3, 0, 1] });

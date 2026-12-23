@@ -290,7 +290,7 @@ test("wire sends expanded, resolved objects; setEntry writes [x, y] back as two 
   assert.equal(w.objects.desk.autoZ, true);
   setEntry(file, "objects", "desk", { ...w.objects.desk, yaw: 90 });
   const text = fs.readFileSync(file, "utf8");
-  assert.match(text, /position: \[ 1, 2 \]/);
+  assert.match(text, /position: \[1, 2\]/);
   assert.doesNotMatch(text, /autoZ/);
   const ir = wire(expandWorld(w, assets), () => "");
   near(ir.objects.desk.position, [1, 2, 0.5]);

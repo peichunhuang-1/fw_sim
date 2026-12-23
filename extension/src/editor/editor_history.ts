@@ -1,52 +1,33 @@
-// Bounded Undo/Redo history stack for World Editor scene mutations (zero vscode dependencies).
+// The World Editor's undo and redo: its edits of one world.yaml, one by one (zero vscode dependencies).
 
-import { type LayoutEntry, type WorldObject, type WorldRobot } from "../shared/types";
-
-export interface EditorSceneState {
-  objects: Record<string, WorldObject>;
-  robots: Record<string, WorldRobot>;
-  /** world.yaml's layout: entries (the array tool writes one); left alone when absent. */
-  layout?: Record<string, LayoutEntry>;
+/** One edit: world.yaml before it and after. */
+export interface EditorStep {
+  before: string;
+  after: string;
 }
 
-/** Bounded Undo/Redo history stack for World Editor scene mutations. */
 export class EditorHistory {
-  private readonly past: EditorSceneState[] = [];
-  private readonly future: EditorSceneState[] = [];
+  private readonly past: EditorStep[] = [];
+  private readonly future: EditorStep[] = [];
 
   constructor(private readonly maxEntries = 50) {}
 
-  get canUndo(): boolean {
-    return this.past.length > 0;
+  /** The edit that undo takes back, or that redo makes again. */
+  last(way: "undo" | "redo"): EditorStep | undefined {
+    return (way === "undo" ? this.past : this.future).at(-1);
   }
 
-  get canRedo(): boolean {
-    return this.future.length > 0;
-  }
-
-  /** Records the state BEFORE a mutation occurs and clears the redo stack. */
-  record(before: EditorSceneState): void {
-    this.past.push(structuredClone(before));
+  /** An edit was made: there is nothing to redo any more. */
+  record(step: EditorStep): void {
+    this.past.push(step);
     if (this.past.length > this.maxEntries) this.past.shift();
     this.future.length = 0;
   }
 
-  undo(current: EditorSceneState): EditorSceneState | undefined {
-    const prev = this.past.pop();
-    if (!prev) return undefined;
-    this.future.push(structuredClone(current));
-    return structuredClone(prev);
-  }
-
-  redo(current: EditorSceneState): EditorSceneState | undefined {
-    const next = this.future.pop();
-    if (!next) return undefined;
-    this.past.push(structuredClone(current));
-    return structuredClone(next);
-  }
-
-  clear(): void {
-    this.past.length = 0;
-    this.future.length = 0;
+  /** last(way) has been taken back, or made again. */
+  gone(way: "undo" | "redo"): void {
+    const [from, to] = way === "undo" ? [this.past, this.future] : [this.future, this.past];
+    const step = from.pop();
+    if (step) to.push(step);
   }
 }
