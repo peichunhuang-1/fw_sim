@@ -312,7 +312,8 @@ class GenericWorldServer:
             return
         self.epoch += 1
         self.reset_wait.begin(self.epoch, time.monotonic())
-        self.ros.publish_control({"proto": protocol.PROTO, "op": "reset", "epoch": self.epoch})
+        sent = {"sent": self._sent_counts()} if self.mode == "lockstep" else {}
+        self.ros.publish_control({"proto": protocol.PROTO, "op": "reset", "epoch": self.epoch, **sent})
         self.control.broadcast({"event": "reset", "epoch": self.epoch})
 
     def finish_reset(self, announce: bool = True) -> None:
@@ -579,7 +580,9 @@ class GenericWorldServer:
             self.measure(now)
             self._tick_views(now)
             if self.reset_wait.pending:
-                finished, lines = self.reset_wait.check(self.participants.keys(), self._received_counts(), now)
+                finished, lines = self.reset_wait.check(
+                    self.participants.keys(), self._received_counts(), now, self.gate.link_offset
+                )
                 for line in lines:
                     self.log(line, "warn")
                 if finished:

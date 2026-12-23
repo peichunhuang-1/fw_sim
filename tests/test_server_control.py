@@ -141,6 +141,15 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(done)
         self.assertIn("no ready from L/ctl", lines[0])
 
+    def test_a_lockstep_reset_says_what_was_sent(self):
+        s = self.srv
+        s.mode = "lockstep"
+        s._sent_counts = lambda: {"/r1/imu": 3}
+        s.begin_reset()
+        self.assertEqual(
+            self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": 1, "sent": {"/r1/imu": 3}}
+        )
+
     def test_a_lockstep_hello_switches_the_world_and_steps_wait_for_it(self):
         s = self.srv
         # an old hello (its node is gone from the graph) does not choose the mode
@@ -211,7 +220,7 @@ class ServerTest(unittest.TestCase):
         s.on_hello(hello("M", "lockstep"))  # no bye from L, and its node name is in the graph again
         self.assertEqual(set(s.participants.launches), {"M"})
         s.follow_launches()
-        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1})
+        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1, "sent": {}})
         s.on_status(
             json.dumps({"proto": protocol.PROTO, "op": "ready", "launch": "M", "box": "ctl", "epoch": epoch + 1})
         )

@@ -325,11 +325,15 @@ class WorldServer:
             out.update(a.received)
         return out
 
-    def publish_step_msg(self) -> None:
-        """lockstep: after this step's data and /clock, the step itself with what was sent this epoch."""
+    def sent_counts(self) -> dict[str, int]:
+        """{topic: messages published this epoch}"""
         sent: dict[str, int] = {}
         for s in self.sensors.values():
             sent.update(s.sent)
+        return sent
+
+    def publish_step_msg(self) -> None:
+        """lockstep: after this step's data and /clock, the step itself with what was sent this epoch."""
         self.ros.publish_step(
             {
                 "proto": self.protocol.PROTO,
@@ -337,7 +341,7 @@ class WorldServer:
                 "epoch": self.epoch,
                 "k": self.k,
                 "t_ns": self.t_ns,
-                "sent": sent,
+                "sent": self.sent_counts(),
             }
         )
         self.gate.stepped(time.monotonic())
@@ -365,7 +369,8 @@ class WorldServer:
         self.reset_wait.begin(self.epoch, time.monotonic())
         n = len(self.participants.keys())
         self.log(f"reset: epoch {self.epoch}, waiting for {n} box(es) to be ready")
-        self.ros.publish_control({"proto": self.protocol.PROTO, "op": "reset", "epoch": self.epoch})
+        sent = {"sent": self.sent_counts()} if self.mode == "lockstep" else {}
+        self.ros.publish_control({"proto": self.protocol.PROTO, "op": "reset", "epoch": self.epoch, **sent})
         if self.control is not None:
             self.control.broadcast({"event": "reset", "epoch": self.epoch})
 
@@ -373,7 +378,9 @@ class WorldServer:
         received = {t: n + self.gate.cmd_offset.get(t, 0) for t, n in self.cmd_received().items()}
         for t, n in self.gate.cmd_offset.items():
             received.setdefault(t, n)
-        finished, lines = self.reset_wait.check(self.participants.keys(), received, time.monotonic())
+        finished, lines = self.reset_wait.check(
+            self.participants.keys(), received, time.monotonic(), self.gate.link_offset
+        )
         for line in lines:
             self.log(line, "warn")
         if finished:
