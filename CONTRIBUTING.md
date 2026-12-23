@@ -7,7 +7,8 @@
 | Job | What it checks |
 |---|---|
 | checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), its pages in a browser (`npm run test:ui`), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff, pyright or browser fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports, and `scripts/package.sh`: the `.vsix` a release would have |
-| explore | not on pull requests: `npm run test:explore`, the World Editor used at random for three minutes |
+| explore | not on pull requests: `npm run test:explore`, the World Editor used at random for three minutes ([below](#at-random-and-as-a-model)) |
+| model | not on pull requests: `tests/check_model.sh`, every order in which fw launches can come to a world and go ([below](#at-random-and-as-a-model)) |
 | Python 3.9 | `requires-python` is `>=3.9`: `pip install -e .`, every module imports, the unit tests (those that need an extra are skipped) |
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |
@@ -33,6 +34,22 @@ that touches what they cover:
 | `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency) | the same |
 
 Not tested anywhere: macOS (Metal), for want of a Mac.
+
+## At random, and as a model
+
+Two checks look for what nobody thought of. Each found faults that the tests written by hand had missed; those are
+unit tests now.
+
+| | the World Editor used at random | the launches as a model |
+|---|---|---|
+| with | [Bombadil](https://github.com/antithesishq/bombadil): `npm run test:explore [seconds]` in `extension/` | [TLA+](https://github.com/tlaplus/tlaplus) and its checker TLC: `tests/check_model.sh`, with Java or Docker |
+| looks at | the page itself in a browser, clicked, typed in and dragged some 30 times a second. What must hold whatever is done: `test/ui/editor.properties.ts` for the page, `test/ui/explore.ts` for world.yaml | `tests/model/Launches.tla`, not the code: `core/server.py`, `participants.py` and fw's client as rules, and every order their messages can take (2.7 million states) |
+| found | undo that took a robot added meanwhile with it; refused edits that were undo steps; an edit of an object just deleted | a box that waits forever: it started as the launch before ended, or during a reset, or was refused for the mode of a launch that had been killed; a launch that began in the middle of an epoch |
+| costs | 50 MB of `node_modules`, and care: half of what it reported at first were faults of the properties | a model to keep in step with the code. It has no time in it: what a timeout does is not looked at |
+| when | the page can do something new: say in the properties what must hold then | first of all, when a rule changes about who takes part, the mode, resets or epochs. The script also leaves each rule out once and expects TLC to find what it is for, so a rule that nothing needs shows |
+
+`tests/test_launches.py` is the model's other half: random histories of launches against the code itself
+(`FW_SIM_EXAMPLES=2500` for more of them than the unit tests take).
 
 ## A release
 
