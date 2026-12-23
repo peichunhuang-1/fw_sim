@@ -128,7 +128,7 @@ class Contract(unittest.TestCase):
 
 
 class Hardware(unittest.TestCase):
-    """D10: robot.yaml's hardware: and the robot's folder under the robots root."""
+    """robot.yaml's hardware: and the robot's folder under the robots root."""
 
     def test_entries_are_forwarded_as_written(self):
         r = p.check_robot(robot(hardware=HW))
@@ -271,7 +271,7 @@ class Rates(unittest.TestCase):
 
 
 class World(unittest.TestCase):
-    """world_spec: the world the extension sends as JSON (it checks world.yaml first, world_file.ts)."""
+    """world_spec: the world the extension sends as JSON (it checks world.yaml first, src/world/schema.ts)."""
 
     def test_defaults(self):
         w = p.world_spec({"fw_world": 1})

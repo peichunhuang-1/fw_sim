@@ -1,4 +1,4 @@
 -r base.txt
 torch>=2.2
-genesis-world>=0.2
+genesis-world>=0.3
 warp-lang>=1.4

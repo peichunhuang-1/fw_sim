@@ -1,5 +1,5 @@
 # fw_sim's checks (CONTRIBUTING.md has what runs here and what only on a machine with a GPU): on every pull request and
-# push to main. Before this there was no CI, and the lint, the types, the pip install and Python 3.9 drifted unseen.
+# push to main.
 name: ci
 
 on:

@@ -1,14 +1,20 @@
 """A view's stream over HTTP (core/frame_streamer.py): what a client gets, on a real connection."""
 
+import contextlib
+import io
 import os
 import sys
+import threading
 import time
 import unittest
+import unittest.mock
+import urllib.error
 import urllib.request
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
+from fw_world.core import encoders
 from fw_world.core import frame_streamer as fs
 
 
@@ -20,7 +26,7 @@ def picture(w: int = 24, h: int = 16, x: int = 4) -> np.ndarray:
 
 class Encoding(unittest.TestCase):
     def test_png(self):
-        png = fs.encode_png(picture())
+        png = encoders.encode_png(picture())
         self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(png[12:16], b"IHDR")
         self.assertEqual((int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")), (24, 16))
@@ -30,8 +36,8 @@ class Encoding(unittest.TestCase):
         sps = bytes([0x67, 0x4D, 0x40, 0x1F, 0x95, 0x90])
         pps = bytes([0x68, 0xEB, 0xE3, 0xCB])
         for start in (b"\x00\x00\x00\x01", b"\x00\x00\x01"):
-            self.assertEqual(fs.parse_sps_codec(start + sps + start + pps), "avc1.4d401f")
-        self.assertIsNone(fs.parse_sps_codec(b"\x00\x00\x00\x01\x65\x88\x84"))
+            self.assertEqual(encoders.parse_sps_codec(start + sps + start + pps), "avc1.4d401f")
+        self.assertIsNone(encoders.parse_sps_codec(b"\x00\x00\x00\x01\x65\x88\x84"))
 
 
 class Stream(unittest.TestCase):
@@ -60,10 +66,10 @@ class Stream(unittest.TestCase):
         srv.push_rgb(first, sync=True)
         with urllib.request.urlopen(srv.url, timeout=5) as resp:
             self.assertIn("multipart/x-mixed-replace", resp.headers["Content-Type"])
-            self.assertEqual(self.part(resp), fs.encode_png(first))
+            self.assertEqual(self.part(resp), encoders.encode_png(first))
             self.assertEqual(srv.clients, 1)
             srv.push_rgb(second, sync=True)
-            self.assertEqual(self.part(resp), fs.encode_png(second))
+            self.assertEqual(self.part(resp), encoders.encode_png(second))
         # with no new picture to write to it, either
         self.wait(lambda: srv.clients == 0, "the client that left is still counted")
 
@@ -91,7 +97,7 @@ class Stream(unittest.TestCase):
         self.assertLess(pushed_s, encode_s, "the world does not wait for the encoder")
         self.assertEqual((srv.width, srv.height), (24, 16))
 
-    @unittest.skipUnless(fs.h264_available(), "PyAV with libx264 is not installed")
+    @unittest.skipUnless(encoders.h264_available(), "PyAV with libx264 is not installed")
     def test_h264_starts_with_a_keyframe_for_a_client_that_comes_late(self):
         srv = self.server(transport="h264_http")
         self.assertEqual(srv.transport, "h264_http")
@@ -105,7 +111,54 @@ class Stream(unittest.TestCase):
             flags, ts_us, length = fs.H264_HDR.unpack(resp.read(fs.H264_HDR.size))
             self.assertEqual(flags & fs.H264_FLAG_KEY, fs.H264_FLAG_KEY)
             self.assertGreater(ts_us, 0)
-            self.assertEqual(fs.parse_sps_codec(resp.read(length)), srv.codec)
+            self.assertEqual(encoders.parse_sps_codec(resp.read(length)), srv.codec)
+
+    @unittest.skipUnless(encoders.h264_available(), "PyAV with libx264 is not installed")
+    def test_a_client_too_slow_goes_on_from_a_keyframe_of_the_newest_picture(self):
+        srv = self.server(transport="h264_http")
+        here = lambda: False  # noqa: E731
+        srv.push_rgb(picture(), sync=True)
+        first = srv.next_packet(None, here)
+        assert first is not None
+        self.assertTrue(first.is_key)
+        for i in range(encoders.GOP + 5):
+            srv.push_rgb(picture(x=i % 12), sync=True)
+        after = srv.next_packet(first.seq, here)
+        assert after is not None
+        self.assertTrue(after.is_key)
+        self.assertEqual(after.seq, first.seq + encoders.GOP + 6, "one made for it, not an old one of the history")
+        srv.push_rgb(picture(), sync=True)
+        following = srv.next_packet(after.seq, here)
+        assert following is not None
+        self.assertEqual((following.seq, following.is_key), (after.seq + 1, False), "then one after the other")
+
+    @unittest.skipUnless(encoders.h264_available(), "PyAV with libx264 is not installed")
+    def test_clients_that_come_together_get_one_keyframe(self):
+        srv = self.server(transport="h264_http")
+        for _ in range(3):
+            srv.push_rgb(picture(), sync=True)
+        got: list = []
+        clients = [threading.Thread(target=lambda: got.append(srv.next_packet(None, lambda: False))) for _ in range(4)]
+        for c in clients:
+            c.start()
+        for c in clients:
+            c.join(5)
+        self.assertEqual({(p.seq, p.is_key) for p in got}, {(4, True)})
+
+    def test_a_picture_that_cannot_be_encoded_holds_nothing_up(self):
+        srv = self.server(transport="mjpeg_http")
+        broken = unittest.mock.patch.object(fs, "encode_png", side_effect=RuntimeError("no memory"))
+        with contextlib.redirect_stdout(io.StringIO()) as out, broken:
+            self.assertEqual(srv.push_rgb(picture(), sync=True), 0)
+        self.assertIn("no memory", out.getvalue())
+        self.assertGreater(srv.push_rgb(picture(), sync=True), 0)
+
+    def test_a_client_of_a_stream_without_a_picture_is_told_so(self):
+        srv = self.server(transport="mjpeg_http")
+        with unittest.mock.patch.object(fs, "FIRST_FRAME_S", 0.05), self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(srv.url, timeout=5)
+        self.assertEqual(e.exception.code, 503)
+        e.exception.close()
 
 
 if __name__ == "__main__":

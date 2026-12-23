@@ -167,8 +167,8 @@ class SceneBackedSimBackend(SimBackend):
         """Build the scene of `_world`, `objects` and `instances`."""
 
     @abstractmethod
-    def _move_object(self, name: str) -> None:
-        """Bring built object `name` to where `objects` has it now."""
+    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
+        """Bring built objects (flatten_objects) to where these have them."""
 
     @abstractmethod
     def _has_link(self, ns: str, name: str) -> bool:
@@ -242,7 +242,7 @@ class SceneBackedSimBackend(SimBackend):
         self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
-        self._move_object(name)
+        self._place_objects(flatten_objects({name: o}))
         return {"object": dict(o)}
 
     def remove_object(self, name: str) -> None:

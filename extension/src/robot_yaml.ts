@@ -383,7 +383,7 @@ function checkLidar(e: RobotEntry, where: string): void {
   }
 }
 
-/** robot.yaml's `hardware:` (D10), checked as world/fw_world/protocol.py's check_hardware does. */
+/** robot.yaml's `hardware:`, checked as world/fw_world/protocol.py's check_hardware does. */
 export function checkHardware(section: unknown, file = "robot.yaml"): Record<string, HardwareEntry> {
   if (!isPlainObject(section)) {
     throw new RobotError(`${file}: hardware must be a map: name -> {value, unit, doc}`);

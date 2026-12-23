@@ -158,7 +158,7 @@ export interface Robot {
   sensors: Record<string, RobotEntry>;
   actuators: Record<string, RobotEntry>;
   truth: string[];
-  hardware?: Record<string, HardwareEntry>; // D10; absent: no section
+  hardware?: Record<string, HardwareEntry>; // absent: no section
   warnings: string[]; // the entries skipped for a kind this fw_sim does not know, a line each
 }
 

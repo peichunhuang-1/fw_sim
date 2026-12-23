@@ -15,8 +15,9 @@ import numpy as np
 from ... import kinematics as km
 from ... import protocol
 from ... import rayscene as rs
-from ...core.asset_cache import prepare_genesis_asset
+from ...core.asset_cache import default_cache_root, prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
+from ...core.mjcf import object_model, written
 from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
@@ -166,17 +167,22 @@ class GenesisBackend(SceneBackedSimBackend):
         self._lidars.changed()
         self._moved()
 
-    @staticmethod
-    def _object_morph(gs: Any, o: dict[str, Any]) -> Any:
+    def _object_morph(self, gs: Any, o: dict[str, Any]) -> Any:
         pose = {"pos": tuple(o["position"]), "quat": tuple(quat_xyzw_to_wxyz(o["quat"]))}
         collision, scale = o.get("collision", "coacd"), o.get("scale", (1.0, 1.0, 1.0))
         body = {**pose, "fixed": bool(o.get("static", True)), "collision": collision not in (False, "none")}
         if "file" in o:
             prepared = prepare_genesis_asset(o["file"])
             if prepared["kind"] == "mjcf":
-                return gs.morphs.MJCF(file=prepared["path"], **pose)
+                import mujoco  # Genesis reads MJCF with it, so it is there
+
+                model = object_model(mujoco, prepared["path"], o, lambda text: self.warn_once(text, text))
+                return gs.morphs.MJCF(file=written(model, default_cache_root() / "genesis" / "objects"), **pose)
             if prepared["kind"] == "urdf":
-                return gs.morphs.URDF(file=prepared["path"], **pose, fixed=body["fixed"])
+                size = float(np.mean(scale))
+                if any(s != size for s in scale):
+                    self.warn_once(o["file"], f"Genesis scales a URDF alike along each axis: {o['file']} by {size:g}")
+                return gs.morphs.URDF(file=prepared["path"], scale=size, **body)
             convexify = body["collision"] and collision != "trimesh"
             return gs.morphs.Mesh(file=prepared["path"], scale=tuple(scale), convexify=convexify, decimate=True, **body)
         if "cylinder" in o:
@@ -190,7 +196,7 @@ class GenesisBackend(SceneBackedSimBackend):
 
     @staticmethod
     def _object_surface(gs: Any, o: dict[str, Any]) -> Any:
-        if "file" in o and not o.get("color"):
+        if "file" in o and (not o.get("color") or not o["file"].lower().endswith((".obj", ".stl", ".ply"))):
             return None  # the model's own
         r, g, b, a = rgba_from_spec(o)
         return gs.surfaces.Default(color=(r, g, b), **({"opacity": a} if a < 1 else {}))
@@ -257,16 +263,16 @@ class GenesisBackend(SceneBackedSimBackend):
     def _has_joint(self, ns: str, name: str) -> bool:
         return name in self._robots[ns].dofs
 
-    def _move_object(self, name: str) -> None:
-        self._displaced.add(name)
-        self._place(name)
+    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
+        for name, o in leaves:
+            self._displaced.add(name)
+            self._place(name, o)
         self._lidars.changed()
         self._moved()
 
-    def _place(self, name: str) -> None:
-        for leaf, o in flatten_objects({name: self.objects[name]}):
-            self._objects[leaf].set_pos(np.array(o["position"], dtype=np.float32))
-            self._objects[leaf].set_quat(np.array(quat_xyzw_to_wxyz(o["quat"]), dtype=np.float32))
+    def _place(self, name: str, o: dict[str, Any]) -> None:
+        self._objects[name].set_pos(np.array(o["position"], dtype=np.float32))
+        self._objects[name].set_quat(np.array(quat_xyzw_to_wxyz(o["quat"]), dtype=np.float32))
 
     # -- stepping ----------------------------------------------------------------------------------
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
@@ -306,8 +312,9 @@ class GenesisBackend(SceneBackedSimBackend):
     def reset(self) -> None:
         self._held.clear()
         self._scene.reset()
-        for name in self._displaced & set(self.objects):
-            self._place(name)
+        for name, o in flatten_objects(self.objects) if self._displaced else ():
+            if name in self._displaced:
+                self._place(name, o)
         self._moved()
 
     def shutdown(self) -> None:
@@ -401,12 +408,16 @@ class GenesisBackend(SceneBackedSimBackend):
 
 
 def _link_meshes(entity: Any) -> list[tuple[np.ndarray, np.ndarray, int]]:
-    """(vertices, triangles, link) of each collision geom of an entity, in its link's frame."""
+    """(vertices, triangles, link) of each collision geom of an entity, in the frame _link_poses has of its link: from
+    where both are now, as Genesis keeps the geoms of a free body in a frame at its centre of mass."""
     parts: list[tuple[np.ndarray, np.ndarray, int]] = []
+    poses = _link_poses(entity).astype(float)
     for link in entity.links:
+        i = int(link.idx_local)
+        to_link = km.quat_conj(poses[i, 3:])
         for g in link.geoms:
-            v = rotate_many(quat_wxyz_to_xyzw(_numpy(g.init_quat)), _numpy(g.init_verts)) + _numpy(g.init_pos)
-            parts.append((v, _numpy(g.init_faces).reshape(-1, 3), int(link.idx_local)))
+            v = rotate_many(to_link, _numpy(g.get_verts()).astype(float) - poses[i, :3])
+            parts.append((v, _numpy(g.init_faces).reshape(-1, 3), i))
     return parts
 
 

@@ -83,7 +83,7 @@ class MockBackend(SceneBackedSimBackend):
             was = old.get(ns)
             self._robots[ns] = was if was is not None and was.inst == inst else _Robot(inst)
 
-    def _move_object(self, name: str) -> None:
+    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
         pass  # drawn from the record
 
     def _has_link(self, ns: str, name: str) -> bool:

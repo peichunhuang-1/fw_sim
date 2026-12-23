@@ -1,5 +1,5 @@
 // Robots and worlds in the fixed assets folder (assets_dir.ts), each its own git repository with Git LFS for its
-// large files (fw's plan 2026-12-20 §4): where they come from (clone, import, create), their state, and the git
+// large files: where they come from (clone, import, create), their state, and the git
 // operations the Assets view offers. Large files go to LFS without the user setting it up: the filters are set in
 // each repository's own .git/config (never ~/.gitconfig) and a new repository gets the default .gitattributes.
 // A new folder is made next to its place (a staging folder in the same root) and renamed into it only when it is

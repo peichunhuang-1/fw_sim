@@ -10,7 +10,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .frame_streamer import FrameStreamServer, h264_available
+from .encoders import h264_available
+from .frame_streamer import FrameStreamServer
 from .interfaces import SensorFrame
 from .sensor_math import DepthColorizer
 from .view_math import DRAG_EVERY_S, IDLE_EVERY_S, SimRate, realtime_grid_rate

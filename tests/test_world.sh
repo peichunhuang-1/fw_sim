@@ -12,7 +12,7 @@
 #   tests/test_world.sh stop                  remove the container
 #   tests/test_world.sh logs                  follow its log
 #
-# The robots root, mounted read-only at /robots as the extension mounts the assets folder's robots/ (plan D10):
+# The robots root, mounted read-only at /robots as the extension mounts the assets folder's robots/ too:
 # FW_SIM_TEST_ROBOTS, default the repo's examples/ (which holds rover/). Never the user's own.
 set -euo pipefail
 NAME=fw_sim_test

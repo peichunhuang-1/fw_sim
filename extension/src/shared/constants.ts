@@ -73,7 +73,7 @@ export const LIDAR_DEFAULT_RANGES: Record<string, readonly [number, number]> = {
   height_scanner: [0.0, 20.0],
 };
 
-/** D10 hard rule 4: the units a hardware number may carry; "1" is no unit. */
+/** The units a hardware number may carry (sim-protocol.md); "1" is no unit. */
 export const UNITS = [
   "m",
   "cm",
@@ -95,7 +95,7 @@ export const UNITS = [
 ];
 export const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The robots root inside the container (and in fw's container): /robots/<name> on both sides (plan D10). */
+/** The robots root inside the container (and in fw's container): /robots/<name> on both sides. */
 export const ROBOTS_ROOT = "/robots";
 
 /** The host's assets folder under the home folder (fw's sim_protocol.hpp host_assets_rel): robots/ and worlds/. */

@@ -13,6 +13,7 @@ import importlib
 import math
 import os
 import sys
+import tempfile
 import unittest
 
 import numpy as np
@@ -26,6 +27,61 @@ from fw_world.lidar import Lidar
 ROVER = os.path.join(HERE, "..", "examples", "rover", "robot.yaml")
 DT = 0.002
 WALL_X = 2.9  # the near face of the wall
+
+# A cube of 0.5 m that stands on its origin, as an imported asset has it: a picture and a collision shape
+CUBE_OBJ = """
+v -0.25 -0.25 0
+v -0.25 -0.25 0.5
+v -0.25 0.25 0
+v -0.25 0.25 0.5
+v 0.25 -0.25 0
+v 0.25 -0.25 0.5
+v 0.25 0.25 0
+v 0.25 0.25 0.5
+f 1 2 4 3
+f 5 7 8 6
+f 1 5 6 2
+f 3 4 8 7
+f 1 3 7 5
+f 2 6 8 4
+"""
+CUBE_MJCF = """<mujoco model="cube">
+  <compiler meshdir="."/>
+  <asset><mesh name="visual" file="cube.obj" inertia="shell"/></asset>
+  <worldbody>
+    <geom name="visual" type="mesh" mesh="visual" rgba="0 1 0 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="collision" type="box" size="0.25 0.25 0.25" pos="0 0 0.25" rgba="1 0 0 0" group="3"/>
+  </worldbody>
+</mujoco>
+"""
+CUBE_USD = """#usda 1.0
+(
+    defaultPrim = "cube"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "cube"
+{
+    def Mesh "mesh"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3]
+        point3f[] points = [
+            (-0.25, -0.25, 0), (-0.25, -0.25, 0.5), (-0.25, 0.25, 0), (-0.25, 0.25, 0.5),
+            (0.25, -0.25, 0), (0.25, -0.25, 0.5), (0.25, 0.25, 0), (0.25, 0.25, 0.5)
+        ]
+    }
+}
+"""
+
+
+def write_cube(folder: str) -> dict[str, str]:
+    """The cube as a file for each kind of simulator: by asset.yaml's names for them."""
+    for name, text in (("cube.obj", CUBE_OBJ), ("cube.xml", CUBE_MJCF), ("cube.usda", CUBE_USD)):
+        with open(os.path.join(folder, name), "w") as f:
+            f.write(text)
+    mjcf, usd = os.path.join(folder, "cube.xml"), os.path.join(folder, "cube.usda")
+    return {"mujoco": mjcf, "genesis": mjcf, "mock": mjcf, "isaac": usd}
 
 
 @functools.lru_cache(maxsize=1)
@@ -45,6 +101,13 @@ def make_backend(name: str):
         return IsaacPhysics()
     package = importlib.import_module(f"fw_world.backends.{name}")
     return getattr(package, {"mock": "MockBackend", "mujoco": "MuJoCoBackend", "genesis": "GenesisBackend"}[name])()
+
+
+MASS = {  # the mass an object has in the engine
+    "mujoco": lambda b, name: float(b._model.body_mass[b._objects[name]]),
+    "genesis": lambda b, name: float(b._objects[name].get_mass()),
+    "isaac": lambda b, name: float(b._bodies.get_masses()[b._body_paths.index(b._object_path(name))]),
+}
 
 
 def world(**spec):
@@ -67,6 +130,9 @@ class BackendContract(unittest.TestCase):
         if not cls.name:
             raise unittest.SkipTest("run for a backend")
         cls.b = make_backend(cls.name)
+        models = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(models.cleanup)
+        cube = write_cube(models.name)[cls.b.capabilities().asset_model_key]
         cls.b.startup(
             world(
                 name="contract",
@@ -77,6 +143,20 @@ class BackendContract(unittest.TestCase):
                         "position": [0.0, -5.0, 0.0],
                         "yaw": 90,
                         "group": {"board": {"box": [1.0, 0.2, 0.2], "position": [1.0, 0.0, 0.5]}},
+                    },
+                    "block": {"file": cube, "position": [-5.0, 0.0, 0.0], "scale": [2.0, 1.0, 1.0]},
+                    "ghost": {"file": cube, "position": [0.0, 1.5, 0.0], "collision": "none"},
+                    "crate": {
+                        "file": cube,
+                        "position": [0.0, 6.0, 0.5],
+                        "static": False,
+                        "mass": 3.0,
+                        "scale": [2] * 3,
+                    },
+                    "pair": {
+                        "position": [0.0, -9.0, 0.0],
+                        "scale": [2.0, 2.0, 2.0],
+                        "group": {"top": {"sphere": 0.1, "position": [0.0, 0.0, 0.5], "static": False}},
                     },
                 },
                 robots={
@@ -185,11 +265,13 @@ class BackendContract(unittest.TestCase):
             self.assertGreater(float(self.b.frame_state("r1", None).p[0]), 0.2, "and it drives")
 
     # -- objects -----------------------------------------------------------------------------------
-    def ahead(self) -> float:
-        """How far r1's lidar sees along +x."""
+    def around(self) -> list[float]:
+        """How far r1's lidar sees along -x, -y, +x and +y."""
         lidar = Lidar("lidar", {"kind": "lidar", "samples": 4}, "r1")
-        ranges = self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))
-        return float(ranges[2])  # azimuths -180, -90, 0, 90
+        return self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0)).tolist()
+
+    def ahead(self) -> float:
+        return self.around()[2]
 
     def test_a_moved_object_is_there_for_the_lidar_and_after_a_reset(self):
         self.needs_dynamics()
@@ -221,6 +303,25 @@ class BackendContract(unittest.TestCase):
         self.b.reset()
         self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 2.0, delta=1e-3)
         self.b.update_object_pose("ball", [0.0, 3.0, 1.0])
+
+    def test_a_model_file_has_the_objects_scale_and_collision(self):
+        self.needs_dynamics()
+        x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+        self.assertAlmostEqual(self.around()[0], 4.5 + x, delta=0.01)  # the block is 1 m long, its middle 5 m away
+        self.assertEqual(self.around()[3], math.inf, "nothing collides with the ghost")
+
+    def test_a_model_file_that_is_not_static_falls_and_has_its_mass(self):
+        self.needs_dynamics()
+        self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.5, delta=1e-3)
+        self.run_for(0.8)
+        self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.0, delta=0.02)
+        self.assertAlmostEqual(MASS[self.name](self.b, "crate"), 3.0, delta=0.01)
+
+    def test_a_group_scales_what_is_in_it_and_lets_it_fall(self):
+        self.needs_dynamics()
+        self.assertAlmostEqual(self.b.export_state(0).objects["pair/top"].position[2], 1.0, delta=1e-3)
+        self.run_for(1.0)
+        self.assertAlmostEqual(self.b.export_state(0).objects["pair/top"].position[2], 0.2, delta=0.03)
 
     # -- sensors -----------------------------------------------------------------------------------
     def test_the_lidar_sees_through_its_own_robot(self):

@@ -1,6 +1,6 @@
 // The user's flow in a real VS Code: commands (as the buttons and menus run them), the three views,
 // the status bar, against a real Isaac world of its own (run.ts). The dialogs are answered through
-// the extension's `ui` fields; what cannot be automated is listed in docs (the plan, "manual").
+// the extension's `ui` fields.
 import * as assert from "node:assert";
 import { ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";

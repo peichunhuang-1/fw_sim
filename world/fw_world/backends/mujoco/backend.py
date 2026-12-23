@@ -18,12 +18,14 @@ from ... import protocol
 from ... import rayscene as rs
 from ...core.asset_cache import prepare_mujoco_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
+from ...core.mjcf import object_model
 from ...core.scene import Instance
 from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
     SceneBackedSimBackend,
     WarpLidars,
     configure_headless_gl,
+    flatten_objects,
     object_quat,
     quat_wxyz_to_xyzw,
     quat_xyzw_to_wxyz,
@@ -93,7 +95,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._data: Any = None
         self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
         self._default_fovy = 45.0
-        self._objects: dict[str, int] = {}  # object -> its body
+        self._objects: dict[str, int] = {}  # flattened name (flatten_objects) -> its body
         self._robots: dict[str, _Robot] = {}
         self._vel6 = np.zeros(6)  # mj_objectVelocity's and mj_objectAcceleration's result
         self._accelerations_at = -1  # the step whose body accelerations are computed
@@ -220,15 +222,16 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
         if self._world["ground"]:
             self._add_ground_plane(mj, spec)
-        for name, o in self.objects.items():
-            self._add_object_to_spec(mj, spec, spec.worldbody, name, o)
+        objects = dict(flatten_objects(self.objects))
+        for name, o in objects.items():
+            self._add_object(mj, spec, name, o)
         for inst in self.instances.values():
             self._add_robot_to_spec(mj, spec, inst)
 
         m = self._model = spec.compile()
         self._data = mj.MjData(m)
         self._default_fovy = float(m.vis.global_.fovy)
-        self._objects = {n: int(mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{n}")) for n in self.objects}
+        self._objects = {n: int(mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{n}")) for n in objects}
         self._robots = {ns: _Robot(mj, m, inst) for ns, inst in self.instances.items()}
         for ns, held in self._held.items():
             for actuator in held if ns in self._robots else ():
@@ -248,90 +251,37 @@ class MuJoCoBackend(SceneBackedSimBackend):
     def _has_joint(self, ns: str, name: str) -> bool:
         return name in self._robots[ns].qpos
 
-    def _add_object_to_spec(
-        self,
-        mj: Any,
-        spec: Any,
-        parent_body: Any,
-        full_name: str,
-        o: dict[str, Any],
-    ) -> None:
-        body = parent_body.add_body(
-            name=f"fw_obj/{full_name}",
-            pos=list(o["position"]),
-            quat=quat_xyzw_to_wxyz(object_quat(o)),
-        )
-        if "group" in o:
-            for child_name, child in o["group"].items():
-                self._add_object_to_spec(mj, spec, body, f"{full_name}/{child_name}", child)
-            return
-
-        if o.get("static") is False:
-            body.add_freejoint(name=f"fw_obj_free/{full_name}")
-
-        rgba = rgba_from_spec(o)
-        scale = [float(x) for x in o.get("scale", [1.0, 1.0, 1.0])]
-        collision = o.get("collision", "coacd")
-        has_collision = collision not in (False, "none")
-        geom: Any = None
-
-        if "box" in o:
-            sx, sy, sz = o["box"]
-            geom = body.add_geom(
-                name=f"fw_obj_geom/{full_name}",
-                type=mj.mjtGeom.mjGEOM_BOX,
-                size=[sx * scale[0] * 0.5, sy * scale[1] * 0.5, sz * scale[2] * 0.5],
-                rgba=rgba,
-            )
-        elif "cylinder" in o:
-            r = float(o["cylinder"]["radius"])
-            h = float(o["cylinder"]["height"])
-            geom = body.add_geom(
-                name=f"fw_obj_geom/{full_name}",
-                type=mj.mjtGeom.mjGEOM_CYLINDER,
-                size=[r * max(scale[0], scale[1]), h * scale[2] * 0.5, 0.0],
-                rgba=rgba,
-            )
-        elif "sphere" in o:
-            r = float(o["sphere"]["radius"])
-            geom = body.add_geom(
-                name=f"fw_obj_geom/{full_name}",
-                type=mj.mjtGeom.mjGEOM_SPHERE,
-                size=[r * max(scale), 0.0, 0.0],
-                rgba=rgba,
-            )
-        elif "plane" in o:
-            px, py = o["plane"]
-            geom = body.add_geom(
-                name=f"fw_obj_geom/{full_name}",
-                type=mj.mjtGeom.mjGEOM_PLANE,
-                size=[px * scale[0] * 0.5, py * scale[1] * 0.5, 0.1],
-                rgba=rgba,
-            )
-        elif "file" in o:
-            prepared = prepare_mujoco_asset(o["file"], collision=collision)
+    def _add_object(self, mj: Any, spec: Any, name: str, o: dict[str, Any]) -> None:
+        """An object that is no group (flatten_objects), as a body of its own."""
+        types, scale = mj.mjtGeom, o.get("scale", [1.0, 1.0, 1.0])
+        pose = {"pos": o["position"], "quat": quat_xyzw_to_wxyz(o["quat"])}
+        geom: dict[str, Any] = {}
+        if "file" in o:
+            prepared = prepare_mujoco_asset(o["file"], collision=o.get("collision", "coacd"))
             if prepared["kind"] == "mjcf":
-                a_spec = mj.MjSpec.from_file(prepared["path"])
-                frame = body.add_frame(name=f"fw_asset_frame/{full_name}")
-                spec.attach(a_spec, prefix=f"fw_asset/{full_name}/", frame=frame)
-            else:
-                mesh_name = f"fw_mesh/{full_name}"
-                mesh = spec.add_mesh(name=mesh_name, file=prepared["path"])
-                if scale != [1.0, 1.0, 1.0]:
-                    mesh.scale = scale
-                geom = body.add_geom(
-                    name=f"fw_obj_geom/{full_name}",
-                    type=mj.mjtGeom.mjGEOM_MESH,
-                    meshname=mesh_name,
-                    rgba=rgba,
-                )
-
-        if geom is not None:
-            if o.get("mass") is not None:
-                geom.mass = float(o["mass"])
-            if not has_collision:
-                geom.contype = 0
-                geom.conaffinity = 0
+                model = object_model(mj, prepared["path"], o, lambda text: self.warn_once(text, text))
+                spec.attach(model, prefix=f"fw_obj/{name}/", frame=spec.worldbody.add_frame(**pose))
+                spec.body(f"fw_obj/{name}/object").name = f"fw_obj/{name}"
+                return
+            geom = {"type": types.mjGEOM_MESH, "meshname": f"fw_mesh/{name}"}
+            spec.add_mesh(name=f"fw_mesh/{name}", file=prepared["path"], scale=scale)
+        elif "box" in o:
+            geom = {"type": types.mjGEOM_BOX, "size": [0.5 * a * b for a, b in zip(o["box"], scale)]}
+        elif "cylinder" in o:
+            radius, height = o["cylinder"]["radius"] * max(scale[:2]), o["cylinder"]["height"] * scale[2]
+            geom = {"type": types.mjGEOM_CYLINDER, "size": [radius, 0.5 * height, 0.0]}
+        elif "sphere" in o:
+            geom = {"type": types.mjGEOM_SPHERE, "size": [o["sphere"]["radius"] * max(scale), 0.0, 0.0]}
+        elif "plane" in o:
+            geom = {"type": types.mjGEOM_PLANE, "size": [*(0.5 * a * b for a, b in zip(o["plane"], scale)), 0.1]}
+        if o.get("mass") is not None:
+            geom["mass"] = o["mass"]
+        if o.get("collision") in (False, "none"):
+            geom.update(contype=0, conaffinity=0)
+        body = spec.worldbody.add_body(name=f"fw_obj/{name}", **pose)
+        if not o.get("static", True):
+            body.add_freejoint()
+        body.add_geom(rgba=rgba_from_spec(o), **geom)
 
     # -- stepping ----------------------------------------------------------------------------------
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
@@ -376,18 +326,18 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._close_renderers()
         self._model = self._data = None
 
-    def _move_object(self, name: str) -> None:
-        m, body = self._model, self._objects[name]
-        o = self.objects[name]
-        p, q = o["position"], quat_xyzw_to_wxyz(object_quat(o))
-        joint = int(m.body_jntadr[body])
-        if joint >= 0:  # not static: where it is now, and where a reset puts it
-            at = int(m.jnt_qposadr[joint])
-            m.qpos0[at : at + 7] = self._data.qpos[at : at + 7] = [*p, *q]
-            dof = int(m.jnt_dofadr[joint])
-            self._data.qvel[dof : dof + 6] = 0.0
-        else:
-            m.body_pos[body], m.body_quat[body] = p, q
+    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
+        m = self._model
+        for name, o in leaves:
+            body, p, q = self._objects[name], o["position"], quat_xyzw_to_wxyz(o["quat"])
+            joint = int(m.body_jntadr[body])
+            if joint >= 0:  # not static: where it is now, and where a reset puts it
+                at = int(m.jnt_qposadr[joint])
+                m.qpos0[at : at + 7] = self._data.qpos[at : at + 7] = [*p, *q]
+                dof = int(m.jnt_dofadr[joint])
+                self._data.qvel[dof : dof + 6] = 0.0
+            else:
+                m.body_pos[body], m.body_quat[body] = p, q
         self._moved(shapes_too=True)
 
     # -- what it knows -----------------------------------------------------------------------------

@@ -181,7 +181,7 @@ top_lidar:
 
 ### 2.6 LiDAR 確定性雜訊（`noise:`）
 
-所有雜訊皆綁定當前 `epoch` 與感測器名稱產生確定性亂數（Reset 或 lockstep 重跑結果完全重現）：
+所有雜訊都由實例與感測器的名稱決定的確定性亂數產生，每次 Reset 從頭開始（所以 Reset 或 lockstep 重跑的結果完全一樣）：
 
 ```yaml
 noise:
@@ -290,9 +290,9 @@ Livox 7 款掃描表合計約 43 MB，**不會**放進 git 或 `.vsix`，而是�
 
 | 功能 | Isaac Sim | Genesis | MuJoCo | Mock |
 |---|---|---|---|---|
-| `grid`（含非對稱 FOV / `scan: true`） | GPU Warp | GPU Warp（無 Warp 時退回 `Raycaster`） | GPU Warp（無 GPU/Warp 時退回 CPU `mj_multiRay`） | 支援（全 `inf`） |
+| `grid`（含非對稱 FOV / `scan: true`） | GPU Warp | GPU Warp | GPU Warp（無 GPU/Warp 時退回 CPU `mj_multiRay`） | 支援（全 `inf`） |
 | 7 款 Livox 滾動掃描（零拷貝） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援（推進游標） |
-| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | GPU Warp | GPU Warp / `Raycaster` | GPU Warp / CPU | 支援 |
+| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
 | `height_scanner`（`yaw`/`full`/`world`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
 | `self_occlusion: true / false` | 支援 | GPU Warp 支援 | GPU Warp / CPU 皆支援 | N/A |
 | LiDAR / Depth 確定性雜訊 | 支援 | 支援 | 支援 | 支援 |
@@ -304,7 +304,7 @@ Livox 7 款掃描表合計約 43 MB，**不會**放進 git 或 `.vsix`，而是�
 - **MuJoCo GPU Warp (`RayScene`)**：約 `0.084 ms/scan`（**~21× 加速**）
 - **Genesis GPU Warp (`RayScene`)**：約 `0.158 ms/scan`
 
-> **升級既有的本機 venv 或 Docker 映像以啟用 Warp**：`world/requirements/genesis.txt` 與 `world/requirements/mujoco.txt` 已加入 `warp-lang>=1.4`。若你使用的是舊版已建好的環境，重新執行 **fw sim: Prepare / Pull simulator environment**（或在對應 venv 執行 `pip install "warp-lang>=1.4"`）即可自動開啟 GPU Warp；不更新時系統也會安全退回原生 raycaster。
+> **升級既有的本機 venv 或 Docker 映像以啟用 Warp**：`world/requirements/genesis.txt` 與 `world/requirements/mujoco.txt` 已加入 `warp-lang>=1.4`。若你使用的是舊版已建好的環境，重新執行 **fw sim: Prepare / Pull simulator environment**（或在對應 venv 執行 `pip install "warp-lang>=1.4"`）即可。沒有 `warp-lang` 時，MuJoCo 用自己的 CPU 光線（`mj_multiRay`），Genesis 沒有 LiDAR 資料，log 會說明原因。
 
 ### 在本機跑 LiDAR 基準測試
 

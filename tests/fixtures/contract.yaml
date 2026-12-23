@@ -167,7 +167,7 @@ cases:
     robot: { truth: [imu] }
     expect: { truth: [imu] }
 
-  # hardware (D10)
+  # hardware
   - case: hardware forwarded as written
     robot:
       hardware:

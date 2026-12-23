@@ -19,8 +19,8 @@ from .common import is_finite_number as _number
 from .common import parse_vec3
 
 PROTO = 1
-# Additive fields an old reader ignores. 1: instances[].hardware and robot_dir (D10), geo_origin (gps); 2: in lockstep,
-# sent in reset and links in ready
+# Additive fields an old reader ignores. 1: instances[].hardware and robot_dir, geo_origin; 2: in lockstep, sent in
+# reset and links in ready
 PROTO_MINOR = 2
 FW_ROBOT = 2  # the newest format of robot.yaml; from it on an entry of a kind not known here is skipped, with a warning
 FW_ROBOT_SUPPORTED = (1, 2)
@@ -37,7 +37,7 @@ TOPICS = {
     "/clock": (False, 1),
 }
 # The instances' data topics (sensors, truth, commands): reliable, volatile, keep_last DATA_DEPTH in both modes
-# (sim-protocol.md: realtime too, since 2026-11-28); the depth holds at least one step's messages of a topic
+# (sim-protocol.md); the depth holds at least one step's messages of a topic
 DATA_DEPTH = 10
 ROS_DISTRO = "humble"
 MODES = ("realtime", "lockstep")  # the world runs in the one the connecting fw launch says in its hello
@@ -61,8 +61,8 @@ ACTUATOR_TYPES = {
     "custom": None,
 }
 MODEL_SUFFIXES = (".urdf", ".usd", ".usda", ".usdc")
-ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only: /robots/<name> (D10)
-# D10 hard rule 4: the units a hardware number may carry; "1" is no unit
+ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only, the same path on fw's side: /robots/<name>
+# The units a hardware number may carry (sim-protocol.md); "1" is no unit
 UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
 HW_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # What a name that breaks NAME is told, in fw's words (fw::is_robot_name's messages), so both windows say the same
@@ -109,7 +109,7 @@ GEO_ORIGIN = (47.3977, 8.5456, 488.0)  # the world's default WGS84 point of its 
 
 def check_gps(e: dict[str, Any], where: str) -> None:
     """A gps entry: rate (Hz) required; noise {horizontal, vertical}: Gaussian sigmas in m, default 0.
-    The origin is the world's (--geo-origin, sent as geo_origin), not the robot's."""
+    The origin is the world's (world.yaml's geo_origin), not the robot's."""
     if "origin" in e:
         raise RobotError(
             f"{where}: a gps entry has no origin: the site is the world's (world.yaml's geo_origin, sent as geo_origin)"
@@ -559,9 +559,9 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
 
 
 def world_spec(d: Any) -> dict[str, Any]:
-    """The world the extension sends (--world, JSON; it reads and checks world.yaml, extension/src/world_file.ts),
-    with this side's defaults filled in. A ValueError names what does not fit: the extension's checks come first,
-    these only guard the shape (a test, or another client, may send it too)."""
+    """The world as the extension sends it (JSON), with this side's defaults filled in. A ValueError names what does
+    not fit: the extension has read and checked world.yaml (extension/src/world/schema.ts), and these checks guard the
+    shape for any other client."""
     if not isinstance(d, dict) or d.get("fw_world") not in FW_WORLD_SUPPORTED or isinstance(d.get("fw_world"), bool):
         raise ValueError(f"the world must be an object with fw_world: {FW_WORLD}")
 
@@ -619,7 +619,7 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
     (free: true, the viewer panel moves it with the mouse: move_view, never written back to world.yaml), or
     following a robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw),
     offset, look_at (in the followed frame), smooth (s)}; fov (horizontal, degrees) either way. The extension checks
-    it first (world_file.ts); this guards the shape."""
+    it first (extension/src/world/schema.ts); this guards the shape."""
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
@@ -677,7 +677,7 @@ def view_move(spec: dict[str, Any] | None, name: str, req: dict[str, Any]) -> di
 
 
 def check_hardware(section: Any, path: str = "robot.yaml") -> dict[str, dict[str, Any]] | None:
-    """robot.yaml's `hardware:` (D10): name -> {value, unit, doc}. A value is a number, a bool, a
+    """robot.yaml's `hardware:`: name -> {value, unit, doc}. A value is a number, a bool, a
     string or a list of numbers; a number (and a list, one unit for all) has a unit from UNITS, a
     bool or a string has none; doc is optional text. Returns the entries as written (values as YAML
     parsed them, doc absent when the file has none); None when there is no section."""
@@ -894,7 +894,7 @@ def describe_instance(
             n: {"kind": a[n]["kind"], "topic": actuator_topic(ns, n), "type": actuator_type(a[n])} for n in actuators
         },
         "truth": {link: truth_topic(ns, link) for link in truth},
-        # D10: the hardware as robot.yaml writes it (absent: no section), and the robot's folder under the
+        # the hardware as robot.yaml writes it (absent: no section), and the robot's folder under the
         # robots root (absent only for a robot the world was asked to place from elsewhere, e.g. a test's)
         **({"hardware": robot["hardware"]} if robot.get("hardware") is not None else {}),
         **({"robot_dir": d} if d else {}),

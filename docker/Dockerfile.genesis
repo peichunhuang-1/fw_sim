@@ -1,4 +1,4 @@
-# Isolated Genesis + CUDA + ROS 2 Humble runtime (~6-8 GB, fully separate from Isaac Sim).
+# Genesis, CUDA and ROS 2 Humble (about 18 GB), apart from Isaac Sim's image.
 # Only engine + ROS 2 dependencies live in the image; fw_world code is bind-mounted at /fw_sim/world:ro.
 #
 # The extension builds it on Prepare (tag fw-sim-genesis:humble-<hash of this file and the requirements>), with

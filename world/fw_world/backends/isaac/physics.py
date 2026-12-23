@@ -25,7 +25,7 @@ from ... import kinematics as km
 from ... import rayscene as rs
 from ...core.interfaces import BodyPose, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
-from ..base import WarpLidars
+from ..base import WarpLidars, flatten_objects
 from . import CAPABILITIES, usd
 from .articulation import Articulation
 
@@ -309,7 +309,7 @@ class IsaacPhysics(PhysicsEngine):
 
     def export_state(self, t_ns: int) -> SceneState:
         state, cache = SceneState(t_ns), UsdGeom.XformCache()
-        for name in self.objects:
+        for name, _ in flatten_objects(self.objects):
             path = self._object_path(name)
             if path in self._body_paths:
                 pose = self._body_poses()[self._body_paths.index(path)].tolist()

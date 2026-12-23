@@ -102,7 +102,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 
 機器人是一個資料夾，根目錄有 `robot.yaml`（範例：`fw_sim/examples/rover`）。
 
-1. 世界要停止或暫停（跑著時匯入會被擋下，提示附 **Pause the world**）。
+1. 世界跑著也可以放：機器人和物件只在暫停時改變，所以會先自動暫停（右下角會說），放好後按 Resume 繼續。
 2. 在 **Robots** 按 **+**，選那個資料夾。
 3. 輸入實例名稱，預設是 `r1`。它就是 ROS namespace：topic 是 `/r1/<sensor>` 和 `/r1/<actuator>/cmd`。
 4. 機器人寫進 `world.yaml` 的 `robots:`，放在 y 軸上第一個空位（1 m 一格），之後每次 Start 都照它放。位置、朝向可以直接改 `world.yaml`。按 🗑 從世界和 `world.yaml` 移除。
@@ -161,7 +161,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
   - **Height Scanner（`pattern: height_scanner`）**：平行向下地形掃描網格，參數有 `size: [lx, ly]`、`resolution`、`offset: [x, y]`、`height`、`direction`、`align: yaw | full | world`（預設 `yaw`，隨航向轉動但不受車身俯仰傾斜影響）。
 - **自遮擋（`self_occlusion:`）**：預設 `false`（光線穿透自己這台機器人）；設為 `true` 時，自身連桿碰撞形狀會遮擋 LiDAR（Isaac、Genesis Warp 與 MuJoCo CPU/Warp 一致生效）。
 - **GPU 加速**：Isaac、Genesis 與 MuJoCo（有 CUDA GPU 且裝有 `warp-lang` 時自動啟用）共用 GPU Warp `RayScene`；MuJoCo 在無 GPU／無 Warp 環境會自動退回原生 CPU `mj_multiRay`。
-- **雜訊模型（`noise:`）**：皆為確定性亂數（同 epoch 可重現）：
+- **雜訊模型（`noise:`）**：皆為確定性亂數（每次 Reset 從頭開始，可重現）：
   - `range`：固定高斯測距標準差（m）；`range_scale`：隨距離線性增加的標準差係數（$\sigma = \text{range} + \text{range\_scale} \cdot d$）。
   - `angle`：射線角度高斯擾動標準差（度）；`dropout`：隨機掉點機率 $[0, 1)$。
 
@@ -225,7 +225,7 @@ Isaac 用 RTX 光線追蹤 render，畫面比 MuJoCo、Genesis 的 OpenGL 光柵
 
 - 機器人相機與觀眾視角各自的畫質：相機用 DLSS Quality（約 2/3 解析度 render 再放大），觀眾視角用 DLSS Performance（約一半）。觀眾視角是給人看的，開不開、開幾個都不會改變相機的影像。
   - 實測（room_world、RTX 5070 Ti，960×540 視角加兩台 752×480、20 Hz 相機）：視角 60 fps，相機影像約晚 30 ms 拿到。
-  - 相機改原生解析度會稍微銳利一點，但 GPU 會滿、開始掉幀，對 SLAM 更糟。要改的話是 `world/fw_world/views_math.py` 的 `CAMERA_DLSS`。
+  - 相機改原生解析度會稍微銳利一點，但 GPU 會滿、開始掉幀，對 SLAM 更糟。要改的話是 `world/fw_world/backends/isaac/cameras.py` 的 `CAMERA_DLSS`。
 - 相機越多越慢，大致是線性的：每台 752×480 的相機每次 render 約多 4 ms GPU，成本跟像素數成正比。20 Hz 時大約 10 台以後 realtime 跟不上，RTF 會低於 1。
 - 開著觀眾視角時，每次 render 都會把所有相機一起畫（Isaac 沒辦法只畫該拍的那幾台），所以相機多時，視角會被 Pacer 降到 40 或 20 fps。相機本身的 rate 不受影響。
 - panel 詳細資訊裡 Isaac 的 `render N ms CPU` 只是呼叫 render 的 CPU 時間；GPU 是在後面非同步做的，真正的成本要看 `nvidia-smi` 的 GPU 使用率。

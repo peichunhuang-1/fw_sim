@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P2 check: a reset of a running world, with this script as a fw box (rclpy, from outside).
+"""A reset of a running world, with this script as a fw box (rclpy, from outside).
 
     python3 tests/check_reset.py [--port 47812] [--ns r1]
 

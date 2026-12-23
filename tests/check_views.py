@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Do the views stream? (plan 2026-11-28-plan-viewer-and-world-folder.md, V-1) Against the test world that
-tests/check_views.sh starts: the rover r1 and two views of world.yaml's (overview, fixed; chase, following r1).
+"""Do the views stream? Against the test world that tests/check_views.sh starts: the rover r1 and two views of world.yaml's (overview, fixed; chase, following r1).
 Opens views over the control channel as a viewer panel does and receives them over RTSP (tests/rtsp_client.py):
 
   1. world.yaml's views and r1's camera are listed

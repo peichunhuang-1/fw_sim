@@ -33,7 +33,7 @@ class Objects(unittest.TestCase):
     def morph(self, **spec) -> tuple[str, Any]:
         spec = {"position": [1.0, 2.0, 3.0], **spec}
         ((_, leaf),) = flatten_objects({"o": protocol.object_spec("o", spec)})
-        return GenesisBackend._object_morph(GS, leaf)
+        return GenesisBackend()._object_morph(GS, leaf)
 
     def test_shapes(self):
         kind, m = self.morph(box=[1.0, 2.0, 3.0], scale=[1, 1, 2], yaw=180)
@@ -47,12 +47,12 @@ class Objects(unittest.TestCase):
 
     def test_model_files(self):
         with tempfile.TemporaryDirectory() as folder:
-            for name, expected in (("chair.glb", "Mesh"), ("prop.xml", "MJCF"), ("arm.urdf", "URDF")):
+            for name, expected in (("chair.glb", "Mesh"), ("arm.urdf", "URDF")):
                 path = os.path.join(folder, name)
                 with open(path, "w") as f:
                     f.write("<x/>")
-                kind, m = self.morph(file=path)
-                self.assertEqual((kind, m.file), (expected, path))
+                kind, m = self.morph(file=path, scale=[2, 2, 2])
+                self.assertEqual((kind, m.file, np.mean(m.scale)), (expected, path, 2.0))
             mesh = os.path.join(folder, "chair.glb")
             self.assertTrue(self.morph(file=mesh)[1].convexify)
             self.assertFalse(self.morph(file=mesh, collision="trimesh")[1].convexify)

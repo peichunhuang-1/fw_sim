@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End to end with fw (plan S5): a test world of its own (tests/test_world.sh: fw_sim_test, port
+# End to end with fw: a test world of its own (tests/test_world.sh: fw_sim_test, port
 # 47812, ROS_DOMAIN_ID 78), the rover at the origin, then fw's own stage check against it
 # (fw/docker/isaac_smoke.sh, from fw's checkout), then the world is removed. The robots root is set
 # explicitly: the repo's examples/ (rover/), mounted read-only at /robots in the world and in fw.

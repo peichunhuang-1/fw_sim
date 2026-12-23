@@ -25,7 +25,8 @@ that touches what they cover:
 
 | Script | What | When |
 |---|---|---|
-| `tests/check_genesis.sh` | the Genesis backend end to end (the same test as MuJoCo's), in the image the extension builds | a change to `world/fw_world/backends/genesis/`, the views, `docker/Dockerfile.genesis` |
+| `tests/check_genesis.sh` | the Genesis backend, in the image the extension builds: what every backend does alike (`tests/backend_contract.py`; the unit tests run it for MuJoCo and the mock), and a world end to end (the same test as MuJoCo's) | a change to `world/fw_world/backends/genesis/` or `backends/base.py`, the views, `docker/Dockerfile.genesis` |
+| `tests/check_isaac.sh` | the same contract on Isaac Sim's physics (under a minute) | a change to `world/fw_world/backends/isaac/` or `backends/base.py` |
 | `tests/check_fw_sim.sh <fw checkout> s1…s7` | Isaac Sim with fw's own stage checks (connection, clock, the closed loop, reset, lockstep) | a change to the Isaac world, the protocol, the sensors or the actuators |
 | `tests/test_vscode.sh` (`--vsix`: the packaged extension) | the extension in a real VS Code against an Isaac world of its own (fw's `fw-dev-editor` image). On a runner without Isaac, 7 of its 18 tests pass and the world's 11 fail (`no-image`) | a change to the extension |
 | `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency) | the same |

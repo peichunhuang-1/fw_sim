@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""P3 check: a world (opened in either mode: it takes lockstep from this box's hello), with this script as a fw box
-(rclpy, from outside).
+"""Lockstep on a running world (opened in either mode: it takes lockstep from this box's hello), with this script as
+a fw box (rclpy, from outside).
 
     python3 tests/check_lockstep.py [--port 47812] [--ns r1] [--steps 300]
 
-The box says hello (mode lockstep), waits for the world to run lockstep, then answers each /fw_sim/step with done once the step's `sent`
-of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10 steps
-and reporting it in `cmds`. It expects:
-  - step 0 with nothing sent (rule 1), then steps 1, 2, ... one at a time, never ahead of its done
+The box says hello (mode lockstep), waits for the world to run lockstep, then answers each /fw_sim/step with done
+once the step's `sent` of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10
+steps and reporting it in `cmds`. It expects:
+  - step 0 with nothing sent, then steps 1, 2, ... one at a time, never ahead of its done
   - every message `sent` counts arrives (reliable), stamped with the step's time
   - the world waits while the box holds back its done
   - a reset with ready.cmds starts a new epoch at step 0

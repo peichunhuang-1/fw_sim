@@ -341,13 +341,12 @@ def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, ove
             continue
         src = d / rel
         says_up = src.suffix.lower() in (".usd", ".usda", ".usdc", ".glb", ".gltf")
-        options = replace(
-            _recorded(raw, lib, d.name),
-            up=None if says_up else raw.get("up_axis"),
-            front=raw.get("front", "-Y"),
-            license=raw.get("license") or (rules or {}).get("license"),
-            **settings,
-        )
+        own = {  # what the asset says of itself comes before the preset's rules, which are about the kit's own files
+            "up": None if says_up else raw.get("up_axis"),
+            "front": raw.get("front", "-Y"),
+            "license": raw.get("license") or (rules or {}).get("license"),
+        }
+        options = replace(_recorded(raw, lib, d.name), **{**settings, **own})
         with tempfile.TemporaryDirectory() as tmp:
             _copy_companions(src, Path(tmp), beside=True)
             try:
