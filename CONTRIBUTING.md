@@ -32,7 +32,7 @@ that touches what they cover:
 | `tests/check_isaac.sh` | the same contract on Isaac Sim's physics (under a minute) | a change to `world/fw_world/backends/isaac/` or `backends/base.py` |
 | `tests/check_fw_sim.sh <fw checkout> s1…s7` | Isaac Sim with fw's own stage checks (connection, clock, the closed loop, reset, lockstep) | a change to the Isaac world, the protocol, the sensors or the actuators |
 | `tests/test_vscode.sh` (`--vsix`: the packaged extension) | the extension in a real VS Code against an Isaac world of its own (fw's `fw-dev-editor` image). On a runner without Isaac, 7 of its 18 tests pass and the world's 11 fail (`no-image`) | a change to the extension |
-| `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency) | the same |
+| `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency), and `check_session.py`, which uses it at random ([below](#at-random-and-as-a-model)) | the same |
 
 Not tested anywhere: macOS (Metal), for want of a Mac.
 
@@ -51,7 +51,9 @@ unit tests now.
 
 `tests/test_launches.py` is the model's other half: random histories of launches against the code itself.
 `tests/test_sessions.py` does the same with what a person does in the extension while the world runs: views, edits, pause,
-reset. `FW_SIM_EXAMPLES=2500` tries more of them than the unit tests do.
+reset. `FW_SIM_EXAMPLES=2500` tries more of them than the unit tests do. `tests/check_session.py` asks it of a world that
+runs, for what an engine does with edits in any order: on Isaac Sim it found within a minute that an object that is not
+static could not be placed while the world was paused.
 
 ## How fast
 
