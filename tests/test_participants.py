@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
-from fw_world.participants import Participants  # noqa: E402
+from fw_world.participants import Participants
 
 
 def hello(box, launch="L1", ns="r1", op="hello", boxes=("sense", "ctl"), **over):

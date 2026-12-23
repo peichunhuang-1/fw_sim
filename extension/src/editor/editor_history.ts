@@ -1,6 +1,6 @@
 // Bounded Undo/Redo history stack for World Editor scene mutations (zero vscode dependencies).
 
-import { LayoutEntry, WorldObject, WorldRobot } from "../shared/types";
+import { type LayoutEntry, type WorldObject, type WorldRobot } from "../shared/types";
 
 export interface EditorSceneState {
   objects: Record<string, WorldObject>;

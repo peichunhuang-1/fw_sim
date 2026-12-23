@@ -9,11 +9,11 @@ import { importArgs } from "../authoring/import_args";
 import { showImportPanel } from "../authoring/import_panel";
 import { readConfig } from "../config";
 import { ASSET_MODEL_SUFFIXES, NAME, NAME_RULE } from "../shared/constants";
-import { AssetScope } from "../shared/types";
-import { InspectResult } from "../shared/webview_protocol";
+import { type AssetScope } from "../shared/types";
+import { type InspectResult } from "../shared/webview_protocol";
 import { ui } from "../ui/dialogs";
-import { WorldController } from "../world_controller";
-import { CommandRegistrar, pickLibraryScope } from "./common";
+import { type WorldController } from "../world_controller";
+import { type CommandRegistrar, pickLibraryScope } from "./common";
 
 /** Model files the authoring tools import (sized, turned, for every backend); URDF / MJCF are copied as they are. */
 const AUTHORING_SUFFIXES = [".glb", ".gltf", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz"];

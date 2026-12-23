@@ -517,8 +517,8 @@ def _check_entries(
     if not isinstance(section, dict):
         raise RobotError(f"{where} must be a map: name -> {{kind: ...}}")
     out: dict[str, dict[str, Any]] = {}
-    for n, e in section.items():
-        n, at = str(n), f"{where}.{n}"
+    for key, e in section.items():
+        n, at = str(key), f"{where}.{key}"
         if not NAME.match(n):
             raise RobotError(f"{at}: {NAME_RULE}")
         if n in seen:

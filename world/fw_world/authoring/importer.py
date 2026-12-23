@@ -149,14 +149,14 @@ def inspect(
     upright, _ = normalise(mesh, up=up, unit=unit)
     out: dict[str, Any] = {
         "file": str(src),
-        "faces": int(len(mesh.faces)),
+        "faces": len(mesh.faces),
         "raw_size": bbox_list(mesh),
         "up": up,
         "up_from": "given" if given_up else "the file" if info.up else "a guess",
         "meters_per_unit": unit,
         "unit_from": unit_why,
         "size_m": bbox_list(upright),
-        "colors": int(len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()})),
+        "colors": len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()}),
     }
     if views_out:
         preview.side_views(views_out, upright, title=src.name, up_note=f"up {up} ({out['up_from']}), {unit_why}")

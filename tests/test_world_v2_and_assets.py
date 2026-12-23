@@ -11,10 +11,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "world"))
 
-from fw_world import world_schema  # noqa: E402
-from fw_world.backends.base import flatten_objects  # noqa: E402
-from fw_world.backends.mock import MockBackend  # noqa: E402
-from fw_world.core.asset_cache import content_hash, prepare_genesis_asset, prepare_mujoco_asset  # noqa: E402
+from fw_world import world_schema
+from fw_world.backends.base import flatten_objects
+from fw_world.backends.mock import MockBackend
+from fw_world.core.asset_cache import content_hash, prepare_genesis_asset, prepare_mujoco_asset
 
 UNIT_CUBE_OBJ = """# 1x1x1 cube centered at origin
 v -0.5 -0.5 -0.5

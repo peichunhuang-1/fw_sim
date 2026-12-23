@@ -21,13 +21,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "world"))
 
-from fw_world import protocol, robot_schema  # noqa: E402
+from fw_world import protocol, robot_schema
 
 DOCS = ("docs/reference/sim-protocol.md", "docs/en/reference/sim-protocol.md")
 
 
 def first(pattern, text, what, problems, cast=str):
-    m = re.search(pattern, text, re.M)
+    m = re.search(pattern, text, re.MULTILINE)
     if not m:
         problems.append(f"not found: {what} ({pattern})")
         return None
@@ -37,7 +37,7 @@ def first(pattern, text, what, problems, cast=str):
 def control_topics(text):
     """name -> (latched, depth) from the table of control messages (fw's doc_topics); reliable, else None"""
     out = {}
-    for name, qos in re.findall(r"^\| `(/[\w/]+)` \|[^|]*\| ([^|]*) \|", text, re.M):
+    for name, qos in re.findall(r"^\| `(/[\w/]+)` \|[^|]*\| ([^|]*) \|", text, re.MULTILINE):
         depth = re.search(r"(?:depth|深度) (\d+)", qos)
         reliable = "reliable" in qos and "best_effort" not in qos
         out[name] = (("transient_local" in qos), int(depth.group(1))) if reliable and depth else None
@@ -47,11 +47,11 @@ def control_topics(text):
 def kind_rows(text):
     """kind -> (topics, types) from the tables of sensor and actuator kinds: `/<ns>/<name>` rows"""
     out = {"sensors": {}, "actuators": {}}
-    for kind, topics, types in re.findall(r"^\| `(\w+)` \| (`/<ns>/[^|]*) \| ([^|]*) \|", text, re.M):
-        topics = [t.replace("<名稱>", "<name>") for t in re.findall(r"`([^`]+)`", topics)]
-        side = "actuators" if topics[0].endswith("/cmd") else "sensors"
+    for kind, topics, types in re.findall(r"^\| `(\w+)` \| (`/<ns>/[^|]*) \| ([^|]*) \|", text, re.MULTILINE):
+        names = [t.replace("<名稱>", "<name>") for t in re.findall(r"`([^`]+)`", topics)]
+        side = "actuators" if names[0].endswith("/cmd") else "sensors"
         # the entry's `type:` (custom) is no fixed type: its example is not one
-        out[side][kind] = (topics, [] if "`type:`" in types else re.findall(r"`(\w+/msg/\w+)`", types))
+        out[side][kind] = (names, [] if "`type:`" in types else re.findall(r"`(\w+/msg/\w+)`", types))
     return out
 
 

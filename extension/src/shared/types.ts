@@ -1,7 +1,7 @@
 // Shared domain types used across world.yaml, robot.yaml, layout, runtimes, and the control channel.
 // Pure leaf module: must never import from higher-level directories (world/, runtime/, assets/, etc.).
 
-import { VIEW_MODES } from "./constants";
+import { type VIEW_MODES } from "./constants";
 
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];

@@ -15,6 +15,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from .participants import BoxKey, Launch
+
 WAITING_AFTER_S = 1.0  # a step that takes longer is told to the person (LockstepGate.waiting_for)
 
 
@@ -45,7 +47,7 @@ class ResetWait:
         self.timeout = timeout
         self.epoch: int | None = None  # the epoch being started; None: no reset pending
         self.since = 0.0
-        self.ready: dict[tuple[Any, Any], dict[str, Any]] = {}  # (launch, box) -> its last ready
+        self.ready: dict[BoxKey, dict[str, Any]] = {}  # each box's last ready
 
     @property
     def pending(self) -> bool:
@@ -63,12 +65,12 @@ class ResetWait:
 
     def check(
         self,
-        participants: Iterable[tuple[Any, Any]],
+        participants: Iterable[BoxKey],
         received: dict[str, int],
         now: float,
         link_offset: dict[tuple[Any, Any], int] | None = None,
     ) -> tuple[bool, list[str]]:
-        """participants: the (launch, box) taking part; received: {topic: commands arrived this epoch, those
+        """participants: the boxes taking part; received: {topic: commands arrived this epoch, those
         LockstepGate counts as arrived included}; link_offset: LockstepGate's. Returns (finished, log lines): finished
         when every box is ready and what it sent arrived, or the timeout passed (then the lines say what was missing,
         and link_offset counts what a link lost as arrived: links count on into the new epoch)."""
@@ -117,12 +119,12 @@ class LockstepGate:
 
     def __init__(self, timeout: float = 2.0) -> None:
         self.timeout = timeout
-        self.dones: dict[tuple[Any, Any], dict[str, Any]] = {}  # (launch, box) -> its last done for this epoch
+        self.dones: dict[BoxKey, dict[str, Any]] = {}  # each box's last done for this epoch
         self.link_offset: dict[tuple[Any, Any], int] = {}  # (launch, link) -> messages counted as arrived
         self.cmd_offset: dict[str, int] = {}  # topic -> commands counted as arrived
         self.waited_since = 0.0  # when the step was published
         self.done_since: float | None = None  # since when every box has answered it
-        self.lost_seen: dict[tuple[Any, Any], Any] = {}
+        self.lost_seen: dict[BoxKey, Any] = {}
 
     def stepped(self, now: float) -> None:
         """A new step was published: wait for its dones."""
@@ -161,14 +163,13 @@ class LockstepGate:
                 out[topic] = out.get(topic, 0) + 1
         return out
 
-    def _absent(self, launches: dict[str, Any], k: int) -> list[str]:
+    def _absent(self, launches: dict[Any, Launch], k: int) -> list[str]:
         """The boxes that have not answered step k."""
         if not launches:
             return ["no fw box has said hello"]
         out: list[str] = []
         for launch, info in sorted(launches.items()):
-            missing = info["boxes"] - info["joined"]
-            left = missing & info.get("left", set())
+            missing, left = info.missing, info.missing & info.left
             if left:
                 out.append(f"launch {launch}: {', '.join(sorted(left))} said hello and has ended")
             if missing - left:
@@ -176,17 +177,17 @@ class LockstepGate:
         for launch, info in sorted(launches.items()):
             out += [
                 f"no done for step {k} from {launch}/{box}"
-                for box in sorted(info["joined"])
-                if (self.dones.get((launch, box)) or {}).get("k") != k
+                for box in sorted(info.joined)
+                if self.dones.get((launch, box), {}).get("k") != k
             ]
         return out
 
-    def _short(self, launches: dict[str, Any], k: int, received: dict[str, int]) -> list[tuple[Any, int, str]]:
+    def _short(self, launches: dict[Any, Launch], k: int, received: dict[str, int]) -> list[tuple[Any, int, str]]:
         """What the boxes that answered step k sent and has not arrived: (the link or topic, how many, a text)."""
         said = [
             (launch, m)
             for (launch, box), m in sorted(self.dones.items(), key=str)
-            if m.get("k") == k and box in launches.get(launch, {"joined": ()})["joined"]
+            if m.get("k") == k and launch in launches and box in launches[launch].joined
         ]
         out: list[tuple[Any, int, str]] = [
             ((launch, name), s - r, f"link {name}: {s} sent, {r} received")
@@ -203,32 +204,34 @@ class LockstepGate:
                 out.append((topic, n - got, f"{topic}: {n} commands sent, {got} arrived"))
         return out
 
-    def blockers(self, launches: dict[str, Any], k: int, received: dict[str, int]) -> list[str]:
-        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is still waiting
-        on before step k+1; empty when it may step."""
+    def blockers(self, launches: dict[Any, Launch], k: int, received: dict[str, int]) -> list[str]:
+        """What the world is still waiting on before step k+1; empty when it may step."""
         return self._absent(launches, k) + [text for _, _, text in self._short(launches, k, received)]
 
-    def waiting_for(self, launches: dict[str, Any], k: int, received: dict[str, int], now: float) -> list[str]:
+    def waiting_for(self, launches: dict[Any, Launch], k: int, received: dict[str, int], now: float) -> list[str]:
         """What a person is told the world stands still for ("waiting for ..."); empty when it steps. A box that is not
         there is told at once. The rest (a box that has not answered, a message on its way) belongs to every step, and
         is told once it takes longer than WAITING_AFTER_S."""
         if not launches:
             return ["an fw launch"]
-        out: list[str] = []
-        for info in (launches[x] for x in sorted(launches)):
-            for box in sorted(info["boxes"] - info["joined"]):
-                out.append(f"{box} (it has ended)" if box in info.get("left", set()) else f"{box} (no hello yet)")
-        if out or now - self.waited_since < WAITING_AFTER_S:
-            return out
-        for launch in sorted(launches):
-            for box in sorted(launches[launch]["joined"]):
-                if (self.dones.get((launch, box)) or {}).get("k") != k:
-                    out.append(f"{box} (step {k} not done)")
-        return out or self.blockers(launches, k, received)
+        absent = [
+            f"{box} (it has ended)" if box in info.left else f"{box} (no hello yet)"
+            for _, info in sorted(launches.items())
+            for box in sorted(info.missing)
+        ]
+        if absent or now - self.waited_since < WAITING_AFTER_S:
+            return absent
+        late = [
+            f"{box} (step {k} not done)"
+            for launch, info in sorted(launches.items())
+            for box in sorted(info.joined)
+            if self.dones.get((launch, box), {}).get("k") != k
+        ]
+        return late or self.blockers(launches, k, received)
 
     def may_step(
         self,
-        launches: dict[str, Any],
+        launches: dict[Any, Launch],
         k: int,
         received: dict[str, int],
         now: float,

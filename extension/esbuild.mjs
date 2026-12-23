@@ -56,23 +56,14 @@ const extension = await esbuild.build({
   outfile: "dist/extension.js",
 });
 shipped.push(extension.metafile);
+// The tests in plain node: `npm test` runs every *.test.ts, the end-to-end ones run by name (package.json). What imports
+// "vscode" gets a stand-in for it.
+rmSync("dist/test", { recursive: true, force: true }); // a test whose source is gone would still run
 await esbuild.build({
   ...node,
-  entryPoints: [
-    "test/unit.test.ts",
-    "test/robot_yaml.test.ts",
-    "test/world_file.test.ts",
-    "test/rtsp.test.ts",
-    "test/auto_pause.test.ts",
-    "test/runtime.test.ts",
-    "test/env_manager.test.ts",
-    "test/assets.test.ts",
-    "test/asset_repos.test.ts",
-    "test/editor.test.ts",
-    "test/layout.test.ts",
-    "test/mock_e2e.test.ts",
-    "test/backend_e2e.test.ts",
-  ],
+  external: [],
+  alias: { vscode: "./test/vscode_stub.ts" },
+  entryPoints: ["test/*.test.ts", "test/backend_e2e.ts", "test/e2e.ts"],
   outdir: "dist/test",
 });
 // the tests in a real VS Code (tests/test_vscode.sh): the runner, and the suite VS Code loads
@@ -80,14 +71,6 @@ await esbuild.build({
   ...node,
   entryPoints: ["test/vscode/run.ts", "test/vscode/index.ts", "test/vscode/world.test.ts"],
   outdir: "dist/test/vscode",
-});
-// tests of code that imports "vscode", and the end-to-end run of the controller (npm run e2e): a stand-in for it
-await esbuild.build({
-  ...node,
-  external: [],
-  alias: { vscode: "./test/vscode_stub.ts" },
-  entryPoints: ["test/authoring.test.ts", "test/viewer.test.ts", "test/e2e.ts"],
-  outdir: "dist/test",
 });
 // worldc: the extension's world.yaml and asset reading for the fw-sim CLI / MCP server (world/fw_world/authoring/worldc.py)
 const worldc = await esbuild.build({

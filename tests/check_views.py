@@ -19,8 +19,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from rtsp_client import receive, summary  # noqa: E402
-from world_ctl import request  # noqa: E402
+from rtsp_client import receive, summary
+from world_ctl import request
 
 FAILS = []
 

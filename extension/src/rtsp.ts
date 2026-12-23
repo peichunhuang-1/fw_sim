@@ -5,7 +5,7 @@
 // (test/unit.test.ts runs the depacketizer and the SDP parts).
 
 import { EventEmitter } from "node:events";
-import * as net from "node:net";
+import type * as net from "node:net";
 import { connectTcp } from "./shared/net";
 
 export interface AccessUnit {

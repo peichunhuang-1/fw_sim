@@ -2,10 +2,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { World } from "../src/shared/types";
-import { InstanceSummary } from "../src/world_client";
-import { ensurePausedForEdit, PausableWorld } from "../src/world/auto_pause";
-import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
+import { type World } from "../src/shared/types";
+import { type InstanceSummary } from "../src/world_client";
+import { ensurePausedForEdit, type PausableWorld } from "../src/world/auto_pause";
+import { syncWorldToRunning, type SyncableWorld } from "../src/world/world_sync";
 
 function makePausable(running: boolean, paused: boolean) {
   const calls: string[] = [];

@@ -10,7 +10,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
-import { importArgs, ImportChoice, sizeAfter } from "../src/authoring/import_args";
+import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";

@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world import kinematics as km  # noqa: E402
+from fw_world import kinematics as km
 
 G = (0.0, 0.0, -9.81)
 
@@ -42,7 +42,7 @@ class Kinematics(unittest.TestCase):
         np.testing.assert_allclose(s.p, [0.5, 0, 0], atol=1e-12)
         np.testing.assert_allclose(s.v, [0, 0.5 * w, 0], atol=1e-12)  # w x r
         np.testing.assert_allclose(s.a, [-0.5 * w * w, 0, 0], atol=1e-12)  # centripetal
-        v, ang = km.body_twist(s)
+        _, ang = km.body_twist(s)
         np.testing.assert_allclose(ang, [0, 0, w], atol=1e-12)
 
     def test_com_offset_moves_velocity_to_origin(self):

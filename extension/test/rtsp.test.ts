@@ -7,7 +7,7 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { test } from "node:test";
 import { H264HttpClient } from "../src/http_stream";
-import { AccessUnit, codecOf, controlOf, H264Depacketizer, RtspClient, spsOf } from "../src/rtsp";
+import { type AccessUnit, codecOf, controlOf, H264Depacketizer, RtspClient, spsOf } from "../src/rtsp";
 import { isCamera, sizeFor } from "../src/view_size";
 
 let seq = 100;

@@ -1,33 +1,44 @@
 // Owns the world's lifecycle as the extension sees it: delegates runtime management to SimulatorRuntime
 // (Docker Isaac Sim, Local Python Genesis/MuJoCo/Mock, or Remote Server) and talks Control Protocol v2 over TCP.
 
-import { ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
 import { Docker } from "./docker";
-import { ensureLivoxPatterns, LivoxPatternName, missingLivoxPatterns, requiredLivoxPatterns } from "./omniperception";
+import {
+  ensureLivoxPatterns,
+  type LivoxPatternName,
+  missingLivoxPatterns,
+  requiredLivoxPatterns,
+} from "./omniperception";
 import { checkWorldRobots, readableRobots } from "./robot_root";
 import { createRuntime } from "./runtime/registry";
 import { SessionRegistry } from "./runtime/session_registry";
-import { SimulatorRuntime } from "./runtime/types";
-import { configProblems, WorldConfig } from "./settings";
+import { type SimulatorRuntime } from "./runtime/types";
+import { configProblems, type WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
 import { stripAnsi } from "./shared/streams";
 import {
-  BackendCapabilities,
-  BackendKind,
-  ContainerState,
+  type BackendCapabilities,
+  type BackendKind,
+  type ContainerState,
   DEFAULT_CAPABILITIES,
-  Robot,
-  World,
-  WorldIR,
+  type Robot,
+  type World,
+  type WorldIR,
 } from "./shared/types";
-import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
+import {
+  type InstanceSummary,
+  type Participants,
+  WorldClient,
+  type WorldEvent,
+  type WorldStatus,
+} from "./world_client";
 import { loadWorld, locateWorld } from "./world/io";
 import { assetInfos, expandWorld } from "./world/layout_expand";
 import { wire, worldKey } from "./world/wire";

@@ -52,15 +52,24 @@ line-length = 120
 src = ["world", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "W", "B", "UP", "SIM"]
+select = ["E", "F", "I", "W", "B", "UP", "SIM", "C4", "FURB", "LOG", "PERF", "PIE", "PLE", "PLW", "RET", "RUF"]
 ignore = [
-  "E501",   # long descriptive comments/messages are allowed; formatter handles code width
-  "SIM108", # ternary vs if/else readability choice
-  "UP007",  # keep Optional/Union compatibility where helpful on Python 3.9
+  "E501",    # long descriptive comments/messages are allowed; formatter handles code width
+  "PERF203", # try in a loop: one robot, view or client that fails does not stop the next
+  "PLW0108", # a lambda that looks its function up when it is called: it may be set later
+  "PLW0603", # a module's own cache
+  "RUF001",  # × and – are meant
+  "RUF002",
+  "RUF003",
+  "RUF005",  # a + [b] reads as well as [*a, b]
+  "SIM108",  # ternary vs if/else readability choice
+  "UP007",   # keep Optional/Union compatibility where helpful on Python 3.9
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["E402", "B017"]
+"tests/*" = ["E402", "B017", "RUF012"]
+# warp kernels: int(x) and float(x) make a variable that a loop may change
+"world/fw_world/**/*kernels.py" = ["RUF046", "UP018"]
 
 [tool.ruff.format]
 quote-style = "double"

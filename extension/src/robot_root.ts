@@ -8,7 +8,7 @@ import { loadRobotFolder } from "./robot_yaml";
 import { RootProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
-import { Robot, World } from "./shared/types";
+import { type Robot, type World } from "./shared/types";
 
 /** The robots root is there and others may enter it: the world mounts it at /robots, fw mounts the same folder,
  *  and robots are placed only from it. A root that is not there is made (empty), as fw's dev container makes it. */

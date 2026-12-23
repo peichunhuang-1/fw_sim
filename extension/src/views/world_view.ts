@@ -3,7 +3,7 @@
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
 import { waitingText } from "../world_client";
-import { ControllerState, WorldController } from "../world_controller";
+import { type ControllerState, type WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 class WorldTreeItem extends BaseTreeItem<WorldTreeItem> {

@@ -2,8 +2,15 @@
 // Respects BackendCapabilities.hot_edit_topology ("in_place" vs "rebuild_on_pause").
 // Nothing here imports vscode so it can be unit-tested independently.
 
-import { BackendCapabilities, DEFAULT_CAPABILITIES, World, WorldIR, WorldObject, WorldRobot } from "../shared/types";
-import { InstanceSummary } from "../world_client";
+import {
+  type BackendCapabilities,
+  DEFAULT_CAPABILITIES,
+  type World,
+  type WorldIR,
+  type WorldObject,
+  type WorldRobot,
+} from "../shared/types";
+import { type InstanceSummary } from "../world_client";
 
 export interface SyncableWorld {
   readonly state: { readonly instances: InstanceSummary[] };

@@ -305,7 +305,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     }
     case "au": {
-      if (!dec || dec.state !== "configured") return;
+      if (dec?.state !== "configured") return;
       if (waitKey && !m.key) {
         skipped++;
         return;
@@ -331,14 +331,13 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     case "camera": {
       const c = m.camera;
-      cam =
-        c && c.position
-          ? {
-              position: [c.position[0], c.position[1], c.position[2]],
-              look_at: [c.look_at[0], c.look_at[1], c.look_at[2]],
-              fov: c.fov,
-            }
-          : null;
+      cam = c?.position
+        ? {
+            position: [c.position[0], c.position[1], c.position[2]],
+            look_at: [c.look_at[0], c.look_at[1], c.look_at[2]],
+            fov: c.fov,
+          }
+        : null;
       if (!cam) grab = null;
       document.body.classList.toggle("free", Boolean(cam));
       canvas.title = cam ? HINT : "";

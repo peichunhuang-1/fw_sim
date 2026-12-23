@@ -251,12 +251,10 @@ def format_result(res: dict[str, Any]) -> str:
         f"{res['backend']}: loaded {res['objects']} objects, {res['steps']} steps ({res['seconds']} s): "
         f"{'OK' if res['ok'] else 'PROBLEMS'}"
     ]
-    for m in res["moved"]:
-        lines.append(f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}")
+    lines += [f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}" for m in res["moved"]]
     for ns, r in res.get("robots", {}).items():
         lines.append(f"  robot {ns}: at {r['position']}{' FELL' if r['fell'] else ''}")
-    for n in res.get("notes", []):
-        lines.append(f"  note: {n}")
+    lines += [f"  note: {n}" for n in res.get("notes", [])]
     if res.get("image"):
         lines.append(f"  picture: {res['image']}")
     if res.get("render_error"):

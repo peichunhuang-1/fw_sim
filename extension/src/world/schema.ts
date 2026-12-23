@@ -18,15 +18,15 @@ import {
 } from "../shared/constants";
 import { WorldError } from "../shared/errors";
 import {
-  CollisionMode,
-  LayoutEntry,
-  Vec3,
-  ViewMode,
-  World,
-  WorldLibraryDecl,
-  WorldObject,
-  WorldRobot,
-  WorldView,
+  type CollisionMode,
+  type LayoutEntry,
+  type Vec3,
+  type ViewMode,
+  type World,
+  type WorldLibraryDecl,
+  type WorldObject,
+  type WorldRobot,
+  type WorldView,
 } from "../shared/types";
 import { formatValue, isFiniteNumber, isPlainObject, parseVec3, validateNameMap } from "../shared/validation";
 import { checkLayoutEntry } from "./layout_schema";
@@ -213,7 +213,7 @@ function checkLibraries(d: Record<string, unknown>, file: string): Record<string
     }
     out[libName] = {
       source: entry.source.trim(),
-      ...(entry.ref !== undefined ? { ref: (entry.ref as string).trim() } : {}),
+      ...(entry.ref !== undefined ? { ref: entry.ref.trim() } : {}),
       scope,
     };
   }
@@ -269,7 +269,7 @@ function checkView(v: unknown, where: string): WorldView {
   }
   return {
     follow: v.follow,
-    ...(v.link !== undefined ? { link: v.link as string } : {}),
+    ...(v.link !== undefined ? { link: v.link } : {}),
     mode: mode as ViewMode,
     offset: vec(v.offset ?? FOLLOW_OFFSET, `${where}.offset`),
     look_at,

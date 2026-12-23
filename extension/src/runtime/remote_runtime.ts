@@ -1,12 +1,12 @@
 // Remote runtime: connects to an already-running fw_world server on another host/port.
 
-import { ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { effectiveAssetsRoot } from "../assets/store";
-import { WorldConfig } from "../settings";
+import { type WorldConfig } from "../settings";
 import { probeTcp } from "../shared/net";
 import { mapContainerAssetPath, mapContainerRobotYaml, mapContainerSceneFile } from "../shared/paths";
-import { AssetScope, WorldRun } from "../shared/types";
-import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
+import { type AssetScope, type WorldRun } from "../shared/types";
+import { type RuntimeEndpoint, type RuntimeInspection, type RuntimeStartInfo, type SimulatorRuntime } from "./types";
 
 export class RemoteRuntime implements SimulatorRuntime {
   readonly kind = "remote" as const;

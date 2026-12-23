@@ -2,11 +2,19 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Document, isMap, parse, parseDocument, YAMLMap } from "yaml";
+import { type Document, isMap, parse, parseDocument, YAMLMap } from "yaml";
 import { GEO_ORIGIN, WORLD_FILE } from "../shared/constants";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
-import { LayoutEntry, Vec3, World, WorldLibraryDecl, WorldObject, WorldRobot, WorldView } from "../shared/types";
+import {
+  type LayoutEntry,
+  type Vec3,
+  type World,
+  type WorldLibraryDecl,
+  type WorldObject,
+  type WorldRobot,
+  type WorldView,
+} from "../shared/types";
 import { checkWorld } from "./schema";
 
 export function loadWorld(file: string): World {

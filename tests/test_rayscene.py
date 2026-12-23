@@ -12,9 +12,9 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world import rayscene as rs  # noqa: E402
-from fw_world.core.sensor_math import rotate_many  # noqa: E402
-from fw_world.lidar import Lidar  # noqa: E402
+from fw_world import rayscene as rs
+from fw_world.core.sensor_math import rotate_many
+from fw_world.lidar import Lidar
 
 
 def volume(v, t):
@@ -79,7 +79,7 @@ class Shapes(unittest.TestCase):
         self.assertEqual(float(v[:, 0].max()), rs.PLANE_HALF)
 
     def test_mesh_fans(self):
-        v, t = rs.mesh(np.zeros((9, 3)), [4, 5], list(range(9)))
+        _, t = rs.mesh(np.zeros((9, 3)), [4, 5], list(range(9)))
         self.assertEqual(t.tolist(), [[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [4, 7, 8]])
 
     def test_merge_and_transform(self):

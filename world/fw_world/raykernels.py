@@ -79,7 +79,7 @@ def cast(
         base_o = p + wp.quat_rotate(q, origins[i])
     o = base_o
     best = rmax
-    hit = int(0)  # noqa: UP018 (explicit int type for Warp kernel)
+    hit = int(0)
     for m in range(1 - has_static, robots + 1):
         if m != skip:
             q_hit = wp.mesh_query_ray(ids[m], o, d, best)

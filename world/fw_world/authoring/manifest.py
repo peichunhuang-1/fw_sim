@@ -66,9 +66,11 @@ def check_asset(raw: dict[str, Any], where: str) -> list[str]:
         errs.append(f"{where}: placement must be one of {', '.join(PLACEMENTS)}, got {raw.get('placement')!r}")
     if raw.get("collision", "coacd") not in COLLISIONS and not isinstance(raw.get("collision"), bool):
         errs.append(f"{where}: collision must be one of {', '.join(COLLISIONS)}, got {raw.get('collision')!r}")
-    for k in ("surface_height", "mass"):
-        if k in raw and not (is_finite_number(raw[k]) and raw[k] >= 0):
-            errs.append(f"{where}: {k} must be a number of at least 0, got {raw[k]!r}")
+    errs += [
+        f"{where}: {k} must be a number of at least 0, got {raw[k]!r}"
+        for k in ("surface_height", "mass")
+        if k in raw and not (is_finite_number(raw[k]) and raw[k] >= 0)
+    ]
     if "layer" in raw and not (
         isinstance(raw["layer"], int) and not isinstance(raw["layer"], bool) and 0 <= raw["layer"] <= 9
     ):

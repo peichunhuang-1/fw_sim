@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
-import { ImageFrame, MjpegClient } from "../src/http_stream";
+import { type ImageFrame, MjpegClient } from "../src/http_stream";
 import { checkBackendImports } from "../src/runtime/env_manager";
 import { LocalProcessRuntime, resolvePythonBin } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
@@ -69,12 +69,12 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
     await client.request("remove_object", { name: "crate" });
 
     // Open HTTP multipart view and receive at least one valid PNG frame
-    const opened = (await client.request("open_view", { name: "overview", width: 160, height: 120 })) as {
+    const opened = await client.request<{
       url: string;
       transport: string;
       width: number;
       height: number;
-    };
+    }>("open_view", { name: "overview", width: 160, height: 120 });
     assert.equal(opened.transport, "mjpeg_http");
     assert.match(opened.url, /^http:\/\/127\.0\.0\.1:\d+\/stream$/);
 
@@ -97,10 +97,10 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
     await client.request("close_view", { name: "overview" });
 
     // a free view, paused: no frames while nothing changes, a stream of them while the mouse moves it
-    const free = (await client.request("open_view", { name: "orbit", width: 160, height: 120 })) as {
+    const free = await client.request<{
       url: string;
       camera: { free: boolean; position: number[] };
-    };
+    }>("open_view", { name: "orbit", width: 160, height: 120 });
     assert.deepEqual(free.camera.position, [5, 0, 2]);
     mjpeg = new MjpegClient(free.url);
     let n = 0;

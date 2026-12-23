@@ -1,8 +1,8 @@
 // "Objects" sidebar tree: lists all primitives, assets, 3D files, and recursive groups in world.yaml.
 
 import * as vscode from "vscode";
-import { WorldObject } from "../shared/types";
-import { WorldController } from "../world_controller";
+import { type WorldObject } from "../shared/types";
+import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 

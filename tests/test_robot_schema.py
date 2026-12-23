@@ -8,10 +8,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
-from fw_world import robot_schema  # noqa: E402
-from fw_world.protocol import describe_instance  # noqa: E402
-from fw_world.robot_schema import RobotError, check_robot, load_robot  # noqa: E402
-from fw_world.world_schema import GEO_ORIGIN  # noqa: E402
+from fw_world import robot_schema
+from fw_world.protocol import describe_instance
+from fw_world.robot_schema import RobotError, check_robot, load_robot
+from fw_world.world_schema import GEO_ORIGIN
 
 ROVER = os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml")
 CONTRACT = os.path.join(os.path.dirname(__file__), "fixtures", "contract.yaml")

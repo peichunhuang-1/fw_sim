@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { stringify } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
 import { execProcess } from "../shared/process";
-import { AssetScope, WorldLibraryDecl } from "../shared/types";
+import { type AssetScope, type WorldLibraryDecl } from "../shared/types";
 import { effectiveAssetsRoot, projectLibrariesDir, scopeRootDir } from "./store";
 
 export interface InstallOptions {

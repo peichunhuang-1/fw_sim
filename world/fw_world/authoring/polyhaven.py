@@ -57,7 +57,7 @@ def search(
 def gltf_files(files: dict[str, Any], resolution: str = "1k") -> tuple[str, dict[str, str]]:
     """From the API's /files/<id> answer: the .gltf's URL and its companions (bin, textures) by relative path."""
     g = files.get("gltf") or {}
-    res = g.get(resolution) or (g[sorted(g)[0]] if g else None)
+    res = g.get(resolution) or (g[min(g)] if g else None)
     if not res or "gltf" not in res:
         raise ValueError("no glTF download for it")
     main = res["gltf"]

@@ -2,7 +2,7 @@
 
 import * as vscode from "vscode";
 import { robotsDir } from "./assets_dir";
-import { DEFAULTS, WorldConfig } from "./settings";
+import { DEFAULTS, type WorldConfig } from "./settings";
 import { expandHome } from "./shared/paths";
 
 export const SECTION = "fwSim";

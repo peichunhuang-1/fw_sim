@@ -1,6 +1,6 @@
 // Tracks active simulator sessions per world folder and allocates non-overlapping control/view port ranges.
 
-import { BackendKind } from "../shared/types";
+import { type BackendKind } from "../shared/types";
 
 export interface WorldSession {
   id: string;

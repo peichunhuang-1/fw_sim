@@ -4,10 +4,10 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { findMissingLibraries, listLibraries } from "../assets/store";
-import { InstalledAsset, InstalledLibrary } from "../assets/types";
+import { type InstalledAsset, type InstalledLibrary } from "../assets/types";
 import { readConfig } from "../config";
-import { AssetScope } from "../shared/types";
-import { WorldController } from "../world_controller";
+import { type AssetScope } from "../shared/types";
+import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 

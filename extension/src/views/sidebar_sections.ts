@@ -1,12 +1,12 @@
 // Sidebar section metadata definitions (descriptions, warnings, errors, and empty-state notes).
 
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
 import { effectiveAssetsRoot } from "../assets/store";
 import { readConfig } from "../config";
 import { missingText } from "../world_client";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 
 /** One section's own provider: the seven of them are synchronous ReactiveTreeProviders. */
 export interface SectionProvider {

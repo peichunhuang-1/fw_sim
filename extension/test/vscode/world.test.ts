@@ -2,7 +2,7 @@
 // the status bar, against a real Isaac world of its own (run.ts). The dialogs are answered through
 // the extension's `ui` fields.
 import * as assert from "node:assert";
-import { ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -379,7 +379,7 @@ suite("fw sim in VS Code", () => {
       ),
     );
     const bad = items.find((i: vscode.TreeItem) => i.label === "bad1/ctl");
-    assert.ok(bad && bad.description === "refused", l.join(" | "));
+    assert.ok(bad?.description === "refused", l.join(" | "));
     assert.ok(
       labels(api.views.launches.getChildren(bad)).some((p) =>
         /mode 'lockstep', the world runs realtime for launch good1/.test(p),

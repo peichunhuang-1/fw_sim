@@ -1,6 +1,6 @@
 // WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
 
-import { CollisionMode, Vec3, World, WorldIR, WorldObject } from "../shared/types";
+import { type CollisionMode, type Vec3, type World, type WorldIR, type WorldObject } from "../shared/types";
 
 /** Resolves an object tree for WorldIR wire serialization (translating `asset:` and relative `file:` paths). */
 export function resolveObjectForWire(

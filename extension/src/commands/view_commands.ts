@@ -2,11 +2,11 @@
 
 import * as vscode from "vscode";
 import { FOLLOW_OFFSET, NAME, NAME_RULE, VIEW_FOV, VIEW_MODES } from "../shared/constants";
-import { Vec3, ViewMode, WorldView as ViewSpec } from "../shared/types";
-import { CommandRunner, ui } from "../ui/dialogs";
-import { Viewers } from "../viewer";
-import { ViewsView } from "../views/views_view";
-import { WorldController } from "../world_controller";
+import { type Vec3, type ViewMode, type WorldView as ViewSpec } from "../shared/types";
+import { type CommandRunner, ui } from "../ui/dialogs";
+import { type Viewers } from "../viewer";
+import { type ViewsView } from "../views/views_view";
+import { type WorldController } from "../world_controller";
 import { loadWorld, setEntry } from "../world/io";
 import { makeCommandRegistrar, parseVec3Input } from "./common";
 

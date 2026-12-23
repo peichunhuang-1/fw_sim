@@ -1,13 +1,13 @@
 // Watches world.yaml for edits and brings the running world in line with it, pausing it (with a warning) first.
 
 import * as vscode from "vscode";
-import { Robots } from "../robots";
+import { type Robots } from "../robots";
 import { WORLD_FILE } from "../shared/constants";
 import { errorMessage } from "../shared/format";
-import { World } from "../shared/types";
-import { CommandRunner, notifyAutoPaused } from "../ui/dialogs";
-import { ViewsView } from "../views/views_view";
-import { WorldController } from "../world_controller";
+import { type World } from "../shared/types";
+import { type CommandRunner, notifyAutoPaused } from "../ui/dialogs";
+import { type ViewsView } from "../views/views_view";
+import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "./auto_pause";
 import { loadWorld } from "./io";
 import { worldKey } from "./wire";

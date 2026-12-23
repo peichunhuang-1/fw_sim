@@ -7,10 +7,10 @@ import * as path from "node:path";
 import { listLibraries, resolveAsset } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
-import { World, WorldObject } from "../shared/types";
+import { type World, type WorldObject } from "../shared/types";
 import { loadWorld } from "./io";
 import { assetInfos, expandWorld } from "./layout_expand";
-import { Diagnostic, lintWorld } from "./lint";
+import { type Diagnostic, lintWorld } from "./lint";
 
 /** Every object, group children as parent/child. */
 export function walkObjects(

@@ -236,7 +236,7 @@ class Lockstep(ServerCase):
         topics = [t for t, _ in self.ros.log]
         self.assertEqual(topics[-2:], ["/clock", "/fw_sim/step"])
         self.assertIn("/r1/truth/base_link", topics[:-2])
-        self.assertEqual(self.last("/fw_sim/step")["sent"], {t: 1 for t in topics[:-2]})
+        self.assertEqual(self.last("/fw_sim/step")["sent"], dict.fromkeys(topics[:-2], 1))
         self.assertEqual((s.k, self.last("/clock")), (1, 10_000_000))
 
     def test_a_missing_box_is_waited_for_without_end(self):

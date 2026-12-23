@@ -1,7 +1,7 @@
 // Shared validation helpers for world.yaml, robot.yaml, and configuration parsing.
 
 import { NAME } from "./constants";
-import { Vec3 } from "./types";
+import { type Vec3 } from "./types";
 
 export const isFiniteNumber = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
 

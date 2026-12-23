@@ -93,19 +93,16 @@ def main():
     for key, want in (("proto", 1), ("op", "world"), ("ros_distro", "humble")):
         if w.get(key) != want:
             problems.append(f"/fw_sim/world: {key} is {w.get(key)!r}, want {want!r}")
-    for key in ("name", "mode", "physics_dt", "epoch", "instances"):
-        if key not in w:
-            problems.append(f"/fw_sim/world: no {key}")
+    wanted = ("name", "mode", "physics_dt", "epoch", "instances")
+    problems += [f"/fw_sim/world: no {key}" for key in wanted if key not in w]
     if args.show:
         print(json.dumps(w, indent=1))
     listed = {i.get("ns") for i in w.get("instances", [])}
-    for ns in args.instance:
-        if ns not in listed:
-            problems.append(f"/fw_sim/world: no instance {ns!r} (there are: {', '.join(sorted(listed)) or 'none'})")
+    there = ", ".join(sorted(listed)) or "none"
+    problems += [f"/fw_sim/world: no instance {ns!r} (there are: {there})" for ns in args.instance if ns not in listed]
+    wanted = ("ns", "robot", "fw_robot", "sensors", "actuators", "truth")
     for i in w.get("instances", []):
-        for key in ("ns", "robot", "fw_robot", "sensors", "actuators", "truth"):
-            if key not in i:
-                problems.append(f"/fw_sim/world: instance {i.get('ns')!r} has no {key}")
+        problems += [f"/fw_sim/world: instance {i.get('ns')!r} has no {key}" for key in wanted if key not in i]
         problems += check_hardware(i, w.get("proto_minor", 0))
     dt_ns = round(w.get("physics_dt", 0) * 1e9)
     print(

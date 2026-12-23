@@ -5,16 +5,16 @@ import * as vscode from "vscode";
 import { sanitizeId } from "../assets/installer";
 import { listLibraries } from "../assets/store";
 import { readConfig } from "../config";
-import { WorldEditor } from "../editor/world_editor";
-import { Robots } from "../robots";
+import { type WorldEditor } from "../editor/world_editor";
+import { type Robots } from "../robots";
 import { ASSET_MODEL_SUFFIXES, NAME, NAME_RULE } from "../shared/constants";
 import { toPosix } from "../shared/paths";
-import { Vec3, World, WorldObject } from "../shared/types";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
 import { loadWorld, setEntry } from "../world/io";
-import { CommandRegistrar, parseVec3Input } from "./common";
+import { type CommandRegistrar, parseVec3Input } from "./common";
 
 type PlaceKind = "box" | "cylinder" | "sphere" | "asset" | "file";
 
@@ -72,7 +72,7 @@ async function promptObjectGeometry(
       value: "1, 1, 1",
       validateInput: (v) => {
         const parsed = parseVec3Input(v);
-        return parsed && parsed.every((n) => n > 0) ? undefined : "Enter three positive numbers: sx, sy, sz";
+        return parsed?.every((n) => n > 0) ? undefined : "Enter three positive numbers: sx, sy, sz";
       },
     });
     const box = szStr ? parseVec3Input(szStr) : undefined;

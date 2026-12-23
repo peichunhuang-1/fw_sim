@@ -20,7 +20,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from world_ctl import request  # noqa: E402
+from world_ctl import request
 
 
 def main():

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The Genesis backend, on this machine: its image is 18 GB and wants a GPU, more than CI's runners have
 # (CONTRIBUTING.md). First what every backend does alike (tests/backend_contract.py), then a world end to end
-# (extension/test/backend_e2e.test.ts with FW_SIM_E2E_BACKEND=genesis). Both run in the image the extension uses
+# (extension/test/backend_e2e.ts with FW_SIM_E2E_BACKEND=genesis). Both run in the image the extension uses
 # (fw-sim-genesis:humble-<hash of its Dockerfile and requirements>, docker_runtime.ts backendImage), built here when it
 # is missing; the repo and /tmp at their own paths, the host network.
 #

@@ -2,7 +2,7 @@
 
 import type { EditorToHostMessage, HostToEditorMessage } from "../../shared/webview_protocol";
 import { byId } from "../dom";
-import { InspectorDeps, renderInspector, renderPalette } from "./inspector";
+import { type InspectorDeps, renderInspector, renderPalette } from "./inspector";
 import { bindEditorInteractions } from "./interactions";
 import { draw2d } from "./renderer_2d";
 import { draw3d } from "./renderer_3d";

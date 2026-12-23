@@ -2,13 +2,13 @@
 // the robots root mounted read-only, stop it, follow its log. Talks to the docker CLI; nothing here
 // imports vscode, so the argument building is unit-tested (test/unit.test.ts).
 
-import { ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import * as path from "node:path";
 import { IN_CONTAINER } from "./shared/constants";
-import { execProcess, ExecResult } from "./shared/process";
+import { execProcess, type ExecResult } from "./shared/process";
 import { createLineSplitter } from "./shared/streams";
-import { ContainerState, PullProgress, WorldRun } from "./shared/types";
-import { WorldConfig } from "./settings";
+import { type ContainerState, type PullProgress, type WorldRun } from "./shared/types";
+import { type WorldConfig } from "./settings";
 
 /** The container's label that says whose world it is: the world's folder on this machine. */
 export const WORLD_LABEL = "fw_sim.world";

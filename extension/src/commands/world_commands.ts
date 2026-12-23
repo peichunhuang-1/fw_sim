@@ -10,9 +10,9 @@ import { BACKEND_DESCRIPTORS } from "../runtime/registry";
 import { BACKEND_KINDS } from "../settings";
 import { LIVOX_PATTERNS, WORLD_FILE } from "../shared/constants";
 import { WorldProblem } from "../shared/errors";
-import { BackendKind } from "../shared/types";
-import { CommandRunner, ui } from "../ui/dialogs";
-import { WorldController } from "../world_controller";
+import { type BackendKind } from "../shared/types";
+import { type CommandRunner, ui } from "../ui/dialogs";
+import { type WorldController } from "../world_controller";
 import { defaultWorldText } from "../world/io";
 import { copyTemplate, worldTemplates } from "../world/templates";
 import { makeCommandRegistrar, pickWorkspaceFolder } from "./common";
@@ -171,7 +171,7 @@ export function registerWorldCommands(
       title: `Download OmniPerception LiDAR scan patterns to ${cacheDir}`,
       placeHolder: "Select Livox scan patterns to download (pre-selected: not yet cached)",
     });
-    if (!picked || !picked.length) return;
+    if (!picked?.length) return;
     const downloaded = await ctl.ensureLidarPatterns(picked.map((p) => p.pattern));
     if (downloaded.length) {
       void ui.info(`fw sim: downloaded LiDAR scan pattern(s): ${downloaded.join(", ")}`);

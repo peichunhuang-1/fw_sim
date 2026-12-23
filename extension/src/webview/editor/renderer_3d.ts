@@ -1,6 +1,6 @@
 // Pure Canvas 2D software 3D perspective projector (zero WebGL2 dependency).
 
-import { clamp, deg2rad, EditorState, getObjBBox, readCanvasTheme } from "./state";
+import { clamp, deg2rad, type EditorState, getObjBBox, readCanvasTheme } from "./state";
 
 type Projected = [number, number, number];
 
@@ -192,7 +192,7 @@ export function draw3d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     if (lp) labels.push({ x: lp[0], y: lp[1], text: name, color: isSel ? theme.labelSelected : theme.label });
   }
 
-  for (const pc of snap.layoutPieces ?? []) {
+  for (const pc of snap.layoutPieces) {
     const rgb: readonly number[] =
       Array.isArray(pc.color) && pc.color.length >= 3 ? pc.color : pc.ground ? [0.3, 0.32, 0.36] : [0.45, 0.48, 0.55];
     const height = Math.max(pc.bbox[2], 0.01);
@@ -226,7 +226,7 @@ export function draw3d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
         0.55,
         0.42,
         0.35,
-        r.yaw ?? 0,
+        r.yaw,
         [0.94, 0.58, 0.21],
         isSel ? theme.selection : defaultStroke,
       ),

@@ -3,7 +3,15 @@
 // so it is done after a change and on Refresh, and the tree shows the last listing.
 
 import * as vscode from "vscode";
-import { AssetKind, AssetStatus, assetTooltip, checkTools, describeAsset, listAssets, rootOf } from "../asset_repos";
+import {
+  type AssetKind,
+  type AssetStatus,
+  assetTooltip,
+  checkTools,
+  describeAsset,
+  listAssets,
+  rootOf,
+} from "../asset_repos";
 import { ReactiveTreeProvider } from "./base_tree";
 
 export class RepoItem extends vscode.TreeItem {

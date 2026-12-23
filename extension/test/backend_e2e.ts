@@ -8,8 +8,8 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
-import { H264HttpClient, ImageFrame, MjpegClient } from "../src/http_stream";
-import { AccessUnit } from "../src/rtsp";
+import { H264HttpClient, type ImageFrame, MjpegClient } from "../src/http_stream";
+import { type AccessUnit } from "../src/rtsp";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
 import { WorldClient } from "../src/world_client";
@@ -69,14 +69,14 @@ test(`LocalProcessRuntime + real ${NAME} backend + WorldClient + a view E2E`, as
         r2: { robot_yaml: ROVER_YAML, position: [0, 1.5, 0.15], yaw: 90 },
       },
     };
-    const reloaded = (await client.request("reload_world", { world: updatedIR })) as { instances: unknown[] };
+    const reloaded = await client.request<{ instances: unknown[] }>("reload_world", { world: updatedIR });
     assert.equal(reloaded.instances.length, 2);
 
     // Open view and receive a real rendered frame (H.264 when PyAV is installed, else JPEG/PNG fallback)
-    const opened = (await client.request("open_view", { name: "overview", width: 160, height: 120 })) as {
+    const opened = await client.request<{
       url: string;
       transport: string;
-    };
+    }>("open_view", { name: "overview", width: 160, height: 120 });
     if (opened.transport === "h264_http") {
       h264 = new H264HttpClient(opened.url);
       const gotAu = new Promise<AccessUnit>((resolve) => h264!.once("au", resolve));

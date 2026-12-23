@@ -6,7 +6,7 @@ import { escapeHtml, snapValue } from "../../shared/format";
 import type { WorldObject } from "../../shared/types";
 import type { ArrangeOp, EditorToHostMessage } from "../../shared/webview_protocol";
 import { byId, onActivate } from "../dom";
-import { EditorState, getObjBBox, hexToRgb, rgbToHex } from "./state";
+import { type EditorState, getObjBBox, hexToRgb, rgbToHex } from "./state";
 
 export interface InspectorDeps {
   inspectorEl: HTMLElement;
@@ -96,7 +96,7 @@ function renderRobotInspector(st: EditorState, name: string, deps: InspectorDeps
     `<input id="inpZ" type="number" step="0.1" value="${r.position[2]}">` +
     `</div></div>` +
     `<div class="field"><label>Yaw (°)</label>` +
-    `<input id="inpYaw" type="number" step="5" value="${r.yaw ?? 0}">` +
+    `<input id="inpYaw" type="number" step="5" value="${r.yaw}">` +
     `</div>` +
     `<button id="btnApply" class="btn primary">Apply</button>`;
   byId<HTMLButtonElement>("btnApply").addEventListener("click", () => {
@@ -186,7 +186,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     .join("");
   const staticByDefault = snap.assets.find((a) => a.ref === o.asset)?.static ?? true;
   const isStatic = o.static ?? staticByDefault;
-  const probs = snap.problems?.[name] ?? [];
+  const probs = snap.problems[name] ?? [];
   const probHtml = probs.length
     ? `<div class="problem-list">${probs
         .map(

@@ -13,8 +13,8 @@ import { createRuntime } from "../src/runtime/registry";
 import { RemoteRuntime } from "../src/runtime/remote_runtime";
 import { SessionRegistry } from "../src/runtime/session_registry";
 import { DEFAULTS } from "../src/settings";
-import { BackendCapabilities, DEFAULT_CAPABILITIES, World, WorldIR } from "../src/shared/types";
-import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
+import { type BackendCapabilities, DEFAULT_CAPABILITIES, type World, type WorldIR } from "../src/shared/types";
+import { syncWorldToRunning, type SyncableWorld } from "../src/world/world_sync";
 
 test("DockerIsaacRuntime maps robot.yaml to /robots/<name>/robot.yaml", () => {
   const rt = new DockerIsaacRuntime();

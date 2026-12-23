@@ -6,8 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
-from fw_world import protocol  # noqa: E402
-from fw_world.robot_schema import FW_ROBOT_SUPPORTED, check_robot  # noqa: E402
+from fw_world import protocol
+from fw_world.robot_schema import FW_ROBOT_SUPPORTED, check_robot
 
 
 def robot(sensors, version=1):

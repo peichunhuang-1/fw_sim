@@ -5,8 +5,8 @@ import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
 import { errorMessage } from "../shared/format";
-import { CheckResult, checkWorldFile, problemLine } from "./check";
-import { Diagnostic } from "./lint";
+import { type CheckResult, checkWorldFile, problemLine } from "./check";
+import { type Diagnostic } from "./lint";
 
 const SEVERITY: Record<Diagnostic["severity"], vscode.DiagnosticSeverity> = {
   error: vscode.DiagnosticSeverity.Error,

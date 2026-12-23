@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import * as http from "node:http";
-import * as net from "node:net";
+import type * as net from "node:net";
 import { after, afterEach, before, beforeEach, mock, test } from "node:test";
 import { Viewers } from "../src/viewer";
 import type { WorldController } from "../src/world_controller";
-import { FakePanel, panels } from "./vscode_stub";
+import { type FakePanel, panels } from "./vscode_stub";
 
 const wait = setTimeout; // the real one: the viewer's is the tests' to move
 async function until(what: string, f: () => boolean) {

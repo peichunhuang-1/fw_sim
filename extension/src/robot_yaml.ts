@@ -25,7 +25,7 @@ import {
 } from "./shared/constants";
 import { RobotError } from "./shared/errors";
 import { errorMessage } from "./shared/format";
-import { HardwareEntry, Robot, RobotEntry } from "./shared/types";
+import { type HardwareEntry, type Robot, type RobotEntry } from "./shared/types";
 import { formatValue, isFiniteNumber, isPlainObject } from "./shared/validation";
 
 type Entry = RobotEntry;
@@ -317,8 +317,8 @@ export function checkHardware(section: unknown, file = "robot.yaml"): Record<str
       throw new RobotError(`${where}: value must be a number, a bool, a string or a list of numbers`);
     }
     out[n] = {
-      value: v as HardwareEntry["value"],
-      ...(unit !== undefined && unit !== null ? { unit: unit as string } : {}),
+      value: v,
+      ...(unit !== undefined && unit !== null ? { unit: unit } : {}),
       ...("doc" in e ? { doc: e.doc as string } : {}),
     };
   }

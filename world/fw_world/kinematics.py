@@ -77,7 +77,7 @@ class FrameState:
     """One frame at one instant, in the world: pose, velocity of the frame's origin, and (when
     accelerations were given) the origin's acceleration."""
 
-    __slots__ = ("p", "q", "v", "w", "a", "alpha")
+    __slots__ = ("a", "alpha", "p", "q", "v", "w")
 
     def __init__(
         self,

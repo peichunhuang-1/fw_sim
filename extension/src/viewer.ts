@@ -7,10 +7,10 @@
 
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
-import { H264HttpClient, ImageFrame, MjpegClient } from "./http_stream";
-import { AccessUnit, RtspClient } from "./rtsp";
+import { H264HttpClient, type ImageFrame, MjpegClient } from "./http_stream";
+import { type AccessUnit, RtspClient } from "./rtsp";
 import { errorMessage } from "./shared/format";
-import { StreamTransportKind } from "./shared/types";
+import { type StreamTransportKind } from "./shared/types";
 import { createNonce } from "./shared/webview_html";
 import type { HostToViewerMessage, ViewCamera, ViewerStats, ViewerToHostMessage } from "./shared/webview_protocol";
 import { viewerPage } from "./viewer_page";

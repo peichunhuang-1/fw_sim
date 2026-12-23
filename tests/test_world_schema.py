@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
-from fw_world.world_schema import GEO_ORIGIN, check_geo_origin, world_spec  # noqa: E402
+from fw_world.world_schema import GEO_ORIGIN, check_geo_origin, world_spec
 
 
 class World(unittest.TestCase):

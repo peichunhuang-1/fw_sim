@@ -8,7 +8,7 @@ import importScript from "webview:import";
 import { errorMessage, escapeHtml } from "../shared/format";
 import { createNonce, safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "../shared/webview_html";
 import type { HostToImportMessage, ImportToHostMessage, InspectResult } from "../shared/webview_protocol";
-import { ImportChoice } from "./import_args";
+import { type ImportChoice } from "./import_args";
 
 /** Shows the dialog; resolves with the choice, or undefined when closed. reinspect redraws the views with another up / unit. */
 export function showImportPanel(

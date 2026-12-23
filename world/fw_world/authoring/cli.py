@@ -70,8 +70,7 @@ def fmt_check(res: dict[str, Any]) -> str:
         f" ({res.get('objects', '?')} objects, {res.get('robots', '?')} robots)"
     ]
     for key in ("errors", "warnings", "info"):
-        for d in res.get(key, []):
-            lines.append(f"  {d['severity']:7s} {d['code']:14s} {d['message']}")
+        lines += [f"  {d['severity']:7s} {d['code']:14s} {d['message']}" for d in res.get(key, [])]
     return "\n".join(lines)
 
 

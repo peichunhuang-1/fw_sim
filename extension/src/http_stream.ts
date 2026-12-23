@@ -3,7 +3,7 @@
 
 import { EventEmitter } from "node:events";
 import * as http from "node:http";
-import { AccessUnit } from "./rtsp";
+import { type AccessUnit } from "./rtsp";
 
 /** Plays one http:// URL. Events: the frames (the subclass's), and "close" (why: undefined when close() was called). */
 abstract class HttpStreamClient extends EventEmitter {

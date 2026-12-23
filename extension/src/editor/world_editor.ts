@@ -4,9 +4,9 @@
 
 import * as vscode from "vscode";
 import { readConfig } from "../config";
-import { Robots } from "../robots";
+import { type Robots } from "../robots";
 import { errorMessage, roundNum } from "../shared/format";
-import { Vec3 } from "../shared/types";
+import { type Vec3 } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
 import {
   EDITOR_COMMANDS,
@@ -15,7 +15,7 @@ import {
   type SelectionRef,
 } from "../shared/webview_protocol";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
 import { loadWorld } from "../world/io";
 import {
@@ -28,7 +28,7 @@ import {
   snapToWall,
   wallSegments,
 } from "./editor_geometry";
-import { EditorHistory, EditorSceneState } from "./editor_history";
+import { EditorHistory, type EditorSceneState } from "./editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
 

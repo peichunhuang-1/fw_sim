@@ -5,13 +5,13 @@ import * as fs from "node:fs";
 import { isMap, parseDocument, YAMLMap } from "yaml";
 import { listLibraries } from "../assets/store";
 import { WorldError } from "../shared/errors";
-import { Vec3, World, WorldObject } from "../shared/types";
-import { EditorAssetSummary, EditorProblem, EditorSnapshot } from "../shared/webview_protocol";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
+import { type EditorAssetSummary, type EditorProblem, type EditorSnapshot } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
 import { forYaml } from "../world/io";
 import { checkWorld } from "../world/schema";
 import { DEFAULT_OBJECT_BBOX, estimateObjectBBox, expandWorldPieces } from "./editor_geometry";
-import { EditorSceneState } from "./editor_history";
+import { type EditorSceneState } from "./editor_history";
 
 /** Builds a serializable snapshot for the World Editor webview from World + installed libraries. */
 export function buildEditorSnapshot(
@@ -38,8 +38,8 @@ export function buildEditorSnapshot(
         category: a.manifest.category,
         scope: lib.scope,
         bbox,
-        static: a.manifest.static ?? true,
-        ...(a.manifest.placement ? { placement: a.manifest.placement } : {}),
+        static: a.manifest.static,
+        placement: a.manifest.placement,
       });
     }
   }

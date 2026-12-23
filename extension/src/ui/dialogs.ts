@@ -3,7 +3,7 @@
 import * as vscode from "vscode";
 import { RootProblem, WorldProblem } from "../shared/errors";
 import { errorMessage } from "../shared/format";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 
 /** The dialogs the commands open: mutable fields so the VS Code tests (test/vscode) can answer them. */
 export const ui = {

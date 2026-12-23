@@ -164,7 +164,7 @@ class ImportTest(unittest.TestCase):
         subsets = UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(st.GetPrimAtPath("/Asset/mesh")))
         self.assertEqual(len(subsets), 2)
         # reading it back gives the same size and colours
-        m, info = load(d / "model.usdc")
+        m, _ = load(d / "model.usdc")
         np.testing.assert_allclose(m.size, [1.05, 0.21, 2.1], atol=1e-4)
         self.assertLess(knob_dir(m)[1], -0.05)
         # the glTF is standard: Y up again
@@ -509,7 +509,7 @@ class McpTest(unittest.TestCase):
         info, pic = m.asset_inspect(str(self.glb))
         self.assertEqual(json.loads(info)["up"], "Y")
         self.assertTrue(Path(pic.path).exists())
-        res, views = m.asset_import(
+        res, _ = m.asset_import(
             str(self.glb),
             str(w),
             front="+X",

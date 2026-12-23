@@ -1,9 +1,15 @@
 // SimulatorRuntime abstraction: decouples WorldController from Docker / Isaac Sim.
 // Nothing here imports vscode so every runtime can be unit-tested in plain Node.
 
-import { ChildProcess } from "node:child_process";
-import { WorldConfig } from "../settings";
-import { AssetScope, BackendKind, ContainerState, PullProgress, WorldRun } from "../shared/types";
+import { type ChildProcess } from "node:child_process";
+import { type WorldConfig } from "../settings";
+import {
+  type AssetScope,
+  type BackendKind,
+  type ContainerState,
+  type PullProgress,
+  type WorldRun,
+} from "../shared/types";
 
 export interface RuntimeEndpoint {
   host: string;

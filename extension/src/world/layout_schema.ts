@@ -2,7 +2,7 @@
 
 import { ASSET_REF } from "../shared/constants";
 import { WorldError } from "../shared/errors";
-import { DoorSpec, LayoutEntry, LayoutItem, Vec2, WorldObject } from "../shared/types";
+import { type DoorSpec, type LayoutEntry, type LayoutItem, type Vec2, type WorldObject } from "../shared/types";
 import { formatValue, isFiniteNumber, isPlainObject } from "../shared/validation";
 
 const err = (msg: string) => new WorldError(msg);

@@ -12,7 +12,7 @@
 import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
 import { listLibraries, resolveAsset } from "../assets/store";
-import { InstalledAsset } from "../assets/types";
+import { type InstalledAsset } from "../assets/types";
 import { errorMessage } from "../shared/format";
 import { checkWorldFile, walkObjects } from "../world/check";
 import { loadWorld, setEntry } from "../world/io";
@@ -60,7 +60,7 @@ export function assetEntry(a: InstalledAsset) {
     collision: m.collision ?? null,
     static: m.static,
     version: m.version,
-    models: Object.fromEntries(Object.entries(m.models).map(([k, v]) => [k, path.resolve(a.assetDir, v as string)])),
+    models: Object.fromEntries(Object.entries(m.models).map(([k, v]) => [k, path.resolve(a.assetDir, v)])),
     thumbnail: m.thumbnail ?? null,
     views: m.views ?? null,
     license: m.license ?? null,

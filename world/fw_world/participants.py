@@ -10,22 +10,35 @@ reason is kept so the extension can show it.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import protocol
 
 GONE_AFTER_S = 3.0
+BoxKey = tuple[Any, Any]  # (launch, box)
+
+
+@dataclass
+class Launch:
+    """One fw launch, by its boxes' names."""
+
+    ns: Any = None
+    boxes: set[Any] = field(default_factory=set)  # all of them, as its hellos say
+    joined: set[Any] = field(default_factory=set)  # those taking part now
+    left: set[Any] = field(default_factory=set)  # those that took part and ended
+
+    @property
+    def missing(self) -> set[Any]:
+        return self.boxes - self.joined
 
 
 class Participants:
     def __init__(self) -> None:
-        # launch -> {"boxes": set, "joined": set, "left": set (joined once, then ended), "ns": str}
-        self.launches: dict[Any, dict[str, Any]] = {}
+        self.launches: dict[Any, Launch] = {}
         self.anew: Any = None  # the launch that took the place of one that ended without a bye (supersede)
-        self.nodes: dict[tuple[Any, Any], list[Any]] = {}  # (launch, box) -> [node, last time seen in the graph]
-        self.refused: dict[
-            tuple[Any, Any], dict[str, Any]
-        ] = {}  # (launch, box) -> {"node":..., "ns":..., "problems": [...]}
+        self.nodes: dict[BoxKey, tuple[str, float]] = {}  # its node, and when the ROS graph last had it
+        self.refused: dict[BoxKey, dict[str, Any]] = {}  # {"node", "ns", "problems": [...]}, as the extension gets it
 
     def hello(self, m: dict[str, Any], mode: str, namespaces: set[str], now: float) -> str | None:
         """Handle a hello or bye. Returns a line for the log, or None when nothing changed."""
@@ -33,7 +46,7 @@ class Participants:
         key = (launch, box)
         if m.get("op") == "bye":
             self.refused.pop(key, None)
-            if launch in self.launches and box in self.launches[launch]["joined"]:
+            if launch in self.launches and box in self.launches[launch].joined:
                 self.drop(key, left=True)
                 return f"bye from {launch}/{box}"
             return None
@@ -48,13 +61,13 @@ class Participants:
             self.drop(key)
             return f"hello from {launch}/{box} refused: " + "; ".join(problems)
         self.refused.pop(key, None)
-        info = self.launches.setdefault(launch, {"boxes": set(), "joined": set(), "left": set(), "ns": m.get("ns")})
-        info["boxes"] |= set(m.get("boxes") or [box])
-        info["joined"].add(box)
-        info["left"].discard(box)
+        info = self.launches.setdefault(launch, Launch(ns=m.get("ns")))
+        info.boxes |= set(m.get("boxes") or [box])
+        info.joined.add(box)
+        info.left.discard(box)
         if m.get("node"):
-            self.nodes[key] = [m["node"], now]
-        return f"hello from {launch}/{box} ({len(info['joined'])}/{len(info['boxes'])} of its launch)"
+            self.nodes[key] = (m["node"], now)
+        return f"hello from {launch}/{box} ({len(info.joined)}/{len(info.boxes)} of its launch)"
 
     def takes_mode(self, m: dict[str, Any], mode: str) -> str | None:
         """The mode a hello asks a world in `mode` to switch to, or None. The world runs in the mode of the fw launch
@@ -72,7 +85,7 @@ class Participants:
         launch, node = m.get("launch"), m.get("node")
         if m.get("op") != "hello" or not node:
             return []
-        old = [key for key, seen in self.nodes.items() if seen[0] == node and key[0] != launch]
+        old = [key for key, (its, _) in self.nodes.items() if its == node and key[0] != launch]
         for key in old:
             self.drop(key, left=True)
         if old:
@@ -85,32 +98,32 @@ class Participants:
         """True once, when the launch that superseded another takes part alone and complete: a lockstep world, which
         never left lockstep in between, is then reset, so that this launch too starts from step 0."""
         info = self.launches.get(self.anew)
-        if self.anew is None or not info or len(self.launches) > 1 or info["boxes"] - info["joined"]:
+        if self.anew is None or not info or len(self.launches) > 1 or info.missing:
             return False
         self.anew = None
         return True
 
-    def drop(self, key: tuple[Any, Any], left: bool = False) -> None:
+    def drop(self, key: BoxKey, left: bool = False) -> None:
         """left: the box took part and ended (a bye, or its node is gone), rather than being refused."""
         launch, box = key
         info = self.launches.get(launch)
         if info:
             if left:
-                info["left"].add(box)
-            info["joined"].discard(box)
-            if not info["joined"]:
+                info.left.add(box)
+            info.joined.discard(box)
+            if not info.joined:
                 del self.launches[launch]
         self.nodes.pop(key, None)
 
     def prune(self, present: set[str], now: float) -> list[str]:
         """Drop boxes whose node has been out of the ROS graph for GONE_AFTER_S. Returns log lines."""
         out: list[str] = []
-        for key, seen in list(self.nodes.items()):
-            if seen[0] in present:
-                seen[1] = now
-            elif now - seen[1] > GONE_AFTER_S:
+        for key, (node, seen) in list(self.nodes.items()):
+            if node in present:
+                self.nodes[key] = (node, now)
+            elif now - seen > GONE_AFTER_S:
                 self.drop(key, left=True)
-                out.append(f"{key[0]}/{key[1]}: node {seen[0]} is gone; no longer waiting for it")
+                out.append(f"{key[0]}/{key[1]}: node {node} is gone; no longer waiting for it")
         for key, r in list(self.refused.items()):  # a refused box that went away is not news
             if r.get("node") and r["node"] not in present:
                 del self.refused[key]
@@ -120,19 +133,19 @@ class Participants:
         """An instance went away or the mode changed: boxes that no longer fit are refused."""
         out: list[str] = []
         for launch, info in list(self.launches.items()):
-            m = {"ros_distro": protocol.ROS_DISTRO, "mode": mode, "ns": info["ns"]}
+            m = {"ros_distro": protocol.ROS_DISTRO, "mode": mode, "ns": info.ns}
             problems = protocol.hello_problems(m, mode, namespaces)
             if problems:
-                for box in list(info["joined"]):
-                    node = (self.nodes.get((launch, box)) or [None])[0]
-                    self.refused[(launch, box)] = {"node": node, "ns": info["ns"], "problems": problems}
+                for box in list(info.joined):
+                    node, _ = self.nodes.get((launch, box), (None, 0.0))
+                    self.refused[(launch, box)] = {"node": node, "ns": info.ns, "problems": problems}
                     self.drop((launch, box))
                     out.append(f"{launch}/{box}: " + "; ".join(problems))
         return out
 
-    def keys(self) -> set[tuple[str, str]]:
-        """The (launch, box) taking part now: those reset and lockstep wait for."""
-        return {(launch, box) for launch, info in self.launches.items() for box in info["joined"]}
+    def keys(self) -> set[BoxKey]:
+        """The boxes taking part now: those reset and lockstep wait for."""
+        return {(launch, box) for launch, info in self.launches.items() for box in info.joined}
 
     def snapshot(self) -> dict[str, list[dict[str, Any]]]:
         """For the extension: every launch with its boxes, and the refused hellos."""
@@ -140,11 +153,11 @@ class Participants:
             "launches": [
                 {
                     "launch": launch,
-                    "ns": info["ns"],
-                    "boxes": sorted(info["boxes"]),
-                    "joined": sorted(info["joined"]),
-                    "missing": sorted(info["boxes"] - info["joined"]),
-                    "left": sorted(info["left"]),  # of the missing: said hello, then ended
+                    "ns": info.ns,
+                    "boxes": sorted(info.boxes),
+                    "joined": sorted(info.joined),
+                    "missing": sorted(info.missing),
+                    "left": sorted(info.left),  # of the missing: said hello, then ended
                 }
                 for launch, info in sorted(self.launches.items())
             ],

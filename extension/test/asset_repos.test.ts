@@ -41,7 +41,7 @@ try {
   lfs = false;
   console.log("# git-lfs is not installed: the assets engine's tests are skipped");
 }
-const it = (name: string, f: () => Promise<void>) => test(name, { skip: !lfs }, f);
+const it = (name: string, f: () => Promise<void>) => void test(name, { skip: !lfs }, f);
 
 const MESH = Buffer.from("solid mesh\n" + "x".repeat(4096) + "\nendsolid\n");
 

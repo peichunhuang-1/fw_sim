@@ -6,8 +6,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { errorMessage } from "../shared/format";
-import { execProcess, ExecResult } from "../shared/process";
-import { BackendKind, PullProgress } from "../shared/types";
+import { execProcess, type ExecResult } from "../shared/process";
+import { type BackendKind, type PullProgress } from "../shared/types";
 
 export type LocalBackendKind = Exclude<BackendKind, "isaac" | "remote">;
 /** A managed environment: a local backend's, or the world authoring tools' (fw-sim CLI / MCP server). */

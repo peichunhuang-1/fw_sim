@@ -47,7 +47,7 @@ def new_world(folder: str | Path, *, template: str = "empty", name: str | None =
             shutil.copy2(item, target)
     world = dest / "world.yaml"
     wname = re.sub(r"[^A-Za-z0-9_ -]", "", name or dest.name) or template
-    text = re.sub(r"^name: .*$", f"name: {wname}", world.read_text(), count=1, flags=re.M)
+    text = re.sub(r"^name: .*$", f"name: {wname}", world.read_text(), count=1, flags=re.MULTILINE)
     world.write_text(text)
     return {
         "world": str(world),

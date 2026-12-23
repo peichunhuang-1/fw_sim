@@ -16,9 +16,9 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
-from fw_world import lidar_patterns as lp  # noqa: E402
-from fw_world import omniperception_store as store  # noqa: E402
-from fw_world import robot_schema  # noqa: E402
+from fw_world import lidar_patterns as lp
+from fw_world import omniperception_store as store
+from fw_world import robot_schema
 
 
 def _make_fake_scan_npy(path: Path, n: int = 50) -> np.ndarray:

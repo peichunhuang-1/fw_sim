@@ -5,7 +5,8 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world.coordination import LockstepGate, ResetWait  # noqa: E402
+from fw_world.coordination import LockstepGate, ResetWait
+from fw_world.participants import Launch
 
 BOXES = {("L", "sense"), ("L", "ctl")}
 
@@ -70,7 +71,7 @@ class Reset(unittest.TestCase):
         self.assertEqual(r.check(set(), {}, now=0), (True, []))
 
 
-L1 = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense", "ctl"}}}
+L1 = {"L": Launch("r1", boxes={"sense", "ctl"}, joined={"sense", "ctl"})}
 
 
 def done(box, k, **kw):
@@ -81,7 +82,7 @@ class Lockstep(unittest.TestCase):
     def test_waits_for_hello_and_dones(self):
         g = LockstepGate()
         self.assertEqual(g.blockers({}, 0, {}), ["no fw box has said hello"])
-        half = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense"}}}
+        half = {"L": Launch("r1", boxes={"sense", "ctl"}, joined={"sense"})}
         self.assertTrue(any("no hello yet from ctl" in b for b in g.blockers(half, 0, {})))
         g.stepped(0)
         g.on_done(done("sense", 0), 0)

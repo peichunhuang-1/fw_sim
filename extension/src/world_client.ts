@@ -2,10 +2,10 @@
 // Requests carry an id and get one reply; the world also pushes events (log, world, tick).
 
 import { EventEmitter } from "node:events";
-import * as net from "node:net";
+import type * as net from "node:net";
 import { errorMessage } from "./shared/format";
 import { connectTcp } from "./shared/net";
-import { BackendCapabilities, StreamTransportKind, Vec3, WorldObject } from "./shared/types";
+import { type BackendCapabilities, type StreamTransportKind, type Vec3, type WorldObject } from "./shared/types";
 
 export interface InstanceSummary {
   ns: string;

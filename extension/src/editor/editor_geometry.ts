@@ -3,10 +3,10 @@
 
 import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
-import { LayoutEntry, Vec3, World, WorldObject } from "../shared/types";
-import { ArrangeOp, LayoutPiece, PrimitivePaletteKind } from "../shared/webview_protocol";
+import { type LayoutEntry, type Vec3, type World, type WorldObject } from "../shared/types";
+import { type ArrangeOp, type LayoutPiece, type PrimitivePaletteKind } from "../shared/webview_protocol";
 import { assetInfos, expandWorld } from "../world/layout_expand";
-import { EditorSceneState } from "./editor_history";
+import { type EditorSceneState } from "./editor_history";
 
 export const DEFAULT_OBJECT_BBOX: Vec3 = [0.8, 0.8, 0.8];
 

@@ -3,7 +3,7 @@
 import {
   colorCss,
   deg2rad,
-  EditorState,
+  type EditorState,
   getObjBBox,
   handlePos2d,
   readCanvasTheme,
@@ -66,7 +66,7 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
   if (!snap) return;
 
   // Layout pieces (roads, rows, rooms): drawn, not picked; ground pieces under the rest
-  const pieces = (snap.layoutPieces ?? []).slice().sort((a, b) => (b.ground ? 1 : 0) - (a.ground ? 1 : 0));
+  const pieces = snap.layoutPieces.slice().sort((a, b) => (b.ground ? 1 : 0) - (a.ground ? 1 : 0));
   const labelled = new Set<string>();
   for (const pc of pieces) {
     const [sx, sy] = worldToScreen(canvas, st.cam2d, pc.position[0], pc.position[1]);
@@ -118,7 +118,7 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
 
     ctx.globalAlpha = 1;
     const isExtra = st.extra.includes(name);
-    const probs = snap.problems?.[name] ?? [];
+    const probs = snap.problems[name] ?? [];
     const bad = probs.some((p) => p.severity === "error")
       ? "#f14c4c"
       : probs.some((p) => p.severity === "warning")
@@ -189,7 +189,7 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     const rad = Math.max(10, 0.3 * st.cam2d.ppm);
     ctx.save();
     ctx.translate(sx, sy);
-    ctx.rotate(-deg2rad(r.yaw ?? 0));
+    ctx.rotate(-deg2rad(r.yaw));
     ctx.fillStyle = "#f09436";
     ctx.beginPath();
     ctx.arc(0, 0, rad, 0, Math.PI * 2);
@@ -214,7 +214,7 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     ctx.textAlign = "left";
 
     if (isSel) {
-      const [hx, hy] = handlePos2d(canvas, st.cam2d, r.position, r.yaw ?? 0, 0.35);
+      const [hx, hy] = handlePos2d(canvas, st.cam2d, r.position, r.yaw, 0.35);
       ctx.strokeStyle = theme.selectionSoft;
       ctx.lineWidth = 1.5;
       ctx.beginPath();

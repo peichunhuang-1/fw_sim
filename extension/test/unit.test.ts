@@ -25,10 +25,10 @@ import {
   requiredLivoxPatterns,
   scanModeFilePath,
 } from "../src/omniperception";
-import { configProblems, DEFAULTS, WorldConfig } from "../src/settings";
+import { configProblems, DEFAULTS, type WorldConfig } from "../src/settings";
 import { expandHome } from "../src/shared/paths";
 import { createLineSplitter, stripAnsi } from "../src/shared/streams";
-import { Robot } from "../src/shared/types";
+import { type Robot } from "../src/shared/types";
 
 const config: WorldConfig = {
   ...DEFAULTS,

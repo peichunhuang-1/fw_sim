@@ -23,7 +23,7 @@ class RtspError(Exception):
 def receive(url, seconds, connect_s=10.0, describe_s=10.0):
     """Plays url for `seconds`. Returns {"sdp", "aus": [(arrival s, bytes, NAL types, rtp ts)]}."""
     rest = url[len("rtsp://") :]
-    hostport, _, path = rest.partition("/")
+    hostport, _, _ = rest.partition("/")
     host, _, port = hostport.partition(":")
     s = socket.create_connection((host, int(port or 554)), timeout=connect_s)
     if s.getsockname() == s.getpeername():

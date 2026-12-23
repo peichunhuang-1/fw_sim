@@ -16,11 +16,11 @@ import {
   snapToWall,
   wallSegments,
 } from "../src/editor/editor_geometry";
-import { EditorHistory, EditorSceneState } from "../src/editor/editor_history";
+import { EditorHistory, type EditorSceneState } from "../src/editor/editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot } from "../src/editor/editor_model";
 import { worldEditorPage } from "../src/editor/editor_page";
 import { snapValue } from "../src/shared/format";
-import { DEFAULT_CAPABILITIES, Vec3, WorldObject } from "../src/shared/types";
+import { DEFAULT_CAPABILITIES, type Vec3, type WorldObject } from "../src/shared/types";
 import { defaultWorldText, loadWorld } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
 
@@ -43,15 +43,15 @@ test("EditorHistory supports undo, redo, branch reset, and bounded capacity", ()
   assert.deepEqual(u1?.objects.a.position, [2, 0, 0.5]);
   assert.equal(hist.canRedo, true);
 
-  const u2 = hist.undo(u1!);
+  const u2 = hist.undo(u1);
   assert.deepEqual(u2?.objects.a.position, [1, 0, 0.5]);
   assert.equal(hist.canUndo, false); // s0 was evicted by capacity=2
 
-  const r1 = hist.redo(u2!);
+  const r1 = hist.redo(u2);
   assert.deepEqual(r1?.objects.a.position, [2, 0, 0.5]);
 
   // New mutation clears redo branch
-  hist.record(r1!);
+  hist.record(r1);
   assert.equal(hist.canRedo, false);
 });
 

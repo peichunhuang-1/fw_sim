@@ -34,7 +34,7 @@ def main():
                 skipped.append(f"{mod.name} ({top})")
         except SystemExit as e:
             skipped.append(f"{mod.name} (exits at import: {e.code})")
-        except Exception as e:  # noqa: BLE001 - any error at import is what this looks for
+        except Exception as e:
             failed.append(f"{mod.name}: {type(e).__name__}: {e}")
     for f in failed:
         print(f"FAIL {f}")

@@ -5,7 +5,7 @@
 // Positions: a primitive's is its centre; an asset's is its base: imported assets (fw-sim asset import) are centred
 // in x/y with their base at z = 0, so their box is [-x/2, x/2] x [-y/2, y/2] x [0, z] about it (spec/conventions.md).
 
-import { Vec3, World, WorldObject } from "../shared/types";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
 
 export type Severity = "error" | "warning" | "info";
 
