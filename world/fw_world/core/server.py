@@ -10,8 +10,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, fields
 from functools import partial
@@ -128,6 +130,8 @@ class WorldServer(ABC):
 
     def __init__(self, scene: PhysicsEngine, world: dict[str, Any], config: ServerConfig, ros: Any) -> None:
         """`scene` was started with `world` (world_schema.world_spec)."""
+        self._thread = threading.get_ident()  # the one that runs the loop
+        self._unsaid: deque[tuple[str, str]] = deque()  # what others logged: (text, level)
         self.scene, self.cfg, self.ros = scene, config, ros
         scene.log = self.log
         self.name = str(world["name"])
@@ -172,11 +176,18 @@ class WorldServer(ABC):
     def rebind(self) -> None:
         """Robots or objects were added, moved or removed: the sensors and topics follow."""
 
+    def settle(self) -> None:  # noqa: B027  not every simulator does anything beside the steps
+        """Until everything of the steps so far is published and shown: before the scene changes other than by a step,
+        and before anybody hears that the epoch is over."""
+
     def running(self) -> bool:
         return not self.quit
 
     # -- log and topics ----------------------------------------------------------------------------
     def log(self, text: str, level: str = "info") -> None:
+        if threading.get_ident() != self._thread:  # the control channel is the loop's
+            self._unsaid.append((text, level))
+            return
         line = f"[fw_sim t={self.t_ns / 1e9:.3f}s k={self.k} epoch={self.epoch}] {text}"
         print(line, flush=True)
         self.control.broadcast({"event": "log", "level": level, "text": line})
@@ -346,6 +357,7 @@ class WorldServer(ABC):
     def begin_reset(self) -> None:
         if self.reset_wait.pending:
             return
+        self.settle()
         self.epoch += 1
         self.participants.untold.clear()  # those that take part now hear of it
         self.reset_wait.begin(self.epoch, time.monotonic())
@@ -371,6 +383,7 @@ class WorldServer(ABC):
     def start_epoch(self, announce: bool = True) -> None:
         """The scene as it was placed, the clock at 0. `announce`: the boxes were told of the reset, so they are told of
         its start."""
+        self.settle()
         self.reset_scene()
         for t in self.topics.values():
             t.reset()
@@ -395,8 +408,10 @@ class WorldServer(ABC):
         run: Callable[[dict[str, Any]], dict[str, Any]] | None = getattr(self, f"cmd_{cmd}", None)
         if run is None:
             raise ValueError(f"unknown command {cmd!r}")
-        if cmd in EDITS and not self.paused:
-            raise ValueError("the world changes only while it is paused (or stopped): pause it first")
+        if cmd in EDITS:
+            if not self.paused:
+                raise ValueError("the world changes only while it is paused (or stopped): pause it first")
+            self.settle()
         return run(req)
 
     @staticmethod
@@ -589,6 +604,7 @@ class WorldServer(ABC):
         )
 
     def run(self) -> None:
+        self._thread = threading.get_ident()
         self.open()
         while self.running():
             self.turn()
@@ -605,6 +621,8 @@ class WorldServer(ABC):
 
     def turn(self) -> None:
         """One turn of the loop: what came in, then a step when it is time for one."""
+        while self._unsaid:
+            self.log(*self._unsaid.popleft())
         self.ros.spin_once()
         self.control.poll(self.handle)
         now = time.monotonic()
@@ -634,6 +652,7 @@ class WorldServer(ABC):
             self._next_wall = time.monotonic()
 
     def close(self) -> None:
+        self.settle()
         self.views.close_all()
         for t in self.topics.values():
             t.close()

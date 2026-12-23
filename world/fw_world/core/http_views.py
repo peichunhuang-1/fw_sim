@@ -1,5 +1,5 @@
-"""The views of a world that runs a `SimBackend`: rendered by the backend on the stepping thread, encoded and streamed
-over HTTP by a thread of their own (frame_streamer.py).
+"""The views of a world that runs a `SimBackend`: rendered by the backend (renderer.py), encoded and streamed over HTTP by
+a thread of their own (frame_streamer.py).
 
 A spectator renders at the pacer's rate (in realtime with robot cameras, on a whole multiple of their render grid). A
 robot's camera or depth shows the very images its sensor takes, depth in false colour.
@@ -8,12 +8,15 @@ robot's camera or depth shows the very images its sensor takes, depth in false c
 from __future__ import annotations
 
 import time
+from concurrent.futures import Future
+from functools import partial
 from typing import Any
 
 from .encoders import h264_available
 from .frame_streamer import FrameStreamServer
 from .interfaces import SensorFrame
 from .sensor_math import DepthColorizer
+from .sensor_sampler import PerceptionSensor
 from .view_math import DRAG_EVERY_S, IDLE_EVERY_S, SimRate, realtime_grid_rate
 from .views import OpenView, Views
 
@@ -23,8 +26,9 @@ class HttpView(OpenView):
         super().__init__(name, kind, width, height)
         self.server = server
         self.render_s = 0.0
-        self.shown = float("-inf")  # when it last got a frame (monotonic)
-        self.shot: int | None = None  # and that frame's simulated time
+        self.picture: Future[None] | None = None  # the last one asked for: there is one at a time in the making
+        self.asked = float("-inf")  # when that was (monotonic)
+        self.shot: int | None = None  # the simulated time of its last frame
         self.slot: int | None = None  # a spectator on the cameras' grid: the slot of its last render
         self.sensor: tuple[str, str] | None = None  # a robot's camera or depth: its (ns, sensor)
         self.colorize = DepthColorizer() if kind == "depth" else None
@@ -55,6 +59,8 @@ class HttpViews(Views):
         """With its first frame: the stream's size and codec are known from it."""
         try:
             self._render(v, time.monotonic(), sync=True)
+            if v.picture is not None:
+                v.picture.result()
         except Exception:
             v.close()
             raise
@@ -89,35 +95,51 @@ class HttpViews(Views):
         """The robot cameras an open view shows."""
         return [v.sensor for v in self.open.values() if v.sensor is not None]
 
-    # -- frames ------------------------------------------------------------------------------------
-    def _show(self, v: HttpView, rgb: Any, t_ns: int, now: float, sync: bool = False) -> None:
+    # -- frames, in jobs of the renderer -----------------------------------------------------------
+    def _show(self, v: HttpView, rgb: Any, t_ns: int, sync: bool = False) -> None:
         v.server.push_rgb(rgb, sync=sync)
         v.sim_rate.note(t_ns)
-        v.shot, v.shown, v.dirty = t_ns, now, False
+        v.shot = t_ns
         v.frames += 1
 
-    def _show_sensor(self, v: HttpView, frame: SensorFrame, now: float, sync: bool = False) -> None:
-        self._show(v, v.colorize(frame.data) if v.colorize is not None else frame.data, frame.t_ns, now, sync)
+    def _show_sensor(self, v: HttpView, frame: SensorFrame, sync: bool = False) -> None:
+        self._show(v, v.colorize(frame.data) if v.colorize is not None else frame.data, frame.t_ns, sync)
 
-    def _render(self, v: HttpView, now: float, sync: bool = False) -> None:
-        """A frame of the scene as it is now."""
-        w = self.world
+    def taken(self, s: PerceptionSensor, frame: SensorFrame) -> None:
+        """A robot's camera or depth took an image."""
+        for v in self.open.values():
+            if v.sensor == (s.ns, s.name):
+                self._show_sensor(v, frame)
+
+    def _draw(self, v: HttpView, what: PerceptionSensor | dict[str, Any], t_ns: int, sync: bool) -> None:
+        """A frame of a robot's camera or depth, or of what the view spec `what` looks at."""
         t0 = time.perf_counter()
-        if v.sensor is not None:
-            frame = w.sampler.render(w.sampler.sensors[v.sensor], w.t_ns)
-            if frame is not None:
-                self._show_sensor(v, frame, now, sync)
+        if isinstance(what, PerceptionSensor):
+            image = self.world.sampler.render(what, t_ns)
+            if image is not None:
+                self._show_sensor(v, image, sync)
                 v.sim_rate = SimRate()  # off the camera's grid: its rate counts the images the sensor takes
         else:
-            look = self.look(v)
-            v.dirty = False
-            if look is not None:
-                eye, target, up = (x.tolist() for x in look)
-                spec = {"position": eye, "look_at": target, "up": up, "fov": self.spec(v.name)["fov"]}
-                frame = w.renderer.view(spec, v.width, v.height, w.t_ns)
-                if frame is not None:
-                    self._show(v, frame.rgb, w.t_ns, now, sync)
+            frame = self.world.renderer.view(what, v.width, v.height, t_ns)
+            if frame is not None:
+                self._show(v, frame.rgb, t_ns, sync)
         v.render_s += time.perf_counter() - t0
+
+    # -- when --------------------------------------------------------------------------------------
+    def _render(self, v: HttpView, now: float, sync: bool = False) -> None:
+        """Have a frame made of the scene as it is now. `sync`: it is done once it is encoded."""
+        w, t_ns = self.world, self.world.t_ns
+        v.dirty = False
+        if v.sensor is not None:
+            what = w.sampler.sensors[v.sensor]
+        else:
+            look = self.look(v)
+            if look is None:
+                return
+            eye, target, up = (x.tolist() for x in look)
+            what = {"position": eye, "look_at": target, "up": up, "fov": self.spec(v.name)["fov"]}
+        v.asked = now
+        v.picture = w.renderer.do(t_ns, partial(self._draw, v, what, t_ns, sync))
 
     def tick(self, now: float) -> None:
         if not self.open:
@@ -126,13 +148,11 @@ class HttpViews(Views):
         idle = self.idle()
         grid = None if idle else self._grid_rate()
         for v in list(self.open.values()):
-            if v.sensor is not None:
-                frame = self.world.sampler.last.get(v.sensor)
-                if frame is not None and frame.t_ns != v.shot:
-                    self._show_sensor(v, frame, now)
-                elif idle and v.dirty:
-                    self._render(v, now)
-            elif self._due(v, now, idle, grid):
+            if v.picture is not None and not v.picture.done():
+                continue
+            # A robot's camera shows the images it takes (`taken`): only while the world stands still it needs its own
+            due = self._due(v, now, idle, grid) if v.sensor is None else idle and v.dirty
+            if due:
                 self._render(v, now)
 
     def _grid_rate(self) -> float | None:
@@ -148,11 +168,11 @@ class HttpViews(Views):
         if not v.dirty and (idle or v.shot == w.t_ns):
             return False
         if v.dragged(now):
-            return now - v.shown >= DRAG_EVERY_S
+            return now - v.asked >= DRAG_EVERY_S
         if idle:
-            return now - v.shown >= IDLE_EVERY_S
+            return now - v.asked >= IDLE_EVERY_S
         if grid is None:
-            return now - v.shown >= 1.0 / self.pacer.fps
+            return now - v.asked >= 1.0 / self.pacer.fps
         slot = int(w.k * w.dt * grid + 1e-9)
         if slot == v.slot:
             return False

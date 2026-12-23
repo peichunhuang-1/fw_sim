@@ -1,14 +1,13 @@
 """When the robots' cameras, depths and lidars are sampled, and how.
 
 The cameras render on one shared grid (protocol.render_grid) in simulated time, so a camera at 20 Hz gives 20 images per
-simulated second whatever the wall clock does. The last image of each is kept: a viewer panel open on that camera shows
-the very image that was published, without rendering it again.
+simulated second whatever the wall clock does.
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,7 +51,6 @@ class SensorSampler:
         """renderer: of the cameras; None: somebody else takes their pictures."""
         self.physics, self.renderer, self.cost = physics, renderer, cost
         self.sensors: dict[tuple[str, str], PerceptionSensor] = {}
-        self.last: dict[tuple[str, str], SensorFrame] = {}
         self._grid: tuple[float, float | None] | None = None  # (dt, grid Hz)
 
     def rebuild(self) -> None:
@@ -64,7 +62,6 @@ class SensorSampler:
                 if entry["kind"] in KINDS:
                     was = old.get((ns, name))
                     self.sensors[(ns, name)] = was if was and was.entry == entry else self._make(ns, name, entry)
-        self.last = {key: frame for key, frame in self.last.items() if key in self.sensors}
 
     @staticmethod
     def _make(ns: str, name: str, entry: dict[str, Any]) -> PerceptionSensor:
@@ -75,7 +72,6 @@ class SensorSampler:
 
     def reset(self) -> None:
         """A new epoch: the noise and the scan patterns start over."""
-        self.last.clear()
         for s in self.sensors.values():
             s.rng = sensor_rng(s.ns, s.name)
             if s.lidar is not None:
@@ -120,20 +116,19 @@ class SensorSampler:
         self.cost.scans += 1
         return ranges
 
-    def step(self, k: int, dt: float, t_ns: int, wanted: Iterable[tuple[str, str]] | None = None) -> list[Sample]:
-        """The samples of the sensors due at step k (only of those in `wanted`, when given)."""
-        out: list[Sample] = []
-        for key in list(self.sensors) if wanted is None else wanted:
-            s = self.sensors.get(key)
-            if s is None or not self.is_due(s, k, dt):
-                continue
+    def due(self, k: int, dt: float, wanted: Iterable[tuple[str, str]] | None = None) -> list[PerceptionSensor]:
+        """The sensors due at step k (only of those in `wanted`, when given)."""
+        there = self.sensors.values() if wanted is None else [self.sensors[w] for w in wanted if w in self.sensors]
+        return [s for s in there if self.is_due(s, k, dt)]
+
+    def sample(self, sensors: Iterable[PerceptionSensor], t_ns: int) -> Iterator[Sample]:
+        """What each of `sensors` sees, one after the other."""
+        for s in sensors:
             if s.kind == "lidar":
                 ranges = self._scan(s)
                 if ranges is not None:
-                    out.append(Sample(s, t_ns, ranges=ranges))
-                continue
-            frame = self.render(s, t_ns, s.rng)
-            if frame is not None:
-                self.last[key] = frame
-                out.append(Sample(s, t_ns, frame=frame))
-        return out
+                    yield Sample(s, t_ns, ranges=ranges)
+            else:
+                frame = self.render(s, t_ns, s.rng)
+                if frame is not None:
+                    yield Sample(s, t_ns, frame=frame)

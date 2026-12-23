@@ -1,4 +1,4 @@
-"""The world server of a `SimBackend` (Mock, MuJoCo, Genesis): the backend steps and renders on the server's own thread."""
+"""The world server of a `SimBackend` (Mock, MuJoCo, Genesis)."""
 
 from __future__ import annotations
 
@@ -40,18 +40,32 @@ class BackendServer(WorldServer):
         self.render_grid = self.sampler.grid(self.dt)
 
     def publish_data(self) -> None:
-        t0, render0 = time.perf_counter(), self.cost.render
+        t0, t_ns = time.perf_counter(), self.t_ns
         if self.ros.robots:
-            stamp = ros_msgs.make_stamp(self.t_ns)
             self.publish_robots(self.topics)
-            for sample in self.sampler.step(self.k, self.dt, self.t_ns):
-                if sample.frame is None:
-                    self.publish_scan(sample, stamp)
-                else:
-                    self._publish_image(sample.sensor, sample.frame.data, stamp)
-        else:  # nobody but the views to sample for
-            self.sampler.step(self.k, self.dt, self.t_ns, self.views.cameras_shown())
-        self.cost.publish += time.perf_counter() - t0 - (self.cost.render - render0)
+        self.cost.publish += time.perf_counter() - t0
+        # Without ROS 2 there are only the views to sample for
+        due = self.sampler.due(self.k, self.dt, None if self.ros.robots else self.views.cameras_shown())
+        if due:
+            self.renderer.do(t_ns, lambda: self._sample(due, t_ns))
+        if self.mode == "lockstep":  # a step's data comes before its /clock
+            self.settle()
+
+    def _sample(self, due: list[PerceptionSensor], t_ns: int) -> None:
+        """What the cameras, depths and lidars `due` see: published, and shown in the views open on them."""
+        stamp = ros_msgs.make_stamp(t_ns)
+        for sample in self.sampler.sample(due, t_ns):
+            t0 = time.perf_counter()
+            if self.ros.robots and sample.frame is None:
+                self.publish_scan(sample, stamp)
+            elif self.ros.robots and sample.frame is not None:
+                self._publish_image(sample.sensor, sample.frame.data, stamp)
+            self.cost.publish += time.perf_counter() - t0
+            if sample.frame is not None:
+                self.views.taken(sample.sensor, sample.frame)
+
+    def settle(self) -> None:
+        self.renderer.wait()
 
     def _publish_image(self, s: PerceptionSensor, image: np.ndarray, stamp: Any) -> None:
         h, w = image.shape[:2]
@@ -78,7 +92,7 @@ class BackendServer(WorldServer):
 
     def close(self) -> None:
         super().close()
-        self.backend.shutdown()
+        self.renderer.close()
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:

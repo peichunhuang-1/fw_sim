@@ -136,6 +136,12 @@ def start(ir: dict[str, Any], ros: Any = None, backend: Any = None, **config: An
     return server, ros
 
 
+class Beside(MockBackend):
+    """The mock drawn by a thread of its own, as MuJoCo is."""
+
+    draws_beside = True
+
+
 class Recorded(BackendServer):
     """Keeps the events a client of the control channel would get."""
 

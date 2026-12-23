@@ -100,7 +100,7 @@ class IsaacServer(WorldServer):
             stamp = ros_msgs.make_stamp(self.t_ns)
             self.publish_robots([ns for ns in self.topics if self.scene.robots[ns].view is not None])
             lidars = [key for key, s in self.sampler.sensors.items() if s.kind == "lidar"]
-            for sample in self.sampler.step(k, dt, self.t_ns, lidars):
+            for sample in self.sampler.sample(self.sampler.due(k, dt, lidars), self.t_ns):
                 self.publish_scan(sample, stamp)
         self.cost.publish += time.perf_counter() - t0
 

@@ -11,6 +11,7 @@ A whole world: bench_backends.py.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import sys
 import time
@@ -55,7 +56,7 @@ def rover(lidar_rays: int = 360) -> Any:
     configure_headless_gl("MUJOCO_GL")
     from fw_world.backends.mujoco import MuJoCoBackend
 
-    backend = MuJoCoBackend(use_warp=False)
+    backend = MuJoCoBackend(gpu_rays=math.inf)
     boxes = {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8)}
     backend.startup(harness.world(physics_dt=DT, objects=boxes))
     for _ in range(100):
