@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import protocol
+from .. import robot_schema, world_schema
 from ..ros_io import NullRosIO, RosIO
 from . import ros_msgs
 from .http_views import HttpViews
@@ -57,7 +57,7 @@ class BackendServer(WorldServer):
         h, w = image.shape[:2]
         image, encoding = (image[:, :, :3], "rgb8") if s.kind == "camera" else (image, "32FC1")
         data = np.ascontiguousarray(image)
-        model, d = protocol.camera_distortion(s.entry)
+        model, d = robot_schema.camera_distortion(s.entry)
         self.topics[s.ns].pubs.send_image(
             s.name,
             ros_msgs.camera_info_msg(stamp, s.frame_id, w, h, camera_k(s.entry), distortion_model=model, d=d),
@@ -70,7 +70,7 @@ class BackendServer(WorldServer):
 
     def cmd_reload_world(self, req: dict[str, Any]) -> dict[str, Any]:
         """The whole scene anew, for a backend that cannot edit it in place."""
-        world = protocol.world_spec(self.need(req, "world"))
+        world = world_schema.world_spec(self.need(req, "world"))
         self.backend.reload_world(world)
         self.views.set_specs(world["views"])
         self.scene_changed()

@@ -29,7 +29,7 @@ PLANE_THICKNESS = 0.01  # m: a `plane` object is a box this thin
 
 
 def build_object(stage: Usd.Stage, path: str, spec: dict[str, Any]) -> Usd.Prim:
-    """A checked object (protocol.object_spec) at `path`, with what is in it when it is a group."""
+    """A checked object (world_schema.object_spec) at `path`, with what is in it when it is a group."""
     if "group" in spec:
         prim = UsdGeom.Xform.Define(stage, path).GetPrim()
         for name, child in spec["group"].items():

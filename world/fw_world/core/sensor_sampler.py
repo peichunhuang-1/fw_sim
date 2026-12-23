@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import protocol
+from .. import protocol, robot_schema
 from ..common import StepMetrics
 from ..lidar import Lidar
 from .interfaces import PhysicsEngine, SensorFrame
@@ -98,8 +98,8 @@ class SensorSampler:
         frame = self.renderer.sensor(s.ns, s.name, s.entry, t_ns) if self.renderer is not None else None
         if frame is None or s.kind == "camera":
             return frame
-        rmin, rmax = protocol.depth_range_bounds(s.entry)
-        sigma, scale, dropout = protocol.depth_noise(s.entry)
+        rmin, rmax = robot_schema.depth_range_bounds(s.entry)
+        sigma, scale, dropout = robot_schema.depth_noise(s.entry)
         noisy = apply_depth_noise(
             frame.data,
             rmin=rmin,

@@ -17,7 +17,7 @@ from dataclasses import dataclass, fields
 from functools import partial
 from typing import Any
 
-from .. import protocol
+from .. import protocol, world_schema
 from ..common import StepMetrics
 from ..control import ControlServer
 from ..coordination import LockstepGate, ResetWait
@@ -40,9 +40,9 @@ EDITS = frozenset(
 
 
 def world_from_env() -> dict[str, Any]:
-    """The checked world (protocol.world_spec) to build. Raises ValueError."""
+    """The checked world (world_schema.world_spec) to build. Raises ValueError."""
     try:
-        return protocol.world_spec(json.loads(os.environ.get(WORLD_ENV, "")))
+        return world_schema.world_spec(json.loads(os.environ.get(WORLD_ENV, "")))
     except ValueError as e:
         raise ValueError(f"{WORLD_ENV} (the world, as JSON): {e}") from e
 
@@ -125,7 +125,7 @@ class WorldServer(ABC):
     render_grid: float | None = None  # the rate (Hz) the robots' cameras render at together; None: there are none
 
     def __init__(self, scene: PhysicsEngine, world: dict[str, Any], config: ServerConfig, ros: Any) -> None:
-        """`scene` was started with `world` (protocol.world_spec)."""
+        """`scene` was started with `world` (world_schema.world_spec)."""
         self.scene, self.cfg, self.ros = scene, config, ros
         scene.log = self.log
         self.name = str(world["name"])
@@ -498,7 +498,7 @@ class WorldServer(ABC):
         return self.views.move_view(self.need(req, "name"), req)
 
     def cmd_set_views(self, req: dict[str, Any]) -> dict[str, Any]:
-        self.views.set_specs({n: protocol.view_spec(n, v) for n, v in (req.get("views") or {}).items()})
+        self.views.set_specs({n: world_schema.view_spec(n, v) for n, v in (req.get("views") or {}).items()})
         return self.views.describe()
 
     # -- the loop ----------------------------------------------------------------------------------

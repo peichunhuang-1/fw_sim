@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import protocol
+from .. import robot_schema
 from ..kinematics import FrameState
 from .scene import BackendCapabilities, Instance, Scene
 from .sensor_math import camera_view_spec
@@ -102,7 +102,7 @@ class PhysicsEngine(Scene):
 
     @abstractmethod
     def startup(self, world_ir: dict[str, Any]) -> None:
-        """Build the scene of a checked world (protocol.world_spec)."""
+        """Build the scene of a checked world (world_schema.world_spec)."""
 
     def reload_world(self, world_ir: dict[str, Any]) -> None:
         """Replace the whole scene: how an engine is edited whose capabilities say rebuild_on_pause. The others take
@@ -156,14 +156,14 @@ class RenderEngine(ABC):
 
     @abstractmethod
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
-        """One frame of a view (protocol.view_spec); None: what it follows is not there."""
+        """One frame of a view (world_schema.view_spec); None: what it follows is not there."""
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
         """Robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now. By default a camera is
         a view along its frame's +x, and there is no depth."""
         if entry["kind"] != "camera":
             return None
-        m = protocol.camera_model(entry)
+        m = robot_schema.camera_model(entry)
         w, h = int(m["width"]), int(m["height"])
         frame = self.render_view(camera_view_spec(ns, entry), w, h, t_ns)
         return None if frame is None else SensorFrame("camera", frame.rgb, t_ns)

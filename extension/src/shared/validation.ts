@@ -8,7 +8,7 @@ export const isFiniteNumber = (x: unknown): x is number => typeof x === "number"
 export const isPlainObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === "object" && x !== null && !Array.isArray(x);
 
-/** Format a value in an error message consistently with Python's protocol.py (_show). */
+/** A value in an error message, as robot_schema.py's _show writes it: JSON. */
 export const formatValue = (x: unknown): string => JSON.stringify(x === undefined ? null : x);
 
 export function parseVec3(v: unknown, where: string, makeError: (msg: string) => Error, positive = false): Vec3 {

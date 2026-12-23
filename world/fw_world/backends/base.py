@@ -96,7 +96,7 @@ def flatten_objects(objects: dict[str, dict[str, Any]]) -> list[tuple[str, dict[
 
 
 def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
-    """(eye, target, up) of a view (protocol.view_spec), whose own `up` counts; None: what it follows is not there."""
+    """(eye, target, up) of a view (world_schema.view_spec), whose own `up` counts; None: what it follows is not there."""
     frame = None
     if spec.get("follow"):
         frame = backend.link_pose(spec["follow"], spec.get("link"))
@@ -197,7 +197,7 @@ class SceneBackedSimBackend(SimBackend):
                 self.instances[ns] = was
 
     def _load(self, world_ir: dict[str, Any], refused: Callable[[str, str, ValueError], None] | None = None) -> None:
-        """The record of a checked world (protocol.world_spec)."""
+        """The record of a checked world (world_schema.world_spec)."""
         self._world, self.instances = copy.deepcopy(world_ir), {}
         self.objects = {name: self.check_object(name, o) for name, o in self._world["objects"].items()}
         for ns, r in self._world["robots"].items():

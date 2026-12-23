@@ -234,7 +234,7 @@ class FrameStreamServer:
                     self._waiting = None
                 else:  # a client needs a keyframe, and there is no new picture
                     ts_us, number = time.monotonic_ns() // 1000, self._encoded
-                picture, want_key, self._want_key = self._picture, self._want_key, False
+                picture, want_key = self._picture, self._want_key
             t0 = time.perf_counter()
             try:
                 data, is_key = self._encode(picture, ts_us, want_key)
@@ -247,6 +247,8 @@ class FrameStreamServer:
                     self._seq += 1
                     self._packets.append(Packet(self._seq, data, is_key, ts_us))
                     self._stats = [self._stats[0] + 1, self._stats[1] + took, self._stats[2] + len(data)]
+                if is_key or not data:  # only now: a client that came meanwhile has its keyframe too
+                    self._want_key = False
                 self._encoded = number
                 self._cond.notify_all()
         if self._h264 is not None:

@@ -10,7 +10,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from .. import protocol
+from .. import protocol, robot_schema, world_schema
 from ..common import parse_vec3
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
@@ -121,7 +121,7 @@ class Instance:
             e = self.sensor(n)
             if e["kind"] not in ("camera", "depth"):
                 continue
-            m = protocol.camera_model(e)
+            m = robot_schema.camera_model(e)
             out[n] = {"kind": e["kind"], "width": int(m["width"]), "height": int(m["height"]), "rate": e.get("rate")}
         return out
 
@@ -222,9 +222,9 @@ class Scene(ABC):
 
     def check_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
         """`spec` as world.yaml's rules read it, or a refusal."""
-        if not protocol.NAME.match(name):
-            raise ValueError(f"object name '{name}': {protocol.NAME_RULE}")
-        return protocol.object_spec(name, spec)
+        if not robot_schema.NAME.match(name):
+            raise ValueError(f"object name '{name}': {robot_schema.NAME_RULE}")
+        return world_schema.object_spec(name, spec)
 
     def set_object_pose(
         self, name: str, position: list[float], yaw: float | None, rotation: list[float] | None
@@ -244,11 +244,11 @@ class Scene(ABC):
         self, robot_yaml: str, ns: str | None = None, position: Sequence[float] | None = None, yaw: float = 0.0
     ) -> Instance:
         """The record of a robot to place: its robot.yaml read and its name checked. Not placed yet."""
-        suffixes = tuple(dict.fromkeys((*protocol.MODEL_SUFFIXES, *self.capabilities().model_formats)))
-        robot = protocol.load_robot(robot_yaml, model_suffixes=suffixes)
+        suffixes = tuple(dict.fromkeys((*robot_schema.MODEL_SUFFIXES, *self.capabilities().model_formats)))
+        robot = robot_schema.load_robot(robot_yaml, model_suffixes=suffixes)
         ns = ns or protocol.next_ns(self.instances)
-        if not protocol.NAME.match(ns):
-            raise ValueError(f"instance name '{ns}': {protocol.ROBOT_NAME_RULE}")
+        if not robot_schema.NAME.match(ns):
+            raise ValueError(f"instance name '{ns}': {robot_schema.ROBOT_NAME_RULE}")
         if ns in self.instances:
             raise ValueError(f"instance {ns!r} is already in the world")
         where = [float(x) for x in position] if position is not None else [0.0, float(len(self.instances)), 0.0]

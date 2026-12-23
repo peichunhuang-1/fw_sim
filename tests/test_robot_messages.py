@@ -1,5 +1,6 @@
 """What a robot's imu, joint_state, odometry, gps and truth say (core/robot_messages.py), against sim-protocol.md."""
 
+import array
 import math
 import os
 import sys
@@ -10,7 +11,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness  # noqa: F401  it installs the ROS message classes
 from fw_world import kinematics as km
-from fw_world import protocol
+from fw_world import robot_schema
 from fw_world.core import ros_msgs
 from fw_world.core.robot_messages import RobotMessages, sensor_rng
 from fw_world.core.scene import Instance
@@ -119,7 +120,22 @@ class Messages(unittest.TestCase):
         from fw_world.core.robot_messages import KINDS
 
         elsewhere = {"camera", "depth", "lidar", "custom"}
-        self.assertEqual(set(KINDS) | elsewhere, set(protocol.SENSOR_TYPES))
+        self.assertEqual(set(KINDS) | elsewhere, set(robot_schema.SENSORS))
+
+
+class Bytes(unittest.TestCase):
+    def test_as_uint8_accepts_array_and_ndarray_without_copying_array(self):
+        buf = array.array("B", [1, 2, 3, 4])
+        self.assertIs(ros_msgs.as_uint8(buf), buf)
+
+        arr = np.array([[10, 20], [30, 40]], dtype=np.uint8)
+        out = ros_msgs.as_uint8(arr)
+        self.assertEqual(list(out), [10, 20, 30, 40])
+
+    def test_as_uint8_of_an_empty_cloud_is_empty(self):
+        # a lidar that hit nothing: (0, 3) float32 points; memoryview.cast refused it and the world went down
+        self.assertEqual(len(ros_msgs.as_uint8(np.zeros((0, 3), dtype=np.float32))), 0)
+        self.assertEqual(len(ros_msgs.as_uint8(memoryview(b""))), 0)
 
 
 if __name__ == "__main__":

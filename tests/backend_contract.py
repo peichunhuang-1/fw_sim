@@ -21,7 +21,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "world"))
 from fw_world import kinematics as km
-from fw_world import protocol
+from fw_world import world_schema
 from fw_world.lidar import Lidar
 
 ROVER = os.path.join(HERE, "..", "examples", "rover", "robot.yaml")
@@ -111,7 +111,7 @@ MASS = {  # the mass an object has in the engine
 
 
 def world(**spec):
-    return protocol.world_spec({"fw_world": 1, "physics_dt": DT, **spec})
+    return world_schema.world_spec({"fw_world": 1, "physics_dt": DT, **spec})
 
 
 def turned(q, v):

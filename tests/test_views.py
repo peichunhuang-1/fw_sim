@@ -1,4 +1,4 @@
-"""The views: world.yaml's (protocol.view_spec), where they look from and how often they render (core/view_math.py), and
+"""The views: world.yaml's (world_schema.view_spec), where they look from and how often they render (core/view_math.py), and
 opening, moving and closing them in a world (core/views.py, core/http_views.py) on the mock backend."""
 
 import math
@@ -13,7 +13,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import kinematics as km
-from fw_world import protocol
+from fw_world import protocol, world_schema
 from fw_world.core import view_math as v
 
 
@@ -29,11 +29,11 @@ def quat_axis(axis, deg):
 
 class ViewSpec(unittest.TestCase):
     def test_defaults(self):
-        f = protocol.view_spec("top", {"position": [0, 0, 10]})
+        f = world_schema.view_spec("top", {"position": [0, 0, 10]})
         self.assertEqual(
             (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
         )
-        c = protocol.view_spec("chase", {"follow": "r1"})
+        c = world_schema.view_spec("chase", {"follow": "r1"})
         self.assertEqual(
             (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
         )
@@ -52,38 +52,38 @@ class ViewSpec(unittest.TestCase):
         ]
         for d, says in bad:
             with self.assertRaisesRegex(ValueError, says, msg=d):
-                protocol.view_spec("x", d)
+                world_schema.view_spec("x", d)
 
     def test_free(self):
-        f = protocol.view_spec("orbit", {"position": [0, 0, 10], "free": True})
+        f = world_schema.view_spec("orbit", {"position": [0, 0, 10], "free": True})
         self.assertTrue(f["free"])
-        self.assertFalse(protocol.view_spec("top", {"position": [0, 0, 10]})["free"])
+        self.assertFalse(world_schema.view_spec("top", {"position": [0, 0, 10]})["free"])
         with self.assertRaisesRegex(ValueError, "free is for a fixed view"):
-            protocol.view_spec("x", {"follow": "r1", "free": True})
+            world_schema.view_spec("x", {"follow": "r1", "free": True})
         with self.assertRaisesRegex(ValueError, "free must be true or false"):
-            protocol.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
-        move = protocol.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
+            world_schema.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
+        move = world_schema.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
         self.assertEqual(move, {"position": [1.0, 2.0, 3.0], "look_at": [0.0, 0.0, 0.0]})
-        self.assertIsNone(protocol.view_move(f, "orbit", {"reset": True}))
+        self.assertIsNone(world_schema.view_move(f, "orbit", {"reset": True}))
         with self.assertRaisesRegex(ValueError, "not free"):
-            protocol.view_move(protocol.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
+            world_schema.view_move(world_schema.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
         with self.assertRaisesRegex(ValueError, "no view"):
-            protocol.view_move(None, "gone", {"reset": True})
+            world_schema.view_move(None, "gone", {"reset": True})
 
     def test_in_the_world(self):
-        w = protocol.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
+        w = world_schema.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
         self.assertEqual(w["views"]["top"]["position"], [0.0, 0.0, 9.0])
-        self.assertEqual(protocol.world_spec({"fw_world": 1})["views"], {})
+        self.assertEqual(world_schema.world_spec({"fw_world": 1})["views"], {})
         with self.assertRaisesRegex(ValueError, "views: a map of names"):
-            protocol.world_spec({"fw_world": 1, "views": {"Top": {"position": [0, 0, 9]}}})
+            world_schema.world_spec({"fw_world": 1, "views": {"Top": {"position": [0, 0, 9]}}})
 
 
 class Pose(unittest.TestCase):
     def follow(self, mode, **kw):
-        return protocol.view_spec("x", {"follow": "r1", "mode": mode, **kw})
+        return world_schema.view_spec("x", {"follow": "r1", "mode": mode, **kw})
 
     def test_fixed(self):
-        eye, target, up, _ = v.view_pose(protocol.view_spec("x", {"position": [1, 2, 3], "look_at": [4, 5, 6]}))
+        eye, target, up, _ = v.view_pose(world_schema.view_spec("x", {"position": [1, 2, 3], "look_at": [4, 5, 6]}))
         np.testing.assert_allclose([eye, target, up], [[1, 2, 3], [4, 5, 6], [0, 0, 1]])
 
     def test_yaw_follows_the_heading_and_stays_level(self):
@@ -294,7 +294,7 @@ class Opening(Opened):
                 self.views.open_view(name)
 
     def test_only_so_many_at_once(self):
-        self.views.set_specs({f"v{i}": protocol.view_spec("v", {"position": [0, i, 1]}) for i in range(9)})
+        self.views.set_specs({f"v{i}": world_schema.view_spec("v", {"position": [0, i, 1]}) for i in range(9)})
         for i in range(v.VIEW_PORTS):
             self.views.open_view(f"v{i}", 32, 32)
         with self.assertRaisesRegex(ValueError, "8 views are open already"):

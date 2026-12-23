@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from . import protocol
+from . import robot_schema
 from .core.sensor_math import align_quat, apply_lidar_noise, inverse_rotate_many, perturb_ray_dirs, rotate_many
 from .lidar_patterns import build_lidar_pattern
 
@@ -25,13 +25,15 @@ class Lidar:
         auto_fetch: bool = True,
         cache_dir: Path | str | None = None,
     ) -> None:
-        """`entry`: a checked robot.yaml entry (protocol.check_lidar); auto_fetch, cache_dir: of a Livox scan table."""
+        """`entry`: a checked robot.yaml entry (robot_schema.check_lidar); auto_fetch, cache_dir: of a Livox scan table."""
         self.name, self.entry, self.ns = name, entry, ns
         self.pattern = build_lidar_pattern(entry, auto_fetch=auto_fetch, cache_dir=cache_dir)
         self.n = self.pattern.n
-        self.rmin, self.rmax = protocol.lidar_range_bounds(entry)
+        self.rmin, self.rmax = robot_schema.lidar_range_bounds(entry)
         self.self_occlusion = bool(entry.get("self_occlusion"))
-        self.noise_range, self.noise_range_scale, self.noise_angle_deg, self.noise_dropout = protocol.lidar_noise(entry)
+        self.noise_range, self.noise_range_scale, self.noise_angle_deg, self.noise_dropout = robot_schema.lidar_noise(
+            entry
+        )
         self._rays: Any = None  # the pattern on the GPU (rayscene.Rays)
         self._offset = 0  # of the last scan in the pattern's table
         self._dirs: np.ndarray | None = None  # its directions, when they are not the pattern's own

@@ -26,7 +26,7 @@ def view_pose(
     spec: dict[str, Any],
     frame: tuple[Any, Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(eye, target, up, forward) in the world for a view (protocol.view_spec). frame: (p, q) of the followed frame.
+    """(eye, target, up, forward) in the world for a view (world_schema.view_spec). frame: (p, q) of the followed frame.
     A follow view rides on the frame (mode full), on its position and heading (yaw: level), or on its position only
     (world); offset and look_at are in that frame. forward is the up a view looking straight along its up uses."""
     if spec.get("follow") is None:

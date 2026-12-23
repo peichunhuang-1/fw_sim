@@ -10,7 +10,7 @@ from typing import Any, Union
 import numpy as np
 
 from .. import kinematics as km
-from .. import protocol
+from .. import robot_schema
 
 # A quaternion (xyzw): a sequence, or the numpy array the backends read their poses into
 Quat = Union[Sequence[float], np.ndarray]
@@ -46,17 +46,17 @@ def vertical_fov(hfov_deg: float, width: int, height: int) -> float:
 
 
 def camera_k(entry: dict[str, Any]) -> list[float]:
-    """CameraInfo.k of a camera or depth entry (protocol.camera_model: its fov or its intrinsics)."""
-    m = protocol.camera_model(entry)
+    """CameraInfo.k of a camera or depth entry (robot_schema.camera_model: its fov or its intrinsics)."""
+    m = robot_schema.camera_model(entry)
     return [m["fx"], 0.0, m["cx"], 0.0, m["fy"], m["cy"], 0.0, 0.0, 1.0]
 
 
 def camera_optics(entry: dict[str, Any]) -> tuple[Any, ...]:
     """What cameras and depths on one frame must have alike to see the same: one render serves them all."""
-    m = protocol.camera_model(entry)
-    model, d = protocol.camera_distortion(entry)
+    m = robot_schema.camera_model(entry)
+    model, d = robot_schema.camera_distortion(entry)
     lens = (round(m[key], 6) for key in ("fx", "fy", "cx", "cy"))
-    return (m["width"], m["height"], *lens, model, *d, protocol.camera_dlss(entry))
+    return (m["width"], m["height"], *lens, model, *d, robot_schema.camera_dlss(entry))
 
 
 def camera_view_spec(ns: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -67,7 +67,7 @@ def camera_view_spec(ns: str, entry: dict[str, Any]) -> dict[str, Any]:
         "mode": "full",
         "offset": [0.0, 0.0, 0.0],
         "look_at": [1.0, 0.0, 0.0],
-        "fov": protocol.camera_model(entry)["hfov"],
+        "fov": robot_schema.camera_model(entry)["hfov"],
     }
 
 

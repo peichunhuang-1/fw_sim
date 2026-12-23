@@ -14,8 +14,8 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
-from ... import protocol
 from ... import rayscene as rs
+from ... import robot_schema
 from ...core.asset_cache import prepare_mujoco_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
 from ...core.mjcf import object_model
@@ -182,7 +182,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     @staticmethod
     def _add_sensor_cameras(mj: Any, r_spec: Any, robot: dict[str, Any]) -> None:
-        """Each camera / depth as a MuJoCo camera fixed on its frame's body, with its intrinsics (protocol.camera_model):
+        """Each camera / depth as a MuJoCo camera fixed on its frame's body, with its intrinsics (robot_schema.camera_model):
         it moves exactly as the link does (roll included) and renders the pinhole CameraInfo publishes."""
         for name, e in robot["sensors"].items():
             if e["kind"] not in ("camera", "depth"):
@@ -190,7 +190,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             body = r_spec.body(e["frame"]) if e.get("frame") else r_spec.worldbody.first_body()
             if body is None:  # Instance.build says so
                 continue
-            m = protocol.camera_model(e)
+            m = robot_schema.camera_model(e)
             w, h = int(m["width"]), int(m["height"])
             cam = body.add_camera(name=f"fw_cam__{name}")
             q = np.zeros(4)

@@ -1,6 +1,6 @@
-# The world side's rules in one form. The world (world/fw_world/protocol.py) and the extension
+# The world side's rules in one form. The world (world/fw_world/robot_schema.py) and the extension
 # (extension/src/robot_yaml.ts, which checks a folder when it is picked) both run every case here and must
-# reach the same verdict with the same message: tests/test_protocol.py and extension/test/robot_yaml.test.ts.
+# reach the same verdict with the same message: tests/test_robot_schema.py and extension/test/robot_yaml.test.ts.
 #
 # tables: the constants both sides hold. tests/check_contract.py compares them with fw's
 #   sim-protocol.md (the contract); the setting defaults are compared with package.json (unit.test.ts).

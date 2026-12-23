@@ -3,7 +3,7 @@
     FW_SIM_WORLD='<the world, JSON>' python3 -m fw_world --backend mock|mujoco|genesis [--no-ros]
     FW_SIM_WORLD='<the world, JSON>' /isaac-sim/python.sh -m fw_world --backend isaac
 
-FW_SIM_WORLD is what the extension makes of world.yaml (protocol.world_spec). The extension drives the world over the
+FW_SIM_WORLD is what the extension makes of world.yaml (world_schema.world_spec). The extension drives the world over the
 control channel (spec/control-protocol-v2.md), fw over ROS 2 (sim-protocol.md).
 """
 

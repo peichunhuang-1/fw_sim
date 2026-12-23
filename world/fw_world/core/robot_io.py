@@ -6,7 +6,7 @@ import math
 from collections.abc import Callable
 from typing import Any
 
-from .. import protocol
+from .. import protocol, robot_schema
 from ..common import WarnOnceMixin
 from . import ros_msgs
 from .robot_messages import Reading, RobotMessages
@@ -30,7 +30,9 @@ class Commands(WarnOnceMixin):
             topic = protocol.actuator_topic(inst.ns, name)
             self._subs.append(
                 ros.subscription(
-                    protocol.actuator_type(e), topic, lambda m, name=name, topic=topic: self.on_message(name, topic, m)
+                    robot_schema.actuator_type(e),
+                    topic,
+                    lambda m, name=name, topic=topic: self.on_message(name, topic, m),
                 )
             )
 
@@ -87,7 +89,7 @@ class Publishers:
         for name in self.inst.sensors:
             e = self.inst.sensor(name)
             topic = protocol.sensor_topic(ns, name)
-            wanted[topic] = protocol.sensor_type(e)
+            wanted[topic] = robot_schema.sensor_type(e)
             if e["kind"] in ("camera", "depth"):
                 wanted[f"{topic}/camera_info"] = "sensor_msgs/msg/CameraInfo"
             elif e["kind"] != "lidar":

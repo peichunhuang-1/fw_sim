@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 
 from fw_world import lidar_patterns as lp  # noqa: E402
 from fw_world import omniperception_store as store  # noqa: E402
-from fw_world import protocol  # noqa: E402
+from fw_world import robot_schema  # noqa: E402
 
 
 def _make_fake_scan_npy(path: Path, n: int = 50) -> np.ndarray:
@@ -139,7 +139,7 @@ class LidarPatternsTest(unittest.TestCase):
         self.assertEqual(pattern(pattern="vlp32", samples=10, downsample=4).n, 32 * 10 // 4)
 
     def test_every_pattern_of_the_protocol_is_there(self):
-        for name in protocol.LIDAR_PATTERNS:
+        for name in robot_schema.LIDAR_RANGES:
             self.assertTrue(
                 name in ("grid", "height_scanner") or name in lp.SPINNING_ELEVATIONS_DEG or name in store.LIVOX_SPECS,
                 name,

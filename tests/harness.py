@@ -13,7 +13,7 @@ from typing import Any
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.join(HERE, "..", "world"), HERE]
 import ros_stubs
-from fw_world import protocol
+from fw_world import protocol, world_schema
 from fw_world.backends.mock import MockBackend
 from fw_world.core.backend_server import BackendServer
 from fw_world.core.server import ServerConfig
@@ -123,7 +123,7 @@ class FakeRos(ControlTopics):
 def world(**spec: Any) -> dict[str, Any]:
     """The checked world of the tests: the rover r1 and what `spec` says."""
     spec = {"fw_world": 1, "name": "yard", "physics_dt": 0.01, "robots": {"r1": {"robot_yaml": ROVER}}, **spec}
-    return protocol.world_spec(spec)
+    return world_schema.world_spec(spec)
 
 
 def start(ir: dict[str, Any], ros: Any = None, backend: Any = None, **config: Any) -> tuple[BackendServer, FakeRos]:

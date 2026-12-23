@@ -1,4 +1,4 @@
-// Unit tests for robot.yaml checking (the rules of world/fw_world/protocol.py: both run the cases of
+// Unit tests for robot.yaml checking (the rules of world/fw_world/robot_schema.py: both run the cases of
 // tests/fixtures/contract.yaml) and container paths.
 
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { checkRobot, loadRobotFolder, nextNs } from "../src/robot_yaml";
+import { ACTUATORS, checkRobot, loadRobotFolder, nextNs, SENSORS } from "../src/robot_yaml";
 import * as constants from "../src/shared/constants";
 import { RobotError } from "../src/shared/errors";
 
@@ -16,15 +16,15 @@ const CONTRACT = parse(
   fs.readFileSync(path.join(__dirname, "..", "..", "..", "tests", "fixtures", "contract.yaml"), "utf8"),
 );
 
-test("contract.yaml: the constants are the world's (protocol.py holds the same)", () => {
+test("contract.yaml: the constants are the world's (robot_schema.py and world_schema.py hold the same)", () => {
   const t = CONTRACT.tables;
   assert.equal(constants.FW_ROBOT, t.fw_robot);
   assert.deepEqual([...constants.FW_ROBOT_SUPPORTED], t.fw_robot_supported);
   assert.equal(constants.NAME.source, t.name);
   assert.deepEqual([constants.ROBOT_NAME_RULE, constants.NAME_RULE], [t.robot_name_rule, t.name_rule]);
   assert.equal(constants.ROBOTS_ROOT, t.robots_root);
-  assert.deepEqual(constants.SENSOR_KINDS, t.sensor_kinds);
-  assert.deepEqual(constants.ACTUATOR_KINDS, t.actuator_kinds);
+  assert.deepEqual(Object.keys(SENSORS), t.sensor_kinds);
+  assert.deepEqual(Object.keys(ACTUATORS), t.actuator_kinds);
   assert.deepEqual(constants.MODEL_SUFFIXES, t.model_suffixes);
   assert.deepEqual([...constants.LIDAR_PATTERNS], t.lidar_patterns);
   assert.deepEqual([...constants.LIVOX_PATTERNS], t.livox_patterns);

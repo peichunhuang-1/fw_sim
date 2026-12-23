@@ -85,17 +85,24 @@ class Stream(unittest.TestCase):
 
     def test_a_picture_nobody_encoded_in_time_is_dropped_for_the_newer_one(self):
         srv = self.server(transport="mjpeg_http")
-        big = np.random.default_rng(0).integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
-        t0 = time.monotonic()
-        for _ in range(5):
-            srv.push_rgb(big)
-        pushed_s = time.monotonic() - t0
-        srv.push_rgb(picture(), sync=True)
-        frames, encode_s, _, dropped = srv.take_encode_stats()
-        self.assertEqual(frames + dropped, 6)
-        self.assertGreater(dropped, 0)
-        self.assertLess(pushed_s, encode_s, "the world does not wait for the encoder")
-        self.assertEqual((srv.width, srv.height), (24, 16))
+        encoding, go_on = threading.Event(), threading.Event()
+
+        def held_up(rgb: np.ndarray) -> bytes:
+            encoding.set()
+            go_on.wait(5)
+            return encoders.encode_png(rgb)
+
+        with unittest.mock.patch.object(fs, "encode_png", side_effect=held_up):
+            srv.push_rgb(picture())
+            self.assertTrue(encoding.wait(5))
+            for x in range(5):  # the world does not wait for the encoder
+                srv.push_rgb(picture(x=x))
+            go_on.set()
+            srv.push_rgb(picture(32, 8), sync=True)
+        frames, _, _, dropped = srv.take_encode_stats()
+        self.assertEqual(frames + dropped, 7)
+        self.assertGreaterEqual(dropped, 4)
+        self.assertEqual((srv.width, srv.height), (32, 8))
 
     @unittest.skipUnless(encoders.h264_available(), "PyAV with libx264 is not installed")
     def test_h264_starts_with_a_keyframe_for_a_client_that_comes_late(self):

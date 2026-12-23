@@ -14,7 +14,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
-from fw_world import protocol
+from fw_world import world_schema
 from fw_world.backends.base import flatten_objects
 from fw_world.backends.genesis.backend import GenesisBackend, _rgb
 
@@ -32,7 +32,7 @@ GS = SimpleNamespace(morphs=Calls(), surfaces=Calls())
 class Objects(unittest.TestCase):
     def morph(self, **spec) -> tuple[str, Any]:
         spec = {"position": [1.0, 2.0, 3.0], **spec}
-        ((_, leaf),) = flatten_objects({"o": protocol.object_spec("o", spec)})
+        ((_, leaf),) = flatten_objects({"o": world_schema.object_spec("o", spec)})
         return GenesisBackend()._object_morph(GS, leaf)
 
     def test_shapes(self):

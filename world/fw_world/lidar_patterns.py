@@ -16,7 +16,7 @@ from typing import Any
 
 import numpy as np
 
-from . import protocol
+from . import robot_schema
 from .omniperception_store import LIVOX_SPECS, load_livox_unit_dirs
 
 # fmt: off
@@ -45,7 +45,7 @@ class RayPattern:
     window: int
     stride: int = 1  # of a window, one ray in this many is cast
     origins: np.ndarray | None = None  # (M, 3) float32: where each ray starts (height_scanner); None: all at the lidar
-    align: str = "full"  # how much of the lidar's rotation the rays take on (protocol.HEIGHT_ALIGN_MODES)
+    align: str = "full"  # how much of the lidar's rotation the rays take on (robot_schema.HEIGHT_ALIGN_MODES)
     angle_min: float = -math.pi  # of a ring's first ray
     angle_inc: float = 0.0  # between two rays of a ring
     channels: int = 1  # rings
@@ -137,10 +137,10 @@ def _height_scanner(entry: dict[str, Any]) -> RayPattern:
 def build_lidar_pattern(
     entry: dict[str, Any], *, auto_fetch: bool = True, cache_dir: Path | str | None = None
 ) -> RayPattern:
-    """The rays of a checked `kind: lidar` entry (protocol.check_lidar). Raises FileNotFoundError when a Livox pattern's
+    """The rays of a checked `kind: lidar` entry (robot_schema.check_lidar). Raises FileNotFoundError when a Livox pattern's
     scan table is neither here nor can be fetched."""
     entry = {key: v for key, v in entry.items() if v is not None}
-    name = protocol.lidar_pattern_name(entry)
+    name = robot_schema.lidar_pattern_name(entry)
     if name == "grid":
         return _grid(entry)
     if name == "height_scanner":

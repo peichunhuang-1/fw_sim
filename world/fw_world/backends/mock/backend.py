@@ -14,7 +14,7 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
-from ... import protocol
+from ... import robot_schema
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
 from ...core.scene import Instance
 from ..base import SceneBackedSimBackend, flatten_objects, rgba_from_spec
@@ -144,7 +144,7 @@ class MockBackend(SceneBackedSimBackend):
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
         """camera: the top-down map; depth: a wall 5 m ahead everywhere (the pipeline, not the picture, is tested)."""
         if entry["kind"] == "depth":
-            m = protocol.camera_model(entry)
+            m = robot_schema.camera_model(entry)
             w, h = int(m["width"]), int(m["height"])
             return SensorFrame("depth", np.full((h, w), 5.0, dtype=np.float32), t_ns)
         return super().render_sensor(ns, name, entry, t_ns)

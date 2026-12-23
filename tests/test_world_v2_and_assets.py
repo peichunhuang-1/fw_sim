@@ -1,4 +1,4 @@
-"""world.yaml v2's shapes and groups (protocol.object_spec, flatten_objects) and the asset cache."""
+"""world.yaml v2's shapes and groups (world_schema.object_spec, flatten_objects) and the asset cache."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "world"))
 
-from fw_world import protocol  # noqa: E402
+from fw_world import world_schema  # noqa: E402
 from fw_world.backends.base import flatten_objects  # noqa: E402
 from fw_world.backends.mock import MockBackend  # noqa: E402
 from fw_world.core.asset_cache import content_hash, prepare_genesis_asset, prepare_mujoco_asset  # noqa: E402
@@ -42,7 +42,7 @@ f 4 5 8
 
 class WorldV2ProtocolAndCacheTests(unittest.TestCase):
     def test_world_spec_v2_shapes_and_groups(self) -> None:
-        w = protocol.world_spec(
+        w = world_schema.world_spec(
             {
                 "fw_world": 2,
                 "name": "v2_scene",
@@ -78,7 +78,7 @@ class WorldV2ProtocolAndCacheTests(unittest.TestCase):
 
     def test_flatten_objects_transforms_group_children(self) -> None:
         objs = {
-            "table": protocol.object_spec(
+            "table": world_schema.object_spec(
                 "table",
                 {
                     "position": [2.0, 0.0, 0.0],
@@ -123,7 +123,7 @@ class WorldV2ProtocolAndCacheTests(unittest.TestCase):
     def test_mock_backend_v2_shapes_and_render(self) -> None:
         backend = MockBackend()
         backend.startup(
-            protocol.world_spec(
+            world_schema.world_spec(
                 {
                     "fw_world": 2,
                     "name": "mock_v2",

@@ -197,5 +197,23 @@ class Depths(Pipeline):
         np.testing.assert_array_equal(self.depth("d455", 3), self.depth("d455", 1))
 
 
+class Optics(unittest.TestCase):
+    def test_cameras_that_see_the_same_share_a_render(self):
+        from fw_world.core.sensor_math import camera_optics
+
+        rgb = {"kind": "camera", "frame": "cam_link", "preset": "d455"}
+        self.assertEqual(
+            camera_optics(rgb),
+            camera_optics({"kind": "depth", "frame": "cam_link", "preset": "d455", "range_max": 8.0}),
+        )
+        for other in (
+            {"width": 640, "height": 480},
+            {"dlss": "auto"},
+            {"fov": 60},
+            {"distortion": {"d": [0.1, 0, 0, 0]}},
+        ):
+            self.assertNotEqual(camera_optics(rgb), camera_optics({**rgb, **other}), other)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -18,7 +18,7 @@ import omni.replicator.core as rep  # pyright: ignore[reportMissingImports]
 import warp as wp  # pyright: ignore[reportMissingImports]
 from pxr import Gf, Sdf, Usd, UsdGeom
 
-from ... import protocol
+from ... import robot_schema
 from ...core import ros_msgs
 from ...core.sensor_math import camera_k, camera_optics
 from ...core.sensor_sampler import PerceptionSensor, SensorSampler
@@ -79,7 +79,7 @@ class Eye:
     def __init__(self, stage: Usd.Stage, path: str, entry: dict[str, Any]) -> None:
         self.users = 0
         self._annotators: dict[str, tuple[Any, int]] = {}  # name -> (it, its users)
-        m = protocol.camera_model(entry)
+        m = robot_schema.camera_model(entry)
         w, h = int(m["width"]), int(m["height"])
         camera = UsdGeom.Camera.Define(stage, path)
         mm = APERTURE / w  # of the film, per pixel
@@ -89,14 +89,14 @@ class Eye:
         camera.CreateHorizontalApertureOffsetAttr((w / 2 - m["cx"]) * mm)
         camera.CreateVerticalApertureOffsetAttr((m["cy"] - h / 2) * mm)
         camera.CreateClippingRangeAttr(Gf.Vec2f(0.01, 1000.0))
-        _set_lens(camera.GetPrim(), m, w, h, *protocol.camera_distortion(entry))
+        _set_lens(camera.GetPrim(), m, w, h, *robot_schema.camera_distortion(entry))
         # USD's camera looks along -z with y up; the frame's x is forward and its z up (REP-103)
         turn = Gf.Matrix3d(0, -1, 0, 0, 0, 1, -1, 0, 0).ExtractRotation().GetQuat()
         xf = UsdGeom.Xformable(camera.GetPrim())
         xf.ClearXformOpOrder()
         xf.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(turn))
         self.render_product = rep.create.render_product(path, (w, h))
-        set_render_quality(stage, self.render_product, protocol.camera_dlss(entry) or CAMERA_DLSS)
+        set_render_quality(stage, self.render_product, robot_schema.camera_dlss(entry) or CAMERA_DLSS)
         self._time = rep.AnnotatorRegistry.get_annotator("ReferenceTime")
         self._time.attach([self.render_product])
 
@@ -135,7 +135,7 @@ class Camera:
 
     def __init__(self, sensor: PerceptionSensor, eye: Eye, stream: Any) -> None:
         self.sensor, self.eye, self.kind = sensor, eye, sensor.kind
-        m = protocol.camera_model(sensor.entry)
+        m = robot_schema.camera_model(sensor.entry)
         self.w, self.h = int(m["width"]), int(m["height"])
         self._stream = stream
         self._annotator_name = "rgb" if self.kind == "camera" else "distance_to_image_plane"
@@ -151,8 +151,8 @@ class Camera:
         self._into = np.frombuffer(self._data, dtype=self.pixels.dtype).reshape(shape)
         self._image: Any = None
         self._info: Any = None
-        self._limits = protocol.depth_range_bounds(sensor.entry)
-        self._noise = protocol.depth_noise(sensor.entry)
+        self._limits = robot_schema.depth_range_bounds(sensor.entry)
+        self._noise = robot_schema.depth_noise(sensor.entry)
 
     def make(self, noise: bool = True) -> bool:
         """Start making the picture of what was rendered last; False: there is nothing yet."""
@@ -190,7 +190,7 @@ class Camera:
         np.copyto(self._into, self.pixels)
         frame, encoding = self.sensor.frame_id, "rgb8" if self.kind == "camera" else "32FC1"
         if self._info is None:
-            model, d = protocol.camera_distortion(self.sensor.entry)
+            model, d = robot_schema.camera_distortion(self.sensor.entry)
             k = camera_k(self.sensor.entry)
             self._info = ros_msgs.camera_info_msg(stamp, frame, self.w, self.h, k, distortion_model=model, d=d)
         self._info.header.stamp = stamp

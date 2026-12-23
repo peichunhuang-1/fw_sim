@@ -221,14 +221,14 @@ test("syncWorldToRunning (in place): a new object is the only change, though the
       position: [2, 2, 0],
     },
   };
-  // ... as the real server keeps it (protocol.object_spec): the world it was started with
+  // ... as the real server keeps it (world_schema.object_spec): the world it was started with
   const py = process.env.FW_SIM_TEST_PYTHON || "python3";
   const r = spawnSync(
     py,
     [
       "-c",
-      "import json,sys; sys.path.insert(0, sys.argv[1]); from fw_world import protocol as p; " +
-        "print(json.dumps({n: p.object_spec(n, o) for n, o in json.loads(sys.stdin.read()).items()}))",
+      "import json,sys; sys.path.insert(0, sys.argv[1]); from fw_world.world_schema import object_spec; " +
+        "print(json.dumps({n: object_spec(n, o) for n, o in json.loads(sys.stdin.read()).items()}))",
       path.resolve(__dirname, "../../../world"),
     ],
     { input: JSON.stringify(want), encoding: "utf8" },

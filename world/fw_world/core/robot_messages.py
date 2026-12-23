@@ -10,7 +10,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from .. import kinematics as km
-from .. import protocol
+from .. import robot_schema
 from . import ros_msgs
 from .scene import Instance
 
@@ -75,7 +75,7 @@ class RobotMessages:
         return ros_msgs.odom_msg(stamp, "odom", frame, p, q, *km.body_twist(s), m=m)
 
     def _gps(self, n: str, e: Any, stamp: Any, frame: str, s: km.FrameState, _robot: Reading, m: Any) -> Any:
-        h, v = protocol.gps_noise(e)
+        h, v = robot_schema.gps_noise(e)
         p = s.p + self.rng(n).normal(0.0, 1.0, 3) * (h, h, v) if h or v else s.p
         return ros_msgs.navsat_msg(stamp, frame, *km.navsat(p.tolist(), self.geo_origin), h, v, m=m)
 

@@ -58,9 +58,9 @@ def overview_view(ir: dict[str, Any]) -> dict[str, Any]:
 
 def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) -> dict[str, Any]:
     """Loads a WorldIR (paths readable here) into the backend, steps it, reports."""
-    from .. import protocol
+    from .. import world_schema
 
-    spec = protocol.world_spec(ir)
+    spec = world_schema.world_spec(ir)
     b = _backend(backend)
     try:
         try:
@@ -115,7 +115,7 @@ def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) 
         }
         if render:
             try:
-                view = protocol.view_spec("test", overview_view(spec))
+                view = world_schema.view_spec("test", overview_view(spec))
                 frame = b.render_view(view, 1280, 720, 0)
                 if frame is not None:
                     from PIL import Image  # pyright: ignore[reportMissingImports]

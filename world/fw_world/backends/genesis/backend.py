@@ -13,8 +13,8 @@ from typing import Any
 import numpy as np
 
 from ... import kinematics as km
-from ... import protocol
 from ... import rayscene as rs
+from ... import robot_schema
 from ...core.asset_cache import default_cache_root, prepare_genesis_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
 from ...core.mjcf import object_model, written
@@ -160,7 +160,7 @@ class GenesisBackend(SceneBackedSimBackend):
         for ns, inst in self.instances.items():
             self._set_gains(self._robots[ns], inst)
         for (ns, name), cam in self._sensor_cams.items():
-            self._set_intrinsics(cam, f"{ns}/{name}", protocol.camera_model(self.instances[ns].sensor(name)))
+            self._set_intrinsics(cam, f"{ns}/{name}", robot_schema.camera_model(self.instances[ns].sensor(name)))
         for ns, held in self._held.items():
             for actuator in held if ns in self._robots else ():
                 self._write_controls(ns, actuator)
@@ -226,7 +226,7 @@ class GenesisBackend(SceneBackedSimBackend):
         for ns, inst in self.instances.items():
             for name, e in inst.robot["sensors"].items():
                 if e["kind"] in ("camera", "depth"):
-                    m = protocol.camera_model(e)
+                    m = robot_schema.camera_model(e)
                     size = int(m["width"]), int(m["height"])
                     cams[(ns, name)] = scene.add_camera(res=size, fov=m["vfov"], near=0.01, far=FAR, GUI=False)
         return cams
@@ -380,7 +380,7 @@ class GenesisBackend(SceneBackedSimBackend):
 
     # -- pictures ----------------------------------------------------------------------------------
     def _aim(self, cam: Any, view_spec: dict[str, Any]) -> bool:
-        """Point `cam` as a view (protocol.view_spec) says; False: what it follows is not there."""
+        """Point `cam` as a view (world_schema.view_spec) says; False: what it follows is not there."""
         pose = resolve_view_pose(self, view_spec)
         if pose is None:
             return False
@@ -428,7 +428,7 @@ def _link_poses(entity: Any) -> np.ndarray:
 
 
 def _pinhole(m: dict[str, float], near: float, far: float) -> Any:
-    """pyrender's camera of pinhole `m` (protocol.camera_model)."""
+    """pyrender's camera of pinhole `m` (robot_schema.camera_model)."""
     from genesis.ext import pyrender  # pyright: ignore[reportMissingImports]
 
     return pyrender.IntrinsicsCamera(m["fx"], m["fy"], m["cx"], m["cy"], znear=near, zfar=far)

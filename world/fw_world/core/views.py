@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import protocol
+from .. import world_schema
 from .view_math import (
     DRAG_HOLD_S,
     ORPHAN_S,
@@ -142,7 +142,7 @@ class Views(ABC):
     def move_view(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
         """A free view moved by the viewer panel's mouse ({position, look_at}, or {reset: true}): kept until the world
         stops or world.yaml changes the view, never written back."""
-        move = protocol.view_move(self.specs.get(name), name, req)
+        move = world_schema.view_move(self.specs.get(name), name, req)
         if move is None:
             self.moves.pop(name, None)
         else:
