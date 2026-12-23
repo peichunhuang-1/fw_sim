@@ -114,7 +114,6 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 - **資料夾名稱必須和 robot.yaml 的 `name` 相同**（`franka/robot.yaml` 裡要寫 `name: franka`），不同的話匯入會被拒絕。
 - 在 repo 裡改了 robot.yaml 或 URDF 之後，暫停世界、按 ⟳ **Reload** 就會用新的內容，不用重啟。
 - **不在 robots 資料夾裡的機器人不能匯入**（也不會複製進世界）：請把它複製或移到 robots 資料夾。`world.yaml` 裡的機器人在 robots 資料夾找不到時，Start 會被擋下並說是哪一台。
-- 0.1.6 以前 extension 自己記住的機器人清單，第一次開世界時會問要不要寫進 `world.yaml`。
 - 一個世界裡，同一個 robot 名稱只能來自一個資料夾。同一個資料夾放好幾個實例（r1、r2）沒有問題。
 - 世界在容器裡是用另一個使用者執行的，所以 robots 資料夾和機器人的檔案要讓其他使用者讀得到（robots 資料夾本身 fw sim 會自動開放；機器人的資料夾一般的 repo 預設就可以，不行的話 `chmod -R o+rX <資料夾>`）。
 

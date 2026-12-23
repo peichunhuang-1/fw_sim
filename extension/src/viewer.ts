@@ -1,5 +1,5 @@
 // Viewer panels: a view of the world's (world.yaml's views, or a robot's camera "<instance>/<sensor>") in a webview,
-// streamed from the world over RTSP (rtsp.ts; world/fw_world/views.py) and decoded there (viewer_page.ts). A view is
+// streamed from the world (rtsp.ts, http_stream.ts) and decoded there (viewer_page.ts). A view is
 // open in the world only while its panel is visible: the world renders it only while it is open, so a hidden or
 // closed panel closes it, and showing the panel again opens it again. The panel waits while the world is not running
 // and opens the view once it is. A free view (world.yaml's free: true) is moved by the mouse on the panel: the page
@@ -7,8 +7,7 @@
 
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
-import { H264HttpClient } from "./h264_http";
-import { ImageFrame, MjpegClient } from "./mjpeg";
+import { H264HttpClient, ImageFrame, MjpegClient } from "./http_stream";
 import { AccessUnit, RtspClient } from "./rtsp";
 import { errorMessage } from "./shared/format";
 import { StreamTransportKind } from "./shared/types";
@@ -19,15 +18,11 @@ import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
 import { waitingText, type ViewFrameStats } from "./world_client";
 import type { WorldController } from "./world_controller";
 
-export type { ViewCamera, ViewerStats };
-
 interface OpenView {
   url: string;
   transport?: StreamTransportKind;
-  codec?: string;
   width: number;
   height: number;
-  kind: string;
   camera?: ViewCamera;
 }
 type MoveRequest = { position: number[]; look_at: number[] } | { reset: true };
@@ -80,8 +75,8 @@ export class ViewerPanel {
     });
   }
 
-  private post(msg: HostToViewerMessage) {
-    void this.panel.webview.postMessage(msg);
+  private post(msg: HostToViewerMessage): Thenable<boolean> {
+    return this.panel.webview.postMessage(msg);
   }
 
   private page() {
@@ -97,7 +92,7 @@ export class ViewerPanel {
     const kibps = (this.bytes - this.ausAt[1]) / 1024 / dt;
     this.ausAt = [this.aus, this.bytes, now];
     if (!this.ready || !s || !this.client) return;
-    this.post({
+    void this.post({
       type: "worldStats",
       ...s,
       recv: Math.round(recv * 10) / 10,
@@ -107,7 +102,7 @@ export class ViewerPanel {
 
   /** The page's camera: where the view is (free ones take the mouse). */
   camera(c: ViewCamera | undefined) {
-    if (this.ready) this.post({ type: "camera", camera: c?.free ? c : null });
+    if (this.ready) void this.post({ type: "camera", camera: c?.free ? c : null });
   }
 
   private move(req: MoveRequest) {
@@ -168,7 +163,7 @@ export class ViewerPanel {
     const key = `${live}${text}`;
     if (key === this.said || !this.ready) return;
     this.said = key;
-    this.post({ type: "status", text, live });
+    void this.post({ type: "status", text, live });
   }
 
   /** Opens the view when it can be shown (the page is up, the panel visible, the world running), else says why not. */
@@ -205,7 +200,28 @@ export class ViewerPanel {
     }, RETRY_MS);
   }
 
-  private attachCloseHandler(client: StreamClient): void {
+  private count(data: Uint8Array) {
+    this.aus++;
+    this.bytes += data.length;
+  }
+
+  /** Plays the view the world opened: its frames go to the page as they come. */
+  private async play(r: OpenView): Promise<void> {
+    const stream = (codec: string) =>
+      void this.post({ type: "stream", codec, width: r.width, height: r.height, pixelated: isCamera(this.name) });
+    let client: StreamClient;
+    if (r.transport === "mjpeg_http") {
+      client = new MjpegClient(r.url);
+      stream("image");
+      client.on("frame", this.latestPicture(client));
+    } else {
+      client = r.transport === "h264_http" ? new H264HttpClient(r.url) : new RtspClient(r.url);
+      client.on("codec", stream);
+      client.on("au", (au: AccessUnit) => {
+        this.count(au.data);
+        void this.post({ type: "au", data: au.data, key: au.key, ts: au.ts });
+      });
+    }
     client.on("close", (why?: string) => {
       if (this.client !== client) return;
       this.client = undefined;
@@ -215,141 +231,59 @@ export class ViewerPanel {
         this.later();
       }
     });
+    this.client = client;
+    this.say("connecting…");
+    await client.start();
   }
 
-  private async attachMjpegStream(r: OpenView): Promise<StreamClient> {
-    const httpClient = new MjpegClient(r.url);
-    this.client = httpClient;
-    void this.panel.webview.postMessage({
-      type: "stream",
-      codec: "image",
-      width: r.width,
-      height: r.height,
-      pixelated: isCamera(this.name),
-    });
-    // Backpressure over VS Code Remote / Wi-Fi: keep at most one image postMessage in flight, overwriting stale frames
-    let inFlight = false;
-    let pending: ImageFrame | undefined;
-    const flush = (frame: ImageFrame) => {
-      inFlight = true;
-      void Promise.resolve(this.panel.webview.postMessage({ type: "frame", mime: frame.mime, data: frame.data }))
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-          if (this.client === httpClient && pending) {
-            const next = pending;
-            pending = undefined;
-            flush(next);
-          }
-        });
+  /** Hands on pictures one at a time, always the latest: a slow link to the page (VS Code remote) skips the ones
+   *  between. (H.264's cannot be skipped: each builds on the one before.) */
+  private latestPicture(client: StreamClient): (f: ImageFrame) => void {
+    let sending = false;
+    let next: ImageFrame | undefined;
+    const send = async (first: ImageFrame) => {
+      sending = true;
+      for (let f: ImageFrame | undefined = first; f && this.client === client; f = next) {
+        next = undefined;
+        await Promise.resolve(this.post({ type: "frame", mime: f.mime, data: f.data })).catch(() => undefined);
+      }
+      sending = false;
     };
-    httpClient.on("frame", (f: ImageFrame) => {
-      this.aus++;
-      this.bytes += f.data.length;
-      if (inFlight) pending = f;
-      else flush(f);
-    });
-    this.attachCloseHandler(httpClient);
-    this.say("connecting…");
-    await httpClient.start();
-    return httpClient;
-  }
-
-  private async attachH264HttpStream(r: OpenView): Promise<StreamClient> {
-    const h264Client = new H264HttpClient(r.url);
-    this.client = h264Client;
-    let configured = false;
-    const configure = (codec: string) => {
-      configured = true;
-      void this.panel.webview.postMessage({
-        type: "stream",
-        codec,
-        width: r.width,
-        height: r.height,
-        pixelated: isCamera(this.name),
-      });
+    return (f) => {
+      this.count(f.data);
+      if (sending) next = f;
+      else void send(f);
     };
-    h264Client.on("codec", configure);
-    h264Client.on("au", (au: AccessUnit) => {
-      this.aus++;
-      this.bytes += au.data.length;
-      void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
-    });
-    this.attachCloseHandler(h264Client);
-    this.say("connecting…");
-    await h264Client.start();
-    if (!configured) configure(r.codec || "avc1.4d401f");
-    return h264Client;
-  }
-
-  private async attachRtspStream(r: OpenView): Promise<StreamClient> {
-    const rtspClient = new RtspClient(r.url);
-    this.client = rtspClient;
-    let configured = false;
-    const configure = (codec: string) => {
-      configured = true;
-      void this.panel.webview.postMessage({
-        type: "stream",
-        codec,
-        width: r.width,
-        height: r.height,
-        pixelated: isCamera(this.name),
-      });
-    };
-    rtspClient.on("codec", configure); // from DESCRIBE, before any access unit
-    rtspClient.on("au", (au) => {
-      this.aus++;
-      this.bytes += au.data.length;
-      void this.panel.webview.postMessage({ type: "au", data: au.data, key: au.key, ts: au.ts });
-    });
-    this.attachCloseHandler(rtspClient);
-    this.say("connecting…");
-    await rtspClient.start();
-    if (!configured) configure("avc1.4d401e");
-    return rtspClient;
   }
 
   private async start() {
     this.starting = true;
     const gen = ++this.startGen;
-    let client: StreamClient | undefined;
+    const stale = () => gen !== this.startGen || this.disposed || !this.panel.visible || !this.ctl.running;
     try {
-      const size = this.want;
+      const [width, height] = this.want;
       const r = await this.ctl.request<OpenView>(
         "open_view",
-        isCamera(this.name) ? { name: this.name } : { name: this.name, width: size[0], height: size[1] },
+        isCamera(this.name) ? { name: this.name } : { name: this.name, width, height },
       );
-      if (gen !== this.startGen || this.disposed || !this.panel.visible || !this.ctl.running) {
-        this.stop();
-        return;
-      }
       this.open = [r.width, r.height];
+      if (stale()) return this.stop();
       this.camera(r.camera);
-      if (r.transport === "h264_http") {
-        client = await this.attachH264HttpStream(r);
-      } else if (r.transport === "mjpeg_http" || r.url.startsWith("http://") || r.url.startsWith("https://")) {
-        client = await this.attachMjpegStream(r);
-      } else {
-        client = await this.attachRtspStream(r);
-      }
-      if (gen !== this.startGen || this.disposed || !this.panel.visible || !this.ctl.running) {
-        this.stop();
-        return;
-      }
+      await this.play(r);
+      if (stale()) return this.stop();
       this.said = "";
       this.sync();
     } catch (e) {
-      if (client && this.client === client) {
-        client.close();
-        this.client = undefined;
-      }
+      if (this.disposed || gen !== this.startGen) return;
+      const c = this.client;
+      this.client = undefined;
       this.open = undefined;
-      if (!this.disposed && gen === this.startGen) {
-        this.say(errorMessage(e));
-        this.later();
-      }
+      c?.close();
+      this.say(errorMessage(e));
+      this.later();
     } finally {
       this.starting = false;
+      if (gen !== this.startGen) this.sync(); // what stopped it meanwhile may want the view open again
     }
   }
 

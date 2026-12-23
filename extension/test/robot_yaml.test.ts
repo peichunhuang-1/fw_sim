@@ -7,10 +7,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { robotDir } from "../src/docker";
-import * as ry from "../src/robot_yaml";
-import { checkRobot, loadRobotFolder, nextNs, RobotError } from "../src/robot_yaml";
-import { GEO_ORIGIN } from "../src/world_file";
+import { checkRobot, loadRobotFolder, nextNs } from "../src/robot_yaml";
+import * as constants from "../src/shared/constants";
+import { RobotError } from "../src/shared/errors";
 
 const ROVER = path.join(__dirname, "..", "..", "..", "examples", "rover"); // from dist/test
 const CONTRACT = parse(
@@ -19,23 +18,23 @@ const CONTRACT = parse(
 
 test("contract.yaml: the constants are the world's (protocol.py holds the same)", () => {
   const t = CONTRACT.tables;
-  assert.equal(ry.FW_ROBOT, t.fw_robot);
-  assert.deepEqual([...ry.FW_ROBOT_SUPPORTED], t.fw_robot_supported);
-  assert.equal(ry.NAME.source, t.name);
-  assert.deepEqual([ry.ROBOT_NAME_RULE, ry.NAME_RULE], [t.robot_name_rule, t.name_rule]);
-  assert.equal(ry.ROBOTS_ROOT, t.robots_root);
-  assert.deepEqual(ry.SENSOR_KINDS, t.sensor_kinds);
-  assert.deepEqual(ry.ACTUATOR_KINDS, t.actuator_kinds);
-  assert.deepEqual(ry.MODEL_SUFFIXES, t.model_suffixes);
-  assert.deepEqual([...ry.LIDAR_PATTERNS], t.lidar_patterns);
-  assert.deepEqual([...ry.LIVOX_PATTERNS], t.livox_patterns);
-  assert.deepEqual([...ry.HEIGHT_ALIGN_MODES], t.height_align_modes);
-  assert.deepEqual([...ry.CAMERA_PRESETS], t.camera_presets);
-  assert.deepEqual([...ry.CAMERA_DLSS_MODES], t.camera_dlss_modes);
-  assert.deepEqual([...ry.CAMERA_DISTORTION_MODELS], t.camera_distortion_models);
-  assert.deepEqual(ry.UNITS, t.units);
-  assert.equal(ry.HW_NAME.source, t.hardware_name);
-  assert.deepEqual(GEO_ORIGIN, t.geo_origin);
+  assert.equal(constants.FW_ROBOT, t.fw_robot);
+  assert.deepEqual([...constants.FW_ROBOT_SUPPORTED], t.fw_robot_supported);
+  assert.equal(constants.NAME.source, t.name);
+  assert.deepEqual([constants.ROBOT_NAME_RULE, constants.NAME_RULE], [t.robot_name_rule, t.name_rule]);
+  assert.equal(constants.ROBOTS_ROOT, t.robots_root);
+  assert.deepEqual(constants.SENSOR_KINDS, t.sensor_kinds);
+  assert.deepEqual(constants.ACTUATOR_KINDS, t.actuator_kinds);
+  assert.deepEqual(constants.MODEL_SUFFIXES, t.model_suffixes);
+  assert.deepEqual([...constants.LIDAR_PATTERNS], t.lidar_patterns);
+  assert.deepEqual([...constants.LIVOX_PATTERNS], t.livox_patterns);
+  assert.deepEqual([...constants.HEIGHT_ALIGN_MODES], t.height_align_modes);
+  assert.deepEqual([...constants.CAMERA_PRESETS], t.camera_presets);
+  assert.deepEqual([...constants.CAMERA_DLSS_MODES], t.camera_dlss_modes);
+  assert.deepEqual([...constants.CAMERA_DISTORTION_MODELS], t.camera_distortion_models);
+  assert.deepEqual(constants.UNITS, t.units);
+  assert.equal(constants.HW_NAME.source, t.hardware_name);
+  assert.deepEqual(constants.GEO_ORIGIN, t.geo_origin);
 });
 
 test("contract.yaml: every case gets the world's verdict and message", () => {
@@ -92,7 +91,7 @@ test("loadRobotFolder: no robot.yaml, missing model, model outside the folder", 
 test("instance names and the robot repository path", () => {
   assert.equal(nextNs([]), "r1");
   assert.equal(nextNs(["r1", "r3"]), "r2");
-  assert.equal(robotDir("rover"), "/robots/rover"); // the path fw mounts the same repository at (plan D10)
+  assert.equal(constants.robotDir("rover"), "/robots/rover"); // the path fw mounts the same repository at
 });
 
 test("the example rover's hardware and gps", () => {

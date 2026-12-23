@@ -81,21 +81,13 @@ await esbuild.build({
   entryPoints: ["test/vscode/run.ts", "test/vscode/index.ts", "test/vscode/world.test.ts"],
   outdir: "dist/test/vscode",
 });
-// unit tests of code that imports "vscode" (the authoring bridge, the World Editor's handlers): the stand-in
+// tests of code that imports "vscode", and the end-to-end run of the controller (npm run e2e): a stand-in for it
 await esbuild.build({
   ...node,
   external: [],
   alias: { vscode: "./test/vscode_stub.ts" },
-  entryPoints: ["test/authoring.test.ts"],
-  outfile: "dist/test/authoring.test.js",
-});
-// the end-to-end run of the controller without VS Code: "vscode" is a stand-in (npm run e2e)
-await esbuild.build({
-  ...node,
-  external: [],
-  alias: { vscode: "./test/vscode_stub.ts" },
-  entryPoints: ["test/e2e.ts"],
-  outfile: "dist/test/e2e.js",
+  entryPoints: ["test/authoring.test.ts", "test/viewer.test.ts", "test/e2e.ts"],
+  outdir: "dist/test",
 });
 // worldc: the extension's world.yaml and asset reading for the fw-sim CLI / MCP server (world/fw_world/authoring/worldc.py)
 const worldc = await esbuild.build({

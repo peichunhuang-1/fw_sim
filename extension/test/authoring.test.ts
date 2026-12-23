@@ -9,14 +9,14 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { AuthoringError, authoringArgs, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
-import { ImportChoice, importArgs, sizeAfter } from "../src/authoring/import_args";
+import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
+import { importArgs, ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import { WorldController, bootError } from "../src/world_controller";
 import { missingText, waitingText } from "../src/world_client";
-import { loadWorld } from "../src/world_file";
+import { bootError, WorldController } from "../src/world_controller";
+import { loadWorld } from "../src/world/io";
 import { settings } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");

@@ -19,8 +19,10 @@ import { collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } f
 import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { World } from "../src/shared/types";
-import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
-import { checkWorld, defaultWorldText, loadWorld, setEntry, wire } from "../src/world_file";
+import { defaultWorldText, loadWorld, setEntry } from "../src/world/io";
+import { checkWorld } from "../src/world/schema";
+import { wire } from "../src/world/wire";
+import { SyncableWorld, syncWorldToRunning } from "../src/world/world_sync";
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

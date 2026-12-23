@@ -11,9 +11,9 @@ import { ASSET_MODEL_SUFFIXES, NAME, NAME_RULE } from "../shared/constants";
 import { toPosix } from "../shared/paths";
 import { Vec3, World, WorldObject } from "../shared/types";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
-import { ensurePausedForEdit } from "../world/auto_pause";
 import { WorldController } from "../world_controller";
-import { loadWorld, setEntry } from "../world_file";
+import { ensurePausedForEdit } from "../world/auto_pause";
+import { loadWorld, setEntry } from "../world/io";
 import { CommandRegistrar, parseVec3Input } from "./common";
 
 type PlaceKind = "box" | "cylinder" | "sphere" | "asset" | "file";

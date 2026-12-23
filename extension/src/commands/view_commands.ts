@@ -7,7 +7,7 @@ import { CommandRunner, ui } from "../ui/dialogs";
 import { Viewers } from "../viewer";
 import { ViewsView } from "../views/views_view";
 import { WorldController } from "../world_controller";
-import { loadWorld, setEntry } from "../world_file";
+import { loadWorld, setEntry } from "../world/io";
 import { makeCommandRegistrar, parseVec3Input } from "./common";
 
 export function registerViewCommands(

@@ -17,7 +17,7 @@ import { AssetScope } from "../shared/types";
 import { ui } from "../ui/dialogs";
 import { AssetTreeItem } from "../views/assets_view";
 import { WorldController } from "../world_controller";
-import { loadWorld, setEntry } from "../world_file";
+import { loadWorld, setEntry } from "../world/io";
 import { CommandRegistrar, pickLibraryScope } from "./common";
 
 export interface LibraryCommandContext {

@@ -1,4 +1,4 @@
-// Centralized domain error classes for the extension (breaks cross-module error coupling).
+// What can be wrong, by who can put it right (ui/dialogs.ts offers what fits each).
 
 export class FwSimError extends Error {
   constructor(message: string) {
@@ -26,9 +26,6 @@ export class WorldProblem extends FwSimError {
     super(message);
   }
 }
-
-/** Legacy error when a mutation is attempted while the world runs and auto-pause is not used. */
-export class PauseProblem extends FwSimError {}
 
 /** Invalid world.yaml content or write refusal. */
 export class WorldError extends FwSimError {}

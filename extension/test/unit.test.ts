@@ -12,8 +12,8 @@ import {
   backendContainerRunArgs,
   bootCrash,
   CACHE_VOLUMES,
-  PullTracker,
   prepareArgs,
+  PullTracker,
   rootMount,
   rosEnv,
   runArgs,
@@ -25,7 +25,8 @@ import {
   requiredLivoxPatterns,
   scanModeFilePath,
 } from "../src/omniperception";
-import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
+import { configProblems, DEFAULTS, WorldConfig } from "../src/settings";
+import { expandHome } from "../src/shared/paths";
 import { createLineSplitter, stripAnsi } from "../src/shared/streams";
 import { Robot } from "../src/shared/types";
 

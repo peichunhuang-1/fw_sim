@@ -1,5 +1,4 @@
-// Watches world.yaml for edits, syncs views/objects/robots (auto-pausing with warning if needed),
-// and offers one-time migration of legacy pre-world.yaml robots.
+// Watches world.yaml for edits and brings the running world in line with it, pausing it (with a warning) first.
 
 import * as vscode from "vscode";
 import { Robots } from "../robots";
@@ -9,8 +8,9 @@ import { World } from "../shared/types";
 import { CommandRunner, notifyAutoPaused } from "../ui/dialogs";
 import { ViewsView } from "../views/views_view";
 import { WorldController } from "../world_controller";
-import { loadWorld, worldKey } from "../world_file";
 import { ensurePausedForEdit } from "./auto_pause";
+import { loadWorld } from "./io";
+import { worldKey } from "./wire";
 
 export interface WorldWatcherDeps {
   ctx: vscode.ExtensionContext;
@@ -22,25 +22,8 @@ export interface WorldWatcherDeps {
   run: CommandRunner;
 }
 
-export function setupWorldWatcher(deps: WorldWatcherDeps): { offerLegacy: () => Promise<void> } {
+export function setupWorldWatcher(deps: WorldWatcherDeps): void {
   const { ctx, ctl, robots, viewsView, onWorldChanged, out, run } = deps;
-
-  /** The robots remembered before world.yaml (0.1.6 and earlier): offered once for this world. */
-  const offerLegacy = async (): Promise<void> => {
-    const old = robots.legacy();
-    if (!old.length || !ctl.state.worldFile) return;
-    const add = "Add them";
-    const pick = await vscode.window.showInformationMessage(
-      `fw sim: ${old.length} robot(s) were remembered before world.yaml (${old.map((s) => s.ns).join(", ")}). Add them to ${ctl.state.worldFile}?`,
-      add,
-      "Forget them",
-    );
-    if (pick === add) {
-      for (const line of await robots.adoptLegacy()) out.appendLine(`world.yaml: ${line}`);
-    } else if (pick) {
-      await ctx.globalState.update("fwSim.robots", undefined);
-    }
-  };
 
   /** Applies world.yaml edits: views apply immediately; scene changes auto-pause with warning and apply right away. */
   const applyWorld = async (): Promise<void> => {
@@ -86,7 +69,7 @@ export function setupWorldWatcher(deps: WorldWatcherDeps): { offerLegacy: () => 
     void run("world.yaml", applyWorld)();
   };
   watcher.onDidChange(changed);
-  watcher.onDidCreate(() => void ctl.refresh().then(offerLegacy));
+  watcher.onDidCreate(() => void ctl.refresh());
   watcher.onDidDelete(() => void ctl.refresh());
   ctx.subscriptions.push(
     watcher,
@@ -99,6 +82,4 @@ export function setupWorldWatcher(deps: WorldWatcherDeps): { offerLegacy: () => 
     if (paused && !wasPaused && ctl.state.worldChanged) void run("world.yaml", applyWorld)();
     wasPaused = paused;
   });
-
-  return { offerLegacy };
 }

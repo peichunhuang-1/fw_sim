@@ -7,24 +7,22 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { importSingleAsset } from "../src/assets/installer";
 import {
-  applySceneStateToWorldFile,
   arrangeObjects,
   arrayObject,
-  buildEditorSnapshot,
   createPaletteObject,
-  EditorHistory,
-  EditorSceneState,
   estimateObjectBBox,
   flattenPieces,
   nextUniqueName,
   snapToWall,
-  snapValue,
   wallSegments,
-} from "../src/editor/editor_model";
-import { expandWorld } from "../src/world/layout";
+} from "../src/editor/editor_geometry";
+import { EditorHistory, EditorSceneState } from "../src/editor/editor_history";
+import { applySceneStateToWorldFile, buildEditorSnapshot } from "../src/editor/editor_model";
 import { worldEditorPage } from "../src/editor/editor_page";
+import { snapValue } from "../src/shared/format";
 import { DEFAULT_CAPABILITIES, Vec3, WorldObject } from "../src/shared/types";
-import { defaultWorldText, loadWorld } from "../src/world_file";
+import { defaultWorldText, loadWorld } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
 
 test("EditorHistory supports undo, redo, branch reset, and bounded capacity", () => {
   const hist = new EditorHistory(2);

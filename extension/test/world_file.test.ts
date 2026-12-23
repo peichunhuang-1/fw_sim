@@ -1,4 +1,4 @@
-// Unit tests for world.yaml (src/world_file.ts): what it holds, what is refused, and that an edit keeps the rest.
+// Unit tests for world.yaml (src/world/{schema,io,wire}.ts): what it holds, what is refused, and that an edit keeps the rest.
 //   npm test
 
 import assert from "node:assert/strict";
@@ -7,20 +7,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import {
-  checkWorld,
-  defaultWorldText,
-  describeView,
-  freeSpot,
-  GEO_ORIGIN,
-  loadWorld,
-  locateWorld,
-  setEntry,
-  wire,
-  WORLD_FILE,
-  WorldError,
-  worldKey,
-} from "../src/world_file";
+import { GEO_ORIGIN, WORLD_FILE } from "../src/shared/constants";
+import { WorldError } from "../src/shared/errors";
+import { defaultWorldText, loadWorld, locateWorld, setEntry } from "../src/world/io";
+import { checkWorld, describeView } from "../src/world/schema";
+import { freeSpot, wire, worldKey } from "../src/world/wire";
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-world-"));
 

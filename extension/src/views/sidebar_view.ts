@@ -21,8 +21,6 @@ import {
   SectionSpec,
 } from "./sidebar_sections";
 
-export type { Note, NoteLevel, SectionKey };
-
 /** What a section shows now, worked out once per change of its provider. */
 interface Content {
   kids: vscode.TreeItem[];

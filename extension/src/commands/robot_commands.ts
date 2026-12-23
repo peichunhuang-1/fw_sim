@@ -8,7 +8,7 @@ import { CommandRunner, ui } from "../ui/dialogs";
 import { InstanceItem } from "../views/instances_view";
 import { RepoItem } from "../views/repos_view";
 import { WorldController } from "../world_controller";
-import { loadWorld } from "../world_file";
+import { loadWorld } from "../world/io";
 import { makeCommandRegistrar } from "./common";
 
 export function registerRobotCommands(

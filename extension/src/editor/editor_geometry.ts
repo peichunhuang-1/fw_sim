@@ -2,14 +2,11 @@
 // Zero vscode dependencies so every helper can be unit-tested in plain Node.
 
 import { WorldError } from "../shared/errors";
-import { roundNum, snapValue } from "../shared/format";
+import { roundNum } from "../shared/format";
 import { LayoutEntry, Vec3, World, WorldObject } from "../shared/types";
 import { ArrangeOp, LayoutPiece, PrimitivePaletteKind } from "../shared/webview_protocol";
-import { assetInfos, expandWorld } from "../world/layout";
+import { assetInfos, expandWorld } from "../world/layout_expand";
 import { EditorSceneState } from "./editor_history";
-
-export { roundNum, snapValue };
-export type { ArrangeOp, LayoutPiece, PrimitivePaletteKind };
 
 export const DEFAULT_OBJECT_BBOX: Vec3 = [0.8, 0.8, 0.8];
 

@@ -8,8 +8,6 @@ import { RootProblem } from "./shared/errors";
 import { realPath } from "./shared/paths";
 import { Robot } from "./shared/types";
 
-export { realPath as real };
-
 /** The robots root is there and others may enter it: the world mounts it at /robots, fw mounts the same folder,
  *  and robots are placed only from it. A root that is not there is made (empty), as fw's dev container makes it. */
 export function checkRoot(root: string): void {

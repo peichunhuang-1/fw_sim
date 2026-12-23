@@ -4,15 +4,11 @@
 
 import { ChildProcess, spawn } from "node:child_process";
 import * as path from "node:path";
-import { IN_CONTAINER, robotDir } from "./shared/constants";
-import { RootProblem } from "./shared/errors";
+import { IN_CONTAINER } from "./shared/constants";
 import { execProcess, ExecResult } from "./shared/process";
 import { createLineSplitter } from "./shared/streams";
 import { ContainerState, PullProgress, WorldRun } from "./shared/types";
 import { WorldConfig } from "./settings";
-
-export { IN_CONTAINER, robotDir, RootProblem };
-export type { ContainerState, PullProgress, WorldRun };
 
 /** The container's label that says whose world it is: the world's folder on this machine. */
 export const WORLD_LABEL = "fw_sim.world";

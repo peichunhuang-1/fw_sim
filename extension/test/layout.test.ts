@@ -8,10 +8,12 @@ import { test } from "node:test";
 import { listLibraries, modelFor, resolveAsset } from "../src/assets/store";
 import { Vec3, WorldObject } from "../src/shared/types";
 import { checkWorldFile, lineOf, problemLine } from "../src/world/check";
-import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout";
+import { setEntry } from "../src/world/io";
+import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
 import { AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
+import { checkWorld } from "../src/world/schema";
 import { copyTemplate, templateDescription, worldTemplates } from "../src/world/templates";
-import { checkWorld, setEntry, wire } from "../src/world_file";
+import { wire } from "../src/world/wire";
 
 const FIXTURES = path.resolve(__dirname, "../../../tests/fixtures/assets");
 

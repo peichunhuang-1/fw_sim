@@ -28,7 +28,7 @@ import {
   WorldView,
 } from "../shared/types";
 import { formatValue, isFiniteNumber, isPlainObject, parseVec3, validateNameMap } from "../shared/validation";
-import { checkLayoutEntry } from "./layout";
+import { checkLayoutEntry } from "./layout_schema";
 
 const KEYS = [
   "fw_world",

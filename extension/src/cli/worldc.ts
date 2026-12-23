@@ -14,9 +14,10 @@ import { robotsDir } from "../assets_dir";
 import { listLibraries, resolveAsset } from "../assets/store";
 import { InstalledAsset } from "../assets/types";
 import { errorMessage } from "../shared/format";
-import { assetInfos, expandWorld } from "../world/layout";
 import { checkWorldFile, walkObjects } from "../world/check";
-import { loadWorld, resolveObjectForWire, setEntry, wire } from "../world_file";
+import { loadWorld, setEntry } from "../world/io";
+import { assetInfos, expandWorld } from "../world/layout_expand";
+import { wire } from "../world/wire";
 
 interface Args {
   cmd: string;
@@ -143,9 +144,6 @@ function main(argv: string[]): number {
   process.stdout.write(JSON.stringify(out, null, 1) + "\n");
   return 0;
 }
-
-// keep the resolver in the bundle's public surface (tests import it)
-export { resolveObjectForWire };
 
 if (require.main === module) {
   try {

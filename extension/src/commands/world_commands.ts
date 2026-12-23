@@ -4,8 +4,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
-import { checkRoot } from "../robot_root";
 import { defaultOmniPerceptionDir, LIVOX_TABLES, missingLivoxPatterns } from "../omniperception";
+import { checkRoot } from "../robot_root";
 import { BACKEND_DESCRIPTORS } from "../runtime/registry";
 import { BACKEND_KINDS } from "../settings";
 import { LIVOX_PATTERNS, WORLD_FILE } from "../shared/constants";
@@ -13,22 +13,21 @@ import { WorldProblem } from "../shared/errors";
 import { BackendKind } from "../shared/types";
 import { CommandRunner, ui } from "../ui/dialogs";
 import { WorldController } from "../world_controller";
+import { defaultWorldText } from "../world/io";
 import { copyTemplate, worldTemplates } from "../world/templates";
-import { defaultWorldText } from "../world_file";
 import { makeCommandRegistrar, pickWorkspaceFolder } from "./common";
 
 export interface WorldCommandDeps {
   ctx: vscode.ExtensionContext;
   ctl: WorldController;
   out: vscode.OutputChannel;
-  offerLegacy: () => Promise<void>;
 }
 
 export function createWorldActions(deps: WorldCommandDeps): {
   revealRoot: () => Promise<void>;
   createWorld: () => Promise<void>;
 } {
-  const { ctl, out, offerLegacy } = deps;
+  const { ctl, out } = deps;
 
   /** Shows the robots root in the system's file manager (made first when it is not there). */
   const revealRoot = async (): Promise<void> => {
@@ -70,7 +69,6 @@ export function createWorldActions(deps: WorldCommandDeps): {
     ctl.chosen = file;
     await ctl.refresh();
     await vscode.window.showTextDocument(vscode.Uri.file(file));
-    await offerLegacy();
   };
 
   return { revealRoot, createWorld };

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
-import { ImageFrame, MjpegClient } from "../src/mjpeg";
+import { ImageFrame, MjpegClient } from "../src/http_stream";
 import { checkBackendImports } from "../src/runtime/env_manager";
 import { LocalProcessRuntime, resolvePythonBin } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";

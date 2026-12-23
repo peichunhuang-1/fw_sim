@@ -8,28 +8,10 @@ import { WorldError } from "../shared/errors";
 import { Vec3, World, WorldObject } from "../shared/types";
 import { EditorAssetSummary, EditorProblem, EditorSnapshot } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
-import { checkWorld, forYaml } from "../world_file";
+import { forYaml } from "../world/io";
+import { checkWorld } from "../world/schema";
 import { DEFAULT_OBJECT_BBOX, estimateObjectBBox, expandWorldPieces } from "./editor_geometry";
 import { EditorSceneState } from "./editor_history";
-
-export {
-  arrangeObjects,
-  arrayObject,
-  createPaletteObject,
-  DEFAULT_OBJECT_BBOX,
-  estimateObjectBBox,
-  expandWorldPieces,
-  flattenPieces,
-  nextUniqueName,
-  roundNum,
-  snapToWall,
-  snapValue,
-  wallSegments,
-} from "./editor_geometry";
-export type { ArrangeOp, LayoutPiece, PrimitivePaletteKind, WallSegment } from "./editor_geometry";
-export { EditorHistory } from "./editor_history";
-export type { EditorSceneState } from "./editor_history";
-export type { EditorAssetSummary, EditorProblem, EditorSnapshot };
 
 /** Builds a serializable snapshot for the World Editor webview from World + installed libraries. */
 export function buildEditorSnapshot(

@@ -12,13 +12,11 @@ import {
   CAMERA_DLSS_MODES,
   CAMERA_PRESET_DEFAULTS,
   CAMERA_PRESETS,
-  FW_ROBOT,
   FW_ROBOT_SUPPORTED,
   HEIGHT_ALIGN_MODES,
   HW_NAME,
   LIDAR_DEFAULT_RANGES,
   LIDAR_PATTERNS,
-  LIVOX_PATTERNS,
   MODEL_SUFFIXES,
   NAME,
   NAME_RULE,
@@ -31,28 +29,6 @@ import { RobotError } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { HardwareEntry, Robot, RobotEntry } from "./shared/types";
 import { formatValue, isFiniteNumber, isPlainObject } from "./shared/validation";
-
-export {
-  ACTUATOR_KINDS,
-  CAMERA_DISTORTION_MODELS,
-  CAMERA_DLSS_MODES,
-  CAMERA_PRESETS,
-  FW_ROBOT,
-  FW_ROBOT_SUPPORTED,
-  HEIGHT_ALIGN_MODES,
-  HW_NAME,
-  LIDAR_PATTERNS,
-  LIVOX_PATTERNS,
-  MODEL_SUFFIXES,
-  NAME,
-  NAME_RULE,
-  ROBOT_NAME_RULE,
-  ROBOTS_ROOT,
-  RobotError,
-  SENSOR_KINDS,
-  UNITS,
-};
-export type { HardwareEntry, Robot, RobotEntry as Entry };
 
 /** A gps entry, as protocol.py's check_gps: rate required, noise {horizontal, vertical} >= 0, no origin. */
 function checkGps(e: RobotEntry, where: string): void {

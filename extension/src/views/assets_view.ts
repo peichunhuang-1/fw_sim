@@ -8,7 +8,7 @@ import { InstalledAsset, InstalledLibrary } from "../assets/types";
 import { readConfig } from "../config";
 import { AssetScope } from "../shared/types";
 import { WorldController } from "../world_controller";
-import { loadWorld } from "../world_file";
+import { loadWorld } from "../world/io";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 export class AssetTreeItem extends BaseTreeItem<AssetTreeItem> {

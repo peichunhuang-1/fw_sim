@@ -3,7 +3,7 @@
 import * as vscode from "vscode";
 import { WorldObject } from "../shared/types";
 import { WorldController } from "../world_controller";
-import { loadWorld } from "../world_file";
+import { loadWorld } from "../world/io";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 function shapeIcon(o: WorldObject): vscode.ThemeIcon {

@@ -8,8 +8,7 @@
 import assert from "node:assert/strict";
 import * as path from "node:path";
 import { test } from "node:test";
-import { H264HttpClient } from "../src/h264_http";
-import { ImageFrame, MjpegClient } from "../src/mjpeg";
+import { H264HttpClient, ImageFrame, MjpegClient } from "../src/http_stream";
 import { AccessUnit } from "../src/rtsp";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";

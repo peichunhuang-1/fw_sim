@@ -2,7 +2,8 @@
 // Browser script is compiled from src/webview/editor/main.ts and injected via `webview:editor`.
 
 import editorScript from "webview:editor";
-import { escapeHtml, safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "../shared/webview_html";
+import { escapeHtml } from "../shared/format";
+import { safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "../shared/webview_html";
 
 export function worldEditorPage(nonce: string, cspSource: string, title = "fw sim World Editor"): string {
   return `<!doctype html>

@@ -976,7 +976,7 @@
     "lint": "eslint src test",
     "format": "prettier --write src test",
     "format:check": "prettier --check src test",
-    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js dist/test/auto_pause.test.js dist/test/runtime.test.js dist/test/env_manager.test.js dist/test/assets.test.js dist/test/asset_repos.test.js dist/test/editor.test.js dist/test/layout.test.js dist/test/authoring.test.js dist/test/mock_e2e.test.js",
+    "test": "node esbuild.mjs && node --test dist/test/unit.test.js dist/test/robot_yaml.test.js dist/test/world_file.test.js dist/test/rtsp.test.js dist/test/auto_pause.test.js dist/test/runtime.test.js dist/test/env_manager.test.js dist/test/assets.test.js dist/test/asset_repos.test.js dist/test/editor.test.js dist/test/layout.test.js dist/test/authoring.test.js dist/test/viewer.test.js dist/test/mock_e2e.test.js",
     "test:mock-e2e": "node esbuild.mjs && node --test dist/test/mock_e2e.test.js",
     "test:mujoco-e2e": "node esbuild.mjs && node --test dist/test/backend_e2e.test.js",
     "test:genesis-e2e": "node esbuild.mjs && FW_SIM_E2E_BACKEND=genesis node --test dist/test/backend_e2e.test.js",

@@ -2,10 +2,7 @@
 // checks. Nothing here imports vscode (config.ts reads them from VS Code), so the unit tests hold the
 // defaults to package.json's and check the problems (test/unit.test.ts).
 
-import { expandHome } from "./shared/paths";
 import { BackendKind } from "./shared/types";
-
-export { expandHome };
 
 export const BACKEND_KINDS: readonly BackendKind[] = ["isaac", "genesis", "mujoco", "mock", "remote"];
 

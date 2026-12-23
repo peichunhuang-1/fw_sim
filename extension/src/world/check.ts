@@ -8,8 +8,8 @@ import { listLibraries, resolveAsset } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import { World, WorldObject } from "../shared/types";
-import { loadWorld } from "../world_file";
-import { assetInfos, expandWorld } from "./layout";
+import { loadWorld } from "./io";
+import { assetInfos, expandWorld } from "./layout_expand";
 import { Diagnostic, lintWorld } from "./lint";
 
 /** Every object, group children as parent/child. */

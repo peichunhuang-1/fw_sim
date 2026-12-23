@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import * as http from "node:http";
 import * as net from "node:net";
 import { test } from "node:test";
-import { extractSpsFromAnnexB, H264HttpClient } from "../src/h264_http";
+import { H264HttpClient } from "../src/http_stream";
 import { AccessUnit, codecOf, controlOf, H264Depacketizer, RtspClient, spsOf } from "../src/rtsp";
 import { isCamera, sizeFor } from "../src/view_size";
 
@@ -185,8 +185,6 @@ test("H264HttpClient parses header codec and length-prefixed Annex B access unit
   };
   const keyAu = annexB(SPS, nal(8, 3), nal(5, 800));
   const deltaAu = annexB(nal(1, 120));
-  assert.deepEqual(Buffer.from(extractSpsFromAnnexB(keyAu)!), SPS);
-  assert.equal(codecOf(extractSpsFromAnnexB(keyAu)!), "avc1.4d401e");
 
   const server = http.createServer((_req, res) => {
     res.writeHead(200, {

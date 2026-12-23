@@ -31,7 +31,52 @@ export enum ViewColumn {
   Two = 2,
 }
 
+/** A webview panel whose page is the test: what the extension posted to it, and what the page says back. */
+export class FakePanel {
+  visible = true;
+  readonly posted: Record<string, unknown>[] = [];
+  /** How the page takes a message (a slow link: a promise that waits). */
+  take: () => Promise<boolean> = async () => true;
+  private onMessage: (m: unknown) => void = () => {};
+  private onViewState: () => void = () => {};
+  private onDispose: () => void = () => {};
+  readonly webview = {
+    html: "",
+    cspSource: "self",
+    postMessage: (m: Record<string, unknown>) => {
+      this.posted.push(m);
+      return this.take();
+    },
+    onDidReceiveMessage: (f: (m: unknown) => void) => void (this.onMessage = f),
+  };
+  onDidChangeViewState(f: () => void) {
+    this.onViewState = f;
+  }
+  onDidDispose(f: () => void) {
+    this.onDispose = f;
+  }
+  reveal() {}
+  dispose() {
+    this.onDispose();
+  }
+  say(m: unknown) {
+    this.onMessage(m);
+  }
+  show(visible: boolean) {
+    this.visible = visible;
+    this.onViewState();
+  }
+  of(type: string) {
+    return this.posted.filter((m) => m.type === type);
+  }
+}
+export const panels: FakePanel[] = [];
+
 export const window = {
+  createWebviewPanel: (..._a: unknown[]) => {
+    panels.push(new FakePanel());
+    return panels[panels.length - 1];
+  },
   withProgress: async <R>(
     _o: unknown,
     task: (
@@ -50,19 +95,6 @@ export const window = {
 export const commands = { executeCommand: async (..._a: unknown[]) => undefined };
 
 export class CancellationError extends Error {}
-
-export class Memento {
-  private m = new Map<string, unknown>();
-  get<T>(key: string, def?: T): T {
-    return (this.m.has(key) ? this.m.get(key) : def) as T;
-  }
-  async update(key: string, value: unknown) {
-    this.m.set(key, value);
-  }
-  keys() {
-    return [...this.m.keys()];
-  }
-}
 
 export interface OutputChannel {
   appendLine(s: string): void;

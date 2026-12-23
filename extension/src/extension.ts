@@ -28,15 +28,12 @@ import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
 import { registerRepoCommands, START_ON_OPEN } from "./commands/repo_commands";
 
-export { ui };
-
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel("fw sim");
   const ctl = new WorldController(path.join(ctx.extensionPath, "dist", "world"), out);
   ctx.subscriptions.push(out, { dispose: () => ctl.dispose() });
 
-  // the robots are world.yaml's; the global state only holds the list remembered before world.yaml (legacy)
-  const robots = new Robots(ctl, ctx.globalState, notifyAutoPaused);
+  const robots = new Robots(ctl, notifyAutoPaused);
   const viewers = new Viewers(ctl, (s) => out.appendLine(s));
   const editor = new WorldEditor(ctl, robots, out);
   const views = {
@@ -114,16 +111,14 @@ export function activate(ctx: vscode.ExtensionContext) {
   const bar = createStatusBar(ctl);
   ctx.subscriptions.push(bar);
 
-  // Late-bound offerLegacy so createWorldActions and setupWorldWatcher compose cleanly without a cycle
-  let offerLegacyRef: () => Promise<void> = async () => {};
-  const worldActions = createWorldActions({ ctx, ctl, out, offerLegacy: () => offerLegacyRef() });
+  const worldActions = createWorldActions({ ctx, ctl, out });
   const run = createCommandRunner({
     ctl,
     out,
     revealRoot: worldActions.revealRoot,
     createWorld: worldActions.createWorld,
   });
-  const { offerLegacy } = setupWorldWatcher({
+  setupWorldWatcher({
     ctx,
     ctl,
     robots,
@@ -132,7 +127,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     out,
     run,
   });
-  offerLegacyRef = offerLegacy;
 
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
@@ -162,7 +156,6 @@ export function activate(ctx: vscode.ExtensionContext) {
   if (startHere) void ctx.globalState.update(START_ON_OPEN, undefined);
   void ctl
     .refresh()
-    .then(offerLegacy)
     .then(() => (startHere && !ctl.running ? vscode.commands.executeCommand("fwSim.start") : undefined))
     .catch(() => {});
 

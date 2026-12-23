@@ -5,29 +5,26 @@
 import * as vscode from "vscode";
 import { readConfig } from "../config";
 import { Robots } from "../robots";
-import { errorMessage } from "../shared/format";
+import { errorMessage, roundNum } from "../shared/format";
 import { LayoutEntry, Vec3 } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
 import type { EditorToHostMessage, HostToEditorMessage, SelectionRef } from "../shared/webview_protocol";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
-import { ensurePausedForEdit } from "../world/auto_pause";
 import { WorldController } from "../world_controller";
-import { loadWorld } from "../world_file";
+import { ensurePausedForEdit } from "../world/auto_pause";
+import { loadWorld } from "../world/io";
 import {
-  applySceneStateToWorldFile,
   arrangeObjects,
   arrayObject,
-  buildEditorSnapshot,
   createPaletteObject,
-  EditorHistory,
-  EditorSceneState,
   estimateObjectBBox,
   expandWorldPieces,
   nextUniqueName,
-  roundNum,
   snapToWall,
   wallSegments,
-} from "./editor_model";
+} from "./editor_geometry";
+import { EditorHistory, EditorSceneState } from "./editor_history";
+import { applySceneStateToWorldFile, buildEditorSnapshot } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
 
 export class WorldEditor {

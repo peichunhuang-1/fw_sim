@@ -1,4 +1,4 @@
-// An RTSP client for the world's views (world/fw_world/views.py): RTP over the RTSP TCP connection (interleaved,
+// An RTSP client for Isaac Sim's views (world/fw_world/backends/isaac/views.py): RTP over the RTSP TCP connection (interleaved,
 // so nothing but this one loopback connection), H.264 put back together into access units in Annex B (start codes),
 // which the viewer's webview decodes with WebCodecs. The world's server (omni.kit.livestream.rtsp) answers DESCRIBE
 // once it has a frame, sends SPS and PPS with every key frame, and has no B-frames. Nothing here imports vscode
@@ -116,7 +116,7 @@ interface Reply {
   body: string;
 }
 
-/** Plays one rtsp:// URL. Events: "codec" (codec string, from the SDP), "au" (AccessUnit), "close" (why: undefined
+/** Plays one rtsp:// URL. Events: "codec" (codec string, before the first "au"), "au" (AccessUnit), "close" (why: undefined
  *  when close() was called). */
 export class RtspClient extends EventEmitter {
   private sock: net.Socket | undefined;
@@ -166,7 +166,7 @@ export class RtspClient extends EventEmitter {
     await timed(this.request("OPTIONS", this.url), "OPTIONS");
     const d = await timed(this.request("DESCRIBE", this.url, { Accept: "application/sdp" }), "DESCRIBE");
     const sps = spsOf(d.body);
-    if (sps) this.emit("codec", codecOf(sps));
+    this.emit("codec", sps ? codecOf(sps) : "avc1.4d401e");
     const setup = await timed(
       this.request("SETUP", controlOf(d.body, d.headers["content-base"] ?? this.url), {
         Transport: "RTP/AVP/TCP;unicast;interleaved=0-1",

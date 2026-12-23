@@ -8,7 +8,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
-import { ContainerState, Docker } from "./docker";
+import { Docker } from "./docker";
 import { ensureLivoxPatterns, LivoxPatternName, missingLivoxPatterns, requiredLivoxPatterns } from "./omniperception";
 import { checkRobotFolder, checkRoot } from "./robot_root";
 import { loadRobotFolder } from "./robot_yaml";
@@ -18,15 +18,21 @@ import { SimulatorRuntime } from "./runtime/types";
 import { configProblems, WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
-import { stripAnsi } from "./shared/streams";
-import { BackendCapabilities, BackendKind, DEFAULT_CAPABILITIES, Robot, World, WorldIR } from "./shared/types";
-import { assetInfos, expandWorld } from "./world/layout";
-import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
-import { loadWorld, locateWorld, wire, worldKey } from "./world_file";
 import { realPath } from "./shared/paths";
-
-export { checkRoot } from "./robot_root";
-export { WorldProblem };
+import { stripAnsi } from "./shared/streams";
+import {
+  BackendCapabilities,
+  BackendKind,
+  ContainerState,
+  DEFAULT_CAPABILITIES,
+  Robot,
+  World,
+  WorldIR,
+} from "./shared/types";
+import { InstanceSummary, Participants, WorldClient, WorldEvent, WorldStatus } from "./world_client";
+import { loadWorld, locateWorld } from "./world/io";
+import { assetInfos, expandWorld } from "./world/layout_expand";
+import { wire, worldKey } from "./world/wire";
 
 /** "elsewhere": the world running on this machine is another folder's (another window's): one world at a time. */
 export type Phase =
