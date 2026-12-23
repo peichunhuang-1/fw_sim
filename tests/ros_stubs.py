@@ -7,7 +7,9 @@ from __future__ import annotations
 import array
 import importlib
 import importlib.util
+import struct
 import sys
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
@@ -69,6 +71,18 @@ CONSTANTS: dict[str, dict[str, int]] = {
 }
 
 
+CDR = {
+    "bool": "?",
+    "int8": "b",
+    "uint8": "B",
+    "uint16": "H",
+    "int32": "i",
+    "uint32": "I",
+    "float32": "f",
+    "float64": "d",
+}
+
+
 def _scalar(kind: str) -> type | None:
     if kind == "string":
         return str
@@ -125,6 +139,41 @@ def _check(what: str, kind: str, value: Any) -> None:
         return
     want = _scalar(kind) or CLASSES[kind]
     assert isinstance(value, want), f"{what}: want {want.__name__}, got {type(value).__name__} ({value!r})"
+
+
+def serialize(m: Message) -> bytes:
+    """What rclpy.serialization.serialize_message gives for one of these: CDR, little-endian."""
+    out = bytearray(b"\x00\x01\x00\x00")
+
+    def put(kind: str, value: Any) -> None:
+        if kind.endswith("]"):
+            base, size = kind[: kind.index("[")], kind[kind.index("[") + 1 : -1]
+            if not size:
+                put("uint32", len(value))
+            for x in value:
+                put(base, x)
+        elif kind == "string":
+            data = value.encode() + b"\0"
+            put("uint32", len(data))
+            out.extend(data)
+        elif kind in CDR:
+            packing = struct.Struct("<" + CDR[kind])
+            out.extend(bytes((4 - len(out)) % packing.size))  # aligned to its size, counted from behind the first four
+            out.extend(packing.pack(value))
+        else:
+            for name, field in CLASSES[kind].FIELDS.items():
+                put(field, getattr(value, name))
+
+    for name, field in m.FIELDS.items():
+        put(field, getattr(m, name))
+    return bytes(out)
+
+
+def serializer() -> Callable[[Any], bytes]:
+    """rclpy's serialize_message where ROS 2 is installed, else the one above."""
+    if importlib.util.find_spec("rclpy") is None:
+        return serialize
+    return importlib.import_module("rclpy.serialization").serialize_message
 
 
 def message(name: str, /, **values: Any) -> Any:

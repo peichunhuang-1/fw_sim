@@ -24,6 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pyperf
 
 import harness  # finds world/, and puts the message classes in place
+import ros_stubs
 from fw_world import robot_schema, world_schema
 from fw_world.backends.base import configure_headless_gl
 from fw_world.coordination import LockstepGate
@@ -94,10 +95,10 @@ def _() -> Callable[[], Any]:
 @part("step: messages, all of the rover's due")
 def _() -> Callable[[], Any]:
     backend, nobody = rover(), SimpleNamespace(publish=lambda _m: None)
-    ros = SimpleNamespace(publisher=lambda *_: nobody, subscription=lambda *_: None)
+    ros = SimpleNamespace(publisher=lambda *_: nobody, subscription=lambda *_: None, serialize=ros_stubs.serializer())
     topics = RobotTopics(backend.instance("r1"), ros, (25.0, 121.5, 10.0), print, print)
     reading = _Robot(backend, "r1")
-    return lambda: topics.pubs.publish(0, DT, STAMP, reading)
+    return lambda: topics.pubs.publish(0, DT, 1_234_567_890, reading)
 
 
 @part("step: lockstep, whether two boxes are done")

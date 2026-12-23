@@ -359,21 +359,22 @@ class MuJoCoBackend(SceneBackedSimBackend):
     def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
         mj, m, d, r = self._ensure_mj(), self._model, self._data, self._robots[ns]
         body = r.links[frame] if frame else r.base
-        p, q = self._pose(body)
+        qw, qx, qy, qz = d.xquat[body].tolist()
         mj.mj_objectVelocity(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
-        w, v = self._vel6[:3].copy(), self._vel6[3:].copy()
-        if not acceleration:
-            return km.FrameState(p, q, v, w)
-        if self._accelerations_at != self._steps:
-            mj.mj_rnePostConstraint(m, d)
-            self._accelerations_at = self._steps
-        mj.mj_objectAcceleration(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
-        # MuJoCo's accelerations are those of an accelerometer: standing still, it is accelerated upwards
-        return km.FrameState(p, q, v, w, self._vel6[3:] + self.gravity, self._vel6[:3].copy())
+        velocity = self._vel6.tolist()
+        state = km.FrameState(d.xpos[body].tolist(), (qx, qy, qz, qw), velocity[3:], velocity[:3])
+        if acceleration:
+            if self._accelerations_at != self._steps:
+                mj.mj_rnePostConstraint(m, d)
+                self._accelerations_at = self._steps
+            mj.mj_objectAcceleration(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
+            # MuJoCo's accelerations are those of an accelerometer: standing still, it is accelerated upwards
+            state.a = [a + g for a, g in zip(self._vel6[3:].tolist(), self.gravity)]
+        return state
 
     def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
-        r, d = self._robots[ns], self._data
-        return [float(d.qpos[r.qpos[j]]) for j in joints], [float(d.qvel[r.qvel[j]]) for j in joints]
+        r, qpos, qvel = self._robots[ns], self._data.qpos, self._data.qvel
+        return [qpos.item(r.qpos[j]) for j in joints], [qvel.item(r.qvel[j]) for j in joints]
 
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
         r = self._robots.get(ns)
@@ -392,8 +393,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
             robots[ns] = RobotState(
                 ns=ns,
                 root_pose=pose(r.base),
-                linear_vel=s.v.tolist(),
-                angular_vel=s.w.tolist(),
+                linear_vel=[*s.v],
+                angular_vel=[*s.w],
                 joint_positions=dict(zip(r.qpos, positions)),
                 joint_velocities=dict(zip(r.qpos, velocities)),
                 link_poses={name: pose(body) for name, body in r.links.items()},

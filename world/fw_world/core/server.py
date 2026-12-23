@@ -31,6 +31,7 @@ from .views import Views
 
 WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON: not an argument, on which Isaac's libcarb crashes
 IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the world stands still
+WAIT_S = 0.005  # and between two at the control channel while lockstep waits for a message of ROS 2's
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
 STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
@@ -195,10 +196,10 @@ class WorldServer(ABC):
                 tell = partial(self.scene.set_command, ns)
                 self.topics[ns] = RobotTopics(inst, self.ros, self.geo_origin, tell, self.log)
 
-    def publish_robots(self, stamp: Any, namespaces: Iterable[str]) -> None:
+    def publish_robots(self, namespaces: Iterable[str]) -> None:
         """The proprioceptive sensors due at step k, and the truth."""
         for ns in namespaces:
-            self.topics[ns].pubs.publish(self.k, self.dt, stamp, _Robot(self.scene, ns))
+            self.topics[ns].pubs.publish(self.k, self.dt, self.t_ns, _Robot(self.scene, ns))
 
     def publish_scan(self, sample: Sample, stamp: Any) -> None:
         s = sample.sensor
@@ -559,7 +560,7 @@ class WorldServer(ABC):
             self._waiting_logged = now
             blockers = self.gate.blockers(launches, self.k, received)
             self.log("lockstep waiting: " + "; ".join(blockers[:5]) + (" ..." if len(blockers) > 5 else ""))
-        self.ros.spin(0.0005)
+        self.ros.spin(WAIT_S)
 
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""

@@ -43,7 +43,7 @@ class BackendServer(WorldServer):
         t0, render0 = time.perf_counter(), self.cost.render
         if self.ros.robots:
             stamp = ros_msgs.make_stamp(self.t_ns)
-            self.publish_robots(stamp, self.topics)
+            self.publish_robots(self.topics)
             for sample in self.sampler.step(self.k, self.dt, self.t_ns):
                 if sample.frame is None:
                     self.publish_scan(sample, stamp)

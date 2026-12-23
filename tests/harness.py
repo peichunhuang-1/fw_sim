@@ -88,10 +88,11 @@ class FakeRos(ControlTopics):
     def spin(self, _timeout: float) -> None:
         self.spin_once()
 
-    def spin_once(self) -> None:
+    def spin_once(self) -> int:
         waiting, self.inbox = self.inbox, []
         for call in waiting:
             call()
+        return len(waiting)
 
     def node_names(self) -> set[str]:
         return set(self.nodes)

@@ -113,8 +113,10 @@ def stand_in_for_rclpy() -> None:
         def create_publisher(self, *_: Any) -> Any:
             return SimpleNamespace(publish=lambda _m: None, get_subscription_count=lambda: 0)
 
-        def create_subscription(self, *_: Any) -> Any:
-            return None
+        def create_subscription(self, msg_type: Any, *_: Any) -> Any:
+            handle: Any = contextlib.nullcontext()
+            handle.take_message = lambda *_: None
+            return SimpleNamespace(handle=handle, msg_type=msg_type, raw=False, callback=None)
 
         def count_subscribers(self, _topic: str) -> int:
             return 0
@@ -125,7 +127,7 @@ def stand_in_for_rclpy() -> None:
         def __getattr__(self, name: str) -> Any:
             return lambda *_args: None  # destroy_...
 
-    rclpy, qos = ModuleType("rclpy"), ModuleType("rclpy.qos")
+    rclpy, qos, serialization = (ModuleType(name) for name in ("rclpy", "rclpy.qos", "rclpy.serialization"))
     rclpy.ok = lambda: True
     rclpy.create_node = lambda _name: Node()
     rclpy.spin_once = lambda _node, timeout_sec=None: time.sleep(timeout_sec) if timeout_sec else None
@@ -134,7 +136,8 @@ def stand_in_for_rclpy() -> None:
     policy = SimpleNamespace(RELIABLE=1, VOLATILE=1, TRANSIENT_LOCAL=2, KEEP_LAST=1)
     qos.QoSProfile = SimpleNamespace
     qos.ReliabilityPolicy = qos.DurabilityPolicy = qos.HistoryPolicy = policy
-    sys.modules.update({"rclpy": rclpy, "rclpy.qos": qos})
+    serialization.serialize_message = ros_stubs.serialize
+    sys.modules.update({m.__name__: m for m in (rclpy, qos, serialization)})
 
 
 def run_world(steps_file: str, argv: list[str]) -> None:

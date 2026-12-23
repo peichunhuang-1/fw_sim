@@ -98,7 +98,7 @@ class IsaacServer(WorldServer):
                 self.topics[s.ns].pubs.send_image(s.name, *camera.messages(ros_msgs.make_stamp(camera.shot)))
         if self.ros.robots:
             stamp = ros_msgs.make_stamp(self.t_ns)
-            self.publish_robots(stamp, [ns for ns in self.topics if self.scene.robots[ns].view is not None])
+            self.publish_robots([ns for ns in self.topics if self.scene.robots[ns].view is not None])
             lidars = [key for key, s in self.sampler.sensors.items() if s.kind == "lidar"]
             for sample in self.sampler.step(k, dt, self.t_ns, lidars):
                 self.publish_scan(sample, stamp)

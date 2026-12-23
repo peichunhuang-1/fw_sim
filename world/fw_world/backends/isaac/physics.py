@@ -331,9 +331,9 @@ class IsaacPhysics(PhysicsEngine):
             q, qd = robot.joint_state(robot.joints)
             state.robots[ns] = RobotState(
                 ns=ns,
-                root_pose=BodyPose(base.p.tolist(), base.q.tolist()),
-                linear_vel=base.v.tolist(),
-                angular_vel=base.w.tolist(),
+                root_pose=BodyPose([*base.p], [*base.q]),
+                linear_vel=[*base.v],
+                angular_vel=[*base.w],
                 joint_positions=dict(zip(robot.joints, q)),
                 joint_velocities=dict(zip(robot.joints, qd)),
                 link_poses={

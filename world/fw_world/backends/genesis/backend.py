@@ -325,10 +325,10 @@ class GenesisBackend(SceneBackedSimBackend):
     def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
         r = self._robots[ns]
         link = r.links[frame] if frame else 0
-        state = km.FrameState(*r.pose(link), r.read("links_vel")[link], r.read("links_ang")[link])
+        read = [*r.pose(link), r.read("links_vel")[link], r.read("links_ang")[link]]
         if acceleration:
-            state.a, state.alpha = r.read("links_acc")[link], r.read("links_acc_ang")[link]
-        return state
+            read.append(r.read("links_acc")[link])
+        return km.FrameState(*(x.tolist() for x in read))
 
     def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
         r = self._robots[ns]
@@ -347,9 +347,9 @@ class GenesisBackend(SceneBackedSimBackend):
             positions, velocities = self.joint_state(ns, list(r.dofs))
             robots[ns] = RobotState(
                 ns=ns,
-                root_pose=BodyPose(s.p.tolist(), s.q.tolist()),
-                linear_vel=s.v.tolist(),
-                angular_vel=s.w.tolist(),
+                root_pose=BodyPose([*s.p], [*s.q]),
+                linear_vel=[*s.v],
+                angular_vel=[*s.w],
                 joint_positions=dict(zip(r.dofs, positions)),
                 joint_velocities=dict(zip(r.dofs, velocities)),
                 link_poses={n: BodyPose(*(x.tolist() for x in r.pose(link))) for n, link in r.links.items()},
