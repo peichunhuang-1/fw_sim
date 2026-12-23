@@ -134,6 +134,8 @@ class Launches(RuleBasedStateMachine):
     )
     def open(self, mode: str, launch: str | None, both: bool, works: int) -> None:
         self.srv, self.ros = harness.start(harness.world(robots=ROBOTS), mode=mode)
+        step = self.srv.step
+        self.srv.step = lambda: (self.nobody_is_behind(), step())[1]
         self.srv.open()
         self.opened = mode
         if launch:
@@ -218,6 +220,14 @@ class Launches(RuleBasedStateMachine):
         self.srv.handle({"cmd": "reset" if reset else "resume" if self.srv.paused else "pause"})
 
     # -- what must hold ----------------------------------------------------------------------------
+    def nobody_is_behind(self) -> None:
+        """A step is about to be taken: in lockstep each box that takes part has answered the last it was told of."""
+        if self.srv.mode == "lockstep":
+            last, taking_part = self.ros.msgs("/fw_sim/step")[-1], self.srv.participants.keys()
+            for name, box in self.up.items():
+                if (box.launch, name) in taking_part:
+                    assert (last["epoch"], last["k"]) in box.answered, f"{box.launch}/{name} did not answer {last}"
+
     @invariant()
     def the_promises(self) -> None:
         if not hasattr(self, "srv"):
@@ -237,9 +247,7 @@ class Launches(RuleBasedStateMachine):
             data = m["sent"].get("/r1/joints", 0)
             assert data == k // DATA_STEPS, f"step {k} of epoch {epoch}: {data} messages sent"
             assert not told or (k - 1) // DATA_STEPS == told[-1] // DATA_STEPS, f"data between steps {told[-1]} and {k}"
-            for name, box in self.up.items():
-                missed = [j for j in told if (epoch, j) not in box.answered]
-                assert not missed, f"{box.launch}/{name}: step {k} of epoch {epoch}, and it did not answer {missed}"
+            for name in self.up:
                 due = next_cycle(name, told[-1]) if told else None
                 assert due is None or k <= due, f"{name}: step {k} of epoch {epoch}, past what it has to do at {due}"
             told.append(k)

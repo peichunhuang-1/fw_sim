@@ -36,6 +36,7 @@ IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the w
 WAIT_S = 0.005  # and between two at the control channel while lockstep waits for a message of ROS 2's
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
 QUIET_NS = 100_000_000  # lockstep: the longest simulated time in which fw hears of no step
+BURST_S = 0.001  # and the longest in which nothing that comes in is looked at while such steps are taken
 STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
 # These change the scene: only while the world is paused
@@ -601,6 +602,8 @@ class WorldServer(ABC):
                 return
             self._fw_until = min(self.gate.next_due(), self.t_ns + QUIET_NS)
         self.step()
+        while self.quiet and self.t_ns + self.dt_ns <= self._fw_until and time.monotonic() - now < BURST_S:
+            self.step()
 
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""

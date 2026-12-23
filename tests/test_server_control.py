@@ -17,11 +17,13 @@ import time
 import unittest
 from collections.abc import Callable
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import protocol
 from fw_world.control import ControlServer
+from fw_world.core import server
 from ros_stubs import message, serializer
 
 WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
@@ -428,6 +430,9 @@ class QuietSteps(unittest.TestCase):
         )
         self.srv, self.ros = harness.start(harness.world(robots={"r1": {"robot_yaml": path}}), mode="lockstep")
         self.addCleanup(self.srv.close)
+        one_a_turn = mock.patch.object(server, "BURST_S", 0.0)
+        one_a_turn.start()
+        self.addCleanup(one_a_turn.stop)
         self.ros.nodes = {"/fw/ctl"}
         self.srv.open()
         self.ros.hello("lockstep")
@@ -484,6 +489,14 @@ class QuietSteps(unittest.TestCase):
     def test_it_hears_of_one_every_tenth_of_a_second_at_least(self):
         self.world(rate=1)
         self.assertEqual(self.told(35, lambda _t: {"next_ns": None}), [0, 1, 11, 21, 31])
+
+    def test_it_takes_them_without_looking_up_for_a_while(self):
+        self.world(rate=1)
+        self.told(2, lambda _t: {"next_ns": None})
+        with mock.patch.object(server, "BURST_S", 10.0):
+            self.srv.turn()
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"]), (11, 1))
+        self.assertEqual(self.told(12, lambda _t: {"next_ns": None}), [1, 11])
 
     def test_the_truth_is_data_while_somebody_listens(self):
         self.world(truth="[base_link]")
