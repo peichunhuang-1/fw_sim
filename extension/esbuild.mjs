@@ -56,14 +56,14 @@ const extension = await esbuild.build({
   outfile: "dist/extension.js",
 });
 shipped.push(extension.metafile);
-// The tests in plain node: `npm test` runs every *.test.ts, the end-to-end ones run by name (package.json). What imports
-// "vscode" gets a stand-in for it.
+// The tests in plain node: `npm test` runs every *.test.ts, the end-to-end ones and the benchmark run by name
+// (package.json). What imports "vscode" gets a stand-in for it.
 rmSync("dist/test", { recursive: true, force: true }); // a test whose source is gone would still run
 await esbuild.build({
   ...node,
   external: [],
   alias: { vscode: "./test/vscode_stub.ts" },
-  entryPoints: ["test/*.test.ts", "test/backend_e2e.ts", "test/e2e.ts"],
+  entryPoints: ["test/*.test.ts", "test/backend_e2e.ts", "test/bench.ts", "test/e2e.ts"],
   outdir: "dist/test",
 });
 // the tests in a real VS Code (tests/test_vscode.sh): the runner, and the suite VS Code loads

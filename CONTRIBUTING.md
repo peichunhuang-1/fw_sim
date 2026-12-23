@@ -9,6 +9,7 @@
 | checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), its pages in a browser (`npm run test:ui`), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff, pyright or browser fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports, and `scripts/package.sh`: the `.vsix` a release would have |
 | explore | not on pull requests: `npm run test:explore`, the World Editor used at random for three minutes ([below](#at-random-and-as-a-model)) |
 | model | not on pull requests: `tests/check_model.sh`, every order in which fw launches can come to a world and go ([below](#at-random-and-as-a-model)) |
+| bench | not on pull requests: how fast, against the commit before, in the run's summary ([below](#how-fast)). It fails when a benchmark does not run, not when one is slower: a shared runner is no measure for that |
 | Python 3.9 | `requires-python` is `>=3.9`: `pip install -e .`, every module imports, the unit tests (those that need an extra are skipped) |
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |
@@ -50,6 +51,26 @@ unit tests now.
 
 `tests/test_launches.py` is the model's other half: random histories of launches against the code itself
 (`FW_SIM_EXAMPLES=2500` for more of them than the unit tests take).
+
+## How fast
+
+| Script | What it measures |
+|---|---|
+| `tests/bench_backends.py [scenario ...]` | whole worlds on MuJoCo (`--backend genesis`, `mock`), each in a process of its own for a few seconds: start, memory, processor, the time of a step, and how late the steps start in realtime (a controller hears that as jitter). A minute; `tests/bench_backends.sh` does it in the extension's image, with ROS 2, a subscriber and a lockstep box |
+| `tests/bench_parts.py [words ...]` | what runs at every step or for every sample, each on its own: physics, messages, rays, noise, encoders. Half a minute |
+| `npm run bench` in `extension/` | a world.yaml of 300 objects read, edited and linted, the asset libraries listed, the control channel read |
+| `tests/bench_world.py` | a world that runs already, Isaac's too: memory, processor, speed |
+| `tests/bench_physics.sh`, `bench_lidar.sh`, `bench_cameras.sh` | Isaac Sim by the number of robots, of rays and of cameras |
+
+The Python ones write what [pyperf](https://pyperf.readthedocs.io) reads. Compare on one machine, the versions one after
+the other:
+
+```bash
+git worktree add /tmp/before main
+python tests/bench_backends.py -o /tmp/before.json --tree /tmp/before
+python tests/bench_backends.py -o /tmp/now.json
+python -m pyperf compare_to /tmp/before.json /tmp/now.json --table
+```
 
 ## A release
 

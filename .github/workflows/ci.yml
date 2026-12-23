@@ -92,6 +92,51 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: tests/check_model.sh # with the runner's Java
 
+  bench:
+    name: how fast, against the commit before
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MUJOCO_GL: osmesa
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6 libgl1
+          pip install -q -e '.[dev,mujoco]'
+          (cd extension && npm ci)
+          git worktree add ../before HEAD^
+      - name: both on this runner, one after the other (another runner is another machine)
+        shell: bash # with pipefail
+        run: |
+          python tests/bench_backends.py -o before.json --tree ../before
+          python tests/bench_backends.py -o now.json
+          python tests/bench_parts.py --quiet -o parts.json
+          (cd extension && npm run bench) | tee extension.txt
+          {
+            echo '## Whole worlds on MuJoCo: the commit before, and this one'
+            python -m pyperf compare_to before.json now.json --table --table-format md
+            printf '\n## The parts of one\n\n```\n'
+            python -m pyperf show -q parts.json
+            printf '```\n\n## The extension\n\n```\n'
+            cat extension.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench
+          path: "*.json"
+
   python39:
     name: Python 3.9 (requires-python)
     runs-on: ubuntu-24.04

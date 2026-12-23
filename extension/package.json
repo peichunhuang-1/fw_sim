@@ -979,6 +979,7 @@
     "test": "node esbuild.mjs && node --test dist/test/*.test.js",
     "test:ui": "node esbuild.mjs && playwright test",
     "test:explore": "node esbuild.mjs && node dist/test/ui/explore.js",
+    "bench": "node esbuild.mjs && node dist/test/bench.js",
     "test:mock-e2e": "node esbuild.mjs && node --test dist/test/mock_e2e.test.js",
     "test:mujoco-e2e": "node esbuild.mjs && node --test dist/test/backend_e2e.js",
     "test:genesis-e2e": "node esbuild.mjs && FW_SIM_E2E_BACKEND=genesis node --test dist/test/backend_e2e.js",
@@ -1001,6 +1002,7 @@
     "fast-check": "^5.0.1",
     "mocha": "^12.0.3",
     "prettier": "^3.4.2",
+    "tinybench": "^6.2.6",
     "typescript": "^5.7.0",
     "typescript-eslint": "^8.19.0"
   },
