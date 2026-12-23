@@ -244,19 +244,24 @@ class Launches(RuleBasedStateMachine):
         assert self.srv.k == 0 or self.opened == "realtime"
 
 
+def run_at_random(machine: type[RuleBasedStateMachine], examples: int, steps: int) -> None:
+    """The same histories every time, `examples` of up to `steps` things that happen; with FW_SIM_EXAMPLES, so many others."""
+    run_state_machine_as_test(
+        machine,
+        settings=settings(
+            max_examples=int(os.environ.get("FW_SIM_EXAMPLES", examples)),
+            stateful_step_count=steps,
+            deadline=None,
+            derandomize="FW_SIM_EXAMPLES" not in os.environ,
+            suppress_health_check=list(HealthCheck),
+            database=None,
+        ),
+    )
+
+
 class LaunchesTest(unittest.TestCase):
     def test_whatever_happens(self) -> None:
-        run_state_machine_as_test(
-            Launches,
-            settings=settings(
-                max_examples=int(os.environ.get("FW_SIM_EXAMPLES", "150")),
-                stateful_step_count=20,
-                deadline=None,
-                derandomize="FW_SIM_EXAMPLES" not in os.environ,
-                suppress_health_check=list(HealthCheck),
-                database=None,
-            ),
-        )
+        run_at_random(Launches, examples=150, steps=20)
 
 
 if __name__ == "__main__":

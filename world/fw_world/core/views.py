@@ -239,18 +239,18 @@ class Views(ABC):
         return not w.reset_wait.pending and (w.paused or (w.mode == "lockstep" and not w.participants.launches))
 
     def drop_unwatched(self, now: float) -> None:
-        """Close the views with nothing to show, and those nobody has watched for a while: a panel gone without a word
-        (VS Code closed)."""
-        if now < self._next_check:
-            return
-        self._next_check = now + CHECK_EVERY_S
+        """Close the views with nothing to show, at once, and those nobody has watched for a while: a panel gone without a
+        word (VS Code closed)."""
+        look = now >= self._next_check
+        if look:
+            self._next_check = now + CHECK_EVERY_S
         for name, v in list(self.open.items()):
             why = self.gone(v)
             if why:
                 self.close_view(name, why)
-            elif v.watched():
+            elif look and v.watched():
                 v.seen = now
-            elif now - v.seen > ORPHAN_S:
+            elif look and now - v.seen > ORPHAN_S:
                 self.close_view(name, f"nobody watched it for {ORPHAN_S:g} s")
 
     def pace(self, rtf: float, target: float) -> None:

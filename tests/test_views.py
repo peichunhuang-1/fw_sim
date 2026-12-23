@@ -329,8 +329,9 @@ class Opening(Opened):
     def test_a_camera_whose_robot_is_removed_closes_and_a_view_that_follows_it_stays(self):
         self.open("r1/front")
         self.open("chase", 64, 48)
+        self.views.tick(time.monotonic())
         self.srv.handle({"cmd": "remove_instance", "ns": "r1"})
-        self.views.tick(time.monotonic() + 1)
+        self.views.tick(time.monotonic())
         self.assertEqual(set(self.views.open), {"chase"})
         self.assertEqual(self.shown, [], "nothing to follow, nothing to show")
 

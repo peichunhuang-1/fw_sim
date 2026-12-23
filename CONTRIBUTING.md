@@ -49,8 +49,9 @@ unit tests now.
 | costs | 50 MB of `node_modules`, and care: half of what it reported at first were faults of the properties | a model to keep in step with the code. It has no time in it: what a timeout does is not looked at |
 | when | the page can do something new: say in the properties what must hold then | first of all, when a rule changes about who takes part, the mode, resets or epochs. The script also leaves each rule out once and expects TLC to find what it is for, so a rule that nothing needs shows |
 
-`tests/test_launches.py` is the model's other half: random histories of launches against the code itself
-(`FW_SIM_EXAMPLES=2500` for more of them than the unit tests take).
+`tests/test_launches.py` is the model's other half: random histories of launches against the code itself.
+`tests/test_sessions.py` does the same with what a person does in the extension while the world runs: views, edits, pause,
+reset. `FW_SIM_EXAMPLES=2500` tries more of them than the unit tests do.
 
 ## How fast
 
