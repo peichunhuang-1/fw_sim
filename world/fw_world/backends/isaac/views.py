@@ -367,6 +367,7 @@ class RtspViews(Views):
         if not want or now < self._next_camera:
             return
         self._next_camera = now + IDLE_EVERY_S
+        self.world.settle()  # its last published one is out of the buffers
         self.world.render()
         self.world.render()  # RTX is one render behind
         for v in want:
