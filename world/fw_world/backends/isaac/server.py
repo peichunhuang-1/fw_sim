@@ -86,24 +86,23 @@ class IsaacServer(WorldServer):
         return [ns for ns in self.topics if self.scene.robots[ns].view is not None]
 
     def look(self) -> None:
-        k, dt = self.k, self.dt
-        render = (
-            self.cameras.due(k, dt)
-            or self.views.due(k, time.monotonic())
-            or bool(self.render_every and k % self.render_every == 0)
-        )
-        if render:
-            self.render()
-        t0 = time.perf_counter()
-        for camera in self.cameras.take(self._time_of, dt) if render else ():
-            if camera.shot is not None and self.ros.robots:
-                s = camera.sensor
-                self.topics[s.ns].pubs.send_image(s.name, *camera.messages(ros_msgs.make_stamp(camera.shot)))
+        """The scans first: on the GPU they would wait for the picture."""
+        k, dt, t0 = self.k, self.dt, time.perf_counter()
         if self.ros.robots:
             stamp = ros_msgs.make_stamp(self.t_ns)
             lidars = [key for key, s in self.sampler.sensors.items() if s.kind == "lidar"]
             for sample in self.sampler.sample(self.sampler.due(k, dt, lidars), self.t_ns):
                 self.publish_scan(sample, stamp)
+        self.cost.publish += time.perf_counter() - t0
+        due = self.cameras.due(k, dt) or self.views.due(k, time.monotonic())
+        if not (due or (self.render_every and k % self.render_every == 0)):
+            return
+        self.render()
+        t0 = time.perf_counter()
+        for camera in self.cameras.take(self._time_of, dt):
+            if camera.shot is not None and self.ros.robots:
+                s = camera.sensor
+                self.topics[s.ns].pubs.send_image(s.name, *camera.messages(ros_msgs.make_stamp(camera.shot)))
         self.cost.publish += time.perf_counter() - t0
 
     # -- the control channel -----------------------------------------------------------------------
