@@ -51,6 +51,7 @@ ROVER = REPO / "examples" / "rover"
 WARM_UP_S = 1.0
 HAS_ROS = importlib.util.find_spec("rclpy") is not None
 UNITS = {"ram": "byte"}  # the others are seconds
+CYCLE_HZ = 50  # of the box in lockstep, which has nothing to do in between
 
 CAMERAS = {
     "rgb": {"kind": "camera", "frame": "cam_link", "rate": 30, "width": 640, "height": 480},
@@ -66,6 +67,7 @@ class Scenario:
     view: bool = False  # somebody watches one that follows the first robot, 960x540
     rtf: float = 1.0
     lockstep: bool = False
+    policy: bool = False  # the robots feel at the rate of the box's cycle, and nothing in between
     crowded: bool = False
 
 
@@ -78,16 +80,21 @@ SCENARIOS = {
     "fast": Scenario("the rover, as fast as it goes", rtf=0),
     "fleet": Scenario("8 rovers, as fast as they go", robots=8, rtf=0),
     "lockstep": Scenario("the rover in lockstep with a box that answers each step at once", lockstep=True),
+    "policy": Scenario("the same with sensors at 50 Hz, as a learned policy is run", lockstep=True, policy=True),
 }
 
 
 def world_of(s: Scenario, folder: Path) -> dict[str, Any]:
     robot = ROVER / "robot.yaml"
-    if s.cameras:
+    if s.cameras or s.policy:
         import yaml
 
         entry = yaml.safe_load(robot.read_text())
-        entry["sensors"] = {**{k: v for k, v in entry["sensors"].items() if v["kind"] != "camera"}, **CAMERAS}
+        if s.cameras:
+            entry["sensors"] = {**{k: v for k, v in entry["sensors"].items() if v["kind"] != "camera"}, **CAMERAS}
+        else:
+            felt = {k: v for k, v in entry["sensors"].items() if v["kind"] not in ("camera", "lidar")}
+            entry["sensors"] = {k: {**v, "rate": CYCLE_HZ} for k, v in felt.items()}
         with contextlib.suppress(FileExistsError):
             (folder / "urdf").symlink_to(ROVER / "urdf")
         robot = folder / "robot.yaml"
@@ -193,9 +200,14 @@ def run_client(kind: str, out: str) -> None:
         def say(pub: Any, **fields: Any) -> None:
             pub.publish(String(data=json.dumps({**me, **fields})))
 
+        began: dict[int, int] = {}  # by epoch: when its first step after 0 was, from which a box's cycles count
+
         def on_step(m: Any) -> None:
-            at = json.loads(m.data)
-            say(done, op="done", k=at["k"], epoch=at["epoch"], links={}, cmds={}, next_ns=None)
+            at, cycle, after = json.loads(m.data), 10**9 // CYCLE_HZ, None
+            if at["t_ns"]:
+                start = began.setdefault(at["epoch"], at["t_ns"])
+                after = start + ((at["t_ns"] - start) // cycle + 1) * cycle
+            say(done, op="done", k=at["k"], epoch=at["epoch"], links={}, cmds={}, next_ns=after)
 
         def on_control(m: Any) -> None:
             told = json.loads(m.data)

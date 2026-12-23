@@ -1,12 +1,14 @@
 """fw launches that come, answer, stop, are killed and run again in any order (hypothesis draws it), and what the world
 promises them whatever happens (sim-protocol.md): each lockstep launch starts from step 0, no step is taken that a box
-has not answered the one before of, and nobody waits without end. tests/model has the same as a model, which goes
-through every order of the messages; this is the code itself."""
+has not answered the one before of, none is passed over at which there was something for it, and nobody waits without
+end. tests/model has the same as a model, which goes through every order of the messages; this is the code itself."""
 
 from __future__ import annotations
 
+import atexit
 import os
 import sys
+import tempfile
 import unittest
 import unittest.mock
 from functools import partial
@@ -30,8 +32,19 @@ try:
 except ImportError as e:
     raise unittest.SkipTest("hypothesis is not installed (pip install -e '.[dev]')") from e
 
-BOXES = ("ctl", "io")
+BOXES = {"ctl": 3, "io": None}  # each with a cycle of so many steps; None: it has nothing to do but with what it hears
 DT_NS = 10_000_000
+DATA_STEPS = 5  # the robot's only sensor is due at every fifth step
+FOLDER = tempfile.TemporaryDirectory()
+atexit.register(FOLDER.cleanup)
+JOINTS = f"  joints: {{ kind: joint_state, joints: [fl, fr, rl, rr], rate: {1e9 / DT_NS / DATA_STEPS:g} }}"
+ROBOTS = {"r1": {"robot_yaml": harness.robot(FOLDER.name, JOINTS)}}
+
+
+def next_cycle(box: str, k: int) -> int | None:
+    """The step after k at which `box` has something to do."""
+    cycle = BOXES[box]
+    return None if cycle is None else (k // cycle + 1) * cycle
 
 
 class Clock:
@@ -95,7 +108,8 @@ class Box:
             step = (self.step["epoch"], self.step["k"])
             if step[0] == self.epoch and step not in self.answered[-1:]:
                 self.answered.append(step)
-                self.say("done", epoch=step[0], k=step[1])
+                after = next_cycle(self.name, step[1])
+                self.say("done", epoch=step[0], k=step[1], next_ns=None if after is None else after * DT_NS)
 
 
 class Launches(RuleBasedStateMachine):
@@ -109,7 +123,7 @@ class Launches(RuleBasedStateMachine):
         self.mode = ""  # that launch's
         self.up: dict[str, Box] = {}  # its boxes
         self.read = 0  # how much of what the world published has been looked at
-        self.k_of_epoch: dict[int, int] = {}  # the last step seen of each epoch
+        self.told: dict[int, list[int]] = {}  # the steps of each epoch the boxes were told of
         self.last_clock = 0
 
     @initialize(
@@ -119,11 +133,11 @@ class Launches(RuleBasedStateMachine):
         works=st.sampled_from([1, 3, 2, 0]),
     )
     def open(self, mode: str, launch: str | None, both: bool, works: int) -> None:
-        self.srv, self.ros = harness.start(harness.world(), mode=mode)
+        self.srv, self.ros = harness.start(harness.world(robots=ROBOTS), mode=mode)
         self.srv.open()
         self.opened = mode
         if launch:
-            self.launch_starts(launch, BOXES[0], both)
+            self.launch_starts(launch, "ctl", both)
             self.launch_works(works)
 
     def teardown(self) -> None:
@@ -140,7 +154,11 @@ class Launches(RuleBasedStateMachine):
         self.up[name] = Box(self.ros, name, f"L{self.serial}", self.mode)
 
     @precondition(lambda self: not self.up)
-    @rule(mode=st.sampled_from(["lockstep", "lockstep", "realtime"]), first=st.sampled_from(BOXES), both=st.booleans())
+    @rule(
+        mode=st.sampled_from(["lockstep", "lockstep", "realtime"]),
+        first=st.sampled_from(list(BOXES)),
+        both=st.booleans(),
+    )
     def launch_starts(self, mode: str, first: str, both: bool) -> None:
         self.serial, self.mode = self.serial + 1, mode
         self.box_comes(first)
@@ -162,7 +180,7 @@ class Launches(RuleBasedStateMachine):
         self.up = {}
 
     @precondition(lambda self: self.up)
-    @rule(box=st.sampled_from(BOXES))
+    @rule(box=st.sampled_from(list(BOXES)))
     def box_acts(self, box: str) -> None:
         if box in self.up:
             self.up[box].act()
@@ -180,7 +198,7 @@ class Launches(RuleBasedStateMachine):
     @rule(
         killed=st.booleans(),
         mode=st.sampled_from(["lockstep", "lockstep", "realtime"]),
-        first=st.sampled_from(BOXES),
+        first=st.sampled_from(list(BOXES)),
         acts=st.booleans(),
     )
     def launch_is_run_again_at_once(self, killed: bool, mode: str, first: str, acts: bool) -> None:
@@ -212,12 +230,19 @@ class Launches(RuleBasedStateMachine):
             if topic != "/fw_sim/step":
                 continue
             epoch, k = m["epoch"], m["k"]
+            told = self.told.setdefault(epoch, [])
             assert m["t_ns"] == k * DT_NS
-            assert k == self.k_of_epoch.get(epoch, -1) + 1, f"step {k} of epoch {epoch} after {self.k_of_epoch}"
-            self.k_of_epoch[epoch] = k
+            assert k > told[-1] if told else k == 0, f"step {k} of epoch {epoch} after {told}"
+            assert len(told) != 1 or k == 1, f"step {k} of epoch {epoch}: a box's periods count from step 1"
+            data = m["sent"].get("/r1/joints", 0)
+            assert data == k // DATA_STEPS, f"step {k} of epoch {epoch}: {data} messages sent"
+            assert not told or (k - 1) // DATA_STEPS == told[-1] // DATA_STEPS, f"data between steps {told[-1]} and {k}"
             for name, box in self.up.items():
-                missed = [j for j in range(k) if (epoch, j) not in box.answered]
+                missed = [j for j in told if (epoch, j) not in box.answered]
                 assert not missed, f"{box.launch}/{name}: step {k} of epoch {epoch}, and it did not answer {missed}"
+                due = next_cycle(name, told[-1]) if told else None
+                assert due is None or k <= due, f"{name}: step {k} of epoch {epoch}, past what it has to do at {due}"
+            told.append(k)
         assert self.srv.t_ns == self.srv.k * DT_NS
 
     def everything_ends_well(self) -> None:
@@ -226,9 +251,9 @@ class Launches(RuleBasedStateMachine):
         self.srv.handle({"cmd": "resume"})
         killed, mode = self.serial % 2 == 0, "realtime" if self.serial % 3 == 2 else "lockstep"
         if self.up:
-            self.launch_is_run_again_at_once(killed, mode, BOXES[self.serial % 2], acts=self.serial % 4 < 2)
+            self.launch_is_run_again_at_once(killed, mode, list(BOXES)[self.serial % 2], acts=self.serial % 4 < 2)
         else:
-            self.launch_starts(mode, BOXES[0], both=True)
+            self.launch_starts(mode, "ctl", both=True)
         self.the_promises()
         for _ in range(16):
             self.clock.now += 0.1

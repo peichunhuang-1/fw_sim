@@ -256,6 +256,7 @@ robots:
 
 世界沒有 mode 的設定：它照連進來的 fw 圖的 mode 跑。fw 的圖除了上面的 `robots:`，寫上 `sim: { mode: lockstep }`，launch 連上時世界就切到 lockstep，從第 0 步重新開始（如同 Reset：機器人回到放的位置，時間從 0 開始）。之後世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關。
 
+- **沒事的步不用等**：這一步沒有感測資料，也沒有哪個框到了該做事的時間（`PERIOD`、watchdog 等），世界就直接往下走，到有事的那一步才通知 fw（最久隔 0.1 秒模擬時間）。結果和每一步都等一樣，只是快：物理 500 Hz、感測和控制都是 50 Hz 時，來回只剩五分之一。沒寫 `rate` 的感測每個物理步都要發，就每一步都得等；`truth` 有人訂閱時才算。
 - 沒寫 mode 的圖是 realtime。realtime 的圖連上 lockstep 的世界時，世界從目前的狀態切回 realtime。
 - 已經有一個 launch 連在世界上時，另一種 mode 的 launch 會被拒絕（fw launches 顯示 *refused* 與原因），它的框不會啟動。
 - lockstep 的 launch 結束時（它的框都停了），世界馬上從目前的狀態回到 realtime，不會停在那裡；要停在最後的畫面就按 Pause。框是被強制結束的（沒有通知世界），約 3 到 5 秒後才回到 realtime。

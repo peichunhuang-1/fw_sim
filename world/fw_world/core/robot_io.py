@@ -76,15 +76,17 @@ class Publishers:
     def __init__(self, inst: Instance, ros: Any, geo_origin: tuple[float, float, float]) -> None:
         self.inst, self.ros = inst, ros
         self.messages = RobotMessages(inst, geo_origin, ros.serialize)
-        self.sent: dict[str, int] = {}
+        self.sent: dict[str, int] = {}  # this epoch
+        self.published = 0  # all of them, ever
         self._pubs: dict[str, Any] = {}  # by topic
-        self._due: list[tuple[float | None, str, Make]] = []  # the proprioceptive sensors' and the truth's: their rate
+        self._due: list[tuple[float | None, str, Make]] = []  # the proprioceptive sensors, with their rates
+        self._truth: list[tuple[str, Make]] = []
         self.sync()
 
     def sync(self) -> None:
         """Publish what the instance has built now: the same topics keep their publishers."""
         ns, wanted = self.inst.ns, {}
-        self._due = []
+        self._due, self._truth = [], []
         for name in self.inst.sensors:
             e = self.inst.sensor(name)
             topic = protocol.sensor_topic(ns, name)
@@ -96,7 +98,7 @@ class Publishers:
         for link in self.inst.truth:
             topic = protocol.truth_topic(ns, link)
             wanted[topic] = "nav_msgs/msg/Odometry"
-            self._due.append((None, topic, self.messages.truth(link)))
+            self._truth.append((topic, self.messages.truth(link)))
         for topic in [t for t in self._pubs if t not in wanted]:
             self.ros.destroy_publisher(self._pubs.pop(topic))
         for topic, type_name in wanted.items():
@@ -104,14 +106,18 @@ class Publishers:
                 self._pubs[topic] = self.ros.publisher(type_name, topic)
 
     def publish(self, k: int, dt: float, t_ns: int, robot: Reading) -> None:
-        """The proprioceptive sensors due at step k, and the truth, which is due at every step."""
+        """The proprioceptive sensors due at step k, and the truth, which is due at every step while somebody listens."""
         for rate, topic, make in self._due:
             if rate is None or protocol.due(rate, k, dt):
+                self.send(topic, make(t_ns, robot))
+        for topic, make in self._truth:
+            if self._pubs[topic].get_subscription_count():
                 self.send(topic, make(t_ns, robot))
 
     def send(self, topic: str, m: Any) -> None:
         self._pubs[topic].publish(m)
         self.sent[topic] = self.sent.get(topic, 0) + 1
+        self.published += 1
 
     def send_image(self, name: str, info: Any, image: Any) -> None:
         """A camera's or depth's CameraInfo and Image: a topic each, so each is counted."""
@@ -139,7 +145,7 @@ class Publishers:
     def close(self) -> None:
         for pub in self._pubs.values():
             self.ros.destroy_publisher(pub)
-        self._pubs, self._due = {}, []
+        self._pubs, self._due, self._truth = {}, [], []
 
 
 class RobotTopics:

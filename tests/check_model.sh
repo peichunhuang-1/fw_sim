@@ -40,14 +40,16 @@ tlc() {
   fi
 }
 
-# check <ok|fails> <what> <the rules> <each launch's robot> <a launch's boxes> <a person's resets>
+# check <ok|fails> <what> <the rules> <each launch's robot> <a launch's boxes> <a person's resets> [modes, default both]
 failed=0
 check() {
+  local modes='{"realtime", "lockstep"}'
   cat >"$WORK/MC.tla" <<TLA
 ---- MODULE MC ----
 EXTENDS Launches
 TheRules == $3
 TheRobots == $4
+TheModes == ${7:-$modes}
 Alike == Permutations(Boxes)
 ====
 TLA
@@ -56,16 +58,17 @@ SPECIFICATION Spec
 CONSTANTS
   Boxes = $5
   Robot <- TheRobots
-  Steps = 1
+  Steps = 2
   Resets = $6
   Rules <- TheRules
+  Modes <- TheModes
 SYMMETRY Alike
 INVARIANTS NoStepIsMissed NobodyWaits BackAsOpened
 CHECK_DEADLOCK FALSE
 CFG
   tlc >"$WORK/out.txt" 2>&1 || true
   local found states
-  states="$(grep -oE '[0-9,]+ distinct states' "$WORK/out.txt" | tail -1)"
+  states="$(grep -oE '[0-9,]+ distinct states' "$WORK/out.txt" | tail -1 || true)"
   if grep -q "No error has been found" "$WORK/out.txt"; then found=ok; else found=fails; fi
   if [ "$1" = "$found" ] && { [ "$found" = ok ] || grep -q "is violated" "$WORK/out.txt"; }; then
     echo "ok    $2: $([ "$found" = ok ] && echo "holds" || echo "TLC finds what goes wrong"), $states"
@@ -85,11 +88,12 @@ if [ "${1:-}" = "--long" ]; then
   check ok "beside another robot's launch, a person resets" AllRules "<<1, 1, 2>>" "{a}" 1
 fi
 
-without() { check fails "without '$1'" "AllRules \\ {\"$1\"}" "$2" "$3" "$4"; }
+without() { check fails "without '$1'" "AllRules \\ {\"$1\"}" "${@:2}"; }
 without "hold in a reset" "<<1>>" "{a}" 1
 without "forget by node" "<<1, 1>>" "{a, b}" 0
 without "hold behind another" "<<1, 1>>" "{a, b}" 0
 without "tell who came early" "<<1, 1>>" "{a}" 0
 without "tell who came late" "<<1>>" "{a}" 1
 without "from step 0" "<<1, 1>>" "{a}" 0
+without "stand for a hello" "<<1, 1>>" "{a, b}" 0 '{"lockstep"}'
 exit "$failed"

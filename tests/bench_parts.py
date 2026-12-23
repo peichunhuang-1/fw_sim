@@ -95,8 +95,8 @@ def _() -> Callable[[], Any]:
 
 @part("step: messages, all of the rover's due")
 def _() -> Callable[[], Any]:
-    backend, nobody = rover(), SimpleNamespace(publish=lambda _m: None)
-    ros = SimpleNamespace(publisher=lambda *_: nobody, subscription=lambda *_: None, serialize=ros_stubs.serializer())
+    backend, topic = rover(), SimpleNamespace(publish=lambda _m: None, get_subscription_count=lambda: 1)
+    ros = SimpleNamespace(publisher=lambda *_: topic, subscription=lambda *_: None, serialize=ros_stubs.serializer())
     topics = RobotTopics(backend.instance("r1"), ros, (25.0, 121.5, 10.0), print, print)
     reading = _Robot(backend, "r1")
     return lambda: topics.pubs.publish(0, DT, 1_234_567_890, reading)

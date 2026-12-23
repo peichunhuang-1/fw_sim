@@ -35,6 +35,7 @@ WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON: not an argument, on w
 IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the world stands still
 WAIT_S = 0.005  # and between two at the control channel while lockstep waits for a message of ROS 2's
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
+QUIET_NS = 100_000_000  # lockstep: the longest simulated time in which fw hears of no step
 STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
 # These change the scene: only while the world is paused
@@ -144,6 +145,8 @@ class WorldServer(ABC):
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
+        self.quiet = False  # lockstep: fw has not been told of step k, at which there is nothing for it
+        self._fw_until = 0.0  # lockstep: until when (simulated ns) it need not be
 
         self.control = ControlServer()
         self.topics: dict[str, RobotTopics] = {}  # by instance
@@ -250,6 +253,7 @@ class WorldServer(ABC):
     def tell(self) -> None:
         """Where the world is, once the step's data is out: /clock, and then in lockstep the step itself, with what was
         sent this epoch."""
+        self.quiet = False
         self.ros.publish_clock(self.t_ns)
         if self.mode == "lockstep":
             step = {"epoch": self.epoch, "k": self.k, "t_ns": self.t_ns, "sent": self.sent()}
@@ -274,6 +278,7 @@ class WorldServer(ABC):
     def _hello(self, m: dict[str, Any]) -> None:
         # What this box said before no longer counts, nor what one of an earlier launch did by the same node name
         who, node, mode = (m.get("launch"), m.get("box")), m.get("node"), m.get("mode")
+        self._fw_until = 0.0  # the world stands where this box finds it
         self._held = [
             (since, h) for since, h in self._held if (h.get("launch"), h.get("box")) != who and h.get("node") != node
         ]
@@ -547,7 +552,9 @@ class WorldServer(ABC):
 
     def step(self) -> None:
         """One physics step, its data and its /clock. In realtime that does not wait for the pictures and scans, which
-        take long. In lockstep all the data comes before it."""
+        take long. In lockstep all the data comes before it, and a step without any is quiet: fw is told of it only when
+        the next one could be too late for it (_lockstep_tick)."""
+        before = self._published()
         self.step_physics()
         self.k += 1
         self.t_ns += self.dt_ns
@@ -555,33 +562,45 @@ class WorldServer(ABC):
         if self.mode == "lockstep":
             self.look()
             self.settle()
-            self.tell()
+            # Step 1 never is: ROS 2 has no time at 0, so the periods of fw's boxes count from the first step after it
+            self.quiet = self.k > 1 and self._published() == before
+            if not self.quiet:
+                self.tell()
         else:
             self.tell()
             self.look()
         self.views.stepped()
         self.cost.steps += 1
 
+    def _published(self) -> int:
+        """How many messages the robots' topics have published so far."""
+        return sum(t.pubs.published for t in self.topics.values())
+
     def waiting_for(self) -> list[str]:
         """What lockstep stands still for now, for the extension; empty: it runs, or a person paused it."""
-        if self.mode != "lockstep" or self.paused or self.reset_wait.pending:
+        if self.mode != "lockstep" or self.quiet or self.paused or self.reset_wait.pending:
             return []
         return self.gate.waiting_for(self.participants.launches, self.k, self.received(), time.monotonic())
 
     def _lockstep_tick(self, now: float) -> None:
-        """A step, once fw is done with the last one."""
-        launches, received = self.participants.launches, self.received()
-        go, line = self.gate.may_step(launches, self.k, received, now, self._unmatched)
-        if line:
-            self.log(line, "warn")
-        if go:
-            self.step()
-            return
-        if now - max(self.gate.waited_since, self._waiting_logged) > 5:
-            self._waiting_logged = now
-            blockers = self.gate.blockers(launches, self.k, received)
-            self.log("lockstep waiting: " + "; ".join(blockers[:5]) + (" ..." if len(blockers) > 5 else ""))
-        self.ros.spin(WAIT_S)
+        """A step, once fw is done with the last one it was told of, and for as long as there is nothing for it to do
+        (sim-protocol.md: "The world may skip steps it need not wait on")."""
+        if self.quiet and self.t_ns + self.dt_ns > self._fw_until:
+            self.tell()
+        if not self.quiet:
+            launches, received = self.participants.launches, self.received()
+            go, line = self.gate.may_step(launches, self.k, received, now, self._unmatched)
+            if line:
+                self.log(line, "warn")
+            if not go:
+                if now - max(self.gate.waited_since, self._waiting_logged) > 5:
+                    self._waiting_logged = now
+                    blockers = self.gate.blockers(launches, self.k, received)
+                    self.log("lockstep waiting: " + "; ".join(blockers[:5]) + (" ..." if len(blockers) > 5 else ""))
+                self.ros.spin(WAIT_S)
+                return
+            self._fw_until = min(self.gate.next_due(), self.t_ns + QUIET_NS)
+        self.step()
 
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""
@@ -633,8 +652,8 @@ class WorldServer(ABC):
         now = time.monotonic()
         self._measure(now)
         self._prune(now)
-        self.follow_launches()
         self._retry_held(now)
+        self.follow_launches()  # after everything a hello can come by: no step is taken before it has seen who is there
         self.views.tick(now)
         if self.reset_wait.pending:
             self._poll_reset(now)

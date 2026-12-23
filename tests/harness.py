@@ -27,7 +27,7 @@ ROVER = os.path.join(ROVER_DIR, "robot.yaml")
 class Publisher:
     def __init__(self, ros: FakeRos, topic: str) -> None:
         self.ros, self.topic = ros, topic
-        self.matched = 0  # subscriptions DDS has matched it with
+        self.matched = 1  # subscriptions DDS has matched it with
 
     def publish(self, m: Any) -> None:
         self.ros.log.append((self.topic, copy.deepcopy(m)))  # the world fills the same message in again

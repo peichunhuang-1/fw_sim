@@ -12,15 +12,17 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import protocol
 from fw_world.control import ControlServer
-from ros_stubs import message
+from ros_stubs import message, serializer
 
 WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
 
@@ -350,6 +352,7 @@ class Lockstep(ServerCase):
 
     def test_step_1_waits_until_dds_matched_the_boxes_subscriptions(self):
         s, topic = self.srv, "/r1/truth/base_link"
+        self.ros.publishers[topic].matched = 0
         self.ros.done(0, epoch=1, ins=[topic])
         now = time.monotonic()
         self.tick(now)
@@ -368,6 +371,7 @@ class Lockstep(ServerCase):
 
     def test_unmatched_is_given_up_after_the_timeout_and_said(self):
         s = self.srv
+        self.ros.publishers["/r1/truth/base_link"].matched = 0
         self.ros.done(0, epoch=1, ins=["/r1/truth/base_link"])
         now = time.monotonic()
         self.tick(now)
@@ -406,6 +410,125 @@ class Order(ServerCase):
 
     def test_in_lockstep_all_the_data_comes_before_the_clock(self):
         self.assertEqual(self.topics("lockstep")[-5:], [*self.SEEN, "/clock", "/fw_sim/step"])
+
+
+class QuietSteps(unittest.TestCase):
+    """Lockstep passes the steps at which there is nothing for fw: no data, and no box with something to do. The joints
+    are due at every fifth step of 10 ms."""
+
+    def world(self, truth: str = "[]", rate: int = 20) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        wheels = "joints: [fl, fr, rl, rr]"
+        path = harness.robot(
+            folder.name,
+            f"  joints: {{ kind: joint_state, {wheels}, rate: {rate} }}",
+            f"wheels: {{ kind: joint_velocity, {wheels} }}",
+            truth,
+        )
+        self.srv, self.ros = harness.start(harness.world(robots={"r1": {"robot_yaml": path}}), mode="lockstep")
+        self.addCleanup(self.srv.close)
+        self.ros.nodes = {"/fw/ctl"}
+        self.srv.open()
+        self.ros.hello("lockstep")
+
+    def told(self, until: int, answer: Callable[[int], dict[str, Any]]) -> list[int]:
+        """The steps a box is told of until the world is at step `until`: it answers each with `answer(t_ns)`."""
+        steps: list[int] = []
+        while self.srv.k < until:
+            step = self.ros.msgs("/fw_sim/step")[-1]
+            if step["k"] not in steps[-1:]:
+                steps.append(step["k"])
+                self.ros.done(step["k"], step["epoch"], **answer(step["t_ns"]))
+            self.srv.turn()
+        return steps
+
+    def test_a_box_without_anything_to_do_hears_of_those_with_data(self):
+        self.world()
+        self.assertEqual(self.told(16, lambda _t: {"next_ns": None}), [0, 1, 5, 10, 15])
+        self.assertEqual(self.ros.msgs("/clock"), [0, 10_000_000, 50_000_000, 100_000_000, 150_000_000])
+        self.assertEqual(
+            [m["sent"] for m in self.ros.msgs("/fw_sim/step")], [{}, {}] + [{"/r1/joints": n} for n in (1, 2, 3)]
+        )
+
+    def test_and_of_the_first_step_after_0_from_which_its_periods_count(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(7, lambda t: {"next_ns": t + 50_000_000 if t else None}), [0, 1, 6])
+        self.srv.begin_reset()
+        self.srv.reset_wait.on_ready({"op": "ready", "launch": "L", "box": "ctl", "epoch": self.srv.epoch})
+        while self.srv.reset_wait.pending:
+            self.srv.turn()
+        self.assertEqual(self.told(7, lambda t: {"next_ns": t + 50_000_000 if t else None}), [0, 1, 6])
+
+    def test_and_of_those_at_which_it_has_something_to_do(self):
+        self.world()
+        every_30_ms = [k for k in range(16) if k == 1 or k % 3 == 0 or k % 5 == 0]
+        self.assertEqual(self.told(16, lambda t: {"next_ns": (t // 30_000_000 + 1) * 30_000_000}), every_30_ms)
+
+    def test_what_is_due_between_two_steps_is_done_at_the_later_one(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(6, lambda t: {"next_ns": 35_000_000 if t < 35_000_000 else None})[:4], [0, 1, 3, 4])
+
+    def test_in_realtime_every_step_has_its_clock(self):
+        self.world()
+        self.srv.switch_mode("realtime", "a test")
+        self.ros.log.clear()
+        for _ in range(4):
+            self.srv.step()
+        self.assertEqual(self.ros.log, [("/clock", k * 10_000_000) for k in (1, 2, 3, 4)])
+
+    def test_a_box_that_does_not_say_when_hears_of_every_step(self):
+        self.world()
+        self.assertEqual(self.told(6, lambda _t: {}), [0, 1, 2, 3, 4, 5])
+
+    def test_it_hears_of_one_every_tenth_of_a_second_at_least(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(35, lambda _t: {"next_ns": None}), [0, 1, 11, 21, 31])
+
+    def test_the_truth_is_data_while_somebody_listens(self):
+        self.world(truth="[base_link]")
+        self.assertEqual(self.told(3, lambda _t: {"next_ns": None}), [0, 1, 2])
+        self.ros.publishers["/r1/truth/base_link"].matched = 0
+        self.assertEqual(self.told(11, lambda _t: {"next_ns": None}), [3, 5, 10])
+        self.assertEqual(self.ros.msgs("/fw_sim/step")[-1]["sent"], {"/r1/joints": 2, "/r1/truth/base_link": 3})
+
+    def test_a_box_that_comes_finds_the_world_standing_at_the_last_step_it_told_of(self):
+        self.world()
+        self.told(3, lambda _t: {"next_ns": None})
+        self.srv.gate.waited_since -= 10.0
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"], self.srv.waiting_for()), (3, 1, []))
+        self.ros.hello("lockstep", launch="M", box="other")
+        for _ in range(3):
+            self.srv.turn()
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"]), (3, 3))
+
+    def test_the_data_is_the_same_as_when_it_hears_of_every_step(self):
+        """The box reads the joints and commands the wheels every 30 ms."""
+
+        def run(quiet: bool) -> tuple[list[int], list[tuple[str, bytes]]]:
+            self.world()
+            sent = 0
+
+            def answer(t_ns: int) -> dict[str, Any]:
+                nonlocal sent
+                if t_ns % 30_000_000 == 0:
+                    read = self.ros.msgs("/r1/joints")
+                    speed = math.sin(t_ns / 1e8) + (read[-1].position[0] if read else 1.0)
+                    self.ros.subscriptions["/r1/wheels/cmd"](
+                        message("sensor_msgs/JointState", name=["fl", "rr"], velocity=[speed, -speed])
+                    )
+                    sent += 1
+                after = (t_ns // 30_000_000 + 1) * 30_000_000 if quiet else t_ns + 10_000_000
+                return {"next_ns": after, "cmds": {"/r1/wheels/cmd": sent}}
+
+            steps = self.told(300, answer)
+            return steps, [(t, serializer()(m)) for t, m in self.ros.log if t == "/r1/joints"]
+
+        (some, data), (every, same) = run(True), run(False)
+        self.assertEqual((len(every), len(data)), (300, 60))
+        self.assertLess(len(some), 150)
+        self.assertEqual(data, same)
+        self.assertGreater(len({m for _, m in data}), 50, "it moved")
 
 
 class CommandsIn(ServerCase):
