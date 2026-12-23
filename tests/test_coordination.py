@@ -40,6 +40,30 @@ class Reset(unittest.TestCase):
         self.assertFalse(r.check({("L", "ctl")}, {"/r1/wheels/cmd": 60}, now=1)[0])
         self.assertTrue(r.check({("L", "ctl")}, {"/r1/wheels/cmd": 61}, now=1)[0])
 
+    def test_lockstep_waits_for_what_the_boxes_told_each_other(self):
+        r = ResetWait(timeout=10)
+        r.begin(1, now=0)
+        ready = {"op": "ready", "launch": "L", "epoch": 1}
+        r.on_ready({**ready, "box": "sense", "links": {"x>ctl": [5, None]}})
+        r.on_ready({**ready, "box": "ctl", "links": {"x>ctl": [None, 4]}})
+        self.assertFalse(r.check(BOXES, {}, now=1, link_offset={})[0])
+        self.assertTrue(r.on_ready({**ready, "box": "ctl", "links": {"x>ctl": [None, 5]}}))  # it arrived: said again
+        self.assertEqual(r.check(BOXES, {}, now=1, link_offset={}), (True, []))
+
+    def test_what_a_link_lost_is_counted_as_arrived_after_the_timeout(self):
+        r, g = ResetWait(timeout=10), LockstepGate()
+        g.link_offset[("L", "x>ctl")] = 1  # lost earlier
+        r.begin(1, now=0)
+        ready = {"op": "ready", "launch": "L", "epoch": 1}
+        r.on_ready({**ready, "box": "sense", "links": {"x>ctl": [5, None]}})
+        r.on_ready({**ready, "box": "ctl", "links": {"x>ctl": [None, 2]}})
+        done, lines = r.check(BOXES, {}, now=11, link_offset=g.link_offset)
+        self.assertTrue(done)
+        self.assertEqual(
+            lines, ["reset: link x>ctl: 5 sent, 3 received; starting anyway (this run is not deterministic)"]
+        )
+        self.assertEqual(g.link_offset, {("L", "x>ctl"): 3})
+
     def test_nobody_taking_part(self):
         r = ResetWait()
         r.begin(1, now=0)

@@ -212,7 +212,7 @@ class Messages(unittest.TestCase):
     def test_world_message(self):
         m = p.world_message("w", "realtime", 0.002, 0, [])
         self.assertEqual((m["proto"], m["op"], m["ros_distro"]), (1, "world", "humble"))
-        self.assertEqual(m["proto_minor"], 1)  # D10's hardware and robot_dir
+        self.assertEqual(m["proto_minor"], 2)
 
     def test_parse_and_hello(self):
         self.assertIsNone(p.parse("nope")[0])

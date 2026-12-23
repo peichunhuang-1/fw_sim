@@ -19,7 +19,9 @@ from .common import is_finite_number as _number
 from .common import parse_vec3
 
 PROTO = 1
-PROTO_MINOR = 1  # additive fields an old reader ignores; 1: instances[].hardware and robot_dir (D10), geo_origin (gps)
+# Additive fields an old reader ignores. 1: instances[].hardware and robot_dir (D10), geo_origin (gps); 2: in lockstep,
+# sent in reset and links in ready
+PROTO_MINOR = 2
 FW_ROBOT = 1
 # The protocol's topics (sim-protocol.md, the table of control messages): name -> (latched, depth). All are
 # reliable; a latched one is transient_local, the others volatile. fw's mock world has the same table (TOPICS in

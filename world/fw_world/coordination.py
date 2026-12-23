@@ -1,10 +1,12 @@
 """Waiting for fw: reset (P2) and, later, lockstep (P3). Pure Python, no Isaac, no ROS.
 
 reset (sim-protocol.md "reset and start"; fw's tools/fw_sim_mock.py begin_reset / finish_reset_if_ready):
-  1. the world stops stepping and publishes {"op": "reset", "epoch": e}, e the new epoch
+  1. the world stops stepping and publishes {"op": "reset", "epoch": e}, e the new epoch; in lockstep also
+     "sent": what it published on each topic in the ending epoch, which the boxes wait for before they are ready
   2. each taking-part box stops and answers {"op": "ready", "launch", "box", "epoch": e}; in
-     lockstep also "cmds": the commands it sent world-ward in the ending epoch, its stop values included
-  3. the world waits for every box's ready and (lockstep, rule 9) for those commands to have arrived,
+     lockstep also "cmds": the commands it sent world-ward in the ending epoch, its stop values included,
+     and "links" as in done; it says ready again when more arrives over a link
+  3. the world waits for every box's ready and (lockstep, rule 9) for those commands and links to have arrived,
      up to a timeout (10 s), then resets the scene and the clock and publishes {"op": "start", "epoch": e}
 """
 
@@ -16,12 +18,34 @@ from typing import Any
 WAITING_AFTER_S = 1.0  # a step that takes longer is told to the person (LockstepGate.waiting_for)
 
 
+def short_links(
+    said: Iterable[tuple[Any, dict[str, Any]]], offset: dict[tuple[Any, Any], int]
+) -> dict[tuple[Any, Any], tuple[int, int]]:
+    """said: (launch, a done or ready of one of its boxes). A link's two ends report a half each, [sent, received]:
+    {(launch, link): (sent, received)} for those whose receiver has fewer, `offset` counted as received."""
+    links: dict[tuple[Any, Any], list[int | None]] = {}
+    for launch, m in said:
+        for name, pair in (m.get("links") or {}).items():
+            s, r = (list(pair) + [None, None])[:2]
+            cur = links.setdefault((launch, name), [None, None])
+            if s is not None:
+                cur[0] = s
+            if r is not None:
+                cur[1] = r
+    out: dict[tuple[Any, Any], tuple[int, int]] = {}
+    for key, (s, r) in sorted(links.items(), key=str):
+        got = (r or 0) + offset.get(key, 0)
+        if s is not None and got < s:
+            out[key] = (s, got)
+    return out
+
+
 class ResetWait:
     def __init__(self, timeout: float = 10.0) -> None:
         self.timeout = timeout
         self.epoch: int | None = None  # the epoch being started; None: no reset pending
         self.since = 0.0
-        self.ready: dict[tuple[Any, Any], dict[str, int]] = {}  # (launch, box) -> {topic: commands sent}
+        self.ready: dict[tuple[Any, Any], dict[str, Any]] = {}  # (launch, box) -> its last ready
 
     @property
     def pending(self) -> bool:
@@ -34,7 +58,7 @@ class ResetWait:
         """A /fw_sim/status message (parsed). Returns True when it is a ready for this reset."""
         if not self.pending or m.get("op") != "ready" or m.get("epoch") != self.epoch:
             return False
-        self.ready[(m.get("launch"), m.get("box"))] = dict(m.get("cmds") or {})
+        self.ready[(m.get("launch"), m.get("box"))] = m
         return True
 
     def check(
@@ -42,17 +66,22 @@ class ResetWait:
         participants: Iterable[tuple[Any, Any]],
         received: dict[str, int],
         now: float,
+        link_offset: dict[tuple[Any, Any], int] | None = None,
     ) -> tuple[bool, list[str]]:
         """participants: the (launch, box) taking part; received: {topic: commands arrived this epoch,
-        offsets (lockstep rule 8) included}. Returns (finished, log lines): finished when every box is
-        ready and its commands arrived, or the timeout passed (then the lines say what was missing)."""
-        waiting = set(participants) - set(self.ready)
+        offsets (lockstep rule 8) included}; link_offset: LockstepGate's. Returns (finished, log lines): finished
+        when every box is ready and what it sent arrived, or the timeout passed (then the lines say what was missing,
+        and link_offset counts what a link lost as arrived: links count on into the new epoch)."""
+        boxes = set(participants)
+        waiting = boxes - set(self.ready)
+        offset = {} if link_offset is None else link_offset
+        links = short_links(((k[0], m) for k, m in self.ready.items() if k in boxes), offset)
         sent: dict[str, int] = {}
-        for cmds in self.ready.values():
-            for topic, n in cmds.items():
+        for m in self.ready.values():
+            for topic, n in (m.get("cmds") or {}).items():
                 sent[topic] = sent.get(topic, 0) + n
         short = {t: n - received.get(t, 0) for t, n in sent.items() if n - received.get(t, 0) > 0}
-        if (waiting or short) and now - self.since < self.timeout:
+        if (waiting or short or links) and now - self.since < self.timeout:
             return False, []
         lines: list[str] = []
         if waiting:
@@ -65,6 +94,9 @@ class ResetWait:
             lines.append(
                 f"reset: {n} command(s) on {topic} did not arrive; starting anyway (this run is not deterministic)"
             )
+        for (launch, name), (s, r) in links.items():
+            lines.append(f"reset: link {name}: {s} sent, {r} received; starting anyway (this run is not deterministic)")
+            offset[(launch, name)] = offset.get((launch, name), 0) + s - r
         self.epoch = None
         return True, lines
 
@@ -125,7 +157,7 @@ class LockstepGate:
                 out.append(f"launch {launch}: {', '.join(sorted(left))} said hello and has ended")
             if missing - left:
                 out.append(f"launch {launch}: no hello yet from {', '.join(sorted(missing - left))}")
-        links: dict[tuple[str, str], list[int | None]] = {}
+        said: list[tuple[Any, dict[str, Any]]] = []
         cmds: dict[str, int] = {}
         for launch, info in sorted(launches.items()):
             for b in sorted(info["joined"]):
@@ -133,21 +165,13 @@ class LockstepGate:
                 if not d or d.get("k") != k:
                     out.append(f"no done for step {k} from {launch}/{b}")
                     continue
-                for name, pair in (d.get("links") or {}).items():
-                    s, r = (list(pair) + [None, None])[:2]
-                    cur = links.setdefault((launch, name), [None, None])
-                    if s is not None:
-                        cur[0] = s
-                    if r is not None:
-                        cur[1] = r
+                said.append((launch, d))
                 for topic, n in (d.get("cmds") or {}).items():
                     cmds[topic] = cmds.get(topic, 0) + n
         short: dict[tuple[Any, ...], int] = {}
-        for (launch, name), (s, r) in sorted(links.items()):
-            r = (r or 0) + self.link_offset.get((launch, name), 0)
-            if s is not None and r < s:
-                out.append(f"link {name}: {s} sent, {r} received")
-                short[("link", launch, name)] = s - r
+        for (launch, name), (s, r) in short_links(said, self.link_offset).items():
+            out.append(f"link {name}: {s} sent, {r} received")
+            short[("link", launch, name)] = s - r
         for topic, n in sorted(cmds.items()):
             got = cmd_received.get(topic, 0) + self.cmd_offset.get(topic, 0)
             if got < n:
