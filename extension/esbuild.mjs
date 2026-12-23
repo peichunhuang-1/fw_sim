@@ -72,6 +72,14 @@ await esbuild.build({
   entryPoints: ["test/vscode/run.ts", "test/vscode/index.ts", "test/vscode/world.test.ts"],
   outdir: "dist/test/vscode",
 });
+// the pages in a real browser: Playwright's tests, and Bombadil's random use of one (test/ui)
+await esbuild.build({
+  ...node,
+  external: ["@playwright/test"],
+  alias: { vscode: "./test/vscode_stub.ts" },
+  entryPoints: ["test/ui/*.spec.ts", "test/ui/explore.ts"],
+  outdir: "dist/test/ui",
+});
 // worldc: the extension's world.yaml and asset reading for the fw-sim CLI / MCP server (world/fw_world/authoring/worldc.py)
 const worldc = await esbuild.build({
   ...node,

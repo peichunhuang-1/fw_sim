@@ -45,15 +45,43 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6 libgl1
           python -m venv .venv
           .venv/bin/pip install -q -e '.[dev,mujoco,authoring]'
-          (cd extension && npm ci)
-      - name: scripts/check.sh (under CI a missing ruff or pyright fails it)
+          (cd extension && npm ci && npx playwright install --with-deps --only-shell chromium)
+      - name: scripts/check.sh (under CI a missing ruff, pyright or browser fails it)
         env:
           MUJOCO_GL: osmesa
         run: scripts/check.sh
+      - name: what the browser did in a test that failed (npx playwright show-trace <trace.zip>)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-results
+          path: extension/dist/test/ui-results
+          if-no-files-found: ignore
       - name: every module imports
         run: .venv/bin/python tests/check_imports.py
       - name: the .vsix a release would have
         run: scripts/package.sh fw-sim-ci.vsix
+
+  explore:
+    name: the World Editor used at random (Bombadil)
+    if: github.event_name != 'pull_request' # what it finds need not come from the change at hand
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: cd extension && npm ci && npx playwright install --with-deps --only-shell chromium
+      - run: cd extension && npm run test:explore 180
+      - name: what it did (npx bombadil inspect <folder>, or trace)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: explored
+          path: extension/dist/test/explored.trace
 
   python39:
     name: Python 3.9 (requires-python)

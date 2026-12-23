@@ -1,0 +1,236 @@
+// The extension's pages in a plain browser. A page is its real panel (src/) with the "vscode" stand-in under it, and
+// this server is VS Code's webview channel: what the panel posts goes to the page, what the page says to the panel.
+// Playwright's tests (*.spec.ts) and Bombadil's runs (explore.sh) open the pages here; serve.ts does so by hand.
+
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import type * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { showImportPanel } from "../../src/authoring/import_panel";
+import { WorldEditor } from "../../src/editor/world_editor";
+import { Robots } from "../../src/robots";
+import { resolvePythonBin } from "../../src/runtime/local_runtime";
+import { DEFAULTS } from "../../src/settings";
+import type { InspectResult } from "../../src/shared/webview_protocol";
+import { ui } from "../../src/ui/dialogs";
+import { Viewers } from "../../src/viewer";
+import { loadWorld } from "../../src/world/io";
+import { WorldController } from "../../src/world_controller";
+import { commands, type FakePanel, panels, settings } from "../vscode_stub";
+
+export const REPO = path.resolve(__dirname, "../../../..");
+const PYTHON = process.env.FW_SIM_TEST_PYTHON ?? "";
+
+/** Why the mock world cannot run here, if it cannot: the Python there is lacks a package of the world server's. */
+export const mockProblem = ((): string | undefined => {
+  const python = resolvePythonBin({ ...DEFAULTS, pythonPath: PYTHON }, path.join(REPO, "world"), "mock");
+  const r = spawnSync(python, ["-c", "import numpy, yaml"], { encoding: "utf8" });
+  return r.status === 0 ? undefined : `${python}: ${r.stderr?.trim().split("\n").at(-1) ?? r.error?.message}`;
+})();
+
+/** The first of a few ports for the world of the test worker with this index (its control port, then its views'). */
+export const freePort = (worker: number): number => 48_800 + 20 * worker;
+
+/** The page's end of the channel: acquireVsCodeApi, and the panel's messages as VS Code gives them. `handled` counts the
+ * ones the page is done with. */
+const CHANNEL = `
+  window.handled = 0;
+  window.addEventListener("message", () => setTimeout(() => window.handled++));
+  let state, last = Promise.resolve();
+  window.acquireVsCodeApi = () => ({
+    postMessage: (m) => { const body = JSON.stringify(m); last = last.then(() => fetch("/said", { method: "POST", body })); },
+    getState: () => state ?? JSON.parse(sessionStorage.state ?? "null") ?? undefined,
+    setState: (s) => { state = s; sessionStorage.state = JSON.stringify(s); },
+  });
+  const revive = (_k, v) => typeof v?.$bytes === "string" ? Uint8Array.from(atob(v.$bytes), (c) => c.charCodeAt(0)) : v;
+  const channel = new EventSource("/posted");
+  channel.onmessage = (e) => window.postMessage(JSON.parse(e.data, revive), "*");
+  channel.addEventListener("test", (e) => { window.test = JSON.parse(e.data); });
+`;
+
+export type Said = { type: string } & Record<string, unknown>;
+
+/** One panel's page at `url`. Loading it opens the panel (again), as a user who opens it in VS Code. */
+export class PageServer {
+  /** What the page said, in its order. */
+  readonly said: Said[] = [];
+  panel: FakePanel | undefined;
+  url = "";
+  private channel: http.ServerResponse | undefined;
+  private delivered = 0;
+  private readonly server = http.createServer((req, res) => void this.answer(req, res));
+
+  /** `heard`: called for each message of the page's, before the panel gets it. */
+  constructor(
+    private readonly open: () => void,
+    private readonly heard: (m: Said) => void = () => {},
+  ) {}
+
+  async listen(port = 0): Promise<this> {
+    await new Promise<void>((r) => this.server.listen(port, "127.0.0.1", r));
+    this.url = `http://127.0.0.1:${(this.server.address() as net.AddressInfo).port}/`;
+    return this;
+  }
+
+  private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.url === "/") {
+      this.panel?.dispose();
+      this.channel = undefined;
+      this.delivered = 0;
+      this.open();
+      const panel = (this.panel = panels[panels.length - 1]);
+      panel.take = () => this.deliver();
+      const html = panel.webview.html;
+      const nonce = /<script nonce="([^"]+)"/.exec(html)?.[1] ?? "";
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(
+        html
+          .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
+          .replace("<script nonce", () => `<script nonce="${nonce}">${CHANNEL}</script><script nonce`),
+      );
+    } else if (req.url === "/posted") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" }).flushHeaders();
+      this.channel = res;
+      void this.deliver();
+    } else if (req.url === "/said") {
+      const body: Buffer[] = [];
+      for await (const chunk of req) body.push(chunk as Buffer);
+      const m = JSON.parse(Buffer.concat(body).toString()) as Said;
+      this.said.push(m);
+      this.heard(m);
+      this.panel?.say(m);
+      res.writeHead(204).end();
+    } else {
+      res.writeHead(404).end();
+    }
+  }
+
+  /** Sends the page what the panel has posted since it was opened and the page has not got; true once it is sent. */
+  private async deliver(): Promise<boolean> {
+    const { channel, panel } = this;
+    if (!channel || !panel) return false;
+    const bytes = (_key: string, v: unknown) =>
+      v instanceof Uint8Array ? { $bytes: Buffer.from(v).toString("base64") } : v;
+    let sent = Promise.resolve();
+    for (; this.delivered < panel.posted.length; this.delivered++) {
+      const event = `data: ${JSON.stringify(panel.posted[this.delivered], bytes)}\n\n`;
+      sent = new Promise<void>((r) => channel.write(event, () => r()));
+    }
+    await sent;
+    return true;
+  }
+
+  /** Puts `data` in the page as window.test. */
+  test(data: unknown): void {
+    this.channel?.write(`event: test\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  /** How many messages the page has been sent since it was loaded. */
+  get sent(): number {
+    return this.delivered;
+  }
+
+  of(type: string): Said[] {
+    return this.said.filter((m) => m.type === type);
+  }
+
+  close(): void {
+    this.panel?.dispose();
+    this.server.closeAllConnections();
+    this.server.close();
+  }
+}
+
+/** A world.yaml in a folder of its own, and the extension's controller on it. `live`: it runs, on the mock backend. */
+export class TestWorld {
+  readonly folder = fs.mkdtempSync(path.join(os.tmpdir(), "fw-ui-"));
+  readonly file = path.join(this.folder, "world.yaml");
+  /** What the extension told the user in dialogs, and wrote to its log. */
+  readonly told: string[] = [];
+  readonly log: string[] = [];
+  readonly ctl: WorldController;
+  readonly robots: Robots;
+
+  constructor(yaml: string, assets = false) {
+    fs.writeFileSync(this.file, yaml);
+    settings.assetsRoot = path.join(this.folder, "no-global-libraries");
+    process.env.FW_ASSETS_DIR = path.join(this.folder, "assets");
+    fs.cpSync(path.join(REPO, "examples", "rover"), path.join(this.folder, "assets", "robots", "rover"), {
+      recursive: true,
+    });
+    if (assets) {
+      const libraries = path.join(REPO, "tests", "fixtures", "assets", "libraries");
+      fs.cpSync(libraries, path.join(this.folder, "libraries"), { recursive: true });
+    }
+    for (const kind of ["info", "warn", "error"] as const) {
+      ui[kind] = async (text: string) => {
+        this.told.push(`${kind}: ${text}`);
+        return undefined;
+      };
+    }
+    const out = { appendLine: (line: string) => void this.log.push(line), show: () => undefined };
+    this.ctl = new WorldController(path.join(REPO, "world"), out as never, () => [this.folder]);
+    this.ctl.chosen = this.file;
+    this.ctl.state.worldFile = this.file;
+    this.robots = new Robots(this.ctl);
+    commands.executeCommand = async (command: unknown) => {
+      if (command === "fwSim.pause" || command === "fwSim.resume") {
+        await this.ctl.request(String(command).slice("fwSim.".length));
+      }
+      return undefined;
+    };
+  }
+
+  editor(): WorldEditor {
+    return new WorldEditor(this.ctl, this.robots, { appendLine: (line: string) => void this.log.push(line) } as never);
+  }
+
+  viewers(): Viewers {
+    return new Viewers(this.ctl, (line) => void this.log.push(line));
+  }
+
+  /** world.yaml as it is now. */
+  get now() {
+    return loadWorld(this.file);
+  }
+
+  get yaml(): string {
+    return fs.readFileSync(this.file, "utf8");
+  }
+
+  /** Starts it on the mock backend, with the first of the control and view ports it may use. */
+  async start(port: number): Promise<void> {
+    Object.assign(settings, {
+      backend: "mock",
+      pythonPath: PYTHON,
+      controlPort: port,
+      viewPort: port + 1,
+      startPaused: true,
+    });
+    await this.ctl.start();
+  }
+
+  async close(): Promise<void> {
+    if (this.ctl.running) await this.ctl.stop();
+    this.ctl.dispose();
+    fs.rmSync(this.folder, { recursive: true, force: true });
+  }
+}
+
+/** A view of `world`. */
+export function viewerPage(world: TestWorld, name: string): PageServer {
+  const viewers = world.viewers();
+  return new PageServer(() => viewers.open(name));
+}
+
+/** The import dialog; `chosen` is what it answers. */
+export function importPage(
+  inspected: InspectResult,
+  reinspect: Parameters<typeof showImportPanel>[1],
+): { page: PageServer; chosen: () => ReturnType<typeof showImportPanel> } {
+  let chosen: ReturnType<typeof showImportPanel>;
+  const page = new PageServer(() => void (chosen = showImportPanel(inspected, reinspect)));
+  return { page, chosen: () => chosen };
+}

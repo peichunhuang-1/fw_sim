@@ -6,7 +6,8 @@
 
 | Job | What it checks |
 |---|---|
-| checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff or pyright fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports, and `scripts/package.sh`: the `.vsix` a release would have |
+| checks | `scripts/check.sh`: the extension's typecheck, eslint, prettier and unit tests (the mock world end to end among them), its pages in a browser (`npm run test:ui`), the Python unit tests, ruff (lint and format), pyright. With `CI` set, a missing ruff, pyright or browser fails it instead of being skipped. Then `tests/check_imports.py`: every module of `world/fw_world` imports, and `scripts/package.sh`: the `.vsix` a release would have |
+| explore | not on pull requests: `npm run test:explore`, the World Editor used at random for three minutes |
 | Python 3.9 | `requires-python` is `>=3.9`: `pip install -e .`, every module imports, the unit tests (those that need an extra are skipped) |
 | contract | `tests/check_contract.py` against fw's `sim-protocol.md` (zh and en): the world's protocol constants, and the extension's robots root and host assets folder (`extension/src/shared/constants.ts`) |
 | MuJoCo end to end | `npm run test:mujoco-e2e`, MuJoCo on the CPU (`MUJOCO_GL=osmesa`) |

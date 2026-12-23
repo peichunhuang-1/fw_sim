@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "lib": ["ES2022", "DOM", "DOM.Iterable"] },
+  "include": ["test/ui", "playwright.config.ts", "src/shared/webview_bundles.d.ts"],
+  "exclude": []
+}

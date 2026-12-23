@@ -972,11 +972,13 @@
   },
   "scripts": {
     "build": "node esbuild.mjs",
-    "typecheck": "tsc -p . && tsc -p tsconfig.webview.json",
-    "lint": "eslint src test",
-    "format": "prettier --write src test",
-    "format:check": "prettier --check src test",
+    "typecheck": "tsc -p . && tsc -p tsconfig.webview.json && tsc -p tsconfig.ui.json",
+    "lint": "eslint src test playwright.config.ts",
+    "format": "prettier --write src test *.ts *.mjs",
+    "format:check": "prettier --check src test *.ts *.mjs",
     "test": "node esbuild.mjs && node --test dist/test/*.test.js",
+    "test:ui": "node esbuild.mjs && playwright test",
+    "test:explore": "node esbuild.mjs && node dist/test/ui/explore.js",
     "test:mock-e2e": "node esbuild.mjs && node --test dist/test/mock_e2e.test.js",
     "test:mujoco-e2e": "node esbuild.mjs && node --test dist/test/backend_e2e.js",
     "test:genesis-e2e": "node esbuild.mjs && FW_SIM_E2E_BACKEND=genesis node --test dist/test/backend_e2e.js",
@@ -985,7 +987,9 @@
     "package": "node esbuild.mjs && vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
+    "@antithesishq/bombadil": "^0.9.0",
     "@eslint/js": "^9.17.0",
+    "@playwright/test": "^1.66.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "^22.10.0",
     "@types/vscode": "^1.90.0",
