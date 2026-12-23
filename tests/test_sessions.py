@@ -1,6 +1,7 @@
 """What a person does in the extension while a world runs, in any order (hypothesis draws it): views opened, moved and
-closed, robots and objects edited, pause, reset, launches of both modes. Whatever comes when, the world runs on, refuses
-with a reason what cannot be done, and publishes every picture a camera is due, once, in order and of its own step."""
+closed, robots and objects edited, pause, reset, launches of both modes. The pictures are drawn by a thread of their own,
+as MuJoCo's are, and take a while. Whatever comes when, the world runs on, refuses with a reason what cannot be done, and
+publishes every picture a camera is due, once, in order and of its own step."""
 
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 import test_launches as launches
 from fw_world import protocol
-from fw_world.backends.mock import MockBackend
 from fw_world.core import server
 
 try:
@@ -56,7 +56,7 @@ EDITS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-class Sleepy(MockBackend):
+class Sleepy(harness.Beside):
     """Its pictures take `slow` seconds each."""
 
     slow = 0.0
@@ -101,6 +101,7 @@ class Sessions(RuleBasedStateMachine):
     def teardown(self) -> None:
         if hasattr(self, "srv"):
             try:
+                self.srv.settle()
                 self.every_picture_came()
             finally:
                 for panel in self.panels:
