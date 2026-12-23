@@ -158,6 +158,13 @@ it("import a worktree (.git a file): cloned into a repository of its own; what i
     assert.ok(fs.lstatSync(path.join(dir, ".git")).isDirectory(), "self-contained");
     assert.ok(!fs.existsSync(path.join(dir, "notes.txt")));
     assert.match(r.note ?? "", /not committed/);
+
+    // moved: the worktree is the other repository's to remove, and its changes are nowhere else
+    deleteAsset("robot", dir, s.env);
+    const m = await importAsset("robot", wt, { move: true }, s.env);
+    assert.equal(fs.readFileSync(path.join(wt, "notes.txt"), "utf8"), "not committed");
+    assert.match(m.note ?? "", /copied, not moved.*git worktree remove/);
+    assert.match(s.g(main, "worktree", "list"), /wt\/rover/);
   } finally {
     s.done();
   }

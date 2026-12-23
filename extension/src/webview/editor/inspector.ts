@@ -1,6 +1,7 @@
 // Palette and right-hand Inspector rendering for the World Editor webview.
 // Every dynamic string is HTML-escaped and every input is queried explicitly (zero implicit ID globals).
 
+import { COLLISION_MODES } from "../../shared/constants";
 import { escapeHtml, snapValue } from "../../shared/format";
 import type { WorldObject } from "../../shared/types";
 import type { ArrangeOp, EditorToHostMessage } from "../../shared/webview_protocol";
@@ -178,7 +179,13 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
             : o.file
               ? "file"
               : "group";
-  const colVal = o.collision === false ? "none" : o.collision === true || !o.collision ? "coacd" : String(o.collision);
+  // what the object does not say is its asset's to say (asset.yaml), and is left unsaid by Apply
+  const collision = o.collision === false ? "none" : o.collision === true ? "coacd" : (o.collision ?? "");
+  const collisionOptions = [["", o.asset ? "the asset's" : "default"], ...COLLISION_MODES.map((c) => [c, c])]
+    .map(([v, text]) => `<option value="${v}"${v === collision ? " selected" : ""}>${text}</option>`)
+    .join("");
+  const staticByDefault = snap.assets.find((a) => a.ref === o.asset)?.static ?? true;
+  const isStatic = o.static ?? staticByDefault;
   const probs = snap.problems?.[name] ?? [];
   const probHtml = probs.length
     ? `<div class="problem-list">${probs
@@ -226,16 +233,12 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     buildDimensionFieldsHtml(o) +
     `<div class="row2">` +
     `<div class="field"><label>Color</label><input id="inpColor" class="color-swatch" type="color" value="${rgbToHex(o.color)}"></div>` +
-    `<div class="field"><label>Collision</label><select id="inpCollision">` +
-    `<option value="coacd"${colVal === "coacd" ? " selected" : ""}>coacd</option>` +
-    `<option value="convex_hull"${colVal === "convex_hull" ? " selected" : ""}>convex_hull</option>` +
-    `<option value="box"${colVal === "box" ? " selected" : ""}>box</option>` +
-    `<option value="none"${colVal === "none" ? " selected" : ""}>none</option>` +
-    `</select></div>` +
+    `<div class="field"><label>Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
     `</div>` +
     `<div class="row2">` +
-    `<label class="inline"><input id="inpStatic" type="checkbox"${o.static !== false ? " checked" : ""}> Static</label>` +
-    `<div class="field"><label>Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" value="${o.mass ?? 1}"${o.static !== false ? " disabled" : ""}></div>` +
+    `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}> Static</label>` +
+    `<div class="field"><label>Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
+    `placeholder="${o.asset ? "the asset's" : "from its size"}" value="${o.mass ?? ""}"${isStatic ? " disabled" : ""}></div>` +
     `</div>` +
     `<button id="btnApply" class="btn primary">Apply changes</button>` +
     arrangeHtml;
@@ -300,16 +303,13 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     }
     // only a colour picked here: a model without one keeps its own, and [0.5, 0.5, 0.5] is no exact #rrggbb
     if (inpColor.value !== rgbToHex(o.color)) next.color = hexToRgb(inpColor.value);
-    if (inpCollision.value !== "coacd" || "collision" in next) {
-      next.collision = inpCollision.value as WorldObject["collision"];
-    }
-    if (!inpStatic.checked) {
-      next.static = false;
-      next.mass = Math.max(0.01, Number(inpMass.value) || 1);
-    } else {
-      delete next.static;
-      delete next.mass;
-    }
+    if (inpCollision.value) next.collision = inpCollision.value as WorldObject["collision"];
+    else delete next.collision;
+    if (inpStatic.checked === staticByDefault) delete next.static;
+    else next.static = inpStatic.checked;
+    const mass = Number(inpMass.value);
+    if (!inpStatic.checked && mass > 0) next.mass = mass;
+    else delete next.mass;
     deps.post({ type: "updateObject", name, object: next });
   });
 }

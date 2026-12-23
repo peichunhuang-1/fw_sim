@@ -4,6 +4,7 @@
 import * as path from "node:path";
 import {
   ASSET_REF,
+  COLLISION_MODES,
   FOLLOW_OFFSET,
   FW_WORLD,
   FW_WORLD_SUPPORTED,
@@ -44,7 +45,6 @@ const KEYS = [
   "layout",
 ];
 const FOLLOW_ONLY = ["link", "mode", "offset", "smooth"];
-const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
 const OBJECT_SHAPE_KEYS = ["box", "cylinder", "sphere", "plane", "asset", "file", "group"] as const;
 const OBJECT_KEYS = [
   ...OBJECT_SHAPE_KEYS,

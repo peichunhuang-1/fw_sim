@@ -1,7 +1,7 @@
 // Robots and worlds in the fixed assets folder (assets_dir.ts), each its own git repository with Git LFS for its
-// large files: where they come from (clone, import, create), their state, and the git
-// operations the Assets view offers. Large files go to LFS without the user setting it up: the filters are set in
-// each repository's own .git/config (never ~/.gitconfig) and a new repository gets the default .gitattributes.
+// large files: where they come from (clone, import, create), their state, and the git operations the Shared robots
+// & worlds section offers. Large files go to LFS without the user setting it up: the filters are set in each
+// repository's own .git/config (never ~/.gitconfig) and a new repository gets the default .gitattributes.
 // A new folder is made next to its place (a staging folder in the same root) and renamed into it only when it is
 // complete, so a failure leaves nothing half made. Nothing here imports vscode.
 
@@ -252,8 +252,9 @@ export async function enclosingRepo(folder: string): Promise<string | undefined>
 }
 
 /** Copies (or moves) a folder into the root, as a repository: one with none is made one (main, LFS, the first
- *  commit); one of its own comes with its history; a submodule or worktree is cloned into one of its own (what is
- *  not committed there stays behind). Returns the name and, for a submodule or worktree, a note. */
+ *  commit); one of its own comes with its history; a submodule or worktree is cloned into one of its own. A clone
+ *  has only what is committed, and the submodule or worktree is its repository's to remove: it stays where it is, a
+ *  Move too, and the note says so. */
 export async function importAsset(
   kind: AssetKind,
   source: string,
@@ -275,14 +276,20 @@ export async function importAsset(
   removeStaleStaging(root);
   const staging = makeStaging(root);
   const how = ownGit(src);
-  let note: string | undefined;
+  const notes: string[] = [];
   const settled = await settle(kind, root, staging, async () => {
     if (how === "linked") {
       fs.rmdirSync(staging);
       await git(root, ["clone", "-q", "--no-hardlinks", "--", src, staging]);
       await setUpLfs(staging, false);
       if (await gitOk(src, ["status", "--porcelain"])) {
-        note = `${src} had changes that were not committed: they stay there (the import has its commits)`;
+        notes.push(`${src} has changes that are not committed: they are not in the import`);
+      }
+      if (opts.move) {
+        notes.push(
+          `${src} is a submodule or worktree of another repository, so it was copied, not moved: ` +
+            "remove it there (git submodule deinit, git worktree remove)",
+        );
       }
       return;
     }
@@ -295,8 +302,8 @@ export async function importAsset(
     await setUpLfs(staging, true);
     await commitAll(staging, `Initial import of ${name}`);
   });
-  if (opts.move) fs.rmSync(src, { recursive: true, force: true });
-  return { name: settled, note };
+  if (opts.move && how !== "linked") fs.rmSync(src, { recursive: true, force: true });
+  return { name: settled, note: notes.join("; ") || undefined };
 }
 
 /** A new world in the worlds folder: the default world.yaml, a repository with LFS, the first commit. */

@@ -9,6 +9,7 @@ import { test } from "node:test";
 import {
   copyToProject,
   importSingleAsset,
+  installDeclared,
   installFromArchive,
   installFromGit,
   linkLocalLibrary,
@@ -211,6 +212,37 @@ test("linkLocalLibrary, installFromArchive, installFromGit, and findMissingLibra
     );
     assert.equal(missing[0].decl?.source, "https://example.com/m.git");
     assert.equal(missing[1].decl, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a declared library is installed as world.yaml says: a folder from the world's folder, a Git source never as options", async () => {
+  const root = mkTempDir("fw-sim-declared-");
+  try {
+    const worldDir = path.join(root, "worlds", "lab");
+    const globalRoot = path.join(root, "global");
+    fs.mkdirSync(worldDir, { recursive: true });
+    const beside = path.join(root, "worlds", "props");
+    fs.mkdirSync(path.join(beside, "assets", "cone"), { recursive: true });
+    fs.writeFileSync(path.join(beside, "assets", "cone", "cone.obj"), "v 0 0 0\n");
+
+    const linked = await installDeclared("props", { source: "../props", scope: "project" }, worldDir, globalRoot);
+    assert.equal(fs.realpathSync(linked.dir), fs.realpathSync(beside));
+    assert.equal(resolveAsset("props/cone", worldDir, globalRoot).scope, "project");
+    await assert.rejects(
+      installDeclared("gone", { source: "../gone", scope: "project" }, worldDir, globalRoot),
+      new RegExp(`not found: ${path.join(root, "worlds", "gone")}`),
+    );
+
+    // someone else's world.yaml cannot give git an option: --upload-pack would run a command
+    const ran = path.join(root, "ran");
+    const source = `--upload-pack=touch ${ran}; false.git`;
+    await assert.rejects(installDeclared("evil", { source, scope: "project" }, worldDir, globalRoot), /git clone/);
+    const ref = `--upload-pack=touch ${ran}; false`;
+    const from = { source: `file://${beside}`, ref, scope: "project" as const };
+    await assert.rejects(installDeclared("evil", from, worldDir, globalRoot), /git clone/);
+    assert.ok(!fs.existsSync(ran));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -23,6 +23,9 @@ export const ASSET_MODEL_SUFFIXES = [
 ] as const;
 export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
 
+/** An object's `collision` (true: coacd, false: none). */
+export const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
+
 /** robot.yaml's name, its entries' names, instance names, and world map keys (sim-protocol.md). */
 export const NAME = /^[a-z0-9_]+$/;
 export const ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _";

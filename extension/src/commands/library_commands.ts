@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   copyToProject,
+  installDeclared,
   installFromArchive,
   installFromGit,
   linkLocalLibrary,
@@ -151,18 +152,7 @@ export function registerLibraryCommands(cmd: CommandRegistrar, ctx: LibraryComma
           undeclared.push(m.name);
           continue;
         }
-        const src = m.decl.source;
-        if (/^(https?:|git@|ssh:|file:)|\.git$/i.test(src)) {
-          await installFromGit(src, {
-            scope: m.decl.scope,
-            worldFolder: world.folder,
-            globalRoot,
-            name: m.name,
-            ref: m.decl.ref,
-          });
-        } else {
-          linkLocalLibrary(src, { scope: m.decl.scope, worldFolder: world.folder, globalRoot, name: m.name });
-        }
+        await installDeclared(m.name, m.decl, world.folder, globalRoot);
         installed.push(m.name);
       }
     });

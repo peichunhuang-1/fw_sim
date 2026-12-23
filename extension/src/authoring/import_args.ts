@@ -1,5 +1,5 @@
-// What the import dialog decides, as `fw-sim asset import` flags, and the size it shows before importing. No vscode:
-// the size function also runs in the dialog's page (its source is put in the page), so both are tested here.
+// What the import dialog decides, as `fw-sim asset import` flags, and the size it shows before importing. Shared by
+// the extension and the dialog's page, so neither vscode nor Node is imported here.
 
 export type Front = "-Y" | "+X" | "+Y" | "-X";
 

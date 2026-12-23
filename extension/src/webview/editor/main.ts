@@ -6,7 +6,7 @@ import { InspectorDeps, renderInspector, renderPalette } from "./inspector";
 import { bindEditorInteractions } from "./interactions";
 import { draw2d } from "./renderer_2d";
 import { draw3d } from "./renderer_3d";
-import { createEditorState } from "./state";
+import { createEditorState, entryOf } from "./state";
 
 const vscode = acquireVsCodeApi();
 const post = (msg: EditorToHostMessage): void => vscode.postMessage(msg);
@@ -98,45 +98,24 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
   if (m.type === "snapshot") {
     const prev = st.snapshot;
     st.snapshot = m.snapshot;
-    // Preserve live pose under the pointer while dragging; disk snapshot lags behind active drags.
-    if (prev && st.drag && (st.drag.type === "move" || st.drag.type === "rotate")) {
-      if (st.drag.kind === "object") {
-        const live = prev.objects[st.drag.name];
-        const next = st.snapshot.objects[st.drag.name];
-        if (live && next) {
-          next.position = live.position;
-          next.yaw = live.yaw;
-        }
-      } else {
-        const live = prev.robots[st.drag.name];
-        const next = st.snapshot.robots[st.drag.name];
-        if (live && next) {
-          next.position = live.position;
-          next.yaw = live.yaw;
-        }
+    // what is under the pointer stays there: world.yaml lags behind a drag
+    if (st.drag?.type === "move" || st.drag?.type === "rotate") {
+      const live = entryOf(prev, st.drag);
+      const next = entryOf(st.snapshot, st.drag);
+      if (live && next) {
+        next.position = live.position;
+        next.yaw = live.yaw;
       }
     }
-    const prevSel =
-      prev && st.selected
-        ? JSON.stringify(st.selected.kind === "object" ? prev.objects[st.selected.name] : prev.robots[st.selected.name])
-        : undefined;
+    const shown = () => (st.selected ? JSON.stringify(entryOf(st.snapshot, st.selected)) : undefined);
+    const before = st.selected ? JSON.stringify(entryOf(prev, st.selected)) : undefined;
     if (m.select) st.selected = m.select;
-    if (st.selected) {
-      const exists =
-        st.selected.kind === "object"
-          ? Boolean(st.snapshot.objects[st.selected.name])
-          : Boolean(st.snapshot.robots[st.selected.name]);
-      if (!exists) st.selected = null;
-    }
+    if (st.selected && !entryOf(st.snapshot, st.selected)) st.selected = null;
     updateToolbar();
     renderPalette(st, inspectorDeps);
-    const editing = inspectorEl.contains(document.activeElement) && document.activeElement !== inspectorEl;
-    const selNow = st.selected
-      ? JSON.stringify(
-          st.selected.kind === "object" ? st.snapshot.objects[st.selected.name] : st.snapshot.robots[st.selected.name],
-        )
-      : undefined;
-    if (!(editing && !m.select && selNow === prevSel)) renderInspector(st, inspectorDeps);
+    // a snapshot that leaves the selection as it was does not take away what is being typed
+    const typing = inspectorEl.contains(document.activeElement);
+    if (!typing || m.select || shown() !== before) renderInspector(st, inspectorDeps);
     draw();
   } else if (m.type === "focusObject" && st.snapshot?.objects[m.name]) {
     const o = st.snapshot.objects[m.name];

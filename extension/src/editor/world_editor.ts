@@ -8,7 +8,12 @@ import { Robots } from "../robots";
 import { errorMessage, roundNum } from "../shared/format";
 import { Vec3 } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
-import type { EditorToHostMessage, HostToEditorMessage, SelectionRef } from "../shared/webview_protocol";
+import {
+  EDITOR_COMMANDS,
+  type EditorToHostMessage,
+  type HostToEditorMessage,
+  type SelectionRef,
+} from "../shared/webview_protocol";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
 import { WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
@@ -299,6 +304,7 @@ export class WorldEditor {
           await vscode.commands.executeCommand(this.ctl.state.status?.paused ? "fwSim.resume" : "fwSim.pause");
           return;
         case "openCommand":
+          if (!EDITOR_COMMANDS.includes(m.command)) throw new Error(`the editor has no command ${String(m.command)}`);
           await vscode.commands.executeCommand(m.command);
           this.pushSnapshot();
           return;

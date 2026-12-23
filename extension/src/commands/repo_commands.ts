@@ -150,9 +150,9 @@ export function registerRepoCommands(
   cmd("fwSim.repo.fetchAll", "fetch all", async () => {
     const repos = view.all().filter((s) => s.repo && s.remote);
     const failed: string[] = [];
-    await op(`fw sim: fetching ${repos.length} repositories`, async () => {
-      for (const s of repos) await fetchAsset(s.dir).catch((e: Error) => failed.push(`${s.name}: ${e.message}`));
-    });
+    await op(`fw sim: fetching ${repos.length} repositories`, () =>
+      Promise.all(repos.map((s) => fetchAsset(s.dir).catch((e: Error) => failed.push(`${s.name}: ${e.message}`)))),
+    );
     if (failed.length) throw new Error(`fetch failed for ${failed.join("; ")}`);
   });
 

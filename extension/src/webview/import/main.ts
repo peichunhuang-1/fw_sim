@@ -1,5 +1,4 @@
 // Browser entry point for the 3D Asset Import webview dialog.
-// Imports `sizeAfter` directly from `import_args.ts` (zero Function.prototype.toString injection).
 
 import { Front, sizeAfter } from "../../authoring/import_args";
 import type { HostToImportMessage, ImportToHostMessage, InspectResult } from "../../shared/webview_protocol";
