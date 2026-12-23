@@ -11,16 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .catalog import (
-    HERE,
-    SPEC_TOPICS,
-    default_assets_root,
-    find_asset,
-    list_assets,
-    resolve_asset_dir,
-    spec_dir,
-    spec_text,
-)
+from .catalog import SPEC_TOPICS, default_assets_root, find_asset, list_assets, resolve_asset_dir, spec_text
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, VIEW_NAMES
 
 # What fw-sim --help prints, as written: a string, not the docstring, which ruff format re-indents
@@ -51,18 +42,6 @@ USAGE = """fw-sim: build worlds without reading fw_sim's source. Every command t
 
   fw-sim mcp                                         the same tools over MCP (stdio)
 """
-
-__all__ = [
-    "HERE",
-    "SPEC_TOPICS",
-    "build_parser",
-    "default_assets_root",
-    "find_asset",
-    "list_assets",
-    "main",
-    "spec_dir",
-    "spec_text",
-]
 
 
 def library_dir(args: argparse.Namespace) -> Path:
@@ -127,8 +106,7 @@ def _asset_inspect(args: argparse.Namespace) -> None:
 def _asset_import(args: argparse.Namespace) -> None:
     from . import importer
 
-    res = importer.import_asset(
-        args.file,
+    options = importer.ImportOptions(
         library_dir=library_dir(args),
         asset_id=args.id,
         name=args.name,
@@ -149,6 +127,7 @@ def _asset_import(args: argparse.Namespace) -> None:
         source=args.source,
         overwrite=args.overwrite,
     )
+    res = importer.import_asset(args.file, options)
     emit(args, res, _fmt_kv(res))
 
 
@@ -185,7 +164,9 @@ def _asset_list(args: argparse.Namespace) -> None:
 def _asset_upgrade(args: argparse.Namespace) -> None:
     from . import importer, packs
 
-    res = importer.upgrade(args.dir, rules=packs.preset(args.preset) if args.preset else None, overwrite=args.overwrite)
+    res = importer.upgrade(
+        args.dir, rules=packs.get_preset(args.preset) if args.preset else None, overwrite=args.overwrite
+    )
     emit(
         args,
         res,
@@ -219,24 +200,25 @@ def _asset_search(args: argparse.Namespace) -> None:
 
 
 def _asset_fetch(args: argparse.Namespace) -> None:
-    from . import polyhaven
+    from . import importer, polyhaven
 
     if not args.ref.startswith("polyhaven:"):
         raise ValueError("fetch takes polyhaven:<id> (fw-sim asset search)")
     args.lib = args.lib or "polyhaven"
-    res = polyhaven.fetch(
-        args.ref,
+    options = importer.ImportOptions(
         library_dir=library_dir(args),
-        resolution=args.resolution,
         front=args.front,
         scale=args.scale,
         scale_to=args.scale_to,
+        up=args.up,
+        unit=args.unit,
         placement=args.placement or "floor",
         collision=args.collision,
         surface_height=args.surface_height,
         layer=args.layer,
         overwrite=args.overwrite,
     )
+    res = polyhaven.fetch(args.ref, options, args.resolution)
     emit(args, res, _fmt_kv(res))
 
 

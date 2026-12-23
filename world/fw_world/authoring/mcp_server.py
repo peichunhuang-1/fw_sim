@@ -106,14 +106,12 @@ def asset_import(
     lawns; no collision) | wall | on_top | ceiling. surface_height: m above its base that things stand on (a table), or
     "auto" to find its top.
     Returns its ref, bbox and its four sides as now imported: check the -Y panel shows its front."""
-    lib_dir = Path(world).resolve() / "libraries" / lib
-    res = importer.import_asset(
-        file,
-        library_dir=lib_dir,
+    options = importer.ImportOptions(
+        library_dir=Path(world).resolve() / "libraries" / lib,
         asset_id=asset_id,
         name=name,
         category=category,
-        tags=tags,
+        tags=tags or [],
         up=up,
         unit=unit,
         scale=scale,
@@ -129,6 +127,7 @@ def asset_import(
         source=source,
         overwrite=overwrite,
     )
+    res = importer.import_asset(file, options)
     return [_j(res), Image(path=res["views"])]
 
 
@@ -148,10 +147,8 @@ def asset_reimport(
 ) -> list[Any]:
     """Rebuild an imported asset from its source with some settings changed (front facing the wrong way, wrong size).
     front is relative to the ORIGINAL file, as in asset_import."""
-    a = catalog.find_asset(ref, world)
-    asset_dir = catalog.resolve_asset_dir(a)
     res = importer.reimport(
-        asset_dir,
+        catalog.resolve_asset_dir(catalog.find_asset(ref, world)),
         front=front,
         scale_to=scale_to,
         scale=scale,

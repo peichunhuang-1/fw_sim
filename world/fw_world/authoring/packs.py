@@ -49,9 +49,6 @@ def get_preset(name: str) -> dict[str, Any]:
     return p[name]
 
 
-preset = get_preset
-
-
 def _files(root: Path, glob: str, exclude: list[str]) -> list[Path]:
     out = []
     for f in sorted(root.rglob("*")):
@@ -113,8 +110,7 @@ def import_pack(
                 continue
             surface = s.get("surface_height")
             try:
-                r = importer.import_asset(
-                    f,
+                options = importer.ImportOptions(
                     library_dir=lib_dir,
                     asset_id=aid,
                     category=s.get("category", "general"),
@@ -130,7 +126,7 @@ def import_pack(
                     source={"url": p.get("url", ""), "file": f.name},
                     overwrite=True,
                 )
-                imported.append(r)
+                imported.append(importer.import_asset(f, options))
             except Exception as e:  # one bad file does not stop the kit
                 skipped.append({"file": f.name, "why": f"{type(e).__name__}: {e}"})
     return {"library": str(lib_dir), "imported": imported, "skipped": skipped}

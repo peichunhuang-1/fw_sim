@@ -135,7 +135,9 @@ class ImportTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_import_writes_every_backend(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib, scale_to="height=2.1", category="structure")
+        r = importer.import_asset(
+            self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=2.1", category="structure")
+        )
         self.assertEqual(r["ref"], "props/door")
         self.assertEqual(r["bbox"], [1.05, 0.21, 2.1])
         d = Path(r["dir"])
@@ -171,29 +173,31 @@ class ImportTest(unittest.TestCase):
         np.testing.assert_allclose(g.size, [1.05, 2.1, 0.21], atol=1e-4)
 
     def test_reimport_changes_front_from_the_source(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib)
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         r2 = importer.reimport(r["dir"], front="+X")
         self.assertEqual(r2["bbox"], [0.2, 1.0, 2.0])
         self.assertEqual(manifest.read_yaml(Path(r["dir"]) / "asset.yaml")["import"]["front"], "+X")
         self.assertTrue((Path(r["dir"]) / "src" / "door.glb").exists())
 
     def test_ground_placement_records_its_surface(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
+        r = importer.import_asset(
+            self.glb, importer.ImportOptions(library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
+        )
         raw = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
         self.assertEqual(raw["collision"], "none")
         self.assertEqual(raw["layer"], 1)
         self.assertIn("surface_height", raw)
 
     def test_refuses_to_overwrite(self):
-        importer.import_asset(self.glb, library_dir=self.lib)
+        importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         with self.assertRaises(FileExistsError):
-            importer.import_asset(self.glb, library_dir=self.lib)
+            importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
 
     @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
     def test_mjcf_compiles_with_a_geom_per_colour(self):
         import mujoco
 
-        r = importer.import_asset(self.glb, library_dir=self.lib)
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         m = mujoco.MjModel.from_xml_path(str(Path(r["dir"]) / "mujoco" / "model.xml"))
         visual = [i for i in range(m.ngeom) if m.geom_contype[i] == 0]
         self.assertEqual(len(visual), 2)
@@ -243,12 +247,12 @@ class ManifestTest(unittest.TestCase):
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
 class SourcesTest(unittest.TestCase):
     def test_preset_rules(self):
-        p = packs.preset("kenney-furniture")
+        p = packs.get_preset("kenney-furniture")
         self.assertEqual(packs.settings_for(p, "rugRounded")["placement"], "ground")
         self.assertEqual(packs.settings_for(p, "desk").get("surface_height"), "auto")
         self.assertIsNone(packs.settings_for(p, "desk_chair").get("surface_height"))
         self.assertEqual(packs.settings_for(p, "floor_lamp")["category"], "furniture")
-        roads = packs.preset("kenney-city-roads")
+        roads = packs.get_preset("kenney-city-roads")
         self.assertEqual(packs.settings_for(roads, "road-straight")["layer"], 2)
 
     def test_import_pack_from_a_folder(self):

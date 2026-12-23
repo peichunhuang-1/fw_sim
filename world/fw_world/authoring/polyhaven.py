@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import tempfile
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,8 @@ def gltf_files(files: dict[str, Any], resolution: str = "1k") -> tuple[str, dict
     return main["url"], {rel: inc["url"] for rel, inc in (main.get("include") or {}).items()}
 
 
-def fetch(ref: str, *, library_dir: str | Path, resolution: str = "1k", **import_args: Any) -> dict[str, Any]:
+def fetch(ref: str, options: importer.ImportOptions, resolution: str = "1k") -> dict[str, Any]:
+    """Downloads the model `ref` (polyhaven:<id>) and imports it, under the name and category it has there."""
     aid = ref.split(":", 1)[1] if ref.startswith("polyhaven:") else ref
     info = _get(f"{API}/info/{aid}")
     url, includes = gltf_files(_get(f"{API}/files/{aid}"), resolution)
@@ -77,14 +79,13 @@ def fetch(ref: str, *, library_dir: str | Path, resolution: str = "1k", **import
             dest.parent.mkdir(parents=True, exist_ok=True)
             with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=120) as r:
                 dest.write_bytes(r.read())
-        import_args.setdefault("category", (info.get("categories") or ["general"])[0])
-        import_args.setdefault("tags", list(info.get("tags") or []))
-        import_args.setdefault("name", info.get("name"))
-        return importer.import_asset(
-            main,
-            library_dir=library_dir,
+        options = replace(
+            options,
             asset_id=aid,
+            name=info.get("name"),
+            category=(info.get("categories") or ["general"])[0],
+            tags=list(info.get("tags") or []),
             license="CC0-1.0",
             source={"url": f"https://polyhaven.com/a/{aid}", "author": ", ".join(info.get("authors", {}))},
-            **import_args,
         )
+        return importer.import_asset(main, options)
