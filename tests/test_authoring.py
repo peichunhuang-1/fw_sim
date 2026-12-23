@@ -9,6 +9,7 @@ import contextlib
 import functools
 import http.server
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -40,7 +41,7 @@ if HAS_AUTHORING:
     import numpy as np
     import trimesh
 
-    from fw_world.authoring import export, importer, manifest, packs, polyhaven, templates
+    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, templates
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
@@ -78,6 +79,23 @@ def serve(folder: Path):
             yield f"http://127.0.0.1:{server.server_address[1]}"
         finally:
             server.shutdown()
+
+
+def polyhaven_chair(api: Path, url: str) -> dict[str, Any]:
+    """What api.polyhaven.com answers about one chair, 0.5 x 0.25 x 1 as it stands, into the folder served at `url`.
+    Returns its files' answer."""
+    box = trimesh.creation.box(extents=[0.5, 1.0, 0.25])
+    for name, data in trimesh.Scene([box]).export(file_type="gltf").items():
+        (api / ("chair.gltf" if name.endswith(".gltf") else name)).write_bytes(data)
+    parts = {f.name: {"url": f"{url}/{f.name}"} for f in api.iterdir() if f.suffix == ".bin"}
+    assert parts
+    info = {"name": "Old Chair", "categories": ["seating"], "tags": ["wood"], "authors": {"Jo": "All"}}
+    files = {"gltf": {"1k": {"gltf": {"url": f"{url}/chair.gltf", "include": parts}}}}
+    for path, doc in (("info", info), ("files", files)):
+        (api / path).mkdir()
+        (api / path / "chair").write_text(json.dumps(doc))
+    (api / "assets").write_text(json.dumps({"chair": info}))
+    return files
 
 
 def knob_dir(mesh: Mesh) -> np.ndarray:
@@ -371,16 +389,7 @@ class SourcesTest(unittest.TestCase):
         """From a server here that answers as api.polyhaven.com does."""
         with tempfile.TemporaryDirectory() as tmp, serve(Path(tmp) / "api") as url:
             api = Path(tmp) / "api"
-            box = trimesh.creation.box(extents=[0.5, 1.0, 0.25])
-            for name, data in trimesh.Scene([box]).export(file_type="gltf").items():
-                (api / ("chair.gltf" if name.endswith(".gltf") else name)).write_bytes(data)
-            parts = {f.name: {"url": f"{url}/{f.name}"} for f in api.iterdir() if f.suffix == ".bin"}
-            self.assertTrue(parts)
-            info = {"name": "Old Chair", "categories": ["seating"], "tags": ["wood"], "authors": {"Jo": "All"}}
-            files = {"gltf": {"1k": {"gltf": {"url": f"{url}/chair.gltf", "include": parts}}}}
-            for path, doc in (("info", info), ("files", files)):
-                (api / path).mkdir()
-                (api / path / "chair").write_text(json.dumps(doc))
+            files = polyhaven_chair(api, url)
             options = importer.ImportOptions(library_dir=Path(tmp) / "ph", unit=2.0, front="+X")
             with unittest.mock.patch.object(polyhaven, "API", url):
                 r = polyhaven.fetch("polyhaven:chair", options)
@@ -600,6 +609,38 @@ class CliTest(unittest.TestCase):
         code, r = self.cli("asset", "inspect", str(self.tmp / "nothing.glb"))
         self.assertEqual(code, 2)
         self.assertFalse(r["ok"])
+
+    def test_what_a_person_reads(self):
+        """Without --json: a table, a line per thing, and what went wrong on stderr."""
+
+        def says(*args: str, code: int = 0) -> str:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["--assets-root", str(self.tmp / "global"), *args]), code, err.getvalue())
+            return err.getvalue() if code else out.getvalue()
+
+        self.assertIn("no assets installed", says("asset", "list"))
+        with serve(self.tmp / "api") as url, unittest.mock.patch.object(polyhaven, "API", url):
+            polyhaven_chair(self.tmp / "api", url)
+            self.assertRegex(says("asset", "search", "chair"), r"polyhaven:chair +Old Chair +seating")
+            self.assertEqual(says("asset", "search", "sofa"), "nothing found\n")
+            # a file that lies about its axes and unit, put right by hand
+            fetched = says("asset", "fetch", "polyhaven:chair", "--up", "Z", "--unit", "2", "--front", "+X")
+            self.assertIn("ref: polyhaven/chair", fetched)
+            self.assertIn("bbox: [2.0, 1.0, 0.5]", fetched)
+        self.assertRegex(says("asset", "list"), r"polyhaven/chair +2\.00 1\.00 0\.50 +floor")
+        self.assertIn(
+            "polyhaven/chair", says("asset", "upgrade", str(self.tmp / "global" / "polyhaven"), "--overwrite")
+        )
+        self.assertIn("views.png", says("asset", "views", "polyhaven/chair"))
+        kit = self.tmp / "kit"
+        kit.mkdir()
+        door_glb(kit / "doorway.glb")
+        self.assertIn("local_assets/doorway", says("asset", "import-pack", str(kit), "--preset", "kenney-furniture"))
+        self.assertIn("kenney-furniture", says("asset", "presets"))
+        self.assertRegex(says("sensor", "list", "--dir", str(self.tmp)), r"mid360 .* not cached")
+        self.assertIn("fw-sim: fetch takes polyhaven:<id>", says("asset", "fetch", "chair", code=2))
+        self.assertIn("fw-sim: ", says("asset", "views", "polyhaven/sofa", code=2))
 
     def test_world_test_on_the_mock_backend(self):
         w = self.tmp / "w"
