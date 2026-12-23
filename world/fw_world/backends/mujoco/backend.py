@@ -117,7 +117,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._robots: dict[str, _Robot] = {}
         self._vel6 = np.zeros(6)  # mj_objectVelocity's and mj_objectAcceleration's result
         self._accelerations_at = -1  # the step whose body accelerations are computed
-        self._lidars = WarpLidars(self._shapes, self.warn_once, gpu_only=True)
+        self._lidars = WarpLidars(self._shapes, self.warn_once, cpu_work=None)
         self._steps = 0  # counts every change of where things are
 
     def capabilities(self) -> BackendCapabilities:

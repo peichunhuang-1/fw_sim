@@ -1,5 +1,5 @@
 """A robot's lidar: where its rays go from scan to scan, their noise, and the points they hit. The same on every
-simulator, which only casts the rays: on the GPU against the collision shapes (`cast`, rayscene.py), or its own way
+simulator, which only casts the rays: with warp against the collision shapes (`cast`, rayscene.py), or its own way
 along `world_rays`."""
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ class Lidar:
         self.noise_range, self.noise_range_scale, self.noise_angle_deg, self.noise_dropout = robot_schema.lidar_noise(
             entry
         )
-        self._rays: Any = None  # the pattern on the GPU (rayscene.Rays)
+        self._rays: Any = None  # the pattern where warp casts it (rayscene.Rays)
         self._offset = 0  # of the last scan in the pattern's table
         self._dirs: np.ndarray | None = None  # its directions, when they are not the pattern's own
         self._q = np.array([0.0, 0.0, 0.0, 1.0])  # the frame's rotation then (xyzw)

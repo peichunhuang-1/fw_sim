@@ -106,48 +106,63 @@ def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, A
     return safe_look(eye, target, spec.get("up", up), forward)
 
 
+# How many rays of a scan and triangles of moving bodies together warp still casts on the CPU, in 0.1 to 0.6 ms. A GPU
+# takes 0.1 ms for any number, but the first use of CUDA takes 200 MB of RAM and 300 MB of the GPU's.
+CPU_WORK = 1 << 14
+
+
 class WarpLidars:
     """The lidars' rays cast by warp (rayscene.py), against a copy of the simulator's collision shapes that is made when
-    a lidar first asks for it after they changed."""
+    a lidar first asks for it after they changed. All on the CPU while there is little to do, else on a CUDA GPU where
+    there is one."""
 
     def __init__(
         self,
         shapes: Callable[[], tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]],
         warn_once: Callable[[Any, str], None],
-        gpu_only: bool = False,
+        cpu_work: int | None = CPU_WORK,
     ) -> None:
-        """`shapes`: what RayScene.build takes. gpu_only: warp's own CPU rays are no use, the simulator has better."""
-        self._shapes, self._warn_once, self._gpu_only = shapes, warn_once, gpu_only
+        """`shapes`: what RayScene.build takes. cpu_work: up to how much is little to do; None: only a GPU will do, the
+        simulator has better rays on the CPU itself."""
+        self._shapes, self._warn_once, self._cpu_work = shapes, warn_once, cpu_work
         self._scene: Any = None
         self._stale = True
+        self._rays = 0  # of the largest scan so far
         self.off = False
 
     def changed(self) -> None:
         """The shapes are others, or the static ones elsewhere."""
         self._stale = True
 
-    def _ready(self) -> bool:
-        if self.off or (self._scene is not None and not self._stale):
+    def _ready(self, rays: int) -> bool:
+        """Whether there is a scene for a scan of so many rays."""
+        if self.off or (self._scene is not None and not self._stale and rays <= self._rays):
             return not self.off
+        self._rays = max(self._rays, rays)
         try:
             import warp as wp  # pyright: ignore[reportMissingImports]
 
             wp.init()
-            if self._gpu_only and not wp.is_cuda_available():
+            cuda, limit = wp.is_cuda_available(), self._cpu_work
+            if limit is None and not cuda:
                 self.off = True
                 return False
-            self._scene = self._scene or rs.RayScene(partial(self._warn_once, "scene"))
-            self._scene.build(*self._shapes())
+            static, moving = self._shapes()
+            work = self._rays + sum(len(t) for parts, _ in moving.values() for _, t, _ in parts)
+            device = wp.get_device("cuda:0" if cuda and (limit is None or work > limit) else "cpu")
+            if self._scene is None or self._scene.device != device:
+                self._scene = rs.RayScene(partial(self._warn_once, "scene"), device)
+            self._scene.build(static, moving)
             self._stale = False
         except Exception as e:
             self.off = True
-            if not (self._gpu_only and isinstance(e, ImportError)):
+            if not (self._cpu_work is None and isinstance(e, ImportError)):
                 self._warn_once("warp", f"lidars: no ray casting with warp ({type(e).__name__}: {e})")
         return not self.off
 
     def ranges(self, lidar: Any, p: np.ndarray, q: np.ndarray, k: int, rng: np.random.Generator) -> np.ndarray | None:
         """`lidar`'s next scan from a frame at pose (p, q), everything where it is at step k; None: warp cannot."""
-        return lidar.cast(self._scene, p, q, k, rng) if self._ready() else None
+        return lidar.cast(self._scene, p, q, k, rng) if self._ready(lidar.n) else None
 
 
 class SceneBackedSimBackend(SimBackend):

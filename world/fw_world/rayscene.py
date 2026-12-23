@@ -1,6 +1,6 @@
-"""The lidars' world on the GPU: the collision shapes as triangle meshes, and rays cast against them with warp, which is
-imported only when a scene is made. Every simulator that runs where warp does can use it: it gives its shapes and where
-its robots' links are.
+"""The lidars' world: the collision shapes as triangle meshes, and rays cast against them with warp on the CPU or a GPU.
+warp is imported only when a scene is made. Every simulator that runs where warp does can use this: it gives its shapes
+and where its robots' links are.
 """
 
 from __future__ import annotations
@@ -160,12 +160,13 @@ MovingParts = dict[str, "tuple[list[tuple[np.ndarray, np.ndarray, int]], Callabl
 
 
 class RayScene:
-    def __init__(self, log: Callable[..., None]) -> None:
+    def __init__(self, log: Callable[..., None], device: Any = None) -> None:
+        """device: one of warp's; default: the one it prefers."""
         import warp as wp  # pyright: ignore[reportMissingImports]
 
         self.wp, self.log = wp, log
         wp.init()
-        self.device = wp.get_preferred_device()
+        self.device = device or wp.get_preferred_device()
         self.k: int | None = None
         self.static: Any = None
         self.robots: dict[str, _RobotMesh] = {}
@@ -255,13 +256,13 @@ class RayScene:
                 rays.out,
             ],
         )
-        r: np.ndarray = rays.out.numpy()
+        r = np.array(rays.out.numpy())  # on the CPU that is the buffer itself, which the next scan writes to
         r[r < 0] = np.inf
         return r
 
 
 class Rays:
-    """A lidar's pattern on the GPU, and the buffer its ranges come in."""
+    """A lidar's pattern where the scene is, and the buffer its ranges come in."""
 
     def __init__(self, scene: RayScene, pattern: RayPattern) -> None:
         wp = self.wp = scene.wp

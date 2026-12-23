@@ -55,7 +55,7 @@ class IsaacPhysics(PhysicsEngine):
         self._late = False  # some of them are not in it yet
         self._k = 0  # steps made: which one the lidars' scene is of
         self._warned: set[Any] = set()
-        self._lidars = WarpLidars(self._lidar_shapes, self.warn_once)
+        self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
     def capabilities(self) -> BackendCapabilities:
         return CAPABILITIES
