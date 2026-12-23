@@ -48,14 +48,28 @@ export function scopeRootDir(scope: AssetScope, worldFolder: string | undefined,
   return effectiveAssetsRoot(globalRoot);
 }
 
-function readYamlSafe(file: string): Record<string, unknown> | undefined {
-  if (!fs.existsSync(file)) return undefined;
+type Doc = Record<string, unknown> | undefined;
+
+// The library.yaml and asset.yaml files as last read: the sidebar, the editor and the checks each list every library
+// anew, and parsing takes most of that time
+const parsed = new Map<string, { changed: number; size: number; doc: Doc }>();
+
+/** A YAML file's map, not to be changed; undefined: there is none, or it is no map. */
+function readYamlSafe(file: string): Doc {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
+  const last = parsed.get(file);
+  if (last?.changed === stat.mtimeMs && last.size === stat.size) return last.doc;
+  let doc: Doc;
   try {
-    const doc = parse(fs.readFileSync(file, "utf8"));
-    return isPlainObject(doc) ? doc : undefined;
+    const read: unknown = parse(fs.readFileSync(file, "utf8"));
+    doc = isPlainObject(read) ? read : undefined;
   } catch {
-    return undefined;
+    doc = undefined;
   }
+  // One written a moment ago may be written again within the same tick of the file system's clock
+  if (Date.now() - stat.mtimeMs > 1000) parsed.set(file, { changed: stat.mtimeMs, size: stat.size, doc });
+  return doc;
 }
 
 function findFirstModel(dir: string): string | undefined {
