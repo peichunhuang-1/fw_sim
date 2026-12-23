@@ -1,0 +1,241 @@
+// The extension and the world server read the same documents, each with its own code (TypeScript, Python). Here random
+// ones go through both, more and odder than tests/fixtures/contract.yaml has. The seed is fixed: a failure is everybody's.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as path from "node:path";
+import { test } from "node:test";
+import * as fc from "fast-check";
+import { checkRobot } from "../src/robot_yaml";
+import { RobotError, WorldError } from "../src/shared/errors";
+import { type WorldIR } from "../src/shared/types";
+import { checkWorld } from "../src/world/schema";
+import { wire } from "../src/world/wire";
+import { objectKey } from "../src/world/world_sync";
+
+/** Random documents, as a YAML or JSON file would hold them. */
+async function documents(of: fc.Arbitrary<unknown>): Promise<unknown[]> {
+  return JSON.parse(JSON.stringify(await fc.sample(of, { numRuns: 4000, seed: 1 }))) as unknown[];
+}
+
+/** Python's answer to every document: `judge` defines judge(doc), whose result is JSON. */
+function inPython<T>(judge: string, docs: unknown[]): T[] {
+  const r = spawnSync(
+    process.env.FW_SIM_TEST_PYTHON || "python3",
+    [
+      "-c",
+      `import json, sys\nsys.path.insert(0, sys.argv[1])\n${judge}\nprint(json.dumps([judge(d) for d in json.load(sys.stdin)]))`,
+      path.resolve(__dirname, "../../../world"),
+    ],
+    { input: JSON.stringify(docs), encoding: "utf8", maxBuffer: 1 << 28 },
+  );
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout) as T[];
+}
+
+/** Fails with the shortest of the documents both sides judge differently. */
+function sameVerdict(docs: unknown[], here: unknown[], there: unknown[], what: string): void {
+  const text = (x: unknown) => JSON.stringify(x);
+  const differ = docs.map((_, i) => i).filter((i) => !same(here[i], there[i]));
+  differ.sort((a, b) => text(docs[a]).length - text(docs[b]).length);
+  if (!differ.length) return;
+  const i = differ[0];
+  assert.deepEqual(there[i], here[i], `${what} ${text(docs[i])} (${differ.length} of ${docs.length} differ)`);
+}
+
+function same(a: unknown, b: unknown): boolean {
+  try {
+    assert.deepEqual(a, b);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const ODD = fc.constantFrom<unknown>(
+  ...[null, true, false, 0, 1, 2, -1, 0.5, -0.5, 90.5, 400, "", "x", "auto", " Auto ", "雷達", "r1"],
+  ...[[], [1], [1, 2], [1, 2.5, 3], [0, 0, 0], [0.1, 0, 0, 0], ["a"], {}, { a: 1 }],
+);
+/** Mostly one of `good`, else something odd. */
+const mostly = (...good: unknown[]) =>
+  fc.oneof({ weight: 6, arbitrary: fc.constantFrom(...good) }, { weight: 1, arbitrary: ODD });
+/** A map with some of these keys, now and then something else instead. */
+const some = (keys: Record<string, fc.Arbitrary<unknown>>, required: string[] = []) =>
+  fc.oneof({ weight: 12, arbitrary: fc.record(keys, { requiredKeys: required }) }, { weight: 1, arbitrary: ODD });
+const map = (names: string[], value: fc.Arbitrary<unknown>) =>
+  fc.dictionary(fc.constantFrom(...names), value, { maxKeys: 2 });
+
+const camera = {
+  preset: mostly("d455", " D455"),
+  width: mostly(640, 32),
+  height: mostly(480, 24),
+  fov: mostly(60, 90.5),
+  intrinsics: some({ fx: mostly(20.5), fy: mostly(20.5, 300), cx: mostly(10), cy: mostly(12) }, ["fx", "fy"]),
+  dlss: mostly("auto", "Quality"),
+  distortion: some({
+    model: mostly("plumb_bob", "equidistant", "rational_polynomial"),
+    d: mostly([0.1, 0, 0, 0], [0.1, 0, 0, 0, 0], [0.1, 0, 0, 0, 0, 0, 0, 0]),
+  }),
+};
+const ranges = { range_min: mostly(0.1, 20), range_max: mostly(5.5, 10) };
+const noise = (...keys: string[]) => some(Object.fromEntries(keys.map((k) => [k, mostly(0.02, 0.1)])));
+const depth = { ...camera, ...ranges, noise: noise("range", "range_scale", "dropout") };
+const lidar = {
+  ...ranges,
+  noise: noise("range", "range_scale", "angle", "dropout", "other"),
+  pattern: mostly("grid", "mid360", "height_scanner", "VLP32"),
+  scan: mostly(true, false),
+  samples: mostly(10, 360),
+  channels: mostly(1, 4),
+  downsample: mostly(1, 2),
+  self_occlusion: mostly(true, false),
+  ...{ fov: mostly(90, 360), horizontal_fov_min: mostly(-90), horizontal_fov_max: mostly(90) },
+  ...{ vertical_fov: mostly(30), vertical_fov_min: mostly(-30), vertical_fov_max: mostly(30) },
+  ...{ size: mostly([1.5, 1]), resolution: mostly(0.1), offset: mostly([0, 0.5]), height: mostly(2, -1.5) },
+  ...{ direction: mostly([0, 0, -1]), align: mostly("yaw", "full") },
+};
+const entry = (kind: string, keys: Record<string, fc.Arbitrary<unknown>>, required: string[] = []) =>
+  some({ kind: fc.constant(kind), frame: mostly("base"), rate: mostly(10, 200.5), ...keys }, ["kind", ...required]);
+const sensor = fc.oneof(
+  entry("imu", {}),
+  entry("camera", camera),
+  entry("depth", depth),
+  // a lidar has many keys, and all of them at once are always wrong
+  fc
+    .subarray(Object.keys(lidar), { maxLength: 4 })
+    .chain((ks) => entry("lidar", Object.fromEntries(Object.entries(lidar).filter(([k]) => ks.includes(k))), ks)),
+  entry("joint_state", { joints: mostly(["a", "b"]) }, ["joints"]),
+  entry("odometry", {}),
+  entry("gps", { noise: noise("horizontal", "vertical"), origin: ODD }),
+  entry("custom", { type: mostly("a_msgs/msg/B") }, ["type"]),
+  entry("gamepad", {}),
+);
+const actuator = fc.oneof(
+  entry("joint_velocity", { joints: mostly(["a", "b"]) }, ["joints"]),
+  entry("base_twist", {}),
+  entry("custom", { type: mostly("a_msgs/msg/B") }, ["type"]),
+  entry("joint_pd", {}),
+);
+const robot = some(
+  {
+    fw_robot: mostly(1, 2),
+    name: mostly("rover"),
+    model: mostly("urdf/r.urdf", "r.usd"),
+    sensors: fc.oneof({ weight: 12, arbitrary: map(["s1", "s2", "Bad"], sensor) }, { weight: 1, arbitrary: ODD }),
+    actuators: map(["a1", "s1"], actuator),
+    truth: mostly(["base"], ["base", "a1"]),
+    hardware: map(["h1", "H 2"], some({ value: mostly(1, "text", [1, 2]), unit: mostly("m", "1"), doc: mostly("d") })),
+  },
+  ["fw_robot", "name", "model"],
+);
+
+test("random robots: the world gives the extension's verdict, word for word", async () => {
+  const docs = await documents(robot);
+  const here = docs.map((doc) => {
+    try {
+      const { sensors, actuators, truth, hardware, warnings } = checkRobot(doc);
+      return { sensors, actuators, truth, hardware: hardware ?? null, warnings };
+    } catch (e) {
+      assert.ok(e instanceof RobotError, `${String(e)} for ${JSON.stringify(doc)}`);
+      return e.message;
+    }
+  });
+  const accepted = here.filter((v) => typeof v !== "string").length;
+  assert.ok(accepted > 400 && accepted < 3600, `${accepted} of ${docs.length} are right: a dull choice of documents`);
+  const there = inPython(
+    `from fw_world.robot_schema import RobotError, check_robot
+def judge(doc):
+    try:
+        r = check_robot(doc)
+    except RobotError as e:
+        return str(e)
+    return {k: r[k] for k in ("sensors", "actuators", "truth", "hardware", "warnings")}`,
+    docs,
+  );
+  sameVerdict(docs, here, there, "robot.yaml");
+});
+
+const metres = mostly(0, 1, -2.5, 0.125);
+const at = fc.oneof({ weight: 12, arbitrary: fc.tuple(metres, metres, metres) }, { weight: 1, arbitrary: ODD });
+const size = mostly(1, 0.05, 2.5);
+const shape = fc.oneof(
+  fc.record({ box: fc.tuple(size, size, size) }),
+  fc.record({ cylinder: fc.oneof(fc.tuple(size, size), fc.record({ radius: size, height: size })) }),
+  fc.record({ sphere: fc.oneof(size, fc.record({ radius: size })) }),
+  fc.record({ plane: fc.tuple(size, size) }),
+  fc.record({ file: mostly("/a/model.usd", "/a/m.glb") }),
+);
+const placed = {
+  position: at,
+  yaw: mostly(0, 90, -45.5),
+  rotation: mostly([0, 90, 0], [1.5, 0, 0]),
+  scale: mostly([1, 1, 1], [2, 0.5, 1]),
+  color: mostly([0.5, 0.5, 0.5], [1, 0, 0, 0.5]),
+  static: mostly(true, false),
+  mass: mostly(1, 2.5),
+  collision: mostly("box", "none", "coacd", false),
+};
+const options = fc.record(placed, { requiredKeys: [] });
+const solid = fc.tuple(shape, options).map(([s, o]) => ({ ...s, ...o }));
+const group = fc.tuple(map(["a", "b"], solid), options).map(([g, o]) => ({ group: g, ...o }));
+const view = fc.oneof(
+  some({ position: at, look_at: at, fov: mostly(60, 90), free: mostly(true, false) }, ["position"]),
+  some(
+    {
+      ...{ follow: mostly("r1"), link: mostly("base"), mode: mostly("full", "yaw", "world"), offset: at, look_at: at },
+      ...{ smooth: mostly(0, 0.3), fov: mostly(60, 90) },
+    },
+    ["follow"],
+  ),
+);
+const world = fc.record(
+  {
+    fw_world: fc.constantFrom(1, 2),
+    name: mostly("lab", "實驗室"),
+    physics_dt: mostly(0.002, 0.005),
+    geo_origin: some({ lat: mostly(25, -90), lon: mostly(121.5, 180), alt: mostly(10) }),
+    ground: mostly(true, false),
+    light: mostly(1000, 0),
+    objects: map(["crate", "wall_2"], fc.oneof(solid, group)),
+    robots: map(["r1", "r2"], some({ robot: mostly("rover"), position: at, yaw: mostly(90) }, ["robot"])),
+    views: map(["front", "chase"], view),
+  },
+  { requiredKeys: ["fw_world"] },
+);
+
+test("random worlds: the world server builds what the extension accepts, and keeps its objects as they were sent", async () => {
+  const sent: WorldIR[] = [];
+  for (const doc of await documents(world)) {
+    try {
+      sent.push(wire(checkWorld(doc, "/w/world.yaml"), (r) => `/robots/${r}/robot.yaml`));
+    } catch (e) {
+      assert.ok(e instanceof WorldError, `${String(e)} for ${JSON.stringify(doc)}`);
+    }
+  }
+  assert.ok(sent.length > 400 && sent.length < 3600, `${sent.length} of 4000 are right: a dull choice of documents`);
+  const kept = inPython<WorldIR | string>(
+    `from fw_world.world_schema import world_spec
+def judge(doc):
+    try:
+        return world_spec(doc)
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"`,
+    sent,
+  );
+  const objects = (w: WorldIR | string) =>
+    typeof w === "string" ? w : Object.fromEntries(Object.entries(w.objects).map(([n, o]) => [n, objectKey(o)]));
+  sameVerdict(sent, sent.map(objects), kept.map(objects), "the world");
+  const settings = (w: WorldIR | string) => {
+    if (typeof w === "string") return w;
+    const { lat, lon, alt } = w.geo_origin;
+    return [
+      w.name,
+      w.physics_dt,
+      Array.isArray(w.geo_origin) ? w.geo_origin : [lat, lon, alt],
+      w.ground,
+      w.light,
+      w.robots,
+    ];
+  };
+  sameVerdict(sent, sent.map(settings), kept.map(settings), "the world");
+});

@@ -362,7 +362,7 @@ def _check_joints(e: dict[str, Any], where: str) -> None:
 
 
 def _check_custom(e: dict[str, Any], where: str) -> None:
-    if not e.get("type"):
+    if e.get("type") is None:
         raise RobotError(f"{where}: a custom entry needs type: (pkg/msg/Name)")
     if not isinstance(e["type"], str) or "/msg/" not in e["type"]:
         raise RobotError(f"{where}: type is a message type pkg/msg/Name, not {_show(e['type'])}")
@@ -439,7 +439,7 @@ def check_hardware(section: Any, path: str = "robot.yaml") -> dict[str, dict[str
             if unit is None:
                 raise RobotError(f"{where}: a number needs a unit, one of {' '.join(UNITS)} (1: no unit)")
             if unit not in UNITS:
-                raise RobotError(f"{where}: unit '{unit}' is not one of {' '.join(UNITS)}")
+                raise RobotError(f"{where}: unit {_show(unit)} is not one of {' '.join(UNITS)}")
         elif isinstance(v, (bool, str)):
             if unit is not None:
                 raise RobotError(f"{where}: a {'bool' if isinstance(v, bool) else 'string'} has no unit")
@@ -475,7 +475,9 @@ def check_robot(
     if name is None:
         raise RobotError(f"{path}: name is required: the robot's kind, e.g. name: rover")
     if not isinstance(name, str) or not NAME.match(name):
-        raise RobotError(f"{path}: name '{name}': {ROBOT_NAME_RULE} (its folder under {ROBOTS_ROOT} is named so too)")
+        raise RobotError(
+            f"{path}: name {_show(name)}: {ROBOT_NAME_RULE} (its folder under {ROBOTS_ROOT} is named so too)"
+        )
     model = doc.get("model")
     if not isinstance(model, str) or not model.lower().endswith(model_suffixes):
         raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")

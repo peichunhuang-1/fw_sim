@@ -248,7 +248,7 @@ const checkJoints: Check = (e, where) => {
 };
 
 const checkCustom: Check = (e, where) => {
-  if (!e.type) throw new RobotError(`${where}: a custom entry needs type: (pkg/msg/Name)`);
+  if (!isGiven(e.type)) throw new RobotError(`${where}: a custom entry needs type: (pkg/msg/Name)`);
   if (typeof e.type !== "string" || !e.type.includes("/msg/")) {
     throw new RobotError(`${where}: type is a message type pkg/msg/Name, not ${formatValue(e.type)}`);
   }
@@ -305,7 +305,7 @@ export function checkHardware(section: unknown, file = "robot.yaml"): Record<str
         throw new RobotError(`${where}: a number needs a unit, one of ${UNITS.join(" ")} (1: no unit)`);
       }
       if (typeof unit !== "string" || !UNITS.includes(unit)) {
-        throw new RobotError(`${where}: unit '${String(unit)}' is not one of ${UNITS.join(" ")}`);
+        throw new RobotError(`${where}: unit ${formatValue(unit)} is not one of ${UNITS.join(" ")}`);
       }
     } else if (typeof v === "boolean" || typeof v === "string") {
       if (unit !== undefined && unit !== null) {
@@ -339,7 +339,7 @@ export function checkRobot(doc: unknown, file = "robot.yaml"): Robot {
   }
   if (typeof doc.name !== "string" || !NAME.test(doc.name)) {
     throw new RobotError(
-      `${file}: name '${String(doc.name)}': ${ROBOT_NAME_RULE} (its folder under ${ROBOTS_ROOT} is named so too)`,
+      `${file}: name ${formatValue(doc.name)}: ${ROBOT_NAME_RULE} (its folder under ${ROBOTS_ROOT} is named so too)`,
     );
   }
   if (typeof doc.model !== "string" || !MODEL_SUFFIXES.some((s) => (doc.model as string).toLowerCase().endsWith(s))) {

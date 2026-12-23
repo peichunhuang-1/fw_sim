@@ -33,7 +33,7 @@ function describeObject(name: string, o: WorldObject): string {
 const SHAPES = ["box", "cylinder", "sphere", "plane", "file", "group"] as const;
 const EXTRAS = ["yaw", "rotation", "scale", "color", "static", "mass", "collision"] as const;
 
-/** An object as the world server keeps it (protocol.object_spec): its shape in one form, only the keys it reads,
+/** An object as the world server keeps it (world_schema.object_spec): its shape in one form, only the keys it reads,
  *  keys in order. Two objects are the same object in the world when these are equal. */
 export function objectKey(o: unknown): string {
   return JSON.stringify(canonicalObject(o));
