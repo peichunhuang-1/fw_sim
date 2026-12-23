@@ -6,10 +6,11 @@
 #   sim-protocol.md (the contract); the setting defaults are compared with package.json (unit.test.ts).
 # cases: `robot` sets top-level keys of `base` and `drop` removes some, or `doc` is the whole file.
 #   `error` is a piece of the message both sides give; with no `error` the robot is accepted and `expect`
-#   says what the check returns (names of sensors and actuators, truth, hardware as written; null: none).
+#   says what the check returns (names of sensors and actuators, truth, hardware as written; null: none; warnings: the whole lines).
 
 tables:
-  fw_robot: 1
+  fw_robot: 2
+  fw_robot_supported: [1, 2]
   name: "^[a-z0-9_]+$"
   robot_name_rule: "a robot's name uses only a-z, 0-9 and _"
   name_rule: "a name uses only a-z, 0-9 and _"
@@ -46,14 +47,17 @@ cases:
     drop: [fw_robot]
     error: "fw_robot is required (fw_robot: 1)"
   - case: another fw_robot
+    robot: { fw_robot: 3 }
+    error: "fw_robot is 3, this world reads fw_robot: 1 or 2"
+  - case: the newest fw_robot
     robot: { fw_robot: 2 }
-    error: "fw_robot is 2, this world reads fw_robot: 1"
+    expect: { name: rover, sensors: [imu], actuators: [wheels], warnings: [] }
   - case: fw_robot as text
     robot: { fw_robot: "1" }
-    error: "this world reads fw_robot: 1"
+    error: "this world reads fw_robot: 1 or 2"
   - case: fw_robot true
     robot: { fw_robot: true }
-    error: "fw_robot is true, this world reads fw_robot: 1"
+    error: "fw_robot is true, this world reads fw_robot: 1 or 2"
   - case: no name
     drop: [name]
     error: "name is required: the robot's kind, e.g. name: rover"
@@ -80,9 +84,23 @@ cases:
   - case: an entry name with a capital
     robot: { sensors: { Imu: { kind: imu } } }
     error: "sensors.Imu: a name uses only a-z, 0-9 and _"
-  - case: an unknown kind
+  - case: kinds of a newer fw are skipped, and the rest is kept
+    robot:
+      fw_robot: 2
+      sensors: { x: { kind: sonar, rate: fast }, imu: { kind: imu } }
+      actuators: { rumble: { kind: gamepad_feedback }, base: { kind: base_twist } }
+    expect:
+      sensors: [imu]
+      actuators: [base]
+      warnings:
+        - "robot.yaml: sensors.x is skipped: this fw_sim does not know the kind sonar (imu, camera, depth, lidar, joint_state, odometry, gps, custom)"
+        - "robot.yaml: actuators.rumble is skipped: this fw_sim does not know the kind gamepad_feedback (joint_position, joint_velocity, joint_effort, base_twist, custom)"
+  - case: a kind not known in a file of version 1
     robot: { sensors: { x: { kind: sonar } } }
-    error: "sensors.x: kind must be one of imu, camera, depth, lidar, joint_state, odometry, gps, custom"
+    expect: { sensors: [] }
+  - case: a skipped entry's name is taken
+    robot: { sensors: { wheels: { kind: sonar } } }
+    error: "actuators.wheels: the name is used twice"
   - case: no kind
     robot: { sensors: { x: { rate: 5 } } }
     error: "sensors.x: kind must be one of"
@@ -94,7 +112,7 @@ cases:
     error: "actuators.w: kind must be one of joint_position, joint_velocity, joint_effort, base_twist, custom"
   - case: a sensor kind among the actuators
     robot: { actuators: { w: { kind: imu } } }
-    error: "actuators.w: kind must be one of"
+    expect: { sensors: [imu], actuators: [] }
   - case: a sensor and an actuator of one name
     robot: { actuators: { imu: { kind: base_twist } } }
     error: "actuators.imu: the name is used twice"

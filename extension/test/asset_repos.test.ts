@@ -103,7 +103,7 @@ it("import refuses: a name taken, a folder in the root, a wrong robot.yaml; Move
     fs.writeFileSync(path.join(bad, "robot.yaml"), "fw_robot: 1\nname: Bad-Name\n");
     await assert.rejects(importAsset("robot", bad, {}, s.env), /name must be/);
     fs.writeFileSync(path.join(bad, "robot.yaml"), "fw_robot: 9\nname: bad\n");
-    await assert.rejects(importAsset("robot", bad, {}, s.env), /fw_robot must be 1/);
+    await assert.rejects(importAsset("robot", bad, {}, s.env), /fw_robot must be 1 or 2/);
     const moved = s.robot(path.join(s.base, "c", "arm"), "arm");
     await importAsset("robot", moved, { move: true }, s.env);
     assert.ok(!fs.existsSync(moved) && fs.existsSync(path.join(s.robots, "arm", "robot.yaml")));

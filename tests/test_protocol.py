@@ -85,6 +85,7 @@ class Contract(unittest.TestCase):
     def test_tables(self):
         t = self.c["tables"]
         self.assertEqual(p.FW_ROBOT, t["fw_robot"])
+        self.assertEqual(list(p.FW_ROBOT_SUPPORTED), t["fw_robot_supported"])
         self.assertEqual(p.NAME.pattern, t["name"])
         self.assertEqual((p.ROBOT_NAME_RULE, p.NAME_RULE), (t["robot_name_rule"], t["name_rule"]))
         self.assertEqual(p.ROBOTS_ROOT, t["robots_root"])
@@ -121,6 +122,7 @@ class Contract(unittest.TestCase):
                     "actuators": list(r["actuators"]),
                     "truth": r["truth"],
                     "hardware": r["hardware"],
+                    "warnings": r["warnings"],
                 }
                 self.assertEqual({k: got[k] for k in want}, want)
 
@@ -208,6 +210,13 @@ class Messages(unittest.TestCase):
         self.assertEqual(d["truth"], {"base_link": "/r1/truth/base_link"})
         self.assertTrue(d["robot_yaml"].endswith("robot.yaml"))  # where the instance came from
         self.assertEqual(p.describe_instance("r1", r, ["imu"], [], [])["sensors"].keys(), {"imu"})
+
+    def test_describe_keeps_the_version_of_the_file(self):
+        """A robot of version 1 is one an older fw, which reads only that, still drives."""
+        for version in p.FW_ROBOT_SUPPORTED:
+            r = p.check_robot(robot(fw_robot=version, sensors={"pad": {"kind": "gamepad"}, "imu": {"kind": "imu"}}))
+            d = p.describe_instance("r1", r, r["sensors"], [], [])
+            self.assertEqual((d["fw_robot"], list(d["sensors"])), (version, ["imu"]))
 
     def test_world_message(self):
         m = p.world_message("w", "realtime", 0.002, 0, [])

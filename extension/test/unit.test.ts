@@ -222,6 +222,7 @@ test("omniperception: requiredLivoxPatterns, missingLivoxPatterns, and SHA-256 v
     sensors,
     actuators: {},
     truth: [],
+    warnings: [],
   });
   const pats = requiredLivoxPatterns([
     mkRobot({

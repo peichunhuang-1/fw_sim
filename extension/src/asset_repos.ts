@@ -9,14 +9,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { parse } from "yaml";
 import { robotsDir, worldsDir } from "./assets_dir";
-import { FW_ROBOT, FW_WORLD_SUPPORTED, NAME, WORLD_FILE } from "./shared/constants";
+import { FW_ROBOT_SUPPORTED, FW_WORLD_SUPPORTED, NAME, WORLD_FILE } from "./shared/constants";
 import { execProcess } from "./shared/process";
 import { defaultWorldText } from "./world/io";
 
 export type AssetKind = "robot" | "world";
 
 export const KINDS: Record<AssetKind, { file: string; key: string; versions: readonly number[] }> = {
-  robot: { file: "robot.yaml", key: "fw_robot", versions: [FW_ROBOT] },
+  robot: { file: "robot.yaml", key: "fw_robot", versions: FW_ROBOT_SUPPORTED },
   world: { file: WORLD_FILE, key: "fw_world", versions: FW_WORLD_SUPPORTED },
 };
 

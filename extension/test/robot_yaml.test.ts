@@ -20,6 +20,7 @@ const CONTRACT = parse(
 test("contract.yaml: the constants are the world's (protocol.py holds the same)", () => {
   const t = CONTRACT.tables;
   assert.equal(ry.FW_ROBOT, t.fw_robot);
+  assert.deepEqual([...ry.FW_ROBOT_SUPPORTED], t.fw_robot_supported);
   assert.equal(ry.NAME.source, t.name);
   assert.deepEqual([ry.ROBOT_NAME_RULE, ry.NAME_RULE], [t.robot_name_rule, t.name_rule]);
   assert.equal(ry.ROBOTS_ROOT, t.robots_root);
@@ -57,6 +58,7 @@ test("contract.yaml: every case gets the world's verdict and message", () => {
       actuators: Object.keys(r.actuators),
       truth: r.truth,
       hardware: r.hardware ?? null,
+      warnings: r.warnings,
     };
     const want = c.expect ?? {};
     assert.deepEqual(Object.fromEntries(Object.keys(want).map((k) => [k, got[k]])), want, c.case);

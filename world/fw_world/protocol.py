@@ -1,6 +1,6 @@
 """The fw simulator protocol, world side: everything that does not need Isaac Sim.
 
-The contract is fw's docs/reference/sim-protocol.md (proto: 1, fw_robot: 1). This module reads and
+The contract is fw's docs/reference/sim-protocol.md (proto: 1, fw_robot: 1 and 2). This module reads and
 checks robot.yaml, builds the /fw_sim/world message, checks a hello, and decides which steps a
 topic publishes at. It imports neither Isaac nor ROS, so it is tested on its own
 (tests/test_protocol.py). The behaviour follows fw's reference world, tools/fw_sim_mock.py.
@@ -22,7 +22,8 @@ PROTO = 1
 # Additive fields an old reader ignores. 1: instances[].hardware and robot_dir (D10), geo_origin (gps); 2: in lockstep,
 # sent in reset and links in ready
 PROTO_MINOR = 2
-FW_ROBOT = 1
+FW_ROBOT = 2  # the newest format of robot.yaml; from it on an entry of a kind not known here is skipped, with a warning
+FW_ROBOT_SUPPORTED = (1, 2)
 # The protocol's topics (sim-protocol.md, the table of control messages): name -> (latched, depth). All are
 # reliable; a latched one is transient_local, the others volatile. fw's mock world has the same table (TOPICS in
 # tools/fw_sim_mock.py); tests/check_contract.py compares this one with it and with the table in sim-protocol.md.
@@ -98,6 +99,8 @@ def load_robot(path: str, *, model_suffixes: tuple[str, ...] | None = None) -> d
         )
     if not os.path.isfile(robot["model"]):
         raise RobotError(f"{path}: model {doc['model']} not found")
+    for w in robot["warnings"]:
+        print(f"[fw_sim] {w}", flush=True)  # the extension shows the world's output in its log
     return robot
 
 
@@ -728,14 +731,16 @@ def check_robot(
     *,
     model_suffixes: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Check a parsed robot.yaml. Returns the robot as a dict; raises RobotError. The extension's
-    robot_yaml.ts has the same rules: both run tests/fixtures/contract.yaml."""
+    """Check a parsed robot.yaml. Returns the robot as a dict (`warnings`: the entries skipped for a kind this
+    world does not know, a line each); raises RobotError. The extension's robot_yaml.ts has the same rules: both
+    run tests/fixtures/contract.yaml."""
     if not isinstance(doc, dict):
         raise RobotError(f"{path}: expected a map at the top")
     if doc.get("fw_robot") is None:
-        raise RobotError(f"{path}: fw_robot is required (fw_robot: {FW_ROBOT})")
-    if doc["fw_robot"] != FW_ROBOT or isinstance(doc["fw_robot"], bool):
-        raise RobotError(f"{path}: fw_robot is {_show(doc['fw_robot'])}, this world reads fw_robot: {FW_ROBOT}")
+        raise RobotError(f"{path}: fw_robot is required (fw_robot: {FW_ROBOT_SUPPORTED[0]})")
+    if doc["fw_robot"] not in FW_ROBOT_SUPPORTED or isinstance(doc["fw_robot"], bool):
+        reads = " or ".join(map(str, FW_ROBOT_SUPPORTED))
+        raise RobotError(f"{path}: fw_robot is {_show(doc['fw_robot'])}, this world reads fw_robot: {reads}")
     name = doc.get("name")
     if name is None:
         raise RobotError(f"{path}: name is required: the robot's kind, e.g. name: rover")
@@ -746,6 +751,7 @@ def check_robot(
     if not isinstance(model, str) or not model.lower().endswith(suffixes):
         raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")
     seen: set[str] = set()
+    warnings: list[str] = []
 
     def entries(key: str, kinds: dict[str, str | None]) -> dict[str, dict[str, Any]]:
         section = doc.get(key)
@@ -763,8 +769,11 @@ def check_robot(
                 raise RobotError(f"{where}: the name is used twice")
             seen.add(n)
             kind = e.get("kind") if isinstance(e, dict) else None
-            if not isinstance(kind, str) or kind not in kinds:
+            if not isinstance(kind, str):
                 raise RobotError(f"{where}: kind must be one of {', '.join(kinds)}")
+            if kind not in kinds:
+                warnings.append(f"{where} is skipped: this fw_sim does not know the kind {kind} ({', '.join(kinds)})")
+                continue
             if kind == "custom":
                 if not e.get("type"):
                     raise RobotError(f"{where}: a custom entry needs type: (pkg/msg/Name)")
@@ -803,12 +812,14 @@ def check_robot(
     base = os.path.dirname(os.path.abspath(path))
     return {
         "name": name,
+        "fw_robot": doc["fw_robot"],
         "path": os.path.abspath(path),
         "model": os.path.join(base, model),
         "sensors": sensors,
         "actuators": actuators,
         "truth": truth,
         "hardware": hardware,
+        "warnings": warnings,
         "doc": doc,
     }
 
@@ -868,7 +879,7 @@ def describe_instance(
     return {
         "ns": ns,
         "robot": robot["name"],
-        "fw_robot": FW_ROBOT,
+        "fw_robot": robot["fw_robot"],  # as its file says: an older fw still takes a robot of version 1
         "robot_yaml": robot["path"],
         "sensors": {
             n: {
