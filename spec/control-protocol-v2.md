@@ -52,7 +52,7 @@ A view that nobody has been connected to for 20 s is closed.
 | `mode`, `name`, `paused`, `k`, `t_ns`, `epoch`, `resetting` | the mode it runs in now; the step, simulated time and epoch it is at |
 | `waiting` | what lockstep stands still for, in words; empty while it runs |
 | `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
-| `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render |
+| `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render. On MuJoCo the scans and renders of a realtime world run on a thread of their own, beside the steps |
 | `instances` | the robots: `ns`, `robot`, `path`, `prim`, `position`, `yaw`, `built`, `declared`, `cameras`, `topics` |
 | `objects` | world.yaml's objects, by name |
 | `views`, `cameras`, `open_views`, `view_fps` | world.yaml's views; where the free ones look from now; the open ones with their stream; the rate the views render at |

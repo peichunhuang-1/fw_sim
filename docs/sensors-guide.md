@@ -1,6 +1,6 @@
 # 感測器教學：LiDAR 掃描模式、Height Scanner 與深度相機預設
 
-本教學說明如何在 `robot.yaml` 設定 `fw_sim` 支援的所有進階 LiDAR 掃描模式（整合自 [OmniPerception](https://github.com/aCodeDog/OmniPerception)）、自遮擋、確定性雜訊與深度相機硬體預設，並涵蓋 Livox 掃描表快取管理與各後端 GPU 加速。
+本教學說明如何在 `robot.yaml` 設定 `fw_sim` 支援的所有進階 LiDAR 掃描模式（整合自 [OmniPerception](https://github.com/aCodeDog/OmniPerception)）、自遮擋、確定性雜訊與深度相機硬體預設，並涵蓋 Livox 掃描表快取管理與各後端由誰計算。
 
 整體世界操作與啟動流程請先參閱 [使用指南（quickstart.md）](./quickstart.md)。
 
@@ -288,15 +288,15 @@ Livox 7 款掃描表合計約 43 MB，**不會**放進 git 或 `.vsix`，而是�
 
 ---
 
-## 5. 各後端支援矩陣與 GPU 加速
+## 5. 各後端支援矩陣與由誰計算
 
 | 功能 | Isaac Sim | Genesis | MuJoCo | Mock |
 |---|---|---|---|---|
-| `grid`（含非對稱 FOV / `scan: true`） | GPU Warp | GPU Warp | GPU Warp（無 GPU/Warp 時退回 CPU `mj_multiRay`） | 支援（全 `inf`） |
-| 7 款 Livox 滾動掃描（零拷貝） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援（推進游標） |
-| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
-| `height_scanner`（`yaw`/`full`/`world`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
-| `self_occlusion: true / false` | 支援 | GPU Warp 支援 | GPU Warp / CPU 皆支援 | N/A |
+| `grid`（含非對稱 FOV / `scan: true`） | GPU Warp | GPU Warp | CPU `mj_multiRay`；超過 32768 條射線用 GPU Warp | 支援（全 `inf`） |
+| 7 款 Livox 滾動掃描（零拷貝） | GPU Warp | GPU Warp | 同上 | 支援（推進游標） |
+| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | GPU Warp | GPU Warp | 同上 | 支援 |
+| `height_scanner`（`yaw`/`full`/`world`） | GPU Warp | GPU Warp | 同上 | 支援 |
+| `self_occlusion: true / false` | 支援 | 支援 | 支援 | N/A |
 | LiDAR / Depth 確定性雜訊 | 支援 | 支援 | 支援 | 支援 |
 | Depth `preset: d455 / oak_d` 與測距裁切 | 支援 | 支援 | 支援 | 支援 |
 

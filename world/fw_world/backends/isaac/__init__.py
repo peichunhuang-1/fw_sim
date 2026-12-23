@@ -66,12 +66,17 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
 def run(world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -> None:
     from isaacsim import SimulationApp  # pyright: ignore[reportMissingImports]
 
-    options = {"headless": True, "limit_cpu_threads": args.cpu_threads, "extra_args": args.kit_arg}
+    options = {
+        "headless": True,
+        "disable_viewport_updates": True,  # the editor's: a 1280x720 picture nobody sees, at every render
+        "limit_cpu_threads": args.cpu_threads,
+        "extra_args": args.kit_arg,
+    }
     app = SimulationApp(options, experience=args.experience) if args.experience else SimulationApp(options)
     try:
         from isaacsim.core.utils.extensions import enable_extension  # pyright: ignore[reportMissingImports]
 
-        enable_extension("isaacsim.ros2.bridge")  # it brings rclpy
+        enable_extension("isaacsim.ros2.core")  # it brings rclpy
         app.update()
 
         from .physics import IsaacPhysics
