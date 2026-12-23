@@ -16,6 +16,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Robots } from "../src/robots";
 import { type AccessUnit, RtspClient } from "../src/rtsp";
 import { WORLD_FILE } from "../src/shared/constants";
@@ -251,7 +252,7 @@ async function main() {
     setEntry(worldFile, "objects", "wall", { box: [0.2, 4, 2], position: [3, 0, 1] });
     const placed = await robots.apply();
     check(
-      JSON.stringify((await status()).objects.wall) === JSON.stringify({ box: [0.2, 4, 2], position: [3, 0, 1] }),
+      isDeepStrictEqual((await status()).objects.wall, { box: [0.2, 4, 2], position: [3, 0, 1] }),
       `a box written into world.yaml while paused is placed: ${placed}`,
     );
     setEntry(worldFile, "objects", "wall", undefined);
