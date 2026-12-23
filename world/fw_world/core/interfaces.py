@@ -1,63 +1,42 @@
-"""Core backend interfaces separating Physics (dynamics/particles) from Rendering.
+"""What a simulator is to the world server: a scene that can be edited, physics that steps it, rendering that draws it.
 
-Following the architectural split validated across Omniverse/Fabric/Hydra, Newton, Genesis, and MetaSim:
-- `PhysicsEngine` owns state evolution (`step`, `reset`, actuators, proprioceptive state, `export_state`).
-- `RenderEngine` is a read-only consumer of `SceneState` (`apply_state`, camera/view/lidar rendering).
-- `SimBackend` combines both for single-engine runs (zero-copy when physics and rendering share one engine),
-  while keeping the boundary clean for future cross-engine Hybrid mode (e.g. MuJoCo physics + Isaac/Genesis render).
+- `Scene`: what stands in the world, and editing it while paused. The control channel talks to this part only.
+- `PhysicsEngine`: a scene that steps, with its robots' frames, joints, commands and lidars.
+- `RenderEngine`: draws the scene. It may be another engine than the physics': it then keeps a scene of its own, says so
+  (`needs_render_state`), and is brought to the physics' state through `SceneState` before it renders.
+- `SimBackend`: both in one engine, which is what MuJoCo, Genesis and Mock are.
 """
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any
 
 import numpy as np
 
-TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
-StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
+from .. import protocol
+from ..kinematics import FrameState
+from .scene import BackendCapabilities, Instance, Scene
+from .sensor_math import camera_view_spec
 
+__all__ = [
+    "GRAVITY",
+    "BackendCapabilities",
+    "BodyPose",
+    "Instance",
+    "PhysicsEngine",
+    "RenderEngine",
+    "RobotState",
+    "Scene",
+    "SceneState",
+    "SensorFrame",
+    "SimBackend",
+    "ViewFrame",
+]
 
-@dataclass(frozen=True)
-class BackendCapabilities:
-    """Feature matrix advertised to the extension via Control Protocol v2."""
-
-    lockstep: bool = True
-    hot_edit_pose: bool = True
-    hot_edit_topology: TopologyEditMode = "in_place"
-    views_stream: tuple[StreamTransport, ...] = ("mjpeg_http",)
-    model_formats: tuple[str, ...] = (".urdf",)
-    sensors: tuple[str, ...] = ("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar")
-    particles: bool = False
-    # what becomes of an asset's model (fw-sim spec backends; spec/backends.md): the asset.yaml model key it loads,
-    # the mesh files it reads, whether colours and textures survive, how it makes collision shapes
-    asset_model_key: str = "default"
-    mesh_formats: tuple[str, ...] = ()
-    keeps_colors: str = "yes"
-    keeps_textures: str = "no"
-    collision_approx: str = ""
-
-    def assets_dict(self) -> dict[str, Any]:
-        return {
-            "asset_model_key": self.asset_model_key,
-            "model_formats": list(self.model_formats),
-            "mesh_formats": list(self.mesh_formats),
-            "keeps_colors": self.keeps_colors,
-            "keeps_textures": self.keeps_textures,
-            "collision_approx": self.collision_approx,
-        }
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "lockstep": self.lockstep,
-            "hot_edit_pose": self.hot_edit_pose,
-            "hot_edit_topology": self.hot_edit_topology,
-            "views_stream": list(self.views_stream),
-            "model_formats": list(self.model_formats),
-            "sensors": list(self.sensors),
-            "particles": self.particles,
-        }
+GRAVITY = (0.0, 0.0, -9.81)  # m/s^2, world frame
 
 
 @dataclass
@@ -70,7 +49,7 @@ class BodyPose:
 
 @dataclass
 class RobotState:
-    """Kinematic/dynamic snapshot of one robot instance."""
+    """One robot in a `SceneState`: where its base, its links and its joints are."""
 
     ns: str
     root_pose: BodyPose
@@ -83,10 +62,10 @@ class RobotState:
 
 @dataclass
 class SceneState:
-    """Standardized state bus snapshot transferred from PhysicsEngine to RenderEngine.
+    """What a renderer with a scene of its own needs of the physics, at one instant.
 
-    Optional `particles` and `deformables` buffers reserve zero-refactor hooks for future
-    multi-physics solvers (Genesis MPM/SPH/FEM, Newton Implicit MPM).
+    `particles` and `deformables` (name -> Nx3 positions) are for materials that are not rigid bodies: an engine that
+    simulates them fills these in, and a renderer that can draw them reads them.
     """
 
     t_ns: int
@@ -116,126 +95,72 @@ class SensorFrame:
     t_ns: int
 
 
-class PhysicsEngine(ABC):
-    """Abstract physics engine interface (rigid bodies, articulations, and optional particles)."""
+class PhysicsEngine(Scene):
+    """A scene that steps."""
 
-    backend_name: str = "unknown"
-
-    @abstractmethod
-    def capabilities(self) -> BackendCapabilities:
-        """Return this engine's Control Protocol v2 capability matrix."""
+    gravity: tuple[float, float, float] = GRAVITY
 
     @abstractmethod
     def startup(self, world_ir: dict[str, Any]) -> None:
-        """Build the initial physics scene from a validated WorldIR dict."""
+        """Build the scene of a checked world (protocol.world_spec)."""
+
+    def reload_world(self, world_ir: dict[str, Any]) -> None:
+        """Replace the whole scene: how an engine is edited whose capabilities say rebuild_on_pause. The others take
+        each edit in place."""
+        raise ValueError(f"{self.backend_name} is edited in place")
 
     @abstractmethod
     def step(self, dt: float) -> None:
-        """Advance physics by exactly one step of `dt` seconds."""
+        """Advance the physics by exactly one step."""
 
     @abstractmethod
     def reset(self) -> None:
-        """Restore all bodies/robots to their initial poses and clear held velocities/commands."""
+        """Everything back where the world placed it, at rest, with no command held."""
 
     @abstractmethod
-    def shutdown(self) -> None:
-        """Release all backend resources cleanly."""
+    def shutdown(self) -> None: ...
 
     @abstractmethod
     def export_state(self, t_ns: int) -> SceneState:
-        """Export current object/robot poses (and optional particle buffers) for rendering or co-sim."""
+        """The scene now, for a renderer that keeps its own (RenderEngine.needs_render_state)."""
 
     @abstractmethod
-    def objects_spec(self) -> dict[str, Any]:
-        """Return currently placed static/dynamic objects in world.yaml format."""
+    def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> FrameState:
+        """Robot `ns`'s frame (None: its base) in the world now: its pose, the velocity of its origin and, when asked,
+        that origin's acceleration (without gravity: 0 at rest)."""
 
     @abstractmethod
-    def instances_describe(self) -> list[dict[str, Any]]:
-        """Return protocol.describe_instance() dicts for /fw_sim/world."""
+    def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
+        """Positions and velocities of robot `ns`'s `joints`, in that order."""
 
     @abstractmethod
-    def instances_summary(self) -> list[dict[str, Any]]:
-        """Return extension-facing instance summary dicts."""
-
-    @abstractmethod
-    def namespaces(self) -> set[str]:
-        """Return active robot instance namespaces."""
-
-    @abstractmethod
-    def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
-        """Add or replace a scene object while paused."""
-
-    @abstractmethod
-    def update_object_pose(
-        self,
-        name: str,
-        position: list[float],
-        yaw: float | None = None,
-        rotation: list[float] | None = None,
-    ) -> dict[str, Any]:
-        """Fast pose-only update of an existing scene object while paused."""
-
-    @abstractmethod
-    def remove_object(self, name: str) -> None:
-        """Remove a scene object while paused."""
-
-    @abstractmethod
-    def add_instance(
-        self,
-        robot_yaml: str,
-        ns: str | None = None,
-        position: list[float] | None = None,
-        yaw: float = 0.0,
-    ) -> dict[str, Any]:
-        """Place a robot instance from its robot.yaml while paused; return its summary."""
-
-    @abstractmethod
-    def remove_instance(self, ns: str) -> None:
-        """Remove a robot instance while paused."""
-
-    @abstractmethod
-    def reload_world(self, world_ir: dict[str, Any]) -> None:
-        """Rebuild the scene from a full WorldIR while paused (required by rebuild_on_pause engines)."""
-
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
-        """Optional direct actuator injection (used by tests and non-ROS integrations)."""
-        raise NotImplementedError(f"{self.backend_name} does not support direct set_command()")
+        """What robot `ns`'s actuator is told, held until it is told again: base_twist ((vx, vy, vz), (wx, wy, wz)) in
+        the base's frame, a joint actuator {joint: value} (the joints not named keep what they were told)."""
 
-    def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
-        """Return (position, quat_xyzw) of a robot link in world coordinates, or None."""
-        return None
-
-    def sensor_entries(self, ns: str) -> dict[str, dict[str, Any]]:
-        """robot.yaml's sensor entries (name -> entry) of instance `ns`, or {} when it is not placed."""
-        return {}
-
-    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
-        """Ranges (m; inf: nothing within range_max) along `lidar`'s current scan rays (its frame) from robot
-        `ns`'s lidar `name` at the current physics state, or None when this engine cannot cast them."""
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: np.random.Generator) -> np.ndarray | None:
+        """Ranges (m; inf: nothing within range_max) along `lidar`'s next scan from robot `ns`'s lidar `name`, or None
+        when this engine cannot cast rays. `rng` draws the scan's angular noise."""
         return None
 
 
 class RenderEngine(ABC):
-    """Abstract rendering interface consuming `SceneState` (cameras, spectator views)."""
+    """Draws the scene: the views and the robots' cameras."""
 
     render_backend_name: str = "unknown"
-    needs_render_state: bool = False
+    needs_render_state: bool = False  # it keeps a scene of its own: apply_state comes before each render
 
     @abstractmethod
     def apply_state(self, state: SceneState) -> None:
-        """Synchronize visual scene transforms from a PhysicsEngine `SceneState` snapshot."""
+        """Bring the scene it draws to the physics' `state`."""
 
     @abstractmethod
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
-        """Render one RGB frame (HxWx3 uint8) for a spectator view or robot camera."""
+        """One frame of a view (protocol.view_spec); None: what it follows is not there."""
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
-        """Render robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now.
-
-        Default: a camera through `render_view` along its frame's +x; depth is not supported (None)."""
-        from .. import protocol
-        from .sensor_math import camera_view_spec
-
+        """Robot `ns`'s camera or depth `name` (its robot.yaml `entry`) as it sees the scene now. By default a camera is
+        a view along its frame's +x, and there is no depth."""
         if entry["kind"] != "camera":
             return None
         m = protocol.camera_model(entry)
@@ -245,4 +170,6 @@ class RenderEngine(ABC):
 
 
 class SimBackend(PhysicsEngine, RenderEngine, ABC):
-    """Composite single-engine backend implementing both PhysicsEngine and RenderEngine."""
+    """One engine that steps the scene and draws it."""
+
+    render_backend_name = "unknown"

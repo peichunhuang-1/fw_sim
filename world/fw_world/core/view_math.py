@@ -1,4 +1,4 @@
-"""Pure-NumPy camera math, smoothing, pacing, and port helpers for spectator views (zero Isaac/Warp imports)."""
+"""Where a view looks from, how smoothly it follows, and how often it renders (numpy only)."""
 
 from __future__ import annotations
 
@@ -8,49 +8,10 @@ from typing import Any
 
 import numpy as np
 
-from . import kinematics as km
-from .core.sensor_math import turbo_lut
-from .kinematics import yaw_of, yaw_quat
+from .. import kinematics as km
 
-__all__ = [
-    "APERTURE",
-    "DRAG_EVERY_S",
-    "DRAG_HOLD_S",
-    "FPS_MAX",
-    "FPS_MIN",
-    "FPS_START",
-    "FPS_UNPACED",
-    "IDLE_EVERY_S",
-    "KEEPALIVE_S",
-    "LOCKSTEP_FPS",
-    "LOCKSTEP_FPS_MIN",
-    "MIN_SIDE",
-    "MOUNT",
-    "ORPHAN_S",
-    "Pacer",
-    "SimRate",
-    "CAMERA_DLSS",
-    "VIEW_DLSS",
-    "set_render_quality",
-    "SIZES",
-    "Smoother",
-    "VIEWS_PRIM",
-    "VIEW_PORTS",
-    "km",
-    "lockstep_period",
-    "port_free",
-    "realtime_grid_rate",
-    "safe_look",
-    "stream_scale",
-    "turbo",
-    "view_pose",
-    "yaw_of",
-    "yaw_quat",
-]
-
-VIEW_PORTS = 8  # open views at once: one RTSP server (port) each
-MOUNT = "/fw_sim"
-MIN_SIDE = 256  # the RTSP server's smallest side
+VIEW_PORTS = 8  # open views at once: a port each
+MIN_SIDE = 256  # of a robot camera's image as a view shows it
 FPS_MIN, FPS_MAX, FPS_START, FPS_UNPACED = 5.0, 60.0, 30.0, 15.0  # realtime; FPS_UNPACED: rtf 0 (as fast as it can)
 LOCKSTEP_FPS, LOCKSTEP_FPS_MIN = 15.0, 5.0  # Hz of simulated time
 KEEPALIVE_S = 1.0  # the last frame again after this long without a new one
@@ -59,8 +20,6 @@ IDLE_EVERY_S = 0.2  # paused: renders for a changed view at most this often
 DRAG_EVERY_S = 1.0 / 60.0  # paused: renders for a free view the mouse moves (move_view)
 DRAG_HOLD_S = 0.25  # a free view moved this recently is still being moved
 SIZES = ((640, 360), (960, 540), (1280, 720))  # a spectator's sizes; the extension picks one by its panel's size
-APERTURE = 20.955  # mm, a USD camera's horizontal aperture (focal length from the fov)
-VIEWS_PRIM = "/World/fw_sim_views"
 
 
 def view_pose(
@@ -81,7 +40,7 @@ def view_pose(
         raise ValueError("follow view requires a frame pose (p, q)")
     p, q = np.asarray(frame[0], float), np.asarray(frame[1], float)
     mode = spec["mode"]
-    r = q if mode == "full" else yaw_quat(yaw_of(q)) if mode == "yaw" else np.array([0.0, 0.0, 0.0, 1.0])
+    r = q if mode == "full" else km.yaw_quat(km.yaw_of(q)) if mode == "yaw" else np.array([0.0, 0.0, 0.0, 1.0])
     up = km.rotate(r, [0.0, 0.0, 1.0]) if mode == "full" else np.array([0.0, 0.0, 1.0])
     return p + km.rotate(r, spec["offset"]), p + km.rotate(r, spec["look_at"]), up, km.rotate(r, [1.0, 0.0, 0.0])
 
@@ -202,32 +161,6 @@ class Pacer:
         return self.fps
 
 
-# Isaac's DLSS mode, each render product its own (set_render_quality). Measured on room_world, RTX 5070 Ti, a 960x540
-# view and two 752x480 cameras at 20 Hz:
-#   cameras quality, views performance: views 60 fps, camera frames 30 ms late (max 46), 1 of 2323 skipped
-#   cameras auto (native), views performance: views 40 fps, 46 ms (max 96), 5 of 2306 skipped (the GPU is full)
-#   everything quality: views 56-60 fps, 30 ms
-# Native cameras are sharper (ORB keypoints +7%), but a full GPU drops frames: worse for SLAM than a softer image.
-# The views are for people: performance. Neither changes the other's images (cameras measured the same, views open
-# or not).
-CAMERA_DLSS = "quality"
-VIEW_DLSS = "performance"
-
-
-def set_render_quality(stage: Any, rp: Any, dlss: str) -> None:
-    """RTX's settings for one render product, on its UsdRender.Product prim (OmniRtxSettingsRtAPI_1): `dlss` is its
-    DLSS mode (performance, balanced, quality, auto). Each render product renders with its own, so a view can be
-    cheaper than the robots' cameras without changing their images."""
-    from pxr import Sdf, Usd  # pyright: ignore[reportMissingImports]
-
-    prim = stage.GetPrimAtPath(rp.path)
-    if not prim.IsValid():
-        return
-    with Usd.EditContext(stage, stage.GetSessionLayer()):
-        prim.AddAppliedSchema("OmniRtxSettingsRtAPI_1")
-        prim.CreateAttribute("omni:rtx:post:dlss:execMode", Sdf.ValueTypeNames.Token, custom=False).Set(dlss)
-
-
 class SimRate:
     """The rate (Hz of simulated time) of the frames a view showed over a window, measured from their stamps:
     (frames - 1) / (last stamp - first stamp). A camera on a 20 Hz grid reads 20.0 whatever the wall clock does (its
@@ -253,11 +186,6 @@ class SimRate:
             rate = round((self.n - 1) * 1e9 / (self.last - self.first), 2)
         self.first, self.n = self.last, (1 if self.last is not None else 0)
         return rate
-
-
-def turbo(n: int = 256) -> np.ndarray:
-    """The turbo colour map (Google's polynomial fit): n RGB colours, uint8, near (dark blue) to far (dark red)."""
-    return turbo_lut(n)
 
 
 def port_free(port: int) -> bool:

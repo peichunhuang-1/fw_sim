@@ -332,22 +332,21 @@ class CameraConfigAndRosMsgs(unittest.TestCase):
         self.assertIsNone(p.camera_dlss({"kind": "camera"}))
         self.assertEqual(p.camera_dlss({"kind": "camera", "dlss": "Auto"}), "auto")
 
-    def test_camera_target_key_shares_colocated_rgbd(self):
-        from fw_world.perception import _target_key
+    def test_cameras_that_see_the_same_share_a_render(self):
+        from fw_world.core.sensor_math import camera_optics
 
         rgb = {"kind": "camera", "frame": "cam_link", "preset": "d455"}
-        dep = {"kind": "depth", "frame": "cam_link", "preset": "d455", "range_max": 8.0}
-        diff_res = {"kind": "depth", "frame": "cam_link", "preset": "d455", "width": 640, "height": 480}
-        diff_dlss = {"kind": "camera", "frame": "cam_link", "preset": "d455", "dlss": "auto"}
-
-        k_rgb = _target_key("/World/r1/cam_link", p.camera_model(rgb), *p.camera_distortion(rgb), "quality")
-        k_dep = _target_key("/World/r1/cam_link", p.camera_model(dep), *p.camera_distortion(dep), "quality")
-        k_res = _target_key("/World/r1/cam_link", p.camera_model(diff_res), *p.camera_distortion(diff_res), "quality")
-        k_dlss = _target_key("/World/r1/cam_link", p.camera_model(diff_dlss), *p.camera_distortion(diff_dlss), "auto")
-
-        self.assertEqual(k_rgb, k_dep)
-        self.assertNotEqual(k_rgb, k_res)
-        self.assertNotEqual(k_rgb, k_dlss)
+        self.assertEqual(
+            camera_optics(rgb),
+            camera_optics({"kind": "depth", "frame": "cam_link", "preset": "d455", "range_max": 8.0}),
+        )
+        for other in (
+            {"width": 640, "height": 480},
+            {"dlss": "auto"},
+            {"fov": 60},
+            {"distortion": {"d": [0.1, 0, 0, 0]}},
+        ):
+            self.assertNotEqual(camera_optics(rgb), camera_optics({**rgb, **other}), other)
 
     def test_as_uint8_accepts_array_and_ndarray_without_copying_array(self):
         import array

@@ -1,48 +1,40 @@
-"""MuJoCoBackend: PhysicsEngine + RenderEngine implementation powered by MuJoCo 3.2+ (`MjSpec`).
+"""MuJoCoBackend: MuJoCo's physics, renderer and rays.
 
-Key design points:
-- Programmatically composes ground, lights, static/dynamic objects, and multi-robot URDF/MJCF scenes
-  via `mujoco.MjSpec` (millisecond recompile on `reload_world`, zero brittle string XML stitching).
-- Supports fast in-place object pose updates (`model.body_pos` + `mj_forward`) without recompiling.
-- Uses `mujoco.Renderer` for offscreen RGB/Depth views (streamed via `core/frame_streamer.py`) and
-  `mujoco.mj_multiRay` for fast native LiDAR raycasting.
-- Quaternions are converted cleanly between MuJoCo's (w, x, y, z) and fw_sim's (x, y, z, w).
+The scene is composed with `mujoco.MjSpec` and compiled as a whole (milliseconds), so an edit builds it again; moving an
+object only moves its body. MuJoCo's quaternions are (w, x, y, z), fw_sim's (x, y, z, w).
 """
 
 from __future__ import annotations
 
-import importlib.util
-import logging
 import math
+from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
 import numpy as np
 
 from ... import kinematics as km
 from ... import protocol
+from ... import rayscene as rs
 from ...core.asset_cache import prepare_mujoco_asset
 from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
-from ...core.sensor_math import align_quat, rotate_many, vertical_fov
+from ...core.scene import Instance
+from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
     SceneBackedSimBackend,
-    euler_deg_to_wxyz,
+    WarpLidars,
+    configure_headless_gl,
+    object_quat,
     quat_wxyz_to_xyzw,
+    quat_xyzw_to_wxyz,
     resolve_view_pose,
     rgba_from_spec,
-    yaw_deg_to_wxyz,
 )
-from ..base import configure_headless_gl as _configure_headless_gl_var
 
-logger = logging.getLogger(__name__)
-
-MUJOCO_CAPABILITIES = BackendCapabilities(
-    lockstep=True,
-    hot_edit_pose=True,
+CAPABILITIES = BackendCapabilities(
     hot_edit_topology="rebuild_on_pause",
     views_stream=("h264_http", "mjpeg_http"),
     model_formats=(".urdf", ".xml", ".mjcf"),
-    sensors=("imu", "joint_state", "odometry", "gps", "camera", "depth", "lidar"),
-    particles=False,
     asset_model_key="mujoco",
     mesh_formats=(".obj", ".stl", ".glb", ".gltf"),
     keeps_colors="MJCF: one rgba per geom (imported assets: a geom per colour); a bare mesh: one colour",
@@ -50,12 +42,12 @@ MUJOCO_CAPABILITIES = BackendCapabilities(
     collision_approx="MJCF: its collision geoms (box / hull / CoACD parts); a bare mesh: its convex hull",
 )
 
+# (stiffness, damping) of a joint actuator whose robot.yaml gives none
 DEFAULT_GAINS = {
     "joint_velocity": (0.0, 50.0),
     "joint_position": (200.0, 20.0),
     "joint_effort": (0.0, 0.0),
 }
-
 
 # A MuJoCo camera looks along its -z with +y up; a robot camera's frame looks along +x with +z up (REP-103):
 # the camera's axes (x right, y up, z back) in its frame are -y, +z, -x
@@ -67,64 +59,64 @@ def sensor_camera_name(ns: str, sensor: str) -> str:
     return f"{ns}/fw_cam__{sensor}"
 
 
-def configure_headless_gl() -> str | None:
-    """Configure `MUJOCO_GL` for headless Linux before importing `mujoco`."""
-    return _configure_headless_gl_var("MUJOCO_GL")
+class _Robot:
+    """Where one robot is in the compiled model: indices into MjModel and MjData."""
+
+    def __init__(self, mj: Any, m: Any, inst: Instance) -> None:
+        prefix = f"{inst.ns}/"
+
+        def named(kind: Any, count: int) -> dict[str, int]:
+            names = ((mj.mj_id2name(m, kind, i) or "", i) for i in range(count))
+            return {name[len(prefix) :]: i for name, i in names if name.startswith(prefix)}
+
+        self.links = named(mj.mjtObj.mjOBJ_BODY, m.nbody)  # the base first: bodies are numbered from the root
+        self.base = next(iter(self.links.values()), -1)
+        self.bodies = np.array(sorted(self.links.values()), dtype=np.int32)
+        joints = named(mj.mjtObj.mjOBJ_JOINT, m.njnt)
+        free = [j for j in joints.values() if m.jnt_type[j] == mj.mjtJoint.mjJNT_FREE]
+        self.base_dof = int(m.jnt_dofadr[free[0]]) if free else None  # of the base's free joint
+        self.qpos = {n: int(m.jnt_qposadr[j]) for n, j in joints.items() if j not in free}
+        self.qvel = {n: int(m.jnt_dofadr[j]) for n, j in joints.items() if j not in free}
+        self.ctrl = named(mj.mjtObj.mjOBJ_ACTUATOR, m.nu)  # "<actuator>__<joint>"
 
 
 class MuJoCoBackend(SceneBackedSimBackend):
-    """SimBackend powered by Google DeepMind MuJoCo (`mujoco` >= 3.2)."""
-
     backend_name = "mujoco"
     render_backend_name = "mujoco"
+    prim_root = "/MuJoCo"
 
-    def __init__(self, *, mujoco_module: Any | None = None, use_warp: bool | None = None) -> None:
+    def __init__(self, *, mujoco_module: Any | None = None, use_warp: bool = True) -> None:
+        """use_warp: cast the lidars' rays on the GPU, where warp and a CUDA GPU are there."""
         super().__init__()
         self._mj = mujoco_module
-        self._use_warp = use_warp  # None: auto when warp-lang + CUDA GPU available; True/False: explicit override
-        self._model: Any | None = None
-        self._data: Any | None = None
+        self._model: Any = None
+        self._data: Any = None
         self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
         self._default_fovy = 45.0
-        self._obj_body_ids: dict[str, int] = {}
-        self._robot_root_bodies: dict[str, int] = {}
-        self._robot_link_bodies: dict[str, dict[str, int]] = {}  # ns -> {link_name: body_id}
-        self._robot_free_dofs: dict[str, int | None] = {}
-        self._robot_joint_ids: dict[str, dict[str, int]] = {}  # ns -> {joint_name: jnt_id}
-        self._robot_actuators: dict[str, dict[tuple[str, str], int]] = {}  # ns -> {(act_name, joint_name): act_id}
-        self._rayscene: Any | None = None
-        self._rayscene_dirty: bool = False
-        self._step_counter: int = 0
-        self._warp_checked: bool | None = None
+        self._objects: dict[str, int] = {}  # object -> its body
+        self._robots: dict[str, _Robot] = {}
+        self._vel6 = np.zeros(6)  # mj_objectVelocity's and mj_objectAcceleration's result
+        self._accelerations_at = -1  # the step whose body accelerations are computed
+        self._lidars = WarpLidars(self._shapes, self.warn_once, gpu_only=True)
+        self._lidars.off = not use_warp
+        self._steps = 0  # counts every change of where things are
 
     def capabilities(self) -> BackendCapabilities:
-        return MUJOCO_CAPABILITIES
-
-    def _prim_prefix(self) -> str:
-        return "/MuJoCo"
-
-    def _require_model(self) -> tuple[Any, Any]:
-        if self._model is None or self._data is None:
-            raise RuntimeError("MuJoCoBackend has not been started")
-        return self._model, self._data
+        return CAPABILITIES
 
     def _ensure_mj(self) -> Any:
         if self._mj is None:
-            configure_headless_gl()
+            configure_headless_gl("MUJOCO_GL")
             try:
                 import mujoco  # pyright: ignore[reportMissingImports]
             except ImportError as e:
-                raise RuntimeError(
-                    "MuJoCo backend requires 'mujoco' (>= 3.2) to be installed in the active Python environment "
-                    "(pip install mujoco)."
-                ) from e
+                raise RuntimeError("the MuJoCo backend needs the mujoco package (pip install 'mujoco>=3.2')") from e
             self._mj = mujoco
         return self._mj
 
     def _close_renderers(self) -> None:
         for r in self._renderers.values():
-            if hasattr(r, "close"):
-                r.close()
+            r.close()
         self._renderers.clear()
 
     def _add_ground_plane(self, mj: Any, spec: Any) -> None:
@@ -149,8 +141,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
         )
         g.friction = [1.0, 0.005, 0.0001]
 
-    def _add_robot_to_spec(self, mj: Any, spec: Any, ns: str, meta: dict[str, Any]) -> None:
-        robot = meta["robot"]
+    def _add_robot_to_spec(self, mj: Any, spec: Any, inst: Instance) -> None:
+        robot = inst.robot
         r_spec = mj.MjSpec.from_file(robot["model"])
         first_body = r_spec.worldbody.first_body()
         if first_body is not None and not first_body.joints:
@@ -178,36 +170,23 @@ class MuJoCoBackend(SceneBackedSimBackend):
                     act.biasprm[2] = -kv
                 else:  # joint_effort (direct motor)
                     act.gainprm[0] = 1.0
-        self._add_sensor_cameras(mj, r_spec, meta)
+        self._add_sensor_cameras(mj, r_spec, robot)
         frame = spec.worldbody.add_frame(
-            name=f"fw_frame/{ns}",
-            pos=list(meta["position"]),
-            quat=yaw_deg_to_wxyz(float(meta["yaw"])),
+            name=f"fw_frame/{inst.ns}",
+            pos=inst.position,
+            quat=quat_xyzw_to_wxyz(object_quat({"yaw": inst.yaw})),
         )
-        spec.attach(r_spec, prefix=f"{ns}/", frame=frame)
+        spec.attach(r_spec, prefix=f"{inst.ns}/", frame=frame)
 
-    def _add_sensor_cameras(self, mj: Any, r_spec: Any, meta: dict[str, Any]) -> None:
+    @staticmethod
+    def _add_sensor_cameras(mj: Any, r_spec: Any, robot: dict[str, Any]) -> None:
         """Each camera / depth as a MuJoCo camera fixed on its frame's body, with its intrinsics (protocol.camera_model):
         it moves exactly as the link does (roll included) and renders the pinhole CameraInfo publishes."""
-        robot = meta["robot"]
-        root = r_spec.worldbody.first_body()
-        for name in meta["built_sensors"]:
-            e = robot["sensors"][name]
+        for name, e in robot["sensors"].items():
             if e["kind"] not in ("camera", "depth"):
                 continue
-            body = None
-            if e.get("frame"):
-                try:
-                    body = r_spec.body(e["frame"])
-                except Exception:
-                    body = None
-                if body is None:
-                    logger.warning(
-                        "mujoco: %s has no body %r for %s; the camera sits on its base", meta["ns"], e["frame"], name
-                    )
-            if body is None:
-                body = root
-            if body is None:
+            body = r_spec.body(e["frame"]) if e.get("frame") else r_spec.worldbody.first_body()
+            if body is None:  # Instance.build says so
                 continue
             m = protocol.camera_model(e)
             w, h = int(m["width"]), int(m["height"])
@@ -225,9 +204,12 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._close_renderers()
 
         spec = mj.MjSpec()
-        spec.modelname = str(self._world_ir.get("name", "fw_sim"))
-        spec.option.timestep = float(self._world_ir.get("physics_dt", 0.002))
-        spec.option.gravity = [0.0, 0.0, -9.81]
+        spec.modelname = self._world["name"]
+        spec.option.timestep = self._world["physics_dt"]
+        spec.option.gravity = list(self.gravity)
+        # MuJoCo's default (Euler) integrates a stiff velocity servo's damping explicitly: a robot's wheels then shake
+        # and it creeps away while it stands still
+        spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
         spec.visual.global_.offwidth = max(1280, int(spec.visual.global_.offwidth))
         spec.visual.global_.offheight = max(720, int(spec.visual.global_.offheight))
 
@@ -236,18 +218,35 @@ class MuJoCoBackend(SceneBackedSimBackend):
         light.dir = [0.0, 0.0, -1.0]
         light.diffuse = [0.85, 0.85, 0.85]
 
-        if self._world_ir.get("ground", True):
+        if self._world["ground"]:
             self._add_ground_plane(mj, spec)
-        for name, o in self._objects.items():
+        for name, o in self.objects.items():
             self._add_object_to_spec(mj, spec, spec.worldbody, name, o)
-        for ns, meta in self._robots_meta.items():
-            self._add_robot_to_spec(mj, spec, ns, meta)
+        for inst in self.instances.values():
+            self._add_robot_to_spec(mj, spec, inst)
 
-        model = self._model = spec.compile()
-        self._data = mj.MjData(model)
-        mj.mj_forward(model, self._data)
-        self._default_fovy = float(model.vis.global_.fovy)
-        self._index_compiled_model()
+        m = self._model = spec.compile()
+        self._data = mj.MjData(m)
+        self._default_fovy = float(m.vis.global_.fovy)
+        self._objects = {n: int(mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{n}")) for n in self.objects}
+        self._robots = {ns: _Robot(mj, m, inst) for ns, inst in self.instances.items()}
+        for ns, held in self._held.items():
+            for actuator in held if ns in self._robots else ():
+                self._write_controls(ns, actuator)
+        self._moved(shapes_too=True)
+
+    def _moved(self, shapes_too: bool = False) -> None:
+        """Something was put somewhere else: what follows from where things are is computed again."""
+        self._ensure_mj().mj_forward(self._model, self._data)
+        self._steps += 1
+        if shapes_too:
+            self._lidars.changed()
+
+    def _has_link(self, ns: str, name: str) -> bool:
+        return name in self._robots[ns].links
+
+    def _has_joint(self, ns: str, name: str) -> bool:
+        return name in self._robots[ns].qpos
 
     def _add_object_to_spec(
         self,
@@ -257,11 +256,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
         full_name: str,
         o: dict[str, Any],
     ) -> None:
-        quat = euler_deg_to_wxyz(o.get("rotation"), o.get("yaw"))
         body = parent_body.add_body(
             name=f"fw_obj/{full_name}",
             pos=list(o["position"]),
-            quat=quat,
+            quat=quat_xyzw_to_wxyz(object_quat(o)),
         )
         if "group" in o:
             for child_name, child in o["group"].items():
@@ -335,504 +333,273 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 geom.contype = 0
                 geom.conaffinity = 0
 
-    def _index_compiled_model(self) -> None:
-        mj = self._ensure_mj()
-        m, _ = self._require_model()
-        self._obj_body_ids = {}
-        self._robot_root_bodies = {}
-        self._robot_link_bodies = {}
-        self._robot_free_dofs = {}
-        self._robot_joint_ids = {}
-        self._robot_actuators = {}
-        self._rayscene_dirty = True
-        self._step_counter += 1
+    # -- stepping ----------------------------------------------------------------------------------
+    def set_command(self, ns: str, actuator: str, payload: Any) -> None:
+        super().set_command(ns, actuator, payload)
+        self._write_controls(ns, actuator)
 
-        for name in self._objects:
-            bid = mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{name}")
-            if bid >= 0:
-                self._obj_body_ids[name] = int(bid)
+    def _write_controls(self, ns: str, actuator: str) -> None:
+        """A joint command: MuJoCo holds it from here on."""
+        if self.instance(ns).actuator(actuator)["kind"] != "base_twist":
+            for joint, value in self._held[ns][actuator].items():
+                self._data.ctrl[self._robots[ns].ctrl[f"{actuator}__{joint}"]] = value
 
-        for ns, meta in self._robots_meta.items():
-            prefix = f"{ns}/"
-            root_bid = -1
-            links: dict[str, int] = {}
-            for bid in range(1, m.nbody):
-                bname = mj.mj_id2name(m, mj.mjtObj.mjOBJ_BODY, bid) or ""
-                if bname.startswith(prefix):
-                    if root_bid < 0:
-                        root_bid = bid
-                    links[bname[len(prefix) :]] = int(bid)
-            self._robot_root_bodies[ns] = root_bid
-            self._robot_link_bodies[ns] = links
-
-            free_dof: int | None = None
-            jmap: dict[str, int] = {}
-            for jid in range(m.njnt):
-                jname = mj.mj_id2name(m, mj.mjtObj.mjOBJ_JOINT, jid) or ""
-                if not jname.startswith(prefix):
-                    continue
-                short = jname[len(prefix) :]
-                if m.jnt_type[jid] == mj.mjtJoint.mjJNT_FREE:
-                    free_dof = int(m.jnt_dofadr[jid])
-                else:
-                    jmap[short] = int(jid)
-            self._robot_free_dofs[ns] = free_dof
-            self._robot_joint_ids[ns] = jmap
-
-            amap: dict[tuple[str, str], int] = {}
-            for aname, aentry in meta["robot"]["actuators"].items():
-                for jname in aentry.get("joints") or []:
-                    aid = mj.mj_name2id(m, mj.mjtObj.mjOBJ_ACTUATOR, f"{prefix}{aname}__{jname}")
-                    if aid >= 0:
-                        amap[(aname, jname)] = int(aid)
-            self._robot_actuators[ns] = amap
-
-    def _apply_held_commands(self) -> None:
-        _, d = self._require_model()
-        for ns, cmds in list(self._held_cmds.items()):
-            robot = self._robots_meta[ns]["robot"]
-            amap = self._robot_actuators.get(ns, {})
-            for aname, payload in list(cmds.items()):
-                entry = robot["actuators"].get(aname)
-                if entry is None:
-                    continue
-                kind = entry["kind"]
-                if kind == "base_twist":
-                    lin, ang = payload
-                    dof = self._robot_free_dofs.get(ns)
-                    bid = self._robot_root_bodies.get(ns, -1)
-                    if dof is not None and bid >= 0:
-                        q_xyzw = quat_wxyz_to_xyzw(d.xquat[bid])
-                        d.qvel[dof : dof + 3] = km.rotate(q_xyzw, lin)
-                        d.qvel[dof + 3 : dof + 6] = km.rotate(q_xyzw, ang)
-                    if not any(lin) and not any(ang):
-                        del cmds[aname]
-                elif kind in ("joint_position", "joint_velocity", "joint_effort"):
-                    for jname, val in payload.items():
-                        aid = amap.get((aname, jname))
-                        if aid is not None:
-                            d.ctrl[aid] = float(val)
+    def _drive_bases(self) -> None:
+        """A base told a twist has that velocity at every step. Told to stop, it does once and is then free again."""
+        for ns, held in self._held.items():
+            for actuator in [a for a in held if self.instance(ns).actuator(a)["kind"] == "base_twist"]:
+                v, w = held[actuator]
+                r = self._robots[ns]
+                if r.base_dof is not None:
+                    qvel, d = self._data.qvel, r.base_dof
+                    qvel[d : d + 3] = km.rotate(quat_wxyz_to_xyzw(self._data.xquat[r.base]), v)
+                    qvel[d + 3 : d + 6] = w  # a free joint's angular velocity is in its body's own frame
+                    self._ensure_mj().mj_fwdVelocity(self._model, self._data)
+                if not any(v) and not any(w):
+                    del held[actuator]
 
     def step(self, dt: float) -> None:
-        m, d = self._require_model()
+        """mj_step computes where the bodies are and then moves the joints, which leaves the bodies a step behind: its
+        two halves the other way round leave everything at the time the step ends."""
         mj = self._ensure_mj()
-        self._apply_held_commands()
-        mj.mj_step(m, d)
-        self._step_counter += 1
+        self._drive_bases()
+        mj.mj_step2(self._model, self._data)
+        mj.mj_step1(self._model, self._data)
+        self._steps += 1
 
     def reset(self) -> None:
-        self._held_cmds.clear()
-        if self._model is None or self._data is None:
-            return
-        mj = self._ensure_mj()
-        mj.mj_resetData(self._model, self._data)
-        mj.mj_forward(self._model, self._data)
-        self._step_counter += 1
+        self._held.clear()
+        self._ensure_mj().mj_resetData(self._model, self._data)
+        self._moved()
 
     def shutdown(self) -> None:
         self._close_renderers()
-        self._model = None
-        self._data = None
-        self._rayscene = None
-        self._rayscene_dirty = False
+        self._model = self._data = None
 
-    def _move_object_in_place(
-        self,
-        name: str,
-        position: list[float],
-        yaw: float | None = None,
-        rotation: list[float] | None = None,
-    ) -> None:
-        if self._model is None or self._data is None:
-            return
-        bid = self._obj_body_ids.get(name)
-        if bid is None:
-            return
-        self._model.body_pos[bid] = position
-        if rotation is not None or yaw is not None:
-            self._model.body_quat[bid] = euler_deg_to_wxyz(rotation, yaw)
-        self._ensure_mj().mj_forward(self._model, self._data)
-        self._rayscene_dirty = True
-        self._step_counter += 1
+    def _move_object(self, name: str) -> None:
+        m, body = self._model, self._objects[name]
+        o = self.objects[name]
+        p, q = o["position"], quat_xyzw_to_wxyz(object_quat(o))
+        joint = int(m.body_jntadr[body])
+        if joint >= 0:  # not static: where it is now, and where a reset puts it
+            at = int(m.jnt_qposadr[joint])
+            m.qpos0[at : at + 7] = self._data.qpos[at : at + 7] = [*p, *q]
+            dof = int(m.jnt_dofadr[joint])
+            self._data.qvel[dof : dof + 6] = 0.0
+        else:
+            m.body_pos[body], m.body_quat[body] = p, q
+        self._moved(shapes_too=True)
 
-    def export_state(self, t_ns: int) -> SceneState:
-        m, d = self._require_model()
+    # -- what it knows -----------------------------------------------------------------------------
+    def _pose(self, body: int) -> tuple[np.ndarray, np.ndarray]:
+        w, x, y, z = self._data.xquat[body]
+        return self._data.xpos[body].copy(), np.array([x, y, z, w])
 
-        obj_poses: dict[str, BodyPose] = {}
-        for name, bid in self._obj_body_ids.items():
-            obj_poses[name] = BodyPose(
-                position=d.xpos[bid].tolist(),
-                orientation=quat_wxyz_to_xyzw(d.xquat[bid]),
-            )
+    def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
+        mj, m, d, r = self._ensure_mj(), self._model, self._data, self._robots[ns]
+        body = r.links[frame] if frame else r.base
+        p, q = self._pose(body)
+        mj.mj_objectVelocity(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
+        w, v = self._vel6[:3].copy(), self._vel6[3:].copy()
+        if not acceleration:
+            return km.FrameState(p, q, v, w)
+        if self._accelerations_at != self._steps:
+            mj.mj_rnePostConstraint(m, d)
+            self._accelerations_at = self._steps
+        mj.mj_objectAcceleration(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
+        # MuJoCo's accelerations are those of an accelerometer: standing still, it is accelerated upwards
+        return km.FrameState(p, q, v, w, self._vel6[3:] + self.gravity, self._vel6[:3].copy())
 
-        robots: dict[str, RobotState] = {}
-        for ns in self._robots_meta:
-            bid = self._robot_root_bodies.get(ns, -1)
-            if bid >= 0:
-                pos = d.xpos[bid].tolist()
-                quat = quat_wxyz_to_xyzw(d.xquat[bid])
-                # MuJoCo cvel is [ang(3), lin(3)] in world-oriented frame at subtree CoM
-                ang = d.cvel[bid, :3].tolist()
-                lin = d.cvel[bid, 3:6].tolist()
-            else:
-                pos, quat, lin, ang = [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]
-
-            jpos: dict[str, float] = {}
-            jvel: dict[str, float] = {}
-            for jname, jid in self._robot_joint_ids.get(ns, {}).items():
-                jpos[jname] = float(d.qpos[int(m.jnt_qposadr[jid])])
-                jvel[jname] = float(d.qvel[int(m.jnt_dofadr[jid])])
-
-            link_poses = {
-                lname: BodyPose(position=d.xpos[b_idx].tolist(), orientation=quat_wxyz_to_xyzw(d.xquat[b_idx]))
-                for lname, b_idx in self._robot_link_bodies.get(ns, {}).items()
-            }
-
-            robots[ns] = RobotState(
-                ns=ns,
-                root_pose=BodyPose(position=pos, orientation=quat),
-                linear_vel=lin,
-                angular_vel=ang,
-                joint_positions=jpos,
-                joint_velocities=jvel,
-                link_poses=link_poses,
-            )
-        return SceneState(t_ns=t_ns, objects=obj_poses, robots=robots)
+    def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
+        r, d = self._robots[ns], self._data
+        return [float(d.qpos[r.qpos[j]]) for j in joints], [float(d.qvel[r.qvel[j]]) for j in joints]
 
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
-        if self._model is None or self._data is None:
-            return None
-        bid = self._robot_link_bodies.get(ns, {}).get(link, -1) if link else -1
-        if bid < 0:
-            bid = self._robot_root_bodies.get(ns, -1)
-        if bid < 0:
-            return None
-        return np.asarray(self._data.xpos[bid], dtype=float).copy(), np.asarray(
-            quat_wxyz_to_xyzw(self._data.xquat[bid]), dtype=float
-        )
+        r = self._robots.get(ns)
+        body = -1 if r is None else r.links.get(link, -1) if link else r.base
+        return None if body < 0 else self._pose(body)
 
-    def cast_lidar(
-        self, origin: list[float], directions: np.ndarray, exclude_body: int = -1, cutoff: float = 100.0
-    ) -> np.ndarray:
-        """Batch raycast using MuJoCo's native `mj_multiRay`. Returns distances (m; -1 for miss)."""
-        dist, _ = self._multi_ray(origin, directions, exclude_body, cutoff)
-        return dist
+    def export_state(self, t_ns: int) -> SceneState:
+        def pose(body: int) -> BodyPose:
+            p, q = self._pose(body)
+            return BodyPose(p.tolist(), q.tolist())
 
-    def _multi_ray(
-        self, origin: Any, directions: np.ndarray, exclude_body: int, cutoff: float
-    ) -> tuple[np.ndarray, np.ndarray]:
-        m, d = self._require_model()
-        mj = self._ensure_mj()
-        dirs = np.ascontiguousarray(directions, dtype=np.float64)
-        nray = dirs.shape[0]
-        geomid = np.full(nray, -1, dtype=np.int32)
-        dist = np.full(nray, -1.0, dtype=np.float64)
-        origin_arr = np.asarray(origin, dtype=np.float64)
-        vec_arr = dirs.reshape(-1)
-        try:
-            mj.mj_multiRay(
-                m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, None, nray, float(cutoff)
+        robots: dict[str, RobotState] = {}
+        for ns, r in self._robots.items():
+            s = self.frame_state(ns, None)
+            positions, velocities = self.joint_state(ns, list(r.qpos))
+            robots[ns] = RobotState(
+                ns=ns,
+                root_pose=pose(r.base),
+                linear_vel=s.v.tolist(),
+                angular_vel=s.w.tolist(),
+                joint_positions=dict(zip(r.qpos, positions)),
+                joint_velocities=dict(zip(r.qpos, velocities)),
+                link_poses={name: pose(body) for name, body in r.links.items()},
             )
-        except TypeError:
-            mj.mj_multiRay(m, d, origin_arr, vec_arr, None, True, int(exclude_body), geomid, dist, nray, float(cutoff))
-        return dist, geomid
+        return SceneState(t_ns=t_ns, objects={n: pose(b) for n, b in self._objects.items()}, robots=robots)
+
+    # -- rays --------------------------------------------------------------------------------------
+    def _multi_ray(
+        self, origin: np.ndarray, directions: np.ndarray, exclude_body: int, cutoff: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """(distances, geoms hit) along rays from one origin, in the world; -1: nothing within `cutoff`."""
+        mj = self._ensure_mj()
+        n = len(directions)
+        geoms, dist = np.full(n, -1, dtype=np.int32), np.full(n, -1.0)
+        normals = (None,) if "normal" in (mj.mj_multiRay.__doc__ or "") else ()  # an argument newer MuJoCos have
+        vec = np.ascontiguousarray(directions, dtype=np.float64).reshape(-1)
+        mj.mj_multiRay(
+            self._model, self._data, origin, vec, None, True, exclude_body, geoms, dist, *normals, n, float(cutoff)
+        )
+        return dist, geoms
 
     def _cast_through_own(
-        self,
-        origin: np.ndarray,
-        direction: np.ndarray,
-        initial_dist: float,
-        initial_body: int,
-        own: set[int],
-        rmax: float,
+        self, origin: np.ndarray, direction: np.ndarray, travelled: float, body: int, own: set[int], rmax: float
     ) -> float:
-        """Continue a ray through at most 8 bodies belonging to `own`, returning total distance or -1."""
-        assert self._model is not None and self._data is not None
-        mj = self._ensure_mj()
-        body_of = np.asarray(self._model.geom_bodyid)
-        gid = np.zeros(1, dtype=np.int32)
-        travelled, body = float(initial_dist), int(initial_body)
+        """Where a ray that hit `body`, one of the robot's own, at `travelled` hits the first thing that is not (at most
+        8 of its own on the way); -1: nothing within `rmax`."""
+        mj, m = self._ensure_mj(), self._model
+        geom = np.zeros(1, dtype=np.int32)
         for _ in range(8):
             start = origin + direction * (travelled + 1e-4)
-            r = float(mj.mj_ray(self._model, self._data, start, direction, None, True, body, gid))
+            r = float(mj.mj_ray(m, self._data, start, direction, None, True, body, geom))
             if r < 0 or travelled + r > rmax:
                 return -1.0
             travelled += r + 1e-4
-            body = int(body_of[gid[0]])
+            body = int(m.geom_bodyid[geom[0]])
             if body not in own:
                 return travelled
         return -1.0
 
-    def _should_use_warp_lidar(self) -> bool:
-        """Use the shared Warp GPU RayScene on MuJoCo when `warp-lang` + CUDA GPU is available (or forced)."""
-        if self._use_warp is False:
-            return False
-        if self._warp_checked is not None:
-            return self._warp_checked
-        if importlib.util.find_spec("warp") is None:
-            self._warp_checked = False
-            return False
-        if self._use_warp is True:
-            self._warp_checked = True
-            return True
-        try:
-            import warp as wp  # pyright: ignore[reportMissingImports]
+    def _shapes(self) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
+        owners = {body: ns for ns, r in self._robots.items() for body in r.links.values()}
+        return _collision_shapes(self._ensure_mj(), self._model, self._data, owners)
 
-            wp.init()
-            self._warp_checked = bool(wp.is_cuda_available())
-        except Exception:
-            self._warp_checked = False
-        return self._warp_checked
-
-    def _build_warp_rayscene(self) -> None:
-        """Build/refresh the shared Warp `RayScene` from the compiled `MjModel` collision geoms."""
-        if self._model is None or self._data is None:
-            return
-        from ... import rayscene as rs
-
-        mj = self._ensure_mj()
-        robot_bodies: dict[str, set[int]] = {}
-        for ns in self._robots_meta:
-            own = set(self._robot_link_bodies.get(ns, {}).values())
-            root = self._robot_root_bodies.get(ns, -1)
-            if root >= 0:
-                own.add(root)
-            if own:
-                robot_bodies[ns] = own
-        static_parts, robot_specs = _mujoco_extract_warp_meshes(mj, self._model, self._data, robot_bodies)
-        try:
-            if self._rayscene is None:
-                self._rayscene = rs.RayScene(lambda msg, level="info": getattr(logger, level, logger.info)(msg))
-            self._rayscene.build_meshes(static_parts, robot_specs)
-            self._rayscene_dirty = False
-            self._step_counter += 1
-        except Exception as err:
-            logger.warning("mujoco: failed to build Warp RayScene (%s); falling back to CPU mj_multiRay", err)
-            self._rayscene = None
-            self._warp_checked = False
-
-    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: Any = None) -> np.ndarray | None:
-        """Cast `lidar`'s current scan rays (static, rolling Livox, or multi-origin `height_scanner`).
-
-        Uses the shared GPU Warp `RayScene` automatically when CUDA Warp is available, otherwise MuJoCo's native
-        CPU `mj_multiRay`/`mj_ray`. Honors `lidar.self_occlusion` identically on both paths.
-        """
-        if self._model is None or self._data is None:
-            return None
-        entry = self.sensor_entries(ns).get(name) or {}
-        pose = self.link_pose(ns, entry.get("frame"))
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: np.random.Generator) -> np.ndarray | None:
+        pose = self.link_pose(ns, self.instance(ns).sensor(name).get("frame"))
         if pose is None:
             return None
-        p, q = pose
-        if self._should_use_warp_lidar():
-            if self._rayscene is None or self._rayscene_dirty:
-                self._build_warp_rayscene()
-            if self._rayscene is not None and hasattr(lidar, "cast_on_rayscene"):
-                return lidar.cast_on_rayscene(self._rayscene, p, q, self._step_counter, rng=rng)
-        if hasattr(lidar, "next_cpu_rays"):
-            origins_local, dirs_local = lidar.next_cpu_rays(rng)
-            lidar.last_frame_q = q
+        ranges = self._lidars.ranges(lidar, *pose, self._steps, rng)
+        if ranges is not None:
+            return ranges
+        starts, dirs = lidar.world_rays(*pose, rng)
+        own = set() if lidar.self_occlusion else set(self._robots[ns].links.values())
+        exclude = next(iter(own)) if len(own) == 1 else -1
+        body_of = self._model.geom_bodyid
+        if starts.ndim == 1:
+            dist, geoms = self._multi_ray(starts, dirs, exclude, lidar.rmax)
+            starts = np.broadcast_to(starts, dirs.shape)
         else:
-            origins_local, dirs_local = None, lidar.dirs
+            mj, geom = self._ensure_mj(), np.zeros(1, dtype=np.int32)
+            dist, geoms = np.empty(len(dirs)), np.empty(len(dirs), dtype=np.int32)
+            for i, (start, d) in enumerate(zip(starts, dirs)):
+                dist[i] = mj.mj_ray(self._model, self._data, start, d, None, True, exclude, geom)
+                geoms[i] = geom[0]
+        if len(own) > 1:
+            for i in np.flatnonzero((dist >= 0) & np.isin(body_of[geoms], list(own))):
+                dist[i] = self._cast_through_own(starts[i], dirs[i], dist[i], int(body_of[geoms[i]]), own, lidar.rmax)
+        return np.where((dist < lidar.rmin) | (dist < 0) | (dist > lidar.rmax), np.inf, dist).astype(np.float32)
 
-        own = set(self._robot_link_bodies.get(ns, {}).values())
-        root = self._robot_root_bodies.get(ns, -1)
-        if root >= 0:
-            own.add(root)
-        self_occ = bool(getattr(lidar, "self_occlusion", False))
-        exclude_single = -1 if (self_occ or len(own) != 1) else next(iter(own))
-
-        if origins_local is None:
-            dirs = rotate_many(q, dirs_local)
-            dist, geomid = self._multi_ray(p, dirs, exclude_single, lidar.rmax)
-            if not self_occ and len(own) > 1:
-                body_of = np.asarray(self._model.geom_bodyid)
-                hit = geomid >= 0
-                self_hit = np.zeros(len(dist), dtype=bool)
-                self_hit[hit] = np.isin(body_of[geomid[hit]], list(own))
-                for i in np.flatnonzero(self_hit):
-                    dist[i] = self._cast_through_own(
-                        p, dirs[i], float(dist[i]), int(body_of[geomid[i]]), own, lidar.rmax
-                    )
-        else:
-            mj = self._ensure_mj()
-            q_align = align_quat(q, getattr(lidar, "align", "yaw"))
-            world_origins = np.ascontiguousarray(p + rotate_many(q_align, origins_local), dtype=np.float64)
-            world_dirs = np.ascontiguousarray(rotate_many(q_align, dirs_local), dtype=np.float64)
-            nray = len(world_dirs)
-            dist = np.full(nray, -1.0, dtype=np.float64)
-            body_of = np.asarray(self._model.geom_bodyid)
-            gid = np.zeros(1, dtype=np.int32)
-            for i in range(nray):
-                o_i, d_i = world_origins[i], world_dirs[i]
-                r = float(mj.mj_ray(self._model, self._data, o_i, d_i, None, True, exclude_single, gid))
-                if r < 0 or r > lidar.rmax:
-                    continue
-                if not self_occ and len(own) > 1 and int(body_of[gid[0]]) in own:
-                    r = self._cast_through_own(o_i, d_i, r, int(body_of[gid[0]]), own, lidar.rmax)
-                if 0 <= r <= lidar.rmax:
-                    dist[i] = r
-
-        ranges = np.where((dist < 0) | (dist < lidar.rmin) | (dist > lidar.rmax), np.inf, dist)
-        return ranges.astype(np.float32)
-
+    # -- pictures ----------------------------------------------------------------------------------
     def _renderer(self, width: int, height: int, depth: bool) -> Any:
-        assert self._model is not None
-        key = (int(width), int(height), bool(depth))
+        key = (width, height, depth)
         renderer = self._renderers.get(key)
         if renderer is None:
-            mj = self._ensure_mj()
-            if key[0] > self._model.vis.global_.offwidth:
-                self._model.vis.global_.offwidth = key[0]
-            if key[1] > self._model.vis.global_.offheight:
-                self._model.vis.global_.offheight = key[1]
-            renderer = mj.Renderer(self._model, height=key[1], width=key[0])
+            size = self._model.vis.global_
+            size.offwidth, size.offheight = max(size.offwidth, width), max(size.offheight, height)
+            renderer = self._ensure_mj().Renderer(self._model, height=height, width=width)
             if depth:
                 renderer.enable_depth_rendering()
             self._renderers[key] = renderer
         return renderer
 
-    def _render(self, view_spec: dict[str, Any], width: int, height: int, depth: bool) -> np.ndarray | None:
-        if self._model is None or self._data is None:
-            return None
-        mj = self._ensure_mj()
+    def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         pose = resolve_view_pose(self, view_spec)
         if pose is None:
             return None
-        eye, target, _ = pose
-        renderer = self._renderer(width, height, depth)
-
+        eye, target, _ = pose  # MuJoCo's free camera is always upright
+        mj = self._ensure_mj()
         cam = mj.MjvCamera()
         cam.type = mj.mjtCamera.mjCAMERA_FREE
-        diff = eye - target
-        dist = float(np.linalg.norm(diff))
+        x, y, z = eye - target
         cam.lookat[:] = target
-        cam.distance = max(dist, 0.05)
-        horiz = math.hypot(float(diff[0]), float(diff[1]))
-        cam.azimuth = math.degrees(math.atan2(-float(diff[1]), -float(diff[0])))
-        cam.elevation = -math.degrees(math.atan2(float(diff[2]), max(horiz, 1e-6)))
-
-        # fovy is the model's (global) vertical fov: set it for every render, as fw's fov is horizontal
+        cam.distance = max(math.hypot(x, y, z), 0.05)
+        cam.azimuth = math.degrees(math.atan2(-y, -x))
+        cam.elevation = -math.degrees(math.atan2(z, max(math.hypot(x, y), 1e-6)))
+        # A free camera's field of view is the model's, and vertical; fw's is horizontal
         fov = view_spec.get("fov")
-        fovy = vertical_fov(float(fov), int(width), int(height)) if fov is not None else self._default_fovy
-        self._model.vis.global_.fovy = fovy
-
+        self._model.vis.global_.fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
+        renderer = self._renderer(width, height, depth=False)
         renderer.update_scene(self._data, camera=cam)
-        return np.asarray(renderer.render())
-
-    def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
-        img = self._render(view_spec, width, height, depth=False)
-        return None if img is None else ViewFrame(rgb=img.astype(np.uint8, copy=False), t_ns=t_ns)
+        return ViewFrame(rgb=renderer.render(), t_ns=t_ns)
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
-        kind = entry["kind"]
-        if kind not in ("camera", "depth") or self._model is None or self._data is None:
+        mj, m = self._ensure_mj(), self._model
+        camera = int(mj.mj_name2id(m, mj.mjtObj.mjOBJ_CAMERA, sensor_camera_name(ns, name)))
+        if camera < 0:
             return None
-        mj = self._ensure_mj()
-        cam_id = mj.mj_name2id(self._model, mj.mjtObj.mjOBJ_CAMERA, sensor_camera_name(ns, name))
-        if cam_id < 0:
-            return None
-        w, h = int(self._model.cam_resolution[cam_id][0]), int(self._model.cam_resolution[cam_id][1])
-        renderer = self._renderer(w, h, depth=kind == "depth")
-        renderer.update_scene(self._data, camera=int(cam_id))
-        img = np.asarray(renderer.render())
-        if kind == "camera":
-            return SensorFrame("camera", img.astype(np.uint8, copy=False), t_ns)
-        far = float(self._model.stat.extent) * float(self._model.vis.map.zfar)
-        d = np.asarray(img, dtype=np.float32)
-        d = np.where((d <= 0) | (d >= 0.999 * far), np.inf, d).astype(np.float32)
-        return SensorFrame("depth", d, t_ns)
+        w, h = (int(x) for x in m.cam_resolution[camera])
+        renderer = self._renderer(w, h, depth=entry["kind"] == "depth")
+        renderer.update_scene(self._data, camera=camera)
+        img = renderer.render()
+        if entry["kind"] == "camera":
+            return SensorFrame("camera", img, t_ns)
+        far = float(m.stat.extent) * float(m.vis.map.zfar)
+        return SensorFrame("depth", np.where((img <= 0) | (img >= 0.999 * far), np.inf, img).astype(np.float32), t_ns)
 
 
-def _mujoco_geom_shape(mj: Any, m: Any, gid: int) -> tuple[np.ndarray, np.ndarray] | None:
-    """Convert one MuJoCo geom into `(vertices, triangles)` in the geom's own local frame."""
-    from ... import rayscene as rs
-
-    gtype = int(m.geom_type[gid])
-    sz = m.geom_size[gid]
-    if gtype == int(mj.mjtGeom.mjGEOM_PLANE):
-        hx = float(sz[0]) if float(sz[0]) > 0.0 else rs.PLANE_HALF
-        hy = float(sz[1]) if float(sz[1]) > 0.0 else rs.PLANE_HALF
-        v = np.array([[-hx, -hy, 0.0], [hx, -hy, 0.0], [hx, hy, 0.0], [-hx, hy, 0.0]], dtype=float)
-        return v, np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
-    if gtype == int(mj.mjtGeom.mjGEOM_SPHERE):
-        return rs.sphere(float(sz[0]))
-    if gtype == int(mj.mjtGeom.mjGEOM_CAPSULE):
-        return rs.capsule(float(sz[0]), float(2.0 * sz[1]), "Z")
-    if gtype == int(mj.mjtGeom.mjGEOM_ELLIPSOID):
+def _geom_shape(mj: Any, m: Any, geom: int) -> tuple[np.ndarray, np.ndarray] | None:
+    """A geom's (vertices, triangles) in its own frame; None: a type the lidars do not see."""
+    kind, types = int(m.geom_type[geom]), mj.mjtGeom
+    x, y, z = (float(s) for s in m.geom_size[geom])
+    if kind == types.mjGEOM_PLANE:
+        v, t = rs.plane(half=1.0)
+        return v * (x or rs.PLANE_HALF, y or rs.PLANE_HALF, 1.0), t  # a size of 0: endless
+    if kind == types.mjGEOM_SPHERE:
+        return rs.sphere(x)
+    if kind == types.mjGEOM_CAPSULE:
+        return rs.capsule(x, 2 * y)
+    if kind == types.mjGEOM_ELLIPSOID:
         v, t = rs.sphere(1.0)
-        return v * np.array([float(sz[0]), float(sz[1]), float(sz[2])], dtype=float), t
-    if gtype == int(mj.mjtGeom.mjGEOM_CYLINDER):
-        return rs.cylinder(float(sz[0]), float(2.0 * sz[1]), "Z")
-    if gtype == int(mj.mjtGeom.mjGEOM_BOX):
-        return rs.box((float(sz[0]), float(sz[1]), float(sz[2])))
-    if gtype == int(mj.mjtGeom.mjGEOM_MESH):
-        mid = int(m.geom_dataid[gid])
-        if mid < 0:
-            return None
-        vadr, vnum = int(m.mesh_vertadr[mid]), int(m.mesh_vertnum[mid])
-        fadr, fnum = int(m.mesh_faceadr[mid]), int(m.mesh_facenum[mid])
-        if vnum <= 0 or fnum <= 0:
-            return None
-        v = np.asarray(m.mesh_vert[vadr : vadr + vnum], dtype=float).reshape(-1, 3).copy()
-        t = np.asarray(m.mesh_face[fadr : fadr + fnum], dtype=np.int32).reshape(-1, 3).copy()
-        return v, t
+        return v * (x, y, z), t
+    if kind == types.mjGEOM_CYLINDER:
+        return rs.cylinder(x, 2 * y)
+    if kind == types.mjGEOM_BOX:
+        return rs.box((x, y, z))
+    if kind == types.mjGEOM_MESH:
+        mesh = int(m.geom_dataid[geom])
+        v0, f0 = int(m.mesh_vertadr[mesh]), int(m.mesh_faceadr[mesh])
+        v, t = m.mesh_vert[v0 : v0 + m.mesh_vertnum[mesh]], m.mesh_face[f0 : f0 + m.mesh_facenum[mesh]]
+        return np.array(v, dtype=float), np.array(t)
     return None
 
 
-def _mujoco_extract_warp_meshes(
-    mj: Any,
-    m: Any,
-    d: Any,
-    robot_bodies: dict[str, set[int]],
-) -> tuple[list[tuple[np.ndarray, np.ndarray]], dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Any]]]:
-    """Extract `(static_parts, robot_specs)` from a compiled `MjModel`/`MjData` for `rayscene.RayScene.build_meshes`."""
-    body_to_ns: dict[int, str] = {}
-    for ns, bids in robot_bodies.items():
-        for bid in bids:
-            body_to_ns[int(bid)] = ns
-
-    static_parts: list[tuple[np.ndarray, np.ndarray]] = []
-    dyn_groups: dict[str, list[tuple[np.ndarray, np.ndarray, int]]] = {}
-    dyn_body_lists: dict[str, list[int]] = {}
-    dyn_body_index: dict[str, dict[int, int]] = {}
-
-    for gid in range(int(m.ngeom)):
-        if int(m.geom_contype[gid]) == 0 and int(m.geom_conaffinity[gid]) == 0:
-            continue
-        shape = _mujoco_geom_shape(mj, m, gid)
+def _collision_shapes(
+    mj: Any, m: Any, d: Any, owners: dict[int, str]
+) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
+    """The model's collision geoms as RayScene.build takes them. `owners`: the robot each body is of, by body; what else
+    moves goes under a name no robot can have."""
+    static: list[tuple[np.ndarray, np.ndarray]] = []
+    parts: dict[str, list[tuple[np.ndarray, np.ndarray, int]]] = {}
+    bodies: dict[str, list[int]] = {}  # those of each owner's links
+    for geom in range(m.ngeom):
+        shape = _geom_shape(mj, m, geom) if m.geom_contype[geom] or m.geom_conaffinity[geom] else None
         if shape is None:
             continue
         v, t = shape
-        bid = int(m.geom_bodyid[gid])
-        owner = body_to_ns.get(bid)
-        if owner is None and int(m.body_weldid[bid]) == 0:
-            # Static geom rigidly attached to world: bake into single world-frame static BVH
-            gpos = np.asarray(d.geom_xpos[gid], dtype=float)
-            gmat = np.asarray(d.geom_xmat[gid], dtype=float).reshape(3, 3)
-            static_parts.append((v @ gmat.T + gpos, t))
+        body = int(m.geom_bodyid[geom])
+        if body not in owners and m.body_weldid[body] == 0:  # fixed to the world
+            static.append((v @ d.geom_xmat[geom].reshape(3, 3).T + d.geom_xpos[geom], t))
             continue
-        group_key = owner if owner is not None else "__dyn_objects"
-        bidx_map = dyn_body_index.setdefault(group_key, {})
-        blist = dyn_body_lists.setdefault(group_key, [])
-        if bid not in bidx_map:
-            bidx_map[bid] = len(blist)
-            blist.append(bid)
-        li = bidx_map[bid]
-        gpos_local = np.asarray(m.geom_pos[gid], dtype=float)
-        gquat_xyzw = quat_wxyz_to_xyzw(m.geom_quat[gid])
-        v_body = rotate_many(gquat_xyzw, v) + gpos_local
-        dyn_groups.setdefault(group_key, []).append((v_body, t, li))
+        owner = owners.get(body, "/objects")
+        links = bodies.setdefault(owner, [])
+        if body not in links:
+            links.append(body)
+        in_body = rotate_many(quat_wxyz_to_xyzw(m.geom_quat[geom]), v) + m.geom_pos[geom]
+        parts.setdefault(owner, []).append((in_body, t, links.index(body)))
 
-    robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Any]] = {}
-    for key, parts in dyn_groups.items():
-        bids_arr = np.asarray(dyn_body_lists[key], dtype=np.int64)
+    def poses(links: list[int]) -> np.ndarray:
+        return np.concatenate([d.xpos[links], d.xquat[links][:, [1, 2, 3, 0]]], axis=1).astype(np.float32)
 
-        def _get_tf(_data: Any = d, _bids: np.ndarray = bids_arr) -> np.ndarray:
-            pos = np.asarray(_data.xpos[_bids], dtype=np.float32)
-            qw = np.asarray(_data.xquat[_bids], dtype=np.float32)
-            qxyzw = np.stack([qw[:, 1], qw[:, 2], qw[:, 3], qw[:, 0]], axis=1)
-            return np.ascontiguousarray(np.concatenate([pos, qxyzw], axis=1), dtype=np.float32)
-
-        robot_specs[key] = (parts, _get_tf)
-    return static_parts, robot_specs
+    return static, {owner: (p, partial(poses, bodies[owner])) for owner, p in parts.items()}

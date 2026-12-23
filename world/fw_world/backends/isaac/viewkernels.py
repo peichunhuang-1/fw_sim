@@ -1,5 +1,5 @@
-"""views' warp kernels (imported only when a view opens: warp is in Isaac, not in the tests' image). Each writes a
-BGRA frame for the RTSP server (omni.kit.livestream.rtsp takes BGRA8 on the GPU), `s` times the source's size."""
+"""The kernels that make a view's frame, on the GPU: BGRA, as the RTSP server takes it (omni.kit.livestream.rtsp), each
+of the source's pixels `s` x `s`."""
 
 from typing import Any
 
@@ -9,7 +9,7 @@ import warp as wp  # pyright: ignore[reportMissingImports]
 
 @wp.kernel
 def rgba(src: wp.array3d(dtype=wp.uint8), dst: wp.array3d(dtype=wp.uint8), s: int):
-    """An RGBA (or RGB) image, each pixel s x s."""
+    """An RGB or RGBA image."""
     i, j = wp.tid()
     y = i // s
     x = j // s
@@ -52,21 +52,13 @@ def fill(dst: wp.array3d(dtype=wp.uint8), b: wp.uint8, g: wp.uint8, r: wp.uint8)
 
 
 def warm_up(device: Any) -> None:
-    """Compile the kernels now (warp compiles at a kernel's first launch), not at a view's first frame."""
+    """Compile them now (warp does at a kernel's first launch; it keeps them on disk), not at a view's first frame."""
+    image = wp.zeros((2, 2, 4), dtype=wp.uint8, device=device)
     out = wp.zeros((2, 2, 4), dtype=wp.uint8, device=device)
-    wp.launch(rgba, dim=(2, 2), device=device, inputs=[wp.zeros((2, 2, 4), dtype=wp.uint8, device=device), out, 1])
-    wp.launch(
-        depth,
-        dim=(2, 2),
-        device=device,
-        inputs=[
-            wp.zeros((2, 2), dtype=wp.float32, device=device),
-            wp.zeros((256, 3), dtype=wp.uint8, device=device),
-            out,
-            1,
-            1.0,
-        ],
-    )
+    metres = wp.zeros((2, 2), dtype=wp.float32, device=device)
+    colours = wp.zeros((256, 3), dtype=wp.uint8, device=device)
+    wp.launch(rgba, dim=(2, 2), device=device, inputs=[image, out, 1])
+    wp.launch(depth, dim=(2, 2), device=device, inputs=[metres, colours, out, 1, 1.0])
     wp.launch(fill, dim=(2, 2), device=device, inputs=[out, wp.uint8(0), wp.uint8(0), wp.uint8(0)])
     wp.synchronize_device(device)
 

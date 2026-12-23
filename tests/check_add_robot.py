@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Adding a robot to a world leaves the robots already there where they are (plan S2 to-do), from outside.
+"""Adding a robot to a world leaves the robots already there where they are, from outside.
 
     python3 tests/check_add_robot.py [--port 47812] [--ns r1] [--robot-yaml /robots/rover/robot.yaml]
 
 With r1 in the world (tests/test_world.sh rover), this drives r1's base 0.3 m/s for 2 s of world time, stops it,
 then adds a static box 2 m away, places a second rover (r9, 1 m to the side) and removes it again. The world changes
-only while paused (plan 2026-11-28-plan-viewer-and-world-folder.md, W9), so each of the three is made paused and the
-world resumed. It expects r9 to be built in full (at the first physics step after the resume), and r1 not to move at
-any of the three (it jumped back to where it was placed while omni.physx.fabric did not track a robot added mid-run,
-and a robot added while paused loaded the physics again: the plans).
+only while paused, so each of the three is made paused and the world resumed. It expects r9 to be built in full (at the
+first physics step after the resume), and r1 not to move at any of the three (it jumped back to where it was placed
+while omni.physx.fabric did not track a robot added mid-run, and when a robot added while paused loaded the physics
+again).
 Exit status 0 when everything holds.
 """
 
@@ -97,12 +97,11 @@ def main():
         finally:
             request(a.port, "resume")
 
-    refused = request(a.port, "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[0, 0, 0])
+    box = {"box": [0.2, 0.2, 0.2], "position": [before[0] - 2.0, before[1] - 2.0, 0.1]}
+    refused = request(a.port, "upsert_object", name="check_add_robot", spec=box)
     if refused.get("ok") or "paused" not in str(refused.get("error")):
         problems.append(f"a change while the world runs was not refused: {refused}")
-    r = paused(
-        "add_box", name="check_add_robot", size=[0.2, 0.2, 0.2], position=[before[0] - 2.0, before[1] - 2.0, 0.1]
-    )
+    r = paused("upsert_object", name="check_add_robot", spec=box)
     if not r.get("ok"):
         problems.append(f"add a box: {r.get('error')}")
     jumped("adding a box")

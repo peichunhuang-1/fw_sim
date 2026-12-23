@@ -3,11 +3,11 @@
 # ROS_DOMAIN_ID 78 (override with FW_SIM_TEST_DOMAIN), RMW Cyclone DDS (FW_SIM_TEST_RMW), its views' RTSP ports from 47830 (the user's world: 47820). Same image, caches and arguments as the
 # extension's world (extension/src/docker.ts runArgs).
 #
-#   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world.main), wait until it answers
+#   tests/test_world.sh start [--rtf 1 ...]   start it (extra args go to fw_world), wait until it answers
 #   tests/test_world.sh rover [ns]            place the rover from /robots/rover (default ns r1): the world changes
 #                                             only while paused, so it pauses, places it, and resumes
 #
-# The world it builds (fw_world.main's FW_SIM_WORLD, the JSON the extension makes of world.yaml): FW_SIM_TEST_WORLD, a
+# The world it builds (FW_SIM_WORLD, the JSON the extension makes of world.yaml): FW_SIM_TEST_WORLD, a
 # JSON file, default tests/fixtures/world.json (a ground, a light, no robots).
 #   tests/test_world.sh stop                  remove the container
 #   tests/test_world.sh logs                  follow its log
@@ -50,7 +50,7 @@ start)
             -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
             "${FASTDDS[@]}" -e OMNICLIENT_HUB_MODE=disabled \
             -e FW_SIM_WORLD="$(cat "$WORLD")" \
-            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world.main --port $PORT --view-port 47830 "$@" >/dev/null
+            --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world --backend isaac --port $PORT --view-port 47830 "$@" >/dev/null
         for _ in $(seq 300); do
             ctl status >/dev/null 2>&1 && { echo "$NAME up (port $PORT, ROS_DOMAIN_ID $DOMAIN)"; exit 0; }
             [ "$(docker inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = true ] || break

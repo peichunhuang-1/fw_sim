@@ -55,7 +55,7 @@ test("ensurePausedForEdit: no-op when world is stopped or already paused", async
   assert.equal(warnings.length, 0);
 });
 
-test("syncWorldToRunning: adds, updates, and removes boxes and robots", async () => {
+test("syncWorldToRunning: adds, updates, and removes objects and robots", async () => {
   const requests: Array<{ cmd: string; fields: Record<string, unknown> }> = [];
   const placed: Array<{ ns: string; robot: string }> = [];
   const instances: InstanceSummary[] = [
@@ -116,13 +116,13 @@ test("syncWorldToRunning: adds, updates, and removes boxes and robots", async ()
 
   assert.deepEqual(
     requests.map((r) => r.cmd),
-    ["status", "remove_box", "add_box", "remove_instance", "remove_instance"],
+    ["status", "remove_object", "upsert_object", "remove_instance", "remove_instance"],
   );
   assert.deepEqual(placed, [
     { ns: "r1", robot: "rover" },
     { ns: "r2", robot: "rover" },
   ]);
-  assert.ok(lines.some((l) => l.includes("box old_box removed")));
+  assert.ok(lines.some((l) => l.includes("object old_box removed")));
   assert.ok(lines.some((l) => l.includes("box wall at")));
   assert.ok(lines.some((l) => l.includes("r1 removed (placed again below)")));
   assert.ok(lines.some((l) => l.includes("r_old removed")));

@@ -26,6 +26,10 @@ WORLDC = ROOT / "world" / "fw_world" / "authoring" / "worldc.cjs"
 HAS_WORLDC = WORLDC.exists() and shutil.which("node") is not None
 FIXTURES = ROOT / "tests" / "fixtures" / "assets"
 
+if HAS_MUJOCO:
+    from fw_world.backends.base import configure_headless_gl
+
+    configure_headless_gl("MUJOCO_GL")  # mujoco takes its OpenGL from it when it is first imported, here or elsewhere
 if HAS_AUTHORING:
     import numpy as np
     import trimesh

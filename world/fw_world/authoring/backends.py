@@ -6,21 +6,13 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
+from ..backends import BACKENDS
+
 
 def capability_table() -> dict[str, dict[str, Any]]:
-    from ..core.interfaces import BackendCapabilities
-
-    out: dict[str, dict[str, Any]] = {}
-    sources = {
-        "isaac": ("..backends.isaac.backend", "ISAAC_CAPABILITIES"),
-        "mujoco": ("..backends.mujoco.backend", "MUJOCO_CAPABILITIES"),
-        "genesis": ("..backends.genesis.backend", "GENESIS_CAPABILITIES"),
-        "mock": ("..backends.mock.backend", "MOCK_CAPABILITIES"),
+    return {
+        name: importlib.import_module(f"..backends.{name}", __package__).CAPABILITIES.assets_dict() for name in BACKENDS
     }
-    for name, (mod, attr) in sources.items():
-        caps: BackendCapabilities = getattr(importlib.import_module(mod, __package__), attr)
-        out[name] = caps.assets_dict()
-    return out
 
 
 def markdown() -> str:

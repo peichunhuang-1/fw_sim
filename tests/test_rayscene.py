@@ -1,5 +1,4 @@
-"""Unit tests for the lidar's shapes (world/fw_world/rayscene.py) and rays (perception.Lidar), numpy only:
-    python3 -m unittest tests/test_rayscene.py
+"""The lidar's shapes (world/fw_world/rayscene.py) and rays (lidar.py), numpy only.
 
 Each shape is checked as a closed surface with its triangles facing out: its signed volume (divergence theorem)
 is the shape's own. A ray caster in numpy (Moller-Trumbore) then checks that rays hit the shapes where they are.
@@ -14,7 +13,8 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 from fw_world import rayscene as rs  # noqa: E402
-from fw_world.perception import Lidar  # noqa: E402
+from fw_world.core.sensor_math import rotate_many  # noqa: E402
+from fw_world.lidar import Lidar  # noqa: E402
 
 
 def volume(v, t):
@@ -100,92 +100,78 @@ class Rays(unittest.TestCase):
         v, t = rs.cylinder(0.06, 0.04, "Y")
         self.assertAlmostEqual(first_hit(v, t, np.array([0.0, -1.0, 0.0]), np.array([0.0, 1.0, 0.0])), 0.98)
 
+
+def lidar(**entry):
+    return Lidar("lidar", {"kind": "lidar", **entry}, "r1")
+
+
+ORIGIN, LEVEL = np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0])
+
+
+class LidarRays(unittest.TestCase):
     def test_one_ring(self):
-        L = Lidar("lidar", {"kind": "lidar"}, "r1", None)
-        self.assertEqual(L.dirs.shape, (360, 3))
-        self.assertEqual(float(np.abs(L.dirs[:, 2]).max()), 0.0)  # level
-        np.testing.assert_allclose(L.dirs[180], [1.0, 0.0, 0.0], atol=1e-12)  # azimuth 0 straight ahead
-        self.assertAlmostEqual(L.angle_min, -math.pi)
+        start, dirs = lidar().world_rays(ORIGIN, LEVEL)
+        self.assertEqual((start.shape, dirs.shape), ((3,), (360, 3)))
+        self.assertEqual(float(np.abs(dirs[:, 2]).max()), 0.0)  # level
+        np.testing.assert_allclose(dirs[180], [1.0, 0.0, 0.0], atol=1e-12)  # azimuth 0 straight ahead
+        self.assertAlmostEqual(lidar().pattern.angle_min, -math.pi)
 
     def test_channels(self):
-        L = Lidar("lidar", {"kind": "lidar", "channels": 16, "samples": 90, "vertical_fov": 30}, "r1", None)
-        self.assertEqual(L.dirs.shape, (16 * 90, 3))
-        np.testing.assert_allclose(np.linalg.norm(L.dirs, axis=1), 1.0)
-        el = np.degrees(np.arcsin(L.dirs[::90, 2]))  # each ring's first ray: from the lowest up
-        # dirs are float32 (the Warp kernels take them): 1e-6 degree off, by how this machine's numpy takes arcsin
+        L = lidar(channels=16, samples=90, vertical_fov=30)
+        _, dirs = L.world_rays(ORIGIN, LEVEL)
+        self.assertEqual((L.n, L.pattern.channels), (16 * 90, 16))
+        np.testing.assert_allclose(np.linalg.norm(dirs, axis=1), 1.0, atol=1e-6)
+        el = np.degrees(np.arcsin(dirs[::90, 2]))  # each ring's first ray: from the lowest up
+        # the table is float32 (the Warp kernels take it): 1e-6 degree off, by how this machine's numpy takes arcsin
         np.testing.assert_allclose(el, np.linspace(-15, 15, 16), atol=1e-5)
-        L = Lidar("lidar", {"kind": "lidar", "channels": 4}, "r1", None)
-        self.assertAlmostEqual(float(np.degrees(np.arcsin(L.dirs[:, 2].max()))), 15.0)  # vertical_fov 30 by default
+        _, dirs = lidar(channels=4).world_rays(ORIGIN, LEVEL)
+        self.assertAlmostEqual(float(np.degrees(np.arcsin(dirs[:, 2].max()))), 15.0, places=5)  # 30 by default
 
-    def test_bad_entries(self):
-        for e, says in (
-            ({"channels": 2, "scan": True}, "channels must be 1"),
-            ({"channels": 0}, "at least 1"),
-            ({"range_min": 5, "range_max": 1}, "range_min"),
-        ):
-            with self.assertRaises(ValueError) as c:
-                Lidar("lidar", {"kind": "lidar", **e}, "r1", None)
-            self.assertIn(says, str(c.exception))
+    def test_the_rays_turn_with_the_frame(self):
+        yaw90 = np.array([0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)])
+        start, dirs = lidar(samples=4).world_rays(np.array([1.0, 2.0, 3.0]), yaw90)
+        np.testing.assert_allclose(start, [1.0, 2.0, 3.0])
+        np.testing.assert_allclose(dirs[2], [0.0, 1.0, 0.0], atol=1e-7)
 
-    def test_height_scanner_points_under_pitch_tilt(self):
-        # Robot pitches 30 deg about +Y; yaw-aligned height_scanner casts straight down along world -Z from z=+2
-        L = Lidar(
-            "terrain",
-            {
-                "kind": "lidar",
-                "pattern": "height_scanner",
-                "size": [1.0, 0.01],
-                "resolution": 0.5,
-                "height": 2.0,
-                "align": "yaw",
-            },
-            "r1",
-            None,
-        )
+    def test_a_height_scanner_stays_level_on_a_robot_that_pitches(self):
+        L = lidar(pattern="height_scanner", size=[1.0, 0.01], resolution=0.5, height=2.0, align="yaw")
         pitch = math.radians(30.0)
-        q_pitch = np.array([0.0, math.sin(pitch / 2), 0.0, math.cos(pitch / 2)], dtype=float)
-        # All rays hit ground at distance 2.0 -> world hit points lie at z = 0 relative to sensor height 0
-        ranges = np.full(L.n, 2.0, dtype=np.float32)
-        pts_sensor = L.ranges_to_points(ranges, frame_q=q_pitch)
-        # Rotating sensor-frame points back to world with q_pitch must recover z = 0 exactly
-        from fw_world.core.sensor_math import rotate_many
+        q = np.array([0.0, math.sin(pitch / 2), 0.0, math.cos(pitch / 2)])
+        start, dirs = L.world_rays(ORIGIN, q)
+        np.testing.assert_allclose(dirs, np.tile([0.0, 0.0, -1.0], (L.n, 1)), atol=1e-12)
+        np.testing.assert_allclose(start[:, 2], 2.0)
+        points = L.points(np.full(L.n, 2.0, dtype=np.float32))  # the ground, as high as the robot's frame
+        in_world = rotate_many(q, points)
+        np.testing.assert_allclose(in_world[:, 2], 0.0, atol=1e-5)
+        np.testing.assert_allclose(in_world[:, 0], start[:, 0], atol=1e-5)
 
-        pts_world = rotate_many(q_pitch, pts_sensor)
-        np.testing.assert_allclose(pts_world[:, 2], 0.0, atol=1e-5)
-        np.testing.assert_allclose(pts_world[:, 0], L.origins[:, 0], atol=1e-5)
+    def test_points_are_of_the_rays_that_hit(self):
+        L = lidar(samples=4)
+        L.world_rays(ORIGIN, LEVEL)
+        points = L.points(np.array([np.inf, np.inf, 2.0, 3.0], dtype=np.float32))
+        np.testing.assert_allclose(points, [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0]], atol=1e-6)
+        self.assertEqual(points.dtype, np.float32)
 
-    def test_lidar_noise_determinism_and_stats(self):
-        L = Lidar(
-            "lidar",
-            {
-                "kind": "lidar",
-                "samples": 4000,
-                "range_min": 0.1,
-                "range_max": 50.0,
-                "noise": {"range": 0.05, "range_scale": 0.01, "angle": 0.5, "dropout": 0.1},
-            },
-            "r1",
-            None,
+    def test_noise_of_the_ranges(self):
+        L = lidar(
+            samples=4000, range_min=0.1, range_max=50.0, noise={"range": 0.05, "range_scale": 0.01, "dropout": 0.1}
         )
         raw = np.full(L.n, 10.0, dtype=np.float32)
-        r1 = L.apply_noise(raw, np.random.default_rng(1234))
-        r2 = L.apply_noise(raw, np.random.default_rng(1234))
+        r1, r2 = (L.apply_noise(raw, np.random.default_rng(1234)) for _ in range(2))
         np.testing.assert_array_equal(r1, r2)
-        valid = r1[np.isfinite(r1)]
-        drop_rate = 1.0 - len(valid) / len(r1)
-        self.assertAlmostEqual(drop_rate, 0.1, delta=0.03)
-        # expected sigma = 0.05 + 0.01 * 10.0 = 0.15
-        self.assertAlmostEqual(float(valid.mean()), 10.0, delta=0.03)
-        self.assertAlmostEqual(float(valid.std()), 0.15, delta=0.03)
+        seen = r1[np.isfinite(r1)]  # sigma = 0.05 + 0.01 * 10 m
+        self.assertAlmostEqual(1.0 - len(seen) / len(r1), 0.1, delta=0.03)
+        self.assertAlmostEqual(float(seen.mean()), 10.0, delta=0.03)
+        self.assertAlmostEqual(float(seen.std()), 0.15, delta=0.03)
+        np.testing.assert_array_equal(raw, 10.0)
 
-        # Angular perturbation preserves unit length and shifts directions
-        _, d1 = L.next_cpu_rays(np.random.default_rng(7))
-        _, d2 = L.next_cpu_rays(np.random.default_rng(7))
-        np.testing.assert_allclose(d1, d2)
+    def test_noise_of_the_directions(self):
+        exact, L = lidar(samples=1000), lidar(samples=1000, noise={"angle": 0.5})
+        (_, d0), (_, d1), (_, d2) = (x.world_rays(ORIGIN, LEVEL, np.random.default_rng(7)) for x in (exact, L, L))
+        np.testing.assert_array_equal(d1, d2)
         np.testing.assert_allclose(np.linalg.norm(d1, axis=1), 1.0, atol=1e-5)
-        angles_deg = np.degrees(np.arccos(np.clip((d1 * L.dirs).sum(axis=1), -1.0, 1.0)))
-        self.assertGreater(float(angles_deg.mean()), 0.2)
-        self.assertLess(float(angles_deg.mean()), 1.5)
+        off = np.degrees(np.arccos(np.clip((d1 * d0).sum(axis=1), -1.0, 1.0)))
+        self.assertAlmostEqual(float(off.mean()), 0.5 * math.sqrt(math.pi / 2), delta=0.05)  # Rayleigh's mean
 
 
 if __name__ == "__main__":

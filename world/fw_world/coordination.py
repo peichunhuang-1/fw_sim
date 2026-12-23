@@ -1,18 +1,18 @@
-"""Waiting for fw: reset (P2) and, later, lockstep (P3). Pure Python, no Isaac, no ROS.
+"""Waiting for fw: what a reset and a lockstep step wait for (sim-protocol.md). No Isaac, no ROS.
 
-reset (sim-protocol.md "reset and start"; fw's tools/fw_sim_mock.py begin_reset / finish_reset_if_ready):
-  1. the world stops stepping and publishes {"op": "reset", "epoch": e}, e the new epoch; in lockstep also
-     "sent": what it published on each topic in the ending epoch, which the boxes wait for before they are ready
-  2. each taking-part box stops and answers {"op": "ready", "launch", "box", "epoch": e}; in
-     lockstep also "cmds": the commands it sent world-ward in the ending epoch, its stop values included,
-     and "links" as in done; it says ready again when more arrives over a link
-  3. the world waits for every box's ready and (lockstep, rule 9) for those commands and links to have arrived,
-     up to a timeout (10 s), then resets the scene and the clock and publishes {"op": "start", "epoch": e}
+A reset:
+  1. the world stops stepping and publishes {"op": "reset", "epoch": e}, e the new epoch; in lockstep also "sent": what
+     it published on each topic in the ending epoch, which the boxes wait for before they are ready
+  2. each taking-part box stops and answers {"op": "ready", "launch", "box", "epoch": e}; in lockstep also "cmds": the
+     commands it sent world-ward in the ending epoch, its stop values included, and "links" as in done; it says ready
+     again when more arrives over a link
+  3. the world waits for every box's ready and (lockstep) for those commands and links to have arrived, up to a
+     timeout, then resets the scene and the clock and publishes {"op": "start", "epoch": e}
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 WAITING_AFTER_S = 1.0  # a step that takes longer is told to the person (LockstepGate.waiting_for)
@@ -68,8 +68,8 @@ class ResetWait:
         now: float,
         link_offset: dict[tuple[Any, Any], int] | None = None,
     ) -> tuple[bool, list[str]]:
-        """participants: the (launch, box) taking part; received: {topic: commands arrived this epoch,
-        offsets (lockstep rule 8) included}; link_offset: LockstepGate's. Returns (finished, log lines): finished
+        """participants: the (launch, box) taking part; received: {topic: commands arrived this epoch, those
+        LockstepGate counts as arrived included}; link_offset: LockstepGate's. Returns (finished, log lines): finished
         when every box is ready and what it sent arrived, or the timeout passed (then the lines say what was missing,
         and link_offset counts what a link lost as arrived: links count on into the new epoch)."""
         boxes = set(participants)
@@ -102,15 +102,17 @@ class ResetWait:
 
 
 class LockstepGate:
-    """lockstep (sim-protocol.md "lockstep", the plan's rules 1-9; mock: lockstep_blockers, advance_lockstep).
+    """When a lockstep world may step again.
 
-    After the world publishes step k (data, /clock, then {"op": "step", "k", "t_ns", "sent"}), it steps
-    again only when every taking-part box has answered done for k, every link between boxes has its
-    receiver's count >= its sender's (rule 3: "not less"), and every command topic has arrived at the
-    world >= the boxes' cmds. When all boxes are done but a link or command is still short after
-    `timeout` (2 s), the world steps on, reports what was lost, and from then on counts that shortfall
-    as arrived (rule 8): links keep their offset across a reset (their counts run since the box started),
-    commands drop theirs at a reset (they count per epoch).
+    After the world publishes step k (data, /clock, then {"op": "step", "k", "t_ns", "sent"}), it steps again only when
+    every box of every launch has answered done for k, every link between boxes has its receiver's count at least its
+    sender's, and every command the boxes sent has arrived. A box is waited for without end: one that is gone is dropped
+    when its node leaves the ROS graph. When only links or commands are still short `timeout` after the last done, the
+    world steps on, says what was lost, and from then on counts it as arrived: links keep that offset across a reset
+    (their counts run since the box started), commands drop theirs (they count per epoch).
+
+    Step 1 carries an epoch's first data, and what a publisher sends before DDS matched it with a subscription is lost
+    to that subscription: before it, the world also waits, as long at most, until its publishers matched the boxes'.
     """
 
     def __init__(self, timeout: float = 2.0) -> None:
@@ -118,18 +120,26 @@ class LockstepGate:
         self.dones: dict[tuple[Any, Any], dict[str, Any]] = {}  # (launch, box) -> its last done for this epoch
         self.link_offset: dict[tuple[Any, Any], int] = {}  # (launch, link) -> messages counted as arrived
         self.cmd_offset: dict[str, int] = {}  # topic -> commands counted as arrived
-        self.waited_since = 0.0
+        self.waited_since = 0.0  # when the step was published
+        self.done_since: float | None = None  # since when every box has answered it
         self.lost_seen: dict[tuple[Any, Any], Any] = {}
 
     def stepped(self, now: float) -> None:
         """A new step was published: wait for its dones."""
         self.dones.clear()
-        self.waited_since = now
+        self.waited_since, self.done_since = now, None
 
     def reset(self) -> None:
         self.dones.clear()
         self.cmd_offset.clear()
         self.lost_seen.clear()
+
+    def with_lost(self, received: dict[str, int]) -> dict[str, int]:
+        """{topic: commands arrived}, those counted as arrived included."""
+        out = dict(received)
+        for topic, n in self.cmd_offset.items():
+            out[topic] = out.get(topic, 0) + n
+        return out
 
     def on_done(self, m: dict[str, Any], epoch: int) -> str | None:
         """A /fw_sim/done message (parsed). Returns a line to log when the box reports a new loss."""
@@ -143,12 +153,18 @@ class LockstepGate:
             return f"{key[0]}/{key[1]} lost {lost} at step {m.get('k')} (this run is not deterministic)"
         return None
 
-    def _inspect(
-        self, launches: dict[str, Any], k: int, cmd_received: dict[str, int]
-    ) -> tuple[list[str], dict[tuple[Any, ...], int]]:
-        """Pure inspection returning `(blocker_messages, shortfalls)` without mutating gate state."""
+    def subscribed(self) -> dict[str, int]:
+        """{topic: boxes that subscribe to it}, as their done of an epoch's first step says (ins)."""
+        out: dict[str, int] = {}
+        for m in self.dones.values():
+            for topic in m.get("ins") or []:
+                out[topic] = out.get(topic, 0) + 1
+        return out
+
+    def _absent(self, launches: dict[str, Any], k: int) -> list[str]:
+        """The boxes that have not answered step k."""
         if not launches:
-            return ["no fw box has said hello"], {}
+            return ["no fw box has said hello"]
         out: list[str] = []
         for launch, info in sorted(launches.items()):
             missing = info["boxes"] - info["joined"]
@@ -157,38 +173,45 @@ class LockstepGate:
                 out.append(f"launch {launch}: {', '.join(sorted(left))} said hello and has ended")
             if missing - left:
                 out.append(f"launch {launch}: no hello yet from {', '.join(sorted(missing - left))}")
-        said: list[tuple[Any, dict[str, Any]]] = []
-        cmds: dict[str, int] = {}
         for launch, info in sorted(launches.items()):
-            for b in sorted(info["joined"]):
-                d = self.dones.get((launch, b))
-                if not d or d.get("k") != k:
-                    out.append(f"no done for step {k} from {launch}/{b}")
-                    continue
-                said.append((launch, d))
-                for topic, n in (d.get("cmds") or {}).items():
-                    cmds[topic] = cmds.get(topic, 0) + n
-        short: dict[tuple[Any, ...], int] = {}
-        for (launch, name), (s, r) in short_links(said, self.link_offset).items():
-            out.append(f"link {name}: {s} sent, {r} received")
-            short[("link", launch, name)] = s - r
-        for topic, n in sorted(cmds.items()):
-            got = cmd_received.get(topic, 0) + self.cmd_offset.get(topic, 0)
-            if got < n:
-                out.append(f"{topic}: {n} commands sent, {got} arrived")
-                short[("cmd", topic)] = n - got
-        return out, short
-
-    def blockers(self, launches: dict[str, Any], k: int, cmd_received: dict[str, int]) -> list[str]:
-        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is
-        still waiting on before step k+1; empty when it may step."""
-        out, _ = self._inspect(launches, k, cmd_received)
+            out += [
+                f"no done for step {k} from {launch}/{box}"
+                for box in sorted(info["joined"])
+                if (self.dones.get((launch, box)) or {}).get("k") != k
+            ]
         return out
 
-    def waiting_for(self, launches: dict[str, Any], k: int, cmd_received: dict[str, int], now: float) -> list[str]:
+    def _short(self, launches: dict[str, Any], k: int, received: dict[str, int]) -> list[tuple[Any, int, str]]:
+        """What the boxes that answered step k sent and has not arrived: (the link or topic, how many, a text)."""
+        said = [
+            (launch, m)
+            for (launch, box), m in sorted(self.dones.items(), key=str)
+            if m.get("k") == k and box in launches.get(launch, {"joined": ()})["joined"]
+        ]
+        out: list[tuple[Any, int, str]] = [
+            ((launch, name), s - r, f"link {name}: {s} sent, {r} received")
+            for (launch, name), (s, r) in short_links(said, self.link_offset).items()
+        ]
+        cmds: dict[str, int] = {}
+        for _, m in said:
+            for topic, n in (m.get("cmds") or {}).items():
+                cmds[topic] = cmds.get(topic, 0) + n
+        arrived = self.with_lost(received)
+        for topic, n in sorted(cmds.items()):
+            got = arrived.get(topic, 0)
+            if got < n:
+                out.append((topic, n - got, f"{topic}: {n} commands sent, {got} arrived"))
+        return out
+
+    def blockers(self, launches: dict[str, Any], k: int, received: dict[str, int]) -> list[str]:
+        """launches: {launch: {"boxes": set, "joined": set}} (Participants.launches). What the world is still waiting
+        on before step k+1; empty when it may step."""
+        return self._absent(launches, k) + [text for _, _, text in self._short(launches, k, received)]
+
+    def waiting_for(self, launches: dict[str, Any], k: int, received: dict[str, int], now: float) -> list[str]:
         """What a person is told the world stands still for ("waiting for ..."); empty when it steps. A box that is not
-        there is told at once: the world then steps only at each timeout. The rest (a box that has not answered, a
-        message on its way) belongs to every step, and is told once it takes longer than WAITING_AFTER_S."""
+        there is told at once. The rest (a box that has not answered, a message on its way) belongs to every step, and
+        is told once it takes longer than WAITING_AFTER_S."""
         if not launches:
             return ["an fw launch"]
         out: list[str] = []
@@ -199,29 +222,38 @@ class LockstepGate:
             return out
         for launch in sorted(launches):
             for box in sorted(launches[launch]["joined"]):
-                d = self.dones.get((launch, box))
-                if not d or d.get("k") != k:
+                if (self.dones.get((launch, box)) or {}).get("k") != k:
                     out.append(f"{box} (step {k} not done)")
-        return out or self.blockers(launches, k, cmd_received)
+        return out or self.blockers(launches, k, received)
 
     def may_step(
         self,
         launches: dict[str, Any],
         k: int,
-        cmd_received: dict[str, int],
+        received: dict[str, int],
         now: float,
+        unmatched: Callable[[dict[str, int]], list[str]] = lambda _subscribed: [],
     ) -> tuple[bool, str | None]:
-        """(may step, log line or None). Steps on past the timeout when only links / commands are short."""
-        b, short = self._inspect(launches, k, cmd_received)
-        if not b:
-            return True, None
-        if now - self.waited_since > self.timeout and not any(x.startswith("no ") for x in b):
-            for key, n in short.items():
-                if key[0] == "link":
-                    link_key = (key[1], key[2])
-                    self.link_offset[link_key] = self.link_offset.get(link_key, 0) + n
-                else:
-                    cmd_topic = str(key[1])
-                    self.cmd_offset[cmd_topic] = self.cmd_offset.get(cmd_topic, 0) + n
-            return True, f"step {k}: lost: " + "; ".join(b) + "; stepping on (this run is not deterministic)"
-        return False, None
+        """(may step, a line to log or None). `unmatched(subscribed)`: the world's publishers that have not matched as
+        many subscriptions as there are."""
+        if self._absent(launches, k):
+            self.done_since = None
+            return False, None
+        if self.done_since is None:
+            self.done_since = now
+        late = now - self.done_since > self.timeout
+        short = self._short(launches, k, received)
+        if short and not late:
+            return False, None
+        if short:
+            for key, n, _ in short:
+                offsets: dict[Any, int] = self.cmd_offset if isinstance(key, str) else self.link_offset
+                offsets[key] = offsets.get(key, 0) + n
+            lost = "; ".join(text for _, _, text in short)
+            return True, f"step {k}: lost: {lost}; stepping on (this run is not deterministic)"
+        waiting = unmatched(self.subscribed()) if k == 0 else []
+        if waiting and not late:
+            return False, None
+        if waiting:
+            return True, f"not matched: {'; '.join(waiting)}; stepping on: they miss its data"
+        return True, None

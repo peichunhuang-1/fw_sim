@@ -1,44 +1,38 @@
-"""When and how the generic world samples its robots' cameras, depths and lidars (MuJoCo, Genesis, Mock).
+"""When the robots' cameras, depths and lidars are sampled, and how.
 
-Isaac renders every camera on one shared render grid (protocol.render_grid / due_on_grid); this does the same in
-simulated time, so a camera at 20 Hz gives 20 images per simulated second whatever the wall clock does. The last
-image of each camera is kept: CoreRosBridge publishes it, and a viewer panel open on that camera shows the very same
-image (ViewManager), without rendering it again.
+The cameras render on one shared grid (protocol.render_grid) in simulated time, so a camera at 20 Hz gives 20 images per
+simulated second whatever the wall clock does. The last image of each is kept: a viewer panel open on that camera shows
+the very image that was published, without rendering it again.
 """
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Callable, Iterable
+import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from .. import protocol
-from .interfaces import SceneState, SensorFrame, SimBackend
-from .sensor_math import camera_k
+from ..common import StepMetrics
+from ..lidar import Lidar
+from .interfaces import PhysicsEngine, SensorFrame
+from .renderer import Renderer
+from .robot_messages import sensor_rng
+from .sensor_math import apply_depth_noise
 
-PERCEPTION = ("camera", "depth", "lidar")
-
-
-def _sensor_seed(epoch: int, ns: str, name: str) -> int:
-    return int.from_bytes(hashlib.sha256(f"{epoch}:{ns}/{name}".encode()).digest()[:8], "little")
+KINDS = ("camera", "depth", "lidar")
 
 
 @dataclass
 class PerceptionSensor:
     ns: str
     name: str
-    kind: str  # camera | depth | lidar
+    kind: str
     entry: dict[str, Any]
-    rate: float | None
-    k: list[float] | None = None  # camera/depth: CameraInfo.k
-    lidar: Any = None  # lidar: perception.Lidar (its dirs, angles and ranges)
-
-    @property
-    def key(self) -> tuple[str, str]:
-        return (self.ns, self.name)
+    rng: np.random.Generator
+    lidar: Any = None  # lidar.Lidar: its rays and ranges
 
     @property
     def frame_id(self) -> str:
@@ -49,127 +43,97 @@ class PerceptionSensor:
 class Sample:
     sensor: PerceptionSensor
     t_ns: int
-    frame: SensorFrame | None = None  # camera / depth
+    frame: SensorFrame | None = None  # camera, depth
     ranges: np.ndarray | None = None  # lidar
 
 
 class SensorSampler:
-    """The world's camera, depth and lidar sensors: which are due at a step, their samples, and the last image."""
-
-    def __init__(self, backend: SimBackend) -> None:
-        self.backend = backend
+    def __init__(self, physics: PhysicsEngine, renderer: Renderer | None, cost: StepMetrics) -> None:
+        """renderer: of the cameras; None: somebody else takes their pictures."""
+        self.physics, self.renderer, self.cost = physics, renderer, cost
         self.sensors: dict[tuple[str, str], PerceptionSensor] = {}
         self.last: dict[tuple[str, str], SensorFrame] = {}
         self._grid: tuple[float, float | None] | None = None  # (dt, grid Hz)
-        self.epoch = 0
-        self.rngs: dict[tuple[str, str], np.random.Generator] = {}
 
     def rebuild(self) -> None:
-        from ..perception import Lidar
+        """The sensors the robots have now. One that is still there goes on as it was."""
+        old, self.sensors, self._grid = self.sensors, {}, None
+        for ns, inst in sorted(self.physics.instances.items()):
+            for name in inst.sensors:
+                entry = inst.sensor(name)
+                if entry["kind"] in KINDS:
+                    was = old.get((ns, name))
+                    self.sensors[(ns, name)] = was if was and was.entry == entry else self._make(ns, name, entry)
+        self.last = {key: frame for key, frame in self.last.items() if key in self.sensors}
 
-        self.sensors = {}
-        self.last = {}
-        self._grid = None
-        for desc in self.backend.instances_describe():
-            ns = desc["ns"]
-            entries = self.backend.sensor_entries(ns)
-            for name, info in desc.get("sensors", {}).items():
-                kind = info["kind"]
-                entry = entries.get(name)
-                if kind not in PERCEPTION or entry is None:
-                    continue
-                s = PerceptionSensor(ns, name, kind, entry, entry.get("rate"))
-                if kind == "lidar":
-                    s.lidar = Lidar(name, entry, ns, None)
-                else:
-                    s.k = camera_k(entry)
-                self.sensors[s.key] = s
+    @staticmethod
+    def _make(ns: str, name: str, entry: dict[str, Any]) -> PerceptionSensor:
+        s = PerceptionSensor(ns, name, entry["kind"], entry, sensor_rng(ns, name))
+        if s.kind == "lidar":
+            s.lidar = Lidar(name, entry, ns)
+        return s
 
-    def reset(self, epoch: int | None = None) -> None:
+    def reset(self) -> None:
+        """A new epoch: the noise and the scan patterns start over."""
         self.last.clear()
-        self.rngs.clear()
-        if epoch is not None:
-            self.epoch = epoch
         for s in self.sensors.values():
-            if s.lidar is not None and hasattr(s.lidar, "reset"):
+            s.rng = sensor_rng(s.ns, s.name)
+            if s.lidar is not None:
                 s.lidar.reset()
 
-    def rng(self, ns: str, name: str) -> np.random.Generator:
-        key = (ns, name)
-        gen = self.rngs.get(key)
-        if gen is None:
-            gen = np.random.default_rng(_sensor_seed(self.epoch, ns, name))
-            self.rngs[key] = gen
-        return gen
-
     def grid(self, dt: float) -> float | None:
-        """The shared render grid (Hz) of the cameras and depths (the fastest of them), None without any."""
+        """The shared render grid (Hz) of the cameras and depths, None without any."""
         if self._grid is None or self._grid[0] != dt:
-            rates = [s.rate for s in self.sensors.values() if s.kind != "lidar"]
+            rates = [s.entry.get("rate") for s in self.sensors.values() if s.kind != "lidar"]
             self._grid = (dt, protocol.render_grid(rates, dt) if rates else None)
         return self._grid[1]
 
     def is_due(self, s: PerceptionSensor, k: int, dt: float) -> bool:
-        if s.kind == "lidar":
-            return protocol.due(s.rate, k, dt)
-        return protocol.due_on_grid(s.rate, k, dt, self.grid(dt))
+        rate = s.entry.get("rate")
+        return protocol.due(rate, k, dt) if s.kind == "lidar" else protocol.due_on_grid(rate, k, dt, self.grid(dt))
 
-    def camera(self, ns: str, name: str) -> PerceptionSensor | None:
-        s = self.sensors.get((ns, name))
-        return s if s is not None and s.kind in ("camera", "depth") else None
+    def render(self, s: PerceptionSensor, t_ns: int, rng: np.random.Generator | None = None) -> SensorFrame | None:
+        """Camera or depth `s` now. The noise comes from `rng`; without one it is the first of an epoch, so that a
+        picture made for a viewer leaves the noise of the ones to be published as it is."""
+        frame = self.renderer.sensor(s.ns, s.name, s.entry, t_ns) if self.renderer is not None else None
+        if frame is None or s.kind == "camera":
+            return frame
+        rmin, rmax = protocol.depth_range_bounds(s.entry)
+        sigma, scale, dropout = protocol.depth_noise(s.entry)
+        noisy = apply_depth_noise(
+            frame.data,
+            rmin=rmin,
+            rmax=rmax,
+            range_sigma=sigma,
+            range_scale=scale,
+            dropout=dropout,
+            rng=sensor_rng(s.ns, s.name) if rng is None else rng,
+        )
+        return SensorFrame("depth", noisy, frame.t_ns)
 
-    def render(self, s: PerceptionSensor, t_ns: int) -> SensorFrame | None:
-        """Render camera/depth `s` now (the backend's scene must be where it should be) and keep it as its last."""
-        from .sensor_math import apply_depth_noise
+    def _scan(self, s: PerceptionSensor) -> np.ndarray | None:
+        t0 = time.perf_counter()
+        ranges = self.physics.lidar_ranges(s.ns, s.name, s.lidar, s.rng)
+        if ranges is not None:
+            ranges = s.lidar.apply_noise(ranges, s.rng)
+        self.cost.lidar += time.perf_counter() - t0
+        self.cost.scans += 1
+        return ranges
 
-        frame = self.backend.render_sensor(s.ns, s.name, s.entry, t_ns)
-        if frame is not None:
-            if s.kind == "depth":
-                rmin, rmax = protocol.depth_range_bounds(s.entry)
-                rsig, rscale, drop = protocol.depth_noise(s.entry)
-                data = apply_depth_noise(
-                    frame.data,
-                    rmin=rmin,
-                    rmax=rmax,
-                    range_sigma=rsig,
-                    range_scale=rscale,
-                    dropout=drop,
-                    rng=self.rng(s.ns, s.name),
-                )
-                frame = SensorFrame("depth", data, frame.t_ns)
-            self.last[s.key] = frame
-        return frame
-
-    def step(
-        self,
-        k: int,
-        dt: float,
-        t_ns: int,
-        state: SceneState | Callable[[], SceneState],
-        wanted: Iterable[tuple[str, str]] | None = None,
-    ) -> list[Sample]:
-        """The samples of the sensors due at step k (only those in `wanted`, when given). `state` (or a function
-        giving it, called only when something is due) brings a renderer that needs it to this step's scene."""
-        keys = self.sensors.keys() if wanted is None else [w for w in wanted if w in self.sensors]
-        due = [self.sensors[key] for key in keys if self.is_due(self.sensors[key], k, dt)]
-        if not due:
-            return []
-        if getattr(self.backend, "needs_render_state", False) and any(s.kind != "lidar" for s in due):
-            self.backend.apply_state(state() if callable(state) else state)
+    def step(self, k: int, dt: float, t_ns: int, wanted: Iterable[tuple[str, str]] | None = None) -> list[Sample]:
+        """The samples of the sensors due at step k (only of those in `wanted`, when given)."""
         out: list[Sample] = []
-        for s in due:
+        for key in list(self.sensors) if wanted is None else wanted:
+            s = self.sensors.get(key)
+            if s is None or not self.is_due(s, k, dt):
+                continue
             if s.kind == "lidar":
-                gen = self.rng(s.ns, s.name)
-                try:
-                    ranges = self.backend.lidar_ranges(s.ns, s.name, s.lidar, rng=gen)  # type: ignore[call-arg]
-                except TypeError:
-                    ranges = self.backend.lidar_ranges(s.ns, s.name, s.lidar)
+                ranges = self._scan(s)
                 if ranges is not None:
-                    if hasattr(s.lidar, "apply_noise"):
-                        ranges = s.lidar.apply_noise(ranges, gen)
                     out.append(Sample(s, t_ns, ranges=ranges))
-            else:
-                frame = self.render(s, t_ns)
-                if frame is not None:
-                    out.append(Sample(s, t_ns, frame=frame))
+                continue
+            frame = self.render(s, t_ns, s.rng)
+            if frame is not None:
+                self.last[key] = frame
+                out.append(Sample(s, t_ns, frame=frame))
         return out

@@ -28,12 +28,12 @@ mk hs "pattern: height_scanner, size: [4.0, 4.0], resolution: 0.1"
 chmod -R o+rX "$ROOT"
 OMNI_DIR=${FW_SIM_OMNIPERCEPTION_DIR:-$HOME/.local/share/fw_sim/packages/omniperception}
 if [ ! -s "$OMNI_DIR/scan_mode/mid360.npy" ]; then
-  PYTHONPATH="$HERE/../world" python3 -c 'from fw_world.omniperception_store import fetch_livox_table; fetch_livox_table("mid360")'
+  PYTHONPATH="$HERE/../world" python3 -c 'from fw_world.omniperception_store import fetch_scan_mode; fetch_scan_mode("mid360")'
 fi
 trap '"$HERE/test_world.sh" stop >/dev/null; rm -rf "$ROOT"' EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@"; }
 # the world it opens with: N of robot $1 side by side, 1 m apart, and the objects $3 (JSON), as the extension sends a
-# world.yaml (fw_world.main's FW_SIM_WORLD)
+# world.yaml (FW_SIM_WORLD)
 world_json() {
   python3 -c 'import json, sys
 robot, n, objects = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])

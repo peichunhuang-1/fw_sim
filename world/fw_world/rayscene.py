@@ -1,22 +1,23 @@
-"""The lidar's world, on the GPU (warp): the collision shapes as triangle meshes, and rays cast against them.
-
-The shapes (box, cylinder, sphere, capsule, cone, plane, mesh) are numpy only and tested on their own
-(tests/test_rayscene.py); warp is imported only when a scene is made.
+"""The lidars' world on the GPU: the collision shapes as triangle meshes, and rays cast against them with warp, which is
+imported only when a scene is made. Every simulator that runs where warp does can use it: it gives its shapes and where
+its robots' links are.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, Union
 
 import numpy as np
+
+from .lidar_patterns import RayPattern
 
 PLANE_HALF = 1.0e4  # m: a collision plane is a square this far out from its origin on each side
 SEGMENTS = 24  # around a cylinder, cone, sphere or capsule
 
 
-# -- shapes: (vertices (V, 3) float, triangles (T, 3) int) in the prim's own frame --------------------------------
+# -- shapes: (vertices (V, 3) float, triangles (T, 3) int) in the shape's own frame -------------------------------
 
 
 def _axis(v: np.ndarray, axis: str) -> np.ndarray:
@@ -125,7 +126,7 @@ def plane(axis: str = "Z", half: float = PLANE_HALF) -> tuple[np.ndarray, np.nda
 
 
 def mesh(points: Any, counts: Sequence[int], indices: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
-    """A polygon mesh (USD's points, faceVertexCounts, faceVertexIndices), each face a fan of triangles."""
+    """A polygon mesh (as USD has it: points, vertices per face, their indices), each face a fan of triangles."""
     t: list[list[int]] = []
     at = 0
     for c in counts:
@@ -153,71 +154,12 @@ def transform(v: np.ndarray, m: Any) -> np.ndarray:
     return v @ mat[:3, :3] + mat[3, :3]
 
 
-# -- from USD -----------------------------------------------------------------------------------------------------
-
-
-def prim_shape(prim: Any) -> tuple[np.ndarray, np.ndarray] | None:
-    """The triangles of one collision prim in its own frame, or None for a type that is not a shape here."""
-    from pxr import UsdGeom  # pyright: ignore[reportMissingImports]
-
-    def _attr(name: str, default: Any) -> Any:
-        if prim.HasAttribute(name):
-            val = prim.GetAttribute(name).Get()
-            if val is not None:
-                return val
-        return default
-
-    axis = str(_attr("axis", "Z"))
-    if prim.IsA(UsdGeom.Cube):
-        s = float(_attr("size", 2.0)) / 2
-        return box((s, s, s))
-    if prim.IsA(UsdGeom.Sphere):
-        return sphere(float(_attr("radius", 1.0)))
-    if prim.IsA(UsdGeom.Capsule):
-        return capsule(float(_attr("radius", 0.5)), float(_attr("height", 1.0)), axis)
-    if prim.IsA(UsdGeom.Cylinder):
-        return cylinder(float(_attr("radius", 1.0)), float(_attr("height", 2.0)), axis)
-    if prim.IsA(UsdGeom.Cone):
-        return cone(float(_attr("radius", 1.0)), float(_attr("height", 2.0)), axis)
-    if prim.IsA(UsdGeom.Plane):
-        return plane(axis)
-    if prim.IsA(UsdGeom.Mesh):
-        m = UsdGeom.Mesh(prim)
-        pts = m.GetPointsAttr().Get()
-        counts = m.GetFaceVertexCountsAttr().Get()
-        idx = m.GetFaceVertexIndicesAttr().Get()
-        if not pts or not counts or not idx:
-            return None
-        return mesh(np.asarray(pts), list(counts), list(idx))
-    return None
-
-
-def colliders(stage: Any, root: str = "/") -> list[tuple[Any, Any]]:
-    """(prim, its rigid-body ancestor or None) for every prim under `root` that collides."""
-    from pxr import Usd, UsdPhysics  # pyright: ignore[reportMissingImports]
-
-    out: list[tuple[Any, Any]] = []
-    start = stage.GetPrimAtPath(root)
-    for p in Usd.PrimRange(start, Usd.TraverseInstanceProxies()):
-        if not p.HasAPI(UsdPhysics.CollisionAPI):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
-            continue
-        en = p.GetAttribute("physics:collisionEnabled")
-        if en and en.Get() is False:
-            continue
-        body = p
-        while body and body.IsValid() and not body.HasAPI(UsdPhysics.RigidBodyAPI):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
-            body = body.GetParent()
-        out.append((p, body if body and body.IsValid() else None))
-    return out
-
-
-def _matrix(cache: Any, prim: Any) -> np.ndarray:
-    return np.array(cache.GetLocalToWorldTransform(prim), dtype=float)
+# What moves in the scene, by owner (a robot's namespace, or a name of the simulator's own): its parts as (vertices,
+# triangles, link) in their link's frame, and where its links are now, (L, 7) as [px, py, pz, qx, qy, qz, qw]
+MovingParts = dict[str, "tuple[list[tuple[np.ndarray, np.ndarray, int]], Callable[[], Union[np.ndarray, None]]]"]
 
 
 class RayScene:
-    """The world's collision shapes as warp meshes (shared by Isaac Sim and Genesis)."""
-
     def __init__(self, log: Callable[..., None]) -> None:
         import warp as wp  # pyright: ignore[reportMissingImports]
 
@@ -229,80 +171,29 @@ class RayScene:
         self.robots: dict[str, _RobotMesh] = {}
         self.ids: Any = None
         self.order: list[str] = []
-        self.triangles = 0
-        self.dummy_origins = wp.zeros(1, dtype=wp.vec3, device=self.device)
         from . import raykernels
 
         self.kernels = raykernels
         raykernels.warm_up(self.device)
 
-    def build_meshes(
-        self,
-        static_parts: Sequence[tuple[np.ndarray, np.ndarray]],
-        robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Callable[[], np.ndarray | None]]],
-    ) -> None:
-        """Build Warp BVH meshes from engine-agnostic `(static_parts, robot_specs)`.
-
-        Each entry in `robot_specs` maps an owner key (`ns`, or internal dynamic object key) to
-        `(parts, get_link_transforms)`, where `parts` is a list of `(local_vertices, triangles, link_index)`
-        and `get_link_transforms()` returns `(L, 7)` float32 `[px, py, pz, qx, qy, qz, qw]`.
-        """
+    def build(self, static_parts: Sequence[tuple[np.ndarray, np.ndarray]], moving: MovingParts) -> None:
+        """`static_parts`: (vertices, triangles) in the world."""
         wp = self.wp
         v, t = merge(static_parts)
         self.static = self._mesh(v, t) if len(t) else None
         self.robots = {}
-        for owner, (parts, get_tf) in robot_specs.items():
+        for owner, (parts, get_tf) in moving.items():
             if parts:
                 self.robots[owner] = _RobotMesh(wp, self.device, parts, get_tf, self.kernels)
         self.order = sorted(self.robots)
         ids = ([self.static.id] if self.static is not None else [0]) + [self.robots[ns].mesh.id for ns in self.order]
         self.ids = wp.array(np.array(ids, dtype=np.uint64), dtype=wp.uint64, device=self.device)
         self.k = None
-        self.triangles = len(t) + sum(r.triangles for r in self.robots.values())
+        triangles = len(t) + sum(r.triangles for r in self.robots.values())
         self.log(
-            f"lidar scene: {self.triangles} triangles ({len(t)} static; dynamic "
+            f"lidar scene: {triangles} triangles ({len(t)} static; dynamic "
             f"{', '.join(f'{ns} {self.robots[ns].triangles}' for ns in self.order) or 'none'}), on {self.device}"
         )
-
-    def build(self, stage: Any, sensors: dict[str, Any]) -> None:
-        """Turn a USD stage's colliders into meshes. sensors: ns -> InstanceSensors (bound: view, link_paths)."""
-        from pxr import UsdGeom  # pyright: ignore[reportMissingImports]
-
-        cache = UsdGeom.XformCache()
-        prims = {ns: s.inst.prim for ns, s in sensors.items()}
-        static: list[tuple[np.ndarray, np.ndarray]] = []
-        robot_parts: dict[str, list[tuple[np.ndarray, np.ndarray, int]]] = {ns: [] for ns in prims}
-        for prim, body in colliders(stage):
-            shape = prim_shape(prim)
-            if shape is None:
-                self.log(
-                    f"lidar: the collider {prim.GetPath()} ({prim.GetTypeName()}) is not a shape the lidar sees", "warn"
-                )
-                continue
-            path = str(prim.GetPath())
-            owner = next((ns for ns, root in prims.items() if path == root or path.startswith(root + "/")), None)
-            v, t = shape
-            world = transform(v, _matrix(cache, prim))
-            s = sensors.get(owner) if owner is not None else None
-            if owner is None or s is None or s.view is None or body is None or str(body.GetPath()) not in s.link_paths:
-                static.append((world, t))
-                continue
-            inv = np.linalg.inv(_matrix(cache, body))
-            robot_parts[owner].append((transform(world, inv), t, s.link_paths.index(str(body.GetPath()))))
-
-        robot_specs: dict[str, tuple[list[tuple[np.ndarray, np.ndarray, int]], Callable[[], np.ndarray | None]]] = {}
-        for ns, parts in robot_parts.items():
-            if not parts:
-                continue
-            s_obj = sensors[ns]
-
-            def _get_tf(_s: Any = s_obj) -> np.ndarray | None:
-                if _s.view is None:
-                    return None
-                return np.asarray(_s.view.get_link_transforms(), dtype=np.float32)[0]
-
-            robot_specs[ns] = (parts, _get_tf)
-        self.build_meshes(static, robot_specs)
 
     def _mesh(self, v: np.ndarray, t: np.ndarray) -> Any:
         wp = self.wp
@@ -311,7 +202,11 @@ class RayScene:
             indices=wp.array(t.astype(np.int32).ravel(), dtype=int, device=self.device),
         )
 
+    def rays(self, pattern: RayPattern) -> Rays:
+        return Rays(self, pattern)
+
     def move(self, k: int) -> None:
+        """What moves to where it is at step k."""
         if k == self.k:
             return
         for r in self.robots.values():
@@ -325,16 +220,16 @@ class RayScene:
         frame_q: Sequence[float] | np.ndarray,
         rmin: float,
         rmax: float,
-        own: str,
+        through: str | None,
         *,
-        self_occlusion: bool = False,
         offset: int = 0,
-        stride: int = 1,
         angle_sigma: float = 0.0,
         noise_seed: int = 0,
     ) -> np.ndarray:
+        """Ranges (inf: nothing within `rmax`) along the scan at `offset` of the pattern's table, from a frame at pose
+        (p, q); the rays go through what `through` owns. angle_sigma (radians), noise_seed: of the rays' jitter."""
         wp = self.wp
-        skip = -1 if self_occlusion else (self.order.index(own) + 1 if own in self.robots else -1)
+        skip = self.order.index(through) + 1 if through in self.robots else -1
         pose = wp.transform(wp.vec3(*[float(x) for x in frame_p]), wp.quat(*[float(x) for x in frame_q]))
         wp.launch(
             self.kernels.cast,
@@ -349,7 +244,7 @@ class RayScene:
                 rays.dirs,
                 rays.table_len,
                 int(offset),
-                int(stride),
+                rays.stride,
                 1 if rays.has_origins else 0,
                 rays.origins,
                 rays.align_mode,
@@ -366,28 +261,17 @@ class RayScene:
 
 
 class Rays:
-    """A lidar's ray table on the Warp device (static, rolling, or multi-origin height_scanner) and its range buffer."""
+    """A lidar's pattern on the GPU, and the buffer its ranges come in."""
 
-    def __init__(
-        self,
-        scene: RayScene,
-        dirs: np.ndarray,
-        *,
-        n_out: int | None = None,
-        origins: np.ndarray | None = None,
-        align: str = "full",
-    ) -> None:
-        wp = scene.wp
-        dirs_arr = np.ascontiguousarray(dirs, dtype=np.float32)
-        self.table_len = len(dirs_arr)
-        self.n = int(n_out) if n_out is not None else self.table_len
-        self.dirs = wp.array(dirs_arr, dtype=wp.vec3, device=scene.device)
-        self.has_origins = origins is not None
-        if origins is not None:
-            self.origins = wp.array(np.ascontiguousarray(origins, dtype=np.float32), dtype=wp.vec3, device=scene.device)
-        else:
-            self.origins = scene.dummy_origins
-        self.align_mode = {"full": 0, "yaw": 1, "world": 2}.get(align, 0)
+    def __init__(self, scene: RayScene, pattern: RayPattern) -> None:
+        wp = self.wp = scene.wp
+        self.scene, self.n, self.stride = scene, pattern.n, pattern.stride
+        self.table_len = len(pattern.table)
+        self.dirs = wp.array(np.ascontiguousarray(pattern.table), dtype=wp.vec3, device=scene.device)
+        self.has_origins = pattern.origins is not None
+        origins = np.zeros((1, 3), dtype=np.float32) if pattern.origins is None else pattern.origins
+        self.origins = wp.array(origins, dtype=wp.vec3, device=scene.device)
+        self.align_mode = ("full", "yaw", "world").index(pattern.align)  # raykernels._align_quat
         self.out = wp.empty(self.n, dtype=float, device=scene.device)
 
 

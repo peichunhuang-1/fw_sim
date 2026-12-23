@@ -1,5 +1,5 @@
-"""The generic world server (core/server.py) without ROS or a simulator: reset as a handshake with the fw boxes, the
-world taking the mode of the launch that says hello, what it refuses while running, and the control channel
+"""The world server (core/server.py) without ROS or a simulator: reset as a handshake with the fw boxes, the world taking
+the mode of the launch that says hello, what lockstep waits for, what it refuses while running, and the control channel
 (control.py) over a real socket."""
 
 from __future__ import annotations
@@ -7,364 +7,488 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import math
 import os
+import re
 import socket
 import sys
 import time
 import unittest
 from typing import Any
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+from fw_world import protocol
+from fw_world.control import ControlServer
+from ros_stubs import message
 
-from fw_world import protocol  # noqa: E402
-from fw_world.backends.mock.backend import MockBackend  # noqa: E402
-from fw_world.control import ControlServer  # noqa: E402
-from fw_world.core.server import GenericWorldServer  # noqa: E402
-
-ROVER_YAML = os.path.join(os.path.dirname(__file__), "..", "examples", "rover", "robot.yaml")
-
-
-class RecordingRos:
-    """NullRosIO that keeps what the server publishes; node_names says which nodes are in the graph."""
-
-    def __init__(self) -> None:
-        self.control: list[dict[str, Any]] = []
-        self.steps: list[dict[str, Any]] = []
-        self.worlds: list[dict[str, Any]] = []
-        self.clock: list[int] = []
-        self.nodes: set[str] = set()
-
-    def publish_world(self, msg):
-        self.worlds.append(msg)
-
-    def publish_control(self, msg):
-        self.control.append(msg)
-
-    def publish_step(self, msg):
-        self.steps.append(msg)
-
-    def publish_clock(self, t_ns):
-        self.clock.append(t_ns)
-
-    def spin(self, timeout):
-        return
-
-    def spin_once(self, _most=64):
-        return
-
-    def node_names(self):
-        return self.nodes
-
-    def close(self):
-        return
+WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
 
 
-def hello(launch: str, mode: str, *, box: str = "ctl", node: str = "/fw/ctl", op: str = "hello") -> str:
-    return json.dumps(
-        {
-            "proto": protocol.PROTO,
-            "op": op,
-            "launch": launch,
-            "box": box,
-            "boxes": [box],
-            "ns": "r1",
-            "mode": mode,
-            "ros_distro": protocol.ROS_DISTRO,
-            "node": node,
-        }
-    )
+class ServerCase(unittest.TestCase):
+    config: dict[str, Any] = {}
 
-
-class ServerTest(unittest.TestCase):
     def setUp(self):
-        self.backend = MockBackend()
+        self.srv, self.ros = harness.start(harness.world(objects=WALL), **self.config)
+        self.addCleanup(self.srv.close)
+        self.ros.nodes = {"/fw/ctl"}
         self.resets = 0
-        orig = self.backend.reset
+        reset = self.srv.backend.reset
 
-        def counted_reset():
+        def counted():
             self.resets += 1
-            return orig()
+            reset()
 
-        self.backend.reset = counted_reset  # type: ignore[method-assign]
-        ir = protocol.world_spec(
-            {
-                "fw_world": 1,
-                "name": "srv",
-                "physics_dt": 0.01,
-                "objects": {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}},
-                "robots": {"r1": {"robot_yaml": ROVER_YAML, "position": [0, 0, 0], "yaw": 0}},
-            }
-        )
-        self.srv = GenericWorldServer(self.backend, ir, port=0, view_port=0, use_ros=False)
-        self.ros = RecordingRos()
-        self.srv.ros = self.ros
-        self.events: list[dict[str, Any]] = []
-        self.srv.control.broadcast = self.events.append  # type: ignore[method-assign]
+        self.srv.backend.reset = counted  # type: ignore[method-assign]
 
-    def tearDown(self):
-        self.srv.close()
+    def last(self, topic: str) -> Any:
+        return self.ros.msgs(topic)[-1]
 
-    def test_reset_waits_for_ready_then_starts_a_new_epoch_from_zero(self):
+    def tick(self, now: float | None = None) -> None:
+        """One look at whether lockstep may step."""
+        self.srv._lockstep_tick(time.monotonic() if now is None else now)
+
+
+class Reset(ServerCase):
+    def test_waits_for_ready_then_starts_a_new_epoch_from_zero(self):
         s = self.srv
-        s.on_hello(hello("L", "realtime"))
+        self.ros.hello("realtime")
         self.assertEqual(list(s.participants.launches), ["L"])
         for _ in range(5):
-            s.physics_step()
+            s.step()
         self.assertEqual((s.k, s.t_ns), (5, 50_000_000))
 
         st = s.handle({"cmd": "reset"})
         self.assertEqual((st["epoch"], st["resetting"]), (1, True))
-        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": 1})
+        self.assertEqual(self.last("/fw_sim/control"), {"proto": protocol.PROTO, "op": "reset", "epoch": 1})
         s.handle({"cmd": "reset"})  # a second reset while one waits: the same epoch
         self.assertEqual(s.epoch, 1)
 
-        # the loop checks: not yet (no ready); a ready of another epoch does not count
-        done, _ = s.reset_wait.check(s.participants.keys(), {}, time.monotonic())
-        self.assertFalse(done)
-        s.on_status(json.dumps({"proto": protocol.PROTO, "op": "ready", "launch": "L", "box": "ctl", "epoch": 0}))
-        self.assertFalse(s.reset_wait.check(s.participants.keys(), {}, time.monotonic())[0])
-        s.on_status(json.dumps({"proto": protocol.PROTO, "op": "ready", "launch": "L", "box": "ctl", "epoch": 1}))
-        done, lines = s.reset_wait.check(s.participants.keys(), {}, time.monotonic())
-        self.assertEqual((done, lines), (True, []))
-        s.finish_reset()
+        s._poll_reset(time.monotonic())
+        self.assertTrue(s.reset_wait.pending, "no ready yet")
+        self.ros.say("status", "ready", epoch=0)  # of another epoch
+        s._poll_reset(time.monotonic())
+        self.assertTrue(s.reset_wait.pending)
+        self.ros.say("status", "ready", epoch=1)
+        s._poll_reset(time.monotonic())
+        self.assertFalse(s.cmd_status({})["resetting"])
         self.assertEqual((s.k, s.t_ns, self.resets), (0, 0, 1))
-        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "start", "epoch": 1})
-        self.assertEqual(self.ros.clock[-1], 0)
-        self.assertEqual(self.events[-1], {"event": "start", "epoch": 1})
-        self.assertFalse(s.status()["resetting"])
+        self.assertEqual(self.last("/fw_sim/control"), {"proto": protocol.PROTO, "op": "start", "epoch": 1})
+        self.assertEqual(self.last("/clock"), 0)
+        self.assertEqual(s.events[-1], {"event": "start", "epoch": 1})
 
-    def test_reset_starts_anyway_when_a_box_never_answers(self):
-        s = self.srv
-        s.on_hello(hello("L", "realtime"))
-        s.handle({"cmd": "reset"})
-        done, lines = s.reset_wait.check(s.participants.keys(), {}, time.monotonic() + 60)
-        self.assertTrue(done)
-        self.assertIn("no ready from L/ctl", lines[0])
+    def test_starts_anyway_when_a_box_never_answers(self):
+        self.ros.hello("realtime")
+        self.srv.handle({"cmd": "reset"})
+        self.srv._poll_reset(time.monotonic() + 60)
+        self.assertFalse(self.srv.reset_wait.pending)
+        self.assertIn("no ready from L/ctl", self.srv.logs(level="warn")[0])
 
-    def test_a_lockstep_reset_says_what_was_sent(self):
+    def test_start_is_in_the_log_before_it_is_announced(self):
+        """A box acts on op start at once: whoever saw it start again and then reads the log finds the start there."""
+        for mode in protocol.MODES:
+            self.srv.mode = mode
+            seen: list[str] = []
+            self.ros.publish_control = lambda m, seen=seen: seen.append(
+                m["op"] if self.srv.logs()[-1] == "start" else ""
+            )
+            self.srv.begin_reset()
+            self.srv.start_epoch()
+            self.assertEqual(seen[-1], "start", mode)
+
+    def test_in_lockstep_it_says_what_was_sent(self):
         s = self.srv
         s.mode = "lockstep"
-        s._sent_counts = lambda: {"/r1/imu": 3}
+        for _ in range(3):
+            s.step()
         s.begin_reset()
-        self.assertEqual(
-            self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": 1, "sent": {"/r1/imu": 3}}
-        )
+        said = self.last("/fw_sim/control")
+        self.assertEqual((said["op"], said["epoch"]), ("reset", 1))
+        self.assertEqual(said["sent"]["/r1/truth/base_link"], 3)
+        self.assertEqual(said["sent"], {t: len(self.ros.msgs(t)) for t in said["sent"]})
+        s.start_epoch()
+        self.assertEqual(s.sent(), {}, "a new epoch counts from 0")
+
+
+class Modes(ServerCase):
+    """The world runs in the mode of the fw launch that connects, and as it was opened when none does."""
 
     def test_a_lockstep_hello_switches_the_world_and_steps_wait_for_it(self):
         s = self.srv
-        # an old hello (its node is gone from the graph) does not choose the mode
-        s.on_hello(hello("L", "lockstep"))
+        self.ros.nodes = set()
+        self.ros.hello("lockstep")  # an old hello: its node is gone from the graph
         self.assertEqual(s.mode, "realtime")
-        self.ros.nodes = {"/fw/ctl"}
-        s.on_hello(hello("L", "lockstep"))
+        self.ros.nodes = {"/fw/ctl", "/fw/other"}
+        self.ros.hello("lockstep")
         self.assertEqual((s.mode, s.epoch), ("lockstep", 1))
-        self.assertIn({"event": "mode", "mode": "lockstep"}, self.events)
+        self.assertIn({"event": "mode", "mode": "lockstep"}, s.events)
         # a new epoch from step 0, announced by the first step message (not by "start")
         self.assertEqual(
-            self.ros.steps[-1], {"proto": protocol.PROTO, "op": "step", "epoch": 1, "k": 0, "t_ns": 0, "sent": {}}
+            self.last("/fw_sim/step"),
+            {"proto": protocol.PROTO, "op": "step", "epoch": 1, "k": 0, "t_ns": 0, "sent": {}},
         )
-        self.assertNotIn("start", [c["op"] for c in self.ros.control])
-        self.assertEqual(list(s.participants.launches), ["L"])
+        self.assertEqual(self.ros.msgs("/fw_sim/control"), [])
         # another launch in realtime is refused, and does not switch the world back
-        self.ros.nodes |= {"/fw2/ctl"}
-        s.on_hello(hello("M", "realtime", node="/fw2/ctl"))
+        self.ros.hello("realtime", box="other", launch="M")
         self.assertEqual(s.mode, "lockstep")
-        self.assertIn(("M", "ctl"), s.participants.refused)
-        # step k=0 waits for L's done
-        ok, _ = s.gate.may_step(s.participants.launches, s.k, {}, time.monotonic())
-        self.assertFalse(ok)
-        s.on_done(json.dumps({"proto": protocol.PROTO, "op": "done", "launch": "L", "box": "ctl", "epoch": 1, "k": 0}))
-        ok, _ = s.gate.may_step(s.participants.launches, s.k, {}, time.monotonic())
-        self.assertTrue(ok)
-        # bye, then a realtime hello: back to realtime
-        s.on_hello(hello("L", "lockstep", op="bye"))
-        s.on_hello(hello("M", "realtime", node="/fw2/ctl"))
+        self.assertIn(("M", "other"), s.participants.refused)
+        # step 1 waits for L's done
+        self.tick()
+        self.assertEqual(s.k, 0)
+        self.ros.done(0, epoch=1)
+        self.tick()
+        self.assertEqual(s.k, 1)
+        self.ros.hello("lockstep", op="bye")
+        self.ros.hello("realtime", box="other", launch="M")
         self.assertEqual(s.mode, "realtime")
 
-    def test_a_world_whose_lockstep_launch_ended_goes_on_in_realtime(self):
+    def test_a_hello_whose_node_comes_into_the_graph_later_still_switches_it(self):
         s = self.srv
+        self.ros.nodes = set()
+        self.ros.hello("lockstep")
+        now = time.monotonic()
+        s._retry_held(now + 0.2)
+        self.assertEqual(s.mode, "realtime")
         self.ros.nodes = {"/fw/ctl"}
-        s.on_hello(hello("L", "lockstep"))
-        t = time.monotonic()
+        s._retry_held(now + 0.4)
+        self.assertEqual((s.mode, list(s.participants.launches)), ("lockstep", ["L"]))
+        s.mode = "realtime"
+        self.ros.nodes = set()
+        self.ros.hello("lockstep", launch="gone")
+        s._retry_held(now + 60)
+        self.assertEqual(s._held, [], "one that never comes is forgotten")
+
+    def test_once_its_lockstep_launch_ended_it_goes_on_in_realtime(self):
+        s = self.srv
+        self.ros.hello("lockstep")
         self.assertEqual(s.waiting_for(), [])  # the step has only just been published
-        s.gate.waited_since = t - 2
+        s.gate.waited_since -= 2
         self.assertEqual(s.waiting_for(), ["ctl (step 0 not done)"])
-        s.on_hello(hello("L", "lockstep", op="bye"))
-        self.assertEqual(s.waiting_for(), ["an fw launch"])
+        s.k, s.t_ns, epoch = 500, 5_000_000_000, s.epoch
         s.handle({"cmd": "pause"})
         self.assertEqual(s.waiting_for(), [])  # stands still because it is paused
-        epoch, k = s.epoch, s.k
-        s.follow_launches()
-        self.assertEqual((s.mode, s.epoch, s.k, s.paused), ("realtime", epoch, k, True))  # from where it stood
-        self.assertEqual(self.ros.worlds[-1]["mode"], "realtime")
-        self.assertIn({"event": "mode", "mode": "realtime"}, self.events)
+        self.ros.hello("lockstep", op="bye")
+        self.assertEqual((s.mode, s.epoch, s.k, s.paused), ("realtime", epoch, 500, True))  # from where it stood
+        self.assertEqual(self.last("/fw_sim/world")["mode"], "realtime")
+        self.assertIn({"event": "mode", "mode": "realtime"}, s.events)
 
-    def test_a_lockstep_launch_run_again_at_once_starts_from_step_0(self):
+    def test_a_launch_run_again_at_once_starts_from_step_0(self):
+        """Its hello may be the very next message after the bye of the one before, handled in the same spin."""
         s = self.srv
-        self.ros.nodes = {"/fw/ctl"}
-        s.on_hello(hello("L", "lockstep"))
-        s.k, s.t_ns, epoch = 500, 1_000_000_000, s.epoch
-        s.on_hello(hello("L", "lockstep", op="bye"))
-        s.follow_launches()
-        self.assertEqual((s.mode, s.k), ("realtime", 500))
-        s.on_hello(hello("M", "lockstep"))
+        self.ros.hello("lockstep")
+        s.k, s.t_ns, epoch = 500, 5_000_000_000, s.epoch
+        self.ros.hello("lockstep", op="bye")
+        self.ros.hello("lockstep", launch="M")
         self.assertEqual((s.mode, s.epoch, s.k), ("lockstep", epoch + 1, 0))
         s.follow_launches()
         self.assertFalse(s.reset_wait.pending)  # it has started over: not once more
 
-    def test_a_lockstep_launch_run_again_after_a_kill_starts_from_step_0(self):
+    def test_a_launch_run_again_after_a_kill_starts_from_step_0(self):
         s = self.srv
-        self.ros.nodes = {"/fw/ctl"}
-        s.on_hello(hello("L", "lockstep"))
+        self.ros.hello("lockstep")
         s.k, epoch = 500, s.epoch
-        s.on_hello(hello("M", "lockstep"))  # no bye from L, and its node name is in the graph again
+        self.ros.hello("lockstep", launch="M")  # no bye from L, and its node name is in the graph again
         self.assertEqual(set(s.participants.launches), {"M"})
-        s.follow_launches()
-        self.assertEqual(self.ros.control[-1], {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1, "sent": {}})
-        s.on_status(
-            json.dumps({"proto": protocol.PROTO, "op": "ready", "launch": "M", "box": "ctl", "epoch": epoch + 1})
+        self.assertEqual(
+            self.last("/fw_sim/control"), {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1, "sent": {}}
         )
-        self.assertTrue(s.reset_wait.check(s.participants.keys(), {}, time.monotonic())[0])
-        s.finish_reset()
+        self.ros.say("status", "ready", launch="M", epoch=epoch + 1)
+        s._poll_reset(time.monotonic())
         self.assertEqual((s.epoch, s.k), (epoch + 1, 0))
         s.follow_launches()
         self.assertFalse(s.reset_wait.pending)
 
     def test_the_loop_runs_on_after_the_launch(self):
         s = self.srv
-        self.ros.nodes = {"/fw/ctl"}
-        s.on_hello(hello("L", "lockstep"))
-        s.on_hello(hello("L", "lockstep", op="bye"))
-        s.next_prune = float("inf")
+        self.ros.hello("lockstep")
+        self.ros.hello("lockstep", op="bye")
         end = time.monotonic() + 10
         s.control.poll = lambda _h: setattr(s, "quit", s.k >= 5 or time.monotonic() > end)  # type: ignore
-        with contextlib.redirect_stdout(io.StringIO()):
-            s.run()
+        s.run()
         self.assertGreaterEqual(s.k, 5)
+
+
+class OpenedInLockstep(ServerCase):
+    config = {"mode": "lockstep"}
+
+    def test_each_launch_starts_from_step_0(self):
+        s = self.srv
+        self.ros.hello("lockstep")
+        self.ros.done(0, epoch=0)
+        self.tick()
+        self.assertEqual(s.k, 1)
+        self.ros.hello("lockstep", op="bye")
+        self.assertEqual((s.mode, s.k, s.epoch), ("lockstep", 0, 1))
+        self.assertEqual(s.waiting_for(), ["an fw launch"])
+
+
+class Lockstep(ServerCase):
+    def setUp(self):
+        super().setUp()
+        self.ros.nodes = {"/fw/ctl", "/fw/io", "/fw/log"}
+        self.ros.hello("lockstep")
+
+    def test_the_step_comes_after_its_data_and_its_clock(self):
+        s = self.srv
+        self.ros.log.clear()
+        self.ros.done(0, epoch=1)
+        self.tick()
+        topics = [t for t, _ in self.ros.log]
+        self.assertEqual(topics[-2:], ["/clock", "/fw_sim/step"])
+        self.assertIn("/r1/truth/base_link", topics[:-2])
+        self.assertEqual(self.last("/fw_sim/step")["sent"], {t: 1 for t in topics[:-2]})
+        self.assertEqual((s.k, self.last("/clock")), (1, 10_000_000))
+
+    def test_a_missing_box_is_waited_for_without_end(self):
+        s = self.srv
+        self.ros.hello("lockstep", boxes=["ctl", "io"])
+        self.ros.done(0, epoch=1)
+        self.tick(time.monotonic() + 1000)
+        self.assertEqual(s.k, 0)
+        self.assertEqual(s.waiting_for(), ["io (no hello yet)"])
+        self.ros.hello("lockstep", box="io", boxes=["ctl", "io"])
+        self.ros.done(0, epoch=1, box="io")
+        self.tick()
+        self.assertEqual(s.k, 1)
 
     def test_waiting_names_the_box_that_ended_while_the_others_go_on(self):
         s = self.srv
-        self.ros.nodes = {"/fw/ctl", "/fw/io"}
         for box in ("ctl", "io"):
-            m = {**json.loads(hello("L", "lockstep", box=box, node=f"/fw/{box}")), "boxes": ["ctl", "io", "log"]}
-            s.on_hello(json.dumps(m))
-        s.on_hello(hello("L", "lockstep", op="bye"))
+            self.ros.hello("lockstep", box=box, boxes=["ctl", "io", "log"])
+        self.ros.hello("lockstep", op="bye")
         self.assertEqual(s.waiting_for(), ["ctl (it has ended)", "log (no hello yet)"])
-        s.follow_launches()
         self.assertEqual(s.mode, "lockstep")  # io still takes part
 
+    def test_step_1_waits_until_dds_matched_the_boxes_subscriptions(self):
+        s, topic = self.srv, "/r1/truth/base_link"
+        self.ros.done(0, epoch=1, ins=[topic])
+        now = time.monotonic()
+        self.tick(now)
+        self.assertEqual(s.k, 0, "what it published now would be lost")
+        self.ros.publishers[topic].matched = 1
+        self.ros.subscribers[topic] = 2  # the ROS graph shows another one
+        self.tick(now + 0.1)
+        self.assertEqual(s.k, 0)
+        self.ros.publishers[topic].matched = 2
+        self.tick(now + 0.2)
+        self.assertEqual(s.k, 1)
+        self.ros.publishers[topic].matched = 0  # a later step does not wait for it
+        self.ros.done(1, epoch=1)
+        self.tick(now + 0.3)
+        self.assertEqual(s.k, 2)
+
+    def test_unmatched_is_given_up_after_the_timeout_and_said(self):
+        s = self.srv
+        self.ros.done(0, epoch=1, ins=["/r1/truth/base_link"])
+        now = time.monotonic()
+        self.tick(now)
+        self.tick(now + s.cfg.step_timeout + 1)
+        self.assertEqual(s.k, 1)
+        self.assertIn("/r1/truth/base_link: 0 of 1", s.logs(level="warn")[-1])
+
+    def test_commands_sent_must_have_arrived(self):
+        s = self.srv
+        self.ros.done(0, epoch=1, cmds={"/r1/wheels/cmd": 1})
+        self.tick()
+        self.assertEqual(s.k, 0)
+        self.ros.subscriptions["/r1/wheels/cmd"](message("sensor_msgs/JointState", name=["fl"], velocity=[2.0]))
+        self.tick()
+        self.assertEqual(s.k, 1)
+        self.assertEqual(s.backend.joint_state("r1", ["fl"])[1], [2.0])
+
+
+class CommandsIn(ServerCase):
+    def tell(self, **fields: Any) -> None:
+        self.ros.subscriptions["/r1/wheels/cmd"](message("sensor_msgs/JointState", **fields))
+
+    def speeds(self) -> list[float]:
+        return self.srv.backend.joint_state("r1", ["fl", "fr", "rl", "rr"])[1]
+
+    def test_joints_not_named_hold_what_they_were_told(self):
+        self.tell(name=["fl", "fr", "rl", "rr"], velocity=[1.0, 2.0, 3.0, 4.0])
+        self.tell(name=["fr"], velocity=[-2.0])
+        self.assertEqual(self.speeds(), [1.0, -2.0, 3.0, 4.0])
+        self.assertEqual(self.srv.received(), {"/r1/wheels/cmd": 2})
+
+    def test_what_is_not_a_command_is_ignored_and_said_once(self):
+        for _ in range(3):
+            self.tell(name=["fl", "elbow"], velocity=[1.0, 5.0])
+            self.tell(name=["fr"], velocity=[math.nan])
+            twist = message("geometry_msgs/Twist")
+            twist.linear.x = math.inf
+            self.ros.subscriptions["/r1/base/cmd"](twist)
+        self.assertEqual(self.speeds(), [1.0, 0.0, 0.0, 0.0])
+        self.srv.step()
+        self.assertTrue(math.isfinite(float(self.srv.backend.link_pose("r1")[0][0])))
+        warned = self.srv.logs(level="warn")
+        self.assertEqual(len(warned), 3)
+        self.assertIn("'elbow' is not one of", warned[0])
+
+
+class Control(ServerCase):
     def test_garbage_messages_are_logged_not_fatal(self):
         s = self.srv
         for f in (s.on_hello, s.on_status, s.on_done):
             f("not json")
             f(json.dumps({"proto": 99, "op": "hello"}))
-        logs = [e["text"] for e in self.events if e.get("event") == "log"]
-        self.assertEqual(len(logs), 6)
-        self.assertTrue(any("proto 99" in t for t in logs))
+        self.assertEqual(len(s.logs()), 6)
+        self.assertTrue(any("proto 99" in t for t in s.logs()))
 
     def test_changes_only_while_paused(self):
         s = self.srv
+        edit = {"cmd": "upsert_object", "name": "b", "spec": {"box": [1, 1, 1], "position": [0, 3, 0.5]}}
         with self.assertRaisesRegex(ValueError, "pause it first"):
-            s.handle({"cmd": "upsert_object", "name": "b", "spec": {"box": [1, 1, 1], "position": [0, 3, 0.5]}})
+            s.handle(edit)
         s.handle({"cmd": "pause"})
-        s.handle({"cmd": "add_box", "name": "b", "size": [1, 1, 1], "position": [0, 3, 0.5]})
-        self.assertIn("b", s.status()["objects"])
-        s.handle({"cmd": "remove_box", "name": "b"})
-        self.assertNotIn("b", s.status()["objects"])
+        s.handle(edit)
+        self.assertIn("b", s.cmd_status({})["objects"])
+        s.handle({"cmd": "remove_object", "name": "b"})
+        self.assertNotIn("b", s.cmd_status({})["objects"])
         s.handle({"cmd": "remove_instance", "ns": "r1"})
-        self.assertEqual(s.backend.namespaces(), set())
+        self.assertEqual(s.scene.namespaces(), set())
         with self.assertRaisesRegex(ValueError, "unknown command"):
             s.handle({"cmd": "fly"})
         self.assertFalse(s.handle({"cmd": "resume"})["paused"])
 
-    def test_measure_reports_the_real_time_factor_once_a_second(self):
+    def test_a_robot_added_and_removed_takes_its_topics_along(self):
+        s = self.srv
+        s.handle({"cmd": "pause"})
+        before = dict(self.ros.publishers)
+        s.handle({"cmd": "add_instance", "robot_yaml": harness.ROVER, "position": [0, 2, 0]})
+        self.assertIn("/r2/truth/base_link", self.ros.publishers)
+        self.assertIn("/r2/wheels/cmd", self.ros.subscriptions)
+        self.assertEqual({t: self.ros.publishers[t] for t in before}, before, "r1's were not made again")
+        self.assertEqual([i["ns"] for i in self.last("/fw_sim/world")["instances"]], ["r1", "r2"])
+        s.handle({"cmd": "remove_instance", "ns": "r2"})
+        self.assertEqual(self.ros.publishers, before)
+        self.assertNotIn("/r2/wheels/cmd", self.ros.subscriptions)
+
+    def test_a_launch_whose_robot_is_removed_is_refused(self):
+        s = self.srv
+        self.ros.hello("realtime")
+        s.handle({"cmd": "pause"})
+        s.handle({"cmd": "remove_instance", "ns": "r1"})
+        self.assertEqual((s.participants.launches, list(s.participants.refused)), ({}, [("L", "ctl")]))
+
+    def test_a_missing_field_is_named(self):
+        self.srv.handle({"cmd": "pause"})
+        for cmd, field in (("remove_object", "name"), ("open_view", "name"), ("add_instance", "robot_yaml")):
+            with self.assertRaisesRegex(ValueError, f"{cmd}: missing required field '{field}'"):
+                self.srv.handle({"cmd": cmd})
+
+    def test_every_command_of_the_spec_is_there(self):
+        with open(os.path.join(harness.HERE, "..", "spec", "control-protocol-v2.md")) as f:
+            table = f.read().split("## Commands")[1].split("\n## ")[0]
+        commands = [
+            c
+            for line in table.splitlines()
+            if line.startswith("| `")
+            for c in re.findall(r"`(\w+)`", line.split("|")[1])
+        ]
+        self.assertGreater(len(commands), 15)
+        for cmd in commands:
+            self.assertTrue(hasattr(self.srv, f"cmd_{cmd}") or cmd == "inspect", cmd)
+
+    def test_the_real_time_factor_is_told_once_a_second(self):
         s = self.srv
         t0 = time.monotonic()
-        s.rate_window = (t0, 0)
+        s._window = (t0, 0)
         for _ in range(50):
-            s.physics_step()
-        s.measure(t0 + 0.5)
-        self.assertFalse(any(e.get("event") == "tick" for e in self.events))
-        s.measure(t0 + 1.0)
-        tick = next(e for e in self.events if e.get("event") == "tick")
+            s.step()
+        s._measure(t0 + 0.5)
+        self.assertFalse(any(e.get("event") == "tick" for e in s.events))
+        s._measure(t0 + 1.0)
+        tick = next(e for e in s.events if e.get("event") == "tick")
         self.assertEqual((tick["k"], tick["rtf"]), (50, 0.5))  # 0.5 s simulated in 1 s
+        self.assertGreater(s.cmd_status({})["step_ms"], 0.0)
 
-    def test_missing_command_field_raises_value_error(self):
-        self.srv.handle({"cmd": "pause"})
-        with self.assertRaises(ValueError):
-            self.srv.handle({"cmd": "remove_object"})
-        with self.assertRaises(ValueError):
-            self.srv.handle({"cmd": "open_view"})
+
+class Pace(ServerCase):
+    def test_realtime_keeps_to_the_wall_clock(self):
+        s, started = self.srv, time.monotonic()
+        s.control.poll = lambda _h: setattr(s, "quit", time.monotonic() - started > 0.5)  # type: ignore
+        s.run()
+        self.assertAlmostEqual(s.k, 50, delta=5)
 
 
 class ControlChannelTest(unittest.TestCase):
     """JSON lines over TCP: replies carry the request's id; a refusal is ok: false with its reason."""
 
     def setUp(self):
-        self.srv = ControlServer("127.0.0.1", 0)
-        self.port = self.srv.srv.getsockname()[1]
+        self.srv = ControlServer()
+        self.port = self.srv.listen("127.0.0.1", 0)
+        self.addCleanup(self.srv.close)
 
-    def tearDown(self):
-        self.srv.close()
+    def connect(self) -> socket.socket:
+        c = socket.create_connection(("127.0.0.1", self.port))
+        self.addCleanup(c.close)
+        c.setblocking(False)
+        return c
 
     def handle(self, req):
         if req.get("cmd") == "refuse":
             raise ValueError("not now")
         if req.get("cmd") == "crash":
             raise KeyError("bug")
-        return {"echo": req.get("x")}
+        return {"echo": "x" * req["size"] if "size" in req else req.get("x")}
 
     def exchange(self, conn: socket.socket, want: int) -> list[dict[str, Any]]:
         buf = b""
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 5
         while buf.count(b"\n") < want and time.monotonic() < deadline:
             self.srv.poll(self.handle)
             try:
-                buf += conn.recv(65536)
+                buf += conn.recv(1 << 20)
             except BlockingIOError:
-                time.sleep(0.01)
+                time.sleep(0.001)
         return [json.loads(line) for line in buf.splitlines() if line.strip()]
 
     def test_requests_replies_errors_and_broadcast(self):
-        c = socket.create_connection(("127.0.0.1", self.port))
-        c.setblocking(False)
-        try:
-            # two requests in one packet, one split across packets
-            c.sendall(b'{"id": 1, "x": "a"}\n{"id": 2, "cmd": "refuse"}\n{"id": 3, ')
-            got = self.exchange(c, 2)
-            c.sendall(b'"cmd": "crash"}\nnot json\n')
-            with contextlib.redirect_stderr(io.StringIO()):  # a bug's traceback is printed for the log
-                got += self.exchange(c, 2)
-            self.assertEqual(
-                got,
-                [
-                    {"id": 1, "ok": True, "echo": "a"},
-                    {"id": 2, "ok": False, "error": "not now"},
-                    {"id": 3, "ok": False, "error": "'bug'"},
-                    {"ok": False, "error": "not JSON"},
-                ],
-            )
-            self.srv.broadcast({"event": "log", "text": "hi"})
-            self.assertEqual(self.exchange(c, 1), [{"event": "log", "text": "hi"}])
-            self.assertEqual(len(self.srv.clients), 1)
-        finally:
-            c.close()
-        # a client that leaves is dropped at the next poll
-        deadline = time.monotonic() + 3
-        while self.srv.clients and time.monotonic() < deadline:
-            self.srv.poll(self.handle)
-            time.sleep(0.01)
-        self.assertEqual(self.srv.clients, {})
+        c = self.connect()
+        # two requests in one packet, one split across packets
+        c.sendall(b'{"id": 1, "x": "a"}\n{"id": 2, "cmd": "refuse"}\n{"id": 3, ')
+        got = self.exchange(c, 2)
+        c.sendall(b'"cmd": "crash"}\nnot json\n[1, 2]\n')
+        with contextlib.redirect_stderr(io.StringIO()):  # a bug's traceback is printed for the log
+            got += self.exchange(c, 3)
+        self.assertEqual(
+            got,
+            [
+                {"id": 1, "ok": True, "echo": "a"},
+                {"id": 2, "ok": False, "error": "not now"},
+                {"id": 3, "ok": False, "error": "'bug'"},
+                {"ok": False, "error": "not JSON"},
+                {"ok": False, "error": "request must be a JSON object"},
+            ],
+        )
+        self.srv.broadcast({"event": "log", "text": "hi"})
+        self.assertEqual(self.exchange(c, 1), [{"event": "log", "text": "hi"}])
 
-    def test_non_object_json_returns_error_without_crashing(self):
-        self.assertEqual(
-            self.srv.answer(b"[1, 2, 3]", self.handle),
-            {"ok": False, "error": "request must be a JSON object"},
-        )
-        self.assertEqual(
-            self.srv.answer(b"42", self.handle),
-            {"ok": False, "error": "request must be a JSON object"},
-        )
+    def test_a_client_that_leaves_is_forgotten_and_the_others_go_on(self):
+        gone, stays = self.connect(), self.connect()
+        self.srv.poll(self.handle)
+        self.srv.poll(self.handle)
+        gone.close()
+        for _ in range(3):
+            self.srv.poll(self.handle)
+            self.srv.broadcast({"event": "tick"})
+        self.assertEqual(len(self.exchange(stays, 3)), 3)
+        self.assertEqual(len(self.srv._clients), 1)
+
+    def test_a_reply_larger_than_the_sockets_buffer_arrives_whole(self):
+        c = self.connect()
+        c.sendall(b'{"id": 1, "size": 8000000}\n{"id": 2, "x": "after"}\n')
+        big, after = self.exchange(c, 2)
+        self.assertEqual((len(big["echo"]), after["echo"]), (8_000_000, "after"))
+
+    def test_a_client_that_reads_nothing_does_not_hold_the_world_up(self):
+        self.connect()
+        self.srv.poll(self.handle)
+        t0 = time.monotonic()
+        for _ in range(40):
+            self.srv.broadcast({"event": "log", "text": "x" * 1_000_000})
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(self.srv._clients, [], "dropped once it left too much unread")
 
 
 if __name__ == "__main__":

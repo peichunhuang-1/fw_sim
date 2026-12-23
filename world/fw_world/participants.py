@@ -56,24 +56,14 @@ class Participants:
             self.nodes[key] = [m["node"], now]
         return f"hello from {launch}/{box} ({len(info['joined'])}/{len(info['boxes'])} of its launch)"
 
-    def takes_mode(self, m: dict[str, Any], mode: str, present: set[str]) -> str | None:
-        """The mode a hello switches the world to, or None. The world runs in the mode of the fw launch that connects
-        (sim-protocol.md, hello): a hello in the other mode switches it when no other launch takes part. Not a bye, nor
-        a mode it does not know, nor an old hello (transient_local) of a node that is no longer in the ROS graph
-        (`present`): only a box that is there now chooses the mode."""
+    def takes_mode(self, m: dict[str, Any], mode: str) -> str | None:
+        """The mode a hello asks a world in `mode` to switch to, or None. The world runs in the mode of the fw launch
+        that connects (sim-protocol.md, hello): a hello in the other mode switches it when no other launch takes part;
+        else it is refused (hello_problems says why)."""
         want = m.get("mode")
         if m.get("op") != "hello" or want == mode or want not in protocol.MODES:
             return None
-        if any(launch != m.get("launch") for launch in self.launches):
-            return None  # another launch runs in this mode: the hello is refused (hello_problems says why)
-        return want if m.get("node") in present else None
-
-    def idle_mode(self, mode: str, opened: str) -> str | None:
-        """The mode to go back to (the one the world was opened in) as soon as no launch takes part, or None. A world
-        left in lockstep has nobody to step it: it would stand still and look as if it ran. At once, not after a delay:
-        a lockstep launch then always switches the world and so always starts from step 0, however soon it follows the
-        one before."""
-        return None if self.launches or mode == opened else opened
+        return None if any(launch != m.get("launch") for launch in self.launches) else want
 
     def supersede(self, m: dict[str, Any]) -> list[str]:
         """A hello whose node name an earlier launch holds: that launch's box is gone without a bye (it was killed) and

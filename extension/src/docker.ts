@@ -168,7 +168,9 @@ export function runArgs(
     image: c.image,
     serverArgs: [
       "-m",
-      "fw_world.main",
+      "fw_world",
+      "--backend",
+      "isaac",
       "--port",
       String(c.controlPort),
       "--view-port",

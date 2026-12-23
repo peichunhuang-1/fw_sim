@@ -20,6 +20,7 @@ import fractions
 import http.server
 import io
 import os
+import select
 import socket
 import socketserver
 import struct
@@ -233,10 +234,21 @@ class _StreamHandler(http.server.BaseHTTPRequestHandler):
         with contextlib.suppress(OSError):
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         parent = self.server.stream
-        if parent.transport == "h264_http":
-            self._serve_h264(parent)
-        else:
-            self._serve_mjpeg(parent)
+        with parent._cond:
+            parent.clients += 1
+        try:
+            if parent.transport == "h264_http":
+                self._serve_h264(parent)
+            else:
+                self._serve_mjpeg(parent)
+        finally:
+            with parent._cond:
+                parent.clients -= 1
+
+    def _left(self) -> bool:
+        """Whether the client closed its end. Writing tells too, but a view of a world that stands still writes nothing."""
+        readable, _, _ = select.select([self.connection], [], [], 0)
+        return bool(readable) and not self.connection.recv(1, socket.MSG_PEEK)
 
     def _serve_h264(self, parent: FrameStreamServer) -> None:
         deadline = time.monotonic() + 5.0
@@ -288,7 +300,8 @@ class _StreamHandler(http.server.BaseHTTPRequestHandler):
                             next_seq += 1
                             break
                         if parent._seq < next_seq:
-                            parent._cond.wait(timeout=0.5)
+                            if not parent._cond.wait(timeout=0.5) and self._left():
+                                return
                             continue
                         # Slow client fell behind the ring buffer: snap to the newest keyframe or request one
                         kf = next((p for p in reversed(hist) if p.is_key), None)
@@ -323,7 +336,8 @@ class _StreamHandler(http.server.BaseHTTPRequestHandler):
             while True:
                 with parent._cond:
                     while not parent._closed and (parent._latest is None or parent._seq == last_seq):
-                        parent._cond.wait(timeout=0.5)
+                        if not parent._cond.wait(timeout=0.5) and self._left():
+                            return
                     if parent._closed:
                         return
                     pkt = parent._latest
@@ -388,6 +402,7 @@ class FrameStreamServer:
         self._width = 0
         self._height = 0
         self._closed = False
+        self.clients = 0  # connected now
         self.sent = 0
         self.dropped = 0
         self._stat_frames = 0
@@ -542,10 +557,8 @@ class FrameStreamServer:
         with self._cond:
             self._closed = True
             self._cond.notify_all()
-        try:
-            with contextlib.suppress(OSError):
-                self._srv.shutdown()
-        finally:
-            with contextlib.suppress(OSError):
-                self._srv.server_close()
+        with contextlib.suppress(OSError):  # wakes serve_forever, which else looks every 0.5 s whether it is to stop
+            self._srv.socket.shutdown(socket.SHUT_RDWR)
+        self._srv.shutdown()
+        self._srv.server_close()
         self._enc_thread.join(timeout=2.0)

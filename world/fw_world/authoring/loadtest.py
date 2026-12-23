@@ -27,17 +27,15 @@ WORLD_CODE = HERE.parents[1]  # the folder holding fw_world
 
 def _backend(kind: str) -> Any:
     if kind == "mujoco":
-        from ..backends.mujoco.backend import MuJoCoBackend, configure_headless_gl
+        from ..backends.mujoco import MuJoCoBackend
 
-        configure_headless_gl()
         return MuJoCoBackend()
     if kind == "genesis":
-        from ..backends.genesis.backend import GenesisBackend, configure_headless_gl
+        from ..backends.genesis import GenesisBackend
 
-        configure_headless_gl()
         return GenesisBackend()
     if kind == "mock":
-        from ..backends.mock.backend import MockBackend
+        from ..backends.mock import MockBackend
 
         return MockBackend()
     raise ValueError(f"backend {kind!r}: mujoco, genesis or mock")

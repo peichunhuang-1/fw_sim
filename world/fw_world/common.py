@@ -1,10 +1,10 @@
-"""Shared helpers, mixins, and structured metrics for fw_world (pure Python, no Isaac/ROS)."""
+"""Small helpers used across fw_world (no Isaac, no ROS)."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 
@@ -35,25 +35,32 @@ def parse_vec3(v: Any, what: str, positive: bool = False) -> list[float]:
 
 @dataclass
 class StepMetrics:
-    """Wall-time accumulators over one status measurement window."""
+    """Wall time (s) the world spent, and on how many of what, since the last reset."""
 
-    apply: float = 0.0
-    step: float = 0.0
-    publish: float = 0.0
     steps: int = 0
-    render: float = 0.0
+    apply: float = 0.0  # giving the simulator the commands
+    step: float = 0.0  # its physics
+    publish: float = 0.0  # the sensors and the truth of the step
     renders: int = 0
+    render: float = 0.0
+    scans: int = 0
+    lidar: float = 0.0
 
-    def per_step_ms(self, total_s: float) -> float:
-        return 1e3 * total_s / self.steps if self.steps else 0.0
+    def means(self, window_s: float) -> dict[str, float]:
+        """As `status` tells them (spec/control-protocol-v2.md)."""
 
-    def render_ms(self) -> float:
-        return 1e3 * self.render / self.renders if self.renders else 0.0
+        def ms(total: float, n: int) -> float:
+            return 1e3 * total / n if n else 0.0
+
+        return {
+            "step_ms": round(ms(self.step, self.steps), 3),
+            "apply_ms": round(ms(self.apply, self.steps), 3),
+            "publish_ms": round(ms(self.publish, self.steps), 3),
+            "lidar_ms": round(ms(self.lidar, self.scans), 3),
+            "render_ms": round(ms(self.render, self.renders), 2),
+            "renders_per_s": round(self.renders / window_s, 1) if window_s > 0 else 0.0,
+        }
 
     def reset(self) -> None:
-        self.apply = 0.0
-        self.step = 0.0
-        self.publish = 0.0
-        self.steps = 0
-        self.render = 0.0
-        self.renders = 0
+        for f in fields(self):
+            setattr(self, f.name, f.default)

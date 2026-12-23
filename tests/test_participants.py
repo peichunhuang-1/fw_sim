@@ -46,26 +46,21 @@ class Hello(unittest.TestCase):
 
     def test_a_hello_in_the_other_mode_switches_the_world(self):
         p = Participants()
-        here = {"/r1/sense", "/r1/ctl"}
-        self.assertEqual(p.takes_mode(hello("sense", mode="lockstep"), "realtime", here), "lockstep")
-        self.assertIsNone(p.takes_mode(hello("sense", mode="realtime"), "realtime", here))  # already
-        self.assertIsNone(p.takes_mode(hello("sense", mode="paused"), "realtime", here))  # not a mode
-        self.assertIsNone(p.takes_mode(hello("sense", op="bye", mode="lockstep"), "realtime", here))
-        self.assertIsNone(
-            p.takes_mode(hello("sense", mode="lockstep"), "realtime", set())
-        )  # an old hello: its node is gone
+        self.assertEqual(p.takes_mode(hello("sense", mode="lockstep"), "realtime"), "lockstep")
+        self.assertIsNone(p.takes_mode(hello("sense", mode="realtime"), "realtime"))  # already
+        self.assertIsNone(p.takes_mode(hello("sense", mode="paused"), "realtime"))  # not a mode
+        self.assertIsNone(p.takes_mode(hello("sense", op="bye", mode="lockstep"), "realtime"))
 
     def test_not_while_another_launch_takes_part(self):
         p = Participants()
-        here = {"/r1/sense", "/r1/ctl"}
         p.hello(hello("sense", launch="L1"), "realtime", {"r1"}, 0)
-        self.assertIsNone(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime", here))
+        self.assertIsNone(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime"))
         # its own launch's other boxes do not hold it back, and once L1 is gone L2 switches it
-        self.assertEqual(p.takes_mode(hello("ctl", launch="L1", mode="lockstep"), "realtime", here), "lockstep")
+        self.assertEqual(p.takes_mode(hello("ctl", launch="L1", mode="lockstep"), "realtime"), "lockstep")
         line = p.hello(hello("sense", launch="L2", mode="lockstep"), "realtime", {"r1"}, 0)
         self.assertIn("mode 'lockstep', the world runs realtime for launch L1", line)
         p.hello(hello("sense", launch="L1", op="bye"), "realtime", {"r1"}, 0)
-        self.assertEqual(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime", here), "lockstep")
+        self.assertEqual(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime"), "lockstep")
 
     def test_bye_drops_the_box_and_an_empty_launch(self):
         p = Participants()
@@ -89,14 +84,6 @@ class Leaving(unittest.TestCase):
         p.prune({"/r1/io"}, 1)
         p.prune({"/r1/io"}, 3.5)  # drive crashed: no bye
         self.assertEqual(p.snapshot()["launches"][0]["left"], ["drive"])
-
-    def test_the_mode_goes_back_once_no_launch_takes_part(self):
-        p = Participants()
-        p.hello(hello("sense"), "realtime", {"r1"}, 0)
-        self.assertIsNone(p.idle_mode("lockstep", "realtime"))
-        p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 10)
-        self.assertEqual(p.idle_mode("lockstep", "realtime"), "realtime")
-        self.assertIsNone(p.idle_mode("lockstep", "lockstep"))  # opened in lockstep: it stays
 
     def test_a_launch_run_again_takes_the_place_of_the_one_that_was_killed(self):
         p = Participants()

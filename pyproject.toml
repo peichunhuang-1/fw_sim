@@ -75,5 +75,9 @@ include = [
 extraPaths = ["world"]
 typeCheckingMode = "basic"
 # warp kernels: compiled by warp, which checks them when it loads them (wp.array(dtype=...) is warp's, not Python's typing)
-ignore = ["world/fw_world/camkernels.py", "world/fw_world/raykernels.py", "world/fw_world/viewkernels.py"]
+ignore = [
+  "world/fw_world/raykernels.py",
+  "world/fw_world/backends/isaac/camkernels.py",
+  "world/fw_world/backends/isaac/viewkernels.py",
+]
 reportMissingImports = "warning"

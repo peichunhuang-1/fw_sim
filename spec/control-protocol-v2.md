@@ -1,53 +1,71 @@
 # fw_sim Control Protocol v2
 
-The control channel is a newline-delimited JSON (JSONL) stream over TCP between the VS Code extension (`WorldClient`) and any `fw_world` server (`ControlServer`), regardless of physics/render backend.
+The channel between the VS Code extension (`extension/src/world_client.ts`) and the world server (`world/fw_world/control.py`, `core/server.py`): JSON lines over TCP, the same for every backend. fw itself talks to the world over ROS 2, not over this channel.
 
-## Request / Reply Framing
+## Framing
 
 - Request: `{"id": <int>, "cmd": "<name>", ...fields}\n`
 - Success reply: `{"id": <int>, "ok": true, ...fields}\n`
 - Error reply: `{"id": <int>, "ok": false, "error": "<reason>"}\n`
-- Server-pushed event: `{"event": "<type>", ...fields}\n`
+- Event, pushed by the server to every client: `{"event": "<type>", ...fields}\n`
 
-## Capability Negotiation (`capabilities` & `status`)
+A client that leaves more than 16 MiB unread is dropped.
 
-Every v2 server supports `cmd: "capabilities"` and also embeds `capabilities` + `backend` in `cmd: "status"`:
+## Commands
 
-```json
-{
-  "protocol_version": 2,
-  "backend": "isaac",
-  "physics_backend": "isaac",
-  "render_backend": "isaac",
-  "capabilities": {
-    "lockstep": true,
-    "hot_edit_pose": true,
-    "hot_edit_topology": "in_place",
-    "views_stream": ["rtsp_h264"],
-    "model_formats": [".urdf", ".usd", ".usda", ".usdc"],
-    "sensors": ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps"],
-    "particles": false
-  }
-}
-```
+The commands that change the scene are refused unless the world is paused ("paused" below).
 
-### `hot_edit_topology` modes
+| Command | Fields | Paused | Reply |
+|---|---|---|---|
+| `capabilities` | | | `protocol_version`, `backend`, `physics_backend`, `render_backend`, `capabilities` (below) |
+| `status` | | | what `capabilities` gives, and the state of the world (below) |
+| `pause`, `resume` | | | as `status` |
+| `reset` | | | as `status`, with `resetting: true` until the fw boxes are ready |
+| `quit` | | | |
+| `add_instance` | `robot_yaml`, `ns?`, `position?`, `yaw?` | yes | `instance`: its summary |
+| `remove_instance` | `ns` | yes | |
+| `upsert_object` | `name`, `spec` | yes | `object`: the object as the world has it. One of that name is replaced |
+| `update_object_pose` | `name`, `position`, `yaw?` or `rotation?` | yes | `object`. Moves it in place; no backend rebuilds its scene for this |
+| `remove_object` | `name` | yes | |
+| `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
+| `pose` | `ns`, `link?` | | `position` of a robot's link (without `link`: its base) in the world. Isaac also takes a prim's `path`, and adds its rotation |
+| `inspect` | `ns` | | Isaac only: the masses and collision shapes PhysX has for a robot |
+| `open_view` | `name`, `width?`, `height?` | | `name`, `kind` (`view`, `camera`, `depth`), `url`, `port`, `transport` (`rtsp_h264`, `h264_http`, `mjpeg_http`), `width`, `height`, `codec?`, and for a view of world.yaml `camera`: `{free, position, look_at, fov}` now. `name` is that of a view in world.yaml, or `<instance>/<camera>` |
+| `close_view` | `name` | | |
+| `move_view` | `name`, `position`, `look_at`; or `name`, `reset: true` | | `name` and its camera now. Moves a view that is `free` in world.yaml, until the world stops or world.yaml changes that view; it is never written back |
+| `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused |
 
-- `"in_place"`: backend supports incremental `add_instance`, `remove_instance`, `upsert_object`, `remove_object` while paused (e.g. Isaac Sim, Mock).
-- `"rebuild_on_pause"`: backend requires rebuilding its physics scene graph on topology edits (e.g. Genesis after `scene.build()`, MuJoCo `MjSpec.compile()`). The extension sends `reload_world` with the full `WorldIR`, and the backend rebuilds in-process without dropping the control channel or ROS node.
-- `"restart_required"`: minimal backend fallback requiring a full process restart on topology edits.
+A view that nobody has been connected to for 20 s is closed.
 
-## Generalized Scene Commands (v2, backwards-compatible with v1)
+## Capabilities
 
-| Command | Fields | Notes |
+`BackendCapabilities` in `world/fw_world/core/scene.py`. What the extension acts on:
+
+- `hot_edit_topology`: `in_place`, objects and robots are added and removed one by one (Isaac Sim, Mock); `rebuild_on_pause`, the extension sends `reload_world` with the whole world, and the server rebuilds its scene without dropping the control channel or its ROS node (MuJoCo, Genesis).
+- `views_stream`: the transports its views come in.
+- `model_formats`: the model files it loads.
+
+## Status
+
+| Field | |
+|---|---|
+| `mode`, `name`, `paused`, `k`, `t_ns`, `epoch`, `resetting` | the mode it runs in now; the step, simulated time and epoch it is at |
+| `waiting` | what lockstep stands still for, in words; empty while it runs |
+| `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
+| `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render |
+| `instances` | the robots: `ns`, `robot`, `path`, `prim`, `position`, `yaw`, `built`, `declared`, `cameras`, `topics` |
+| `objects` | world.yaml's objects, by name |
+| `views`, `cameras`, `open_views`, `view_fps` | world.yaml's views; where the free ones look from now; the open ones with their stream; the rate the views render at |
+| `launches`, `refused` | the fw launches that take part and the hellos that were refused, with the reasons |
+
+## Events
+
+| Event | Fields | When |
 |---|---|---|
-| `capabilities` | `{}` | Returns backend identity and `BackendCapabilities`. |
-| `status` | `{}` | Includes `backend`, `capabilities`, `instances`, `objects`, `views`, `open_views`, `launches`, `refused`. |
-| `upsert_object` | `{name, spec}` | Adds or updates a scene object (replaces/extends `add_box`). |
-| `update_object_pose` | `{name, position, yaw?, rotation?}` | Fast pose-only update while paused (no rebuild required). |
-| `remove_object` | `{name}` | Removes an object by name (alias of `remove_box`). |
-| `reload_world` | `{world}` | Replaces scene objects/robots from a full `WorldIR` while paused (used by `"rebuild_on_pause"` backends). |
-| `open_view` | `{name, width?, height?}` | Returns `{url, transport, width, height, kind, camera?}` (`camera`: a world.yaml view's `{free, position, look_at, fov}` now) where `transport` is `"rtsp_h264"` (default if omitted) or `"mjpeg_http"`. |
-| `close_view` | `{name}` | Closes the view stream and stops rendering it. |
-| `set_views` | `{views}` | Updates spectator view specs (takes effect immediately, running or paused). Returns `cameras`: each free view's pose now (world.yaml's again for one whose spec changed). |
-| `move_view` | `{name, position, look_at}` or `{name, reset: true}` | Moves a free view (`free: true` in world.yaml) for the viewer panel's mouse, running or paused; kept until the world stops or world.yaml changes that view, never written back. Paused, the view renders every ~33 ms while it moves, and not at all while nothing changes. Returns `{name, free, position, look_at, fov}`. |
+| `log` | `level`, `text` | the world logs a line |
+| `world` | `world` (as on `/fw_sim/world`), `instances` | it opens, or a robot or an object changes |
+| `participants` | `launches`, `refused` | a fw box comes, goes or is refused |
+| `mode` | `mode` | it takes the mode of a launch, or goes back to its own |
+| `reset`, `start` | `epoch` | a reset begins; the new epoch starts |
+| `tick` | `k`, `t_ns`, `rtf`, `paused`, `waiting`, `step_ms`, `render_ms`, `views` | once a second. `views`: for each open view `fps`, `sim_hz`, `render_ms`, `encode_ms`, `kib`, `dropped` |
+| `view` | `name`, `open: false`, `why` | a view closed |

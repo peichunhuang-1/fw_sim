@@ -1,8 +1,5 @@
-"""Shared ROS 2 message constructors for both `CoreRosBridge` and Isaac `InstanceSensors`.
-
-Message classes are imported lazily on first use (so non-ROS environments can import this module cleanly)
-and cached thereafter to avoid repeated import overhead in the physics-step hot loop.
-"""
+"""The ROS 2 messages the world sends and reads. Their classes are imported at the first use, so this module imports
+without ROS 2. A builder given a message it made before (`m`) fills that in again: a step has no time to make new ones."""
 
 from __future__ import annotations
 
@@ -75,6 +72,16 @@ def as_uint8(data: Any) -> array.array[int]:
     return array.array("B", data)
 
 
+JOINT_COMMAND_FIELD = {"joint_position": "position", "joint_velocity": "velocity", "joint_effort": "effort"}
+
+
+def command_payload(kind: str, m: Any) -> Any:
+    """What a command message tells an actuator of `kind`, as PhysicsEngine.set_command takes it."""
+    if kind == "base_twist":
+        return (m.linear.x, m.linear.y, m.linear.z), (m.angular.x, m.angular.y, m.angular.z)
+    return dict(zip(m.name, getattr(m, JOINT_COMMAND_FIELD[kind])))
+
+
 def navsat_msg(
     stamp: Any,
     frame: str,
@@ -85,7 +92,6 @@ def navsat_msg(
     v: float = 0.0,
     m: Any = None,
 ) -> Any:
-    """NavSatFix (the protocol's gps): a fix from GPS, with optional diagonal covariance."""
     if m is None:
         cls = _sensor_msg_classes()
         NavSatFix, NavSatStatus = cls["NavSatFix"], cls["NavSatStatus"]
@@ -106,7 +112,6 @@ def imu_msg(
     a: Sequence[float] | np.ndarray,
     m: Any = None,
 ) -> Any:
-    """`m`: an existing message to fill in again (reusing avoids allocation overhead per step)."""
     if m is None:
         m = _sensor_msg_classes()["Imu"]()
     _header(m, stamp, frame)
@@ -202,9 +207,9 @@ def camera_info_msg(
 
 def laser_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
     m = _header(_sensor_msg_classes()["LaserScan"](), stamp, frame)
-    m.angle_min = lidar.angle_min
-    m.angle_increment = lidar.angle_inc
-    m.angle_max = lidar.angle_min + lidar.angle_inc * (lidar.n - 1)
+    ring = lidar.pattern
+    m.angle_min, m.angle_increment = ring.angle_min, ring.angle_inc
+    m.angle_max = ring.angle_min + ring.angle_inc * (ring.n - 1)
     m.range_min, m.range_max = lidar.rmin, lidar.rmax
     m.ranges = ranges.tolist()
     return m
@@ -213,14 +218,10 @@ def laser_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
 def cloud_msg(stamp: Any, frame: str, lidar: Any, ranges: np.ndarray) -> Any:
     cls = _sensor_msg_classes()
     PointField = cls["PointField"]
-    if hasattr(lidar, "ranges_to_points"):
-        pts = lidar.ranges_to_points(ranges)
-    else:
-        hit = np.isfinite(ranges)
-        pts = (lidar.dirs[hit] * ranges[hit, None]).astype(np.float32)
+    pts = lidar.points(ranges)
     m = _header(cls["PointCloud2"](), stamp, frame)
     m.height, m.width = 1, len(pts)
     m.fields = [PointField(name=c, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, c in enumerate("xyz")]
     m.is_bigendian, m.point_step, m.row_step, m.is_dense = False, 12, 12 * len(pts), True
-    m.data = as_uint8(np.ascontiguousarray(pts, dtype=np.float32))
+    m.data = as_uint8(pts)
     return m
