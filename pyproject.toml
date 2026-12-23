@@ -11,6 +11,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+  "hypothesis>=6.100",  # tests/test_launches.py: histories nobody would think of
   # pinned: a newer ruff formats and lints differently, and scripts/check.sh holds the code to one of them
   "ruff>=0.17,<0.18",
   "pyright>=1.1.414,<1.2",

@@ -185,27 +185,29 @@ def colliders(stage: Usd.Stage) -> list[tuple[Usd.Prim, Usd.Prim | None]]:
 def triangles(prim: Usd.Prim) -> tuple[np.ndarray, np.ndarray] | None:
     """A collider as rayscene's (vertices, triangles) in its own frame; None: a type that has none here."""
 
-    def attribute(name: str, default: Any) -> Any:
-        value = prim.GetAttribute(name).Get() if prim.HasAttribute(name) else None
-        return default if value is None else value
+    def number(name: str) -> float:
+        return float(prim.GetAttribute(name).Get())
 
-    kind, axis = prim.GetTypeName(), str(attribute("axis", "Z"))
+    def axis() -> str:
+        return str(prim.GetAttribute("axis").Get())
+
+    kind = prim.GetTypeName()
     if kind == "Cube":
-        half = float(attribute("size", 2.0)) / 2.0
-        return rs.box((half, half, half))
+        return rs.box((number("size") / 2.0,) * 3)
     if kind == "Sphere":
-        return rs.sphere(float(attribute("radius", 1.0)))
+        return rs.sphere(number("radius"))
     if kind == "Capsule":
-        return rs.capsule(float(attribute("radius", 0.5)), float(attribute("height", 1.0)), axis)
+        return rs.capsule(number("radius"), number("height"), axis())
     if kind == "Cylinder":
-        return rs.cylinder(float(attribute("radius", 1.0)), float(attribute("height", 2.0)), axis)
+        return rs.cylinder(number("radius"), number("height"), axis())
     if kind == "Cone":
-        return rs.cone(float(attribute("radius", 1.0)), float(attribute("height", 2.0)), axis)
+        return rs.cone(number("radius"), number("height"), axis())
     if kind == "Plane":
-        return rs.plane(axis)
+        return rs.plane(axis())
     if kind == "Mesh":
-        points, counts = attribute("points", None), attribute("faceVertexCounts", None)
-        indices = attribute("faceVertexIndices", None)
+        points, counts, indices = (
+            prim.GetAttribute(name).Get() for name in ("points", "faceVertexCounts", "faceVertexIndices")
+        )
         if points and counts and indices:
             return rs.mesh(np.asarray(points), list(counts), list(indices))
     return None

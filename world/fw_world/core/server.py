@@ -144,8 +144,9 @@ class WorldServer(ABC):
         self.participants = Participants()
         self.reset_wait = ResetWait(config.reset_timeout)
         self.gate = LockstepGate(config.step_timeout)
-        self._held: list[tuple[float, str]] = []  # hellos whose node is not in the ROS graph yet: (since, text)
+        self._held: list[tuple[float, dict[str, Any]]] = []  # hellos that wait to switch the mode: (since, hello)
         self._next_held = self._next_prune = self._waiting_logged = 0.0
+        self._next_wall = time.monotonic()  # realtime: when the next step is due
 
         self.cost = StepMetrics()
         self.timings = self.cost.means(0.0)
@@ -246,17 +247,23 @@ class WorldServer(ABC):
 
     def on_hello(self, text: str) -> None:
         m = self._parse("hello", text)
-        if m is None:
-            return
+        if m is not None:
+            self._hello(m)
+
+    def _hello(self, m: dict[str, Any]) -> None:
+        # What this box said before no longer counts, nor what one of an earlier launch did by the same node name
+        who, node = (m.get("launch"), m.get("box")), m.get("node")
+        self._held = [
+            (since, h) for since, h in self._held if (h.get("launch"), h.get("box")) != who and h.get("node") != node
+        ]
         for line in self.participants.supersede(m):
             self.log(line)
-        if not self.reset_wait.pending:
-            want = self.participants.takes_mode(m, self.mode)
-            # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
-            if want and m.get("node") in self.ros.node_names():
-                self.switch_mode(want, f"launch {m.get('launch')} said hello in {want}")
-            elif want and all(text != t for _, t in self._held):
-                self._held.append((time.monotonic(), text))
+        want = self.participants.takes_mode(m, self.mode)
+        # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
+        if want and not self.reset_wait.pending and node in self.ros.node_names():
+            self.switch_mode(want, f"launch {m.get('launch')} said hello in {want}")
+        elif want:
+            self._held.append((time.monotonic(), m))
         line = self.participants.hello(m, self.mode, self.scene.namespaces(), time.monotonic())
         if line:
             self.log(line, "warn" if "refused" in line else "info")
@@ -266,17 +273,17 @@ class WorldServer(ABC):
         self.follow_launches()
 
     def _retry_held(self, now: float) -> None:
-        """A hello in the other mode whose node was not in the ROS graph yet, once it is."""
-        if not self._held or now < self._next_held:
+        """A hello in the other mode whose node was not in the ROS graph yet, once it is; or that came during a reset,
+        after it."""
+        if not self._held or now < self._next_held or self.reset_wait.pending:
             return
         self._next_held = now + 0.1
         held, self._held, present = self._held, [], self.ros.node_names()
-        for since, text in held:
-            m, _ = protocol.parse(text)
-            if m and m.get("node") in present:
-                self.on_hello(text)
+        for since, m in held:
+            if m.get("node") in present:
+                self._hello(m)
             elif now - since < GONE_AFTER_S:
-                self._held.append((since, text))
+                self._held.append((since, m))
 
     def on_status(self, text: str) -> None:
         m = self._parse("status", text)
@@ -570,38 +577,49 @@ class WorldServer(ABC):
         )
 
     def run(self) -> None:
+        self.open()
+        while self.running():
+            self.turn()
+
+    def open(self) -> None:
+        """What it says first, and the control channel."""
         self.publish_world()
         self.ros.publish_clock(self.t_ns)
         if self.mode == "lockstep":
             self.publish_step()
         self.control.listen(self.cfg.host, self.cfg.port)
         self.log(f"world '{self.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, {self.about()}")
-        next_wall = time.monotonic()
-        while self.running():
-            self.ros.spin_once()
-            self.control.poll(self.handle)
-            now = time.monotonic()
-            self._measure(now)
-            self._prune(now)
-            self.follow_launches()
-            self._retry_held(now)
-            self.views.tick(now)
-            if self.reset_wait.pending or self.paused or self.mode == "lockstep":
-                if self.reset_wait.pending:
-                    self._poll_reset(now)
-                elif not self.paused:
-                    self._lockstep_tick(now)
-                if self.reset_wait.pending or self.paused:
-                    time.sleep(IDLE_S)
-                next_wall = time.monotonic()
-                continue
-            if self.cfg.rtf > 0:
-                if now < next_wall:
-                    time.sleep(next_wall - now)
-                next_wall += self.dt / self.cfg.rtf
-            self.step()
-            if time.monotonic() - next_wall > LATE_S:
-                next_wall = time.monotonic()
+        self._next_wall = time.monotonic()
+
+    def turn(self) -> None:
+        """One turn of the loop: what came in, then a step when it is time for one."""
+        self.ros.spin_once()
+        self.control.poll(self.handle)
+        now = time.monotonic()
+        self._measure(now)
+        self._prune(now)
+        self.follow_launches()
+        self._retry_held(now)
+        self.views.tick(now)
+        if self.reset_wait.pending:
+            self._poll_reset(now)
+        elif self.mode == "lockstep" and not self.paused:
+            self._lockstep_tick(now)
+        elif not self.paused:
+            self._realtime_step(now)
+            return
+        if self.reset_wait.pending or self.paused:
+            time.sleep(IDLE_S)
+        self._next_wall = time.monotonic()
+
+    def _realtime_step(self, now: float) -> None:
+        if self.cfg.rtf > 0:
+            if now < self._next_wall:
+                time.sleep(self._next_wall - now)
+            self._next_wall += self.dt / self.cfg.rtf
+        self.step()
+        if time.monotonic() - self._next_wall > LATE_S:
+            self._next_wall = time.monotonic()
 
     def close(self) -> None:
         self.views.close_all()

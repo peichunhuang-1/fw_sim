@@ -158,6 +158,25 @@ class Modes(ServerCase):
         s._retry_held(now + 60)
         self.assertEqual(s._held, [], "one that never comes is forgotten")
 
+    def test_a_hello_during_a_reset_is_followed_after_it(self):
+        s = self.srv
+        s.handle({"cmd": "reset"})
+        self.ros.hello("lockstep")  # before the loop's next turn
+        self.assertEqual((s.mode, list(s.participants.refused)), ("realtime", [("L", "ctl")]))
+        s._poll_reset(time.monotonic())
+        s._retry_held(time.monotonic() + 1)
+        self.assertEqual((s.mode, s.k, list(s.participants.launches)), ("lockstep", 0, ["L"]))
+        self.assertEqual(s.participants.refused, {})
+
+    def test_what_a_killed_launch_said_does_not_come_back(self):
+        s = self.srv
+        self.ros.nodes = set()
+        self.ros.hello("lockstep", launch="old")  # killed before its node was in the graph
+        self.ros.nodes = {"/fw/ctl"}
+        self.ros.hello("lockstep")  # run again: a node of the same name
+        s._retry_held(time.monotonic() + 1)
+        self.assertEqual(list(s.participants.launches), ["L"], "and it does not take the new launch's place")
+
     def test_once_its_lockstep_launch_ended_it_goes_on_in_realtime(self):
         s = self.srv
         self.ros.hello("lockstep")
