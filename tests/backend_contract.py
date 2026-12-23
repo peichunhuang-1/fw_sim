@@ -2,8 +2,8 @@
 
     python3 tests/backend_contract.py mujoco|genesis|mock|isaac [-v] [Class.test ...]
 
-test_backends.py runs it for the backends that are installed, check_genesis.sh and check_isaac.sh each in its image.
-A new backend, or two put together (physics of one, pictures of another), is done when this passes.
+test_backends.py runs it for the backends that are installed, check_genesis.sh and check_isaac.sh each in its image, and
+test_hybrid_backend.py for two put together. A new backend is done when this passes.
 """
 
 from __future__ import annotations
@@ -124,12 +124,17 @@ class BackendContract(unittest.TestCase):
     name = ""  # the backend
     dynamics = True  # it computes forces and contacts, and has the robot's links (the mock does not)
     renders = True  # it is a RenderEngine, too (Isaac's pictures are made by its own server)
+    photographs = True  # its pictures show what stands before the camera (the mock draws a map)
+
+    @classmethod
+    def make(cls):
+        return make_backend(cls.name)
 
     @classmethod
     def setUpClass(cls):
         if not cls.name:
             raise unittest.SkipTest("run for a backend")
-        cls.b = make_backend(cls.name)
+        cls.b = cls.make()
         models = tempfile.TemporaryDirectory()
         cls.addClassCleanup(models.cleanup)
         cube = write_cube(models.name)[cls.b.capabilities().asset_model_key]
@@ -172,6 +177,9 @@ class BackendContract(unittest.TestCase):
 
     def setUp(self):
         self.b.reset()
+
+    def mass(self, name: str) -> float:
+        return MASS[self.name](self.b, name)
 
     def run_for(self, seconds: float) -> None:
         for _ in range(round(seconds / DT)):
@@ -315,7 +323,16 @@ class BackendContract(unittest.TestCase):
         self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.5, delta=1e-3)
         self.run_for(0.8)
         self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.0, delta=0.02)
-        self.assertAlmostEqual(MASS[self.name](self.b, "crate"), 3.0, delta=0.01)
+        self.assertAlmostEqual(self.mass("crate"), 3.0, delta=0.01)
+
+    def test_the_lidar_sees_a_fallen_object_where_it_lies(self):
+        self.needs_dynamics()
+        self.assertEqual(self.around()[3], math.inf, "its beam passes under the crate")
+        self.run_for(0.8)
+        y = float(self.b.link_pose("r1", "lidar_link")[0][1])
+        self.assertAlmostEqual(self.around()[3], 5.5 - y, delta=0.02)
+        self.b.reset()
+        self.assertEqual(self.around()[3], math.inf, "it is up again")
 
     def test_a_group_scales_what_is_in_it_and_lets_it_fall(self):
         self.needs_dynamics()
@@ -350,7 +367,7 @@ class BackendContract(unittest.TestCase):
         frame = self.b.render_sensor("r1", "front", entry, 7)
         self.assertEqual((frame.kind, frame.t_ns), ("camera", 7))
         self.assertEqual((frame.data.shape, frame.data.dtype), ((48, 64, 3), np.uint8))
-        if self.dynamics:
+        if self.photographs:
             r, g, b = (int(c) for c in frame.data[20, 32])
             self.assertGreater(r, 2 * max(g, b), f"the red wall ahead, not {(r, g, b)}")
 
@@ -375,12 +392,21 @@ class EditContract(unittest.TestCase):
 
     name = ""
 
+    @classmethod
+    def make(cls):
+        return make_backend(cls.name)
+
     def setUp(self):
         if not self.name:
             self.skipTest("run for a backend")
-        self.b = make_backend(self.name)
+        self.start(r1={"robot_yaml": ROVER})
+
+    def start(self, **robots):
+        self.b = self.make()
+        self.said: list = []
+        self.b.log = lambda text, level="info": self.said.append((level, text))
+        self.b.startup(world(name="edit", robots=robots))
         self.addCleanup(self.b.shutdown)
-        self.b.startup(world(name="edit", robots={"r1": {"robot_yaml": ROVER}}))
 
     def test_add_and_remove(self):
         self.b.set_command("r1", "wheels", {"fl": 1.0})
@@ -412,6 +438,14 @@ class EditContract(unittest.TestCase):
         self.b.step(DT)
         self.assertIsNotNone(self.b.link_pose("r1"))
 
+    def test_a_robot_that_cannot_be_placed_is_left_out_and_the_world_starts(self):
+        self.doCleanups()
+        self.start(r1={"robot_yaml": ROVER}, r2={"robot_yaml": "/no/such/robot.yaml"})
+        self.b.step(DT)
+        self.assertEqual(self.b.namespaces(), {"r1"})
+        errors = [text for level, text in self.said if level == "error"]
+        self.assertTrue(len(errors) == 1 and "r2" in errors[0] and "/no/such/robot.yaml" in errors[0], self.said)
+
     def test_a_reload_keeps_the_robots_that_stay(self):
         if self.b.capabilities().hot_edit_topology == "in_place":
             self.skipTest("this backend takes each edit in place")
@@ -429,7 +463,7 @@ class EditContract(unittest.TestCase):
 
 def cases(name: str) -> tuple[type, ...]:
     """The contract's test cases for backend `name`."""
-    about = {"name": name, "dynamics": name != "mock", "renders": name != "isaac"}
+    about = {"name": name, "dynamics": name != "mock", "renders": name != "isaac", "photographs": name != "mock"}
     return tuple(type(f"{base.__name__}_{name}", (base,), about) for base in (BackendContract, EditContract))
 
 

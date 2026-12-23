@@ -368,7 +368,7 @@ class IsaacPhysics(PhysicsEngine):
             if body is None or owner is None:
                 static.append((in_world, faces))
             else:
-                on_body = rs.transform(in_world, np.linalg.inv(usd.world_matrix(cache, body)))
+                on_body = rs.transform(in_world, np.linalg.inv(usd.body_matrix(cache, body)))
                 moving[owner[0]][0].append((on_body, faces, owner[1]))
         return static, moving
 

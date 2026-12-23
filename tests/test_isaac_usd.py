@@ -13,6 +13,8 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "world")]
 from backend_contract import write_cube
+from fw_world import kinematics as km
+from fw_world import rayscene as rs
 from fw_world.backends.base import flatten_objects
 from fw_world.world_schema import object_spec
 
@@ -186,6 +188,16 @@ class Physics(Stage):
         robot.SetInstanceable(True)
         self.assertGreater(before, 0)
         self.assertEqual(len(stage_of.colliders(self.stage)), 2 * before)
+
+    def test_a_body_has_its_colliders_in_their_size(self):
+        """Its pose, which is all PhysX tells of it later, puts them where the stage has them."""
+        crate = self.build(box=[0.4, 0.6, 0.8], position=[1, 2, 3], yaw=30, static=False)
+        cache = UsdGeom.XformCache()
+        in_world = rs.transform(stage_of.triangles(crate)[0], stage_of.world_matrix(cache, crate))
+        on_body = rs.transform(in_world, np.linalg.inv(stage_of.body_matrix(cache, crate)))
+        np.testing.assert_allclose(np.abs(on_body).max(0), (0.2, 0.3, 0.4), atol=1e-6)
+        p, q = stage_of.world_pose(cache, crate)
+        np.testing.assert_allclose(p + [km.rotate(q, v) for v in on_body], in_world, atol=1e-6)
 
     def test_where_a_joint_starts(self):
         for name, attribute, value, want in (

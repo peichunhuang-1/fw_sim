@@ -150,6 +150,11 @@ def world_matrix(cache: UsdGeom.XformCache, prim: Usd.Prim) -> np.ndarray:
     return np.array(cache.GetLocalToWorldTransform(prim), dtype=float)
 
 
+def body_matrix(cache: UsdGeom.XformCache, body: Usd.Prim) -> np.ndarray:
+    """The same for a rigid body as PhysX has it: a pose, without the prim's scale (which is a box's size)."""
+    return np.array(cache.GetLocalToWorldTransform(body).RemoveScaleShear(), dtype=float)
+
+
 def world_pose(cache: UsdGeom.XformCache, prim: Usd.Prim) -> tuple[np.ndarray, np.ndarray]:
     """(position, quaternion xyzw) of `prim` as USD has it."""
     m = cache.GetLocalToWorldTransform(prim)
