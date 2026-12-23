@@ -8,12 +8,14 @@ others); MuJoCo .xml, .obj, .stl. What is left (a .glb for MuJoCo, an .obj to de
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 def default_cache_root() -> Path:
@@ -24,14 +26,25 @@ def default_cache_root() -> Path:
 
 
 def content_hash(file_path: str | Path, extra_key: str = "") -> str:
+    """Of what is in the file, and in those a .gltf keeps its geometry and textures in."""
     h = hashlib.sha256()
     p = Path(file_path)
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    if extra_key:
-        h.update(extra_key.encode("utf-8"))
+    for part in (p, *(_gltf_parts(p) if p.suffix.lower() == ".gltf" else ())):
+        with part.open("rb") as f:
+            for chunk in iter(lambda f=f: f.read(65536), b""):
+                h.update(chunk)
+    h.update(extra_key.encode("utf-8"))
     return h.hexdigest()[:16]
+
+
+def _gltf_parts(gltf: Path) -> list[Path]:
+    try:
+        doc = json.loads(gltf.read_text(encoding="utf-8"))
+        uris = [x.get("uri") for x in (*doc.get("buffers", ()), *doc.get("images", ()))]
+    except (ValueError, AttributeError):
+        return []  # not a glTF: its conversion says so
+    parts = [gltf.parent / unquote(uri) for uri in uris if uri and not uri.startswith("data:")]
+    return [part for part in parts if part.is_file()]
 
 
 def _find_first(directory: Path, suffixes: tuple[str, ...]) -> Path | None:

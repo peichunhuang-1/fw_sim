@@ -293,6 +293,18 @@ class Opening(Opened):
             with self.assertRaisesRegex(ValueError, says):
                 self.views.open_view(name)
 
+    def test_a_view_that_follows_a_link_the_robot_has_not_says_so_once(self):
+        s = self.srv
+        s.backend.link_pose = lambda ns, link=None: None if link == "mast" else (np.zeros(3), quat_z(0))
+        s.handle({"cmd": "set_views", "views": {"up": {"follow": "r1", "link": "mast"}, "chase": {"follow": "r1"}}})
+        for name in ("up", "chase"):
+            s.handle({"cmd": "open_view", "name": name})
+        for _ in range(20):
+            s.step()
+        said = [text for text in s.logs(level="warn") if "mast" in text]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("r1", said[0])
+
     def test_only_so_many_at_once(self):
         self.views.set_specs({f"v{i}": world_schema.view_spec("v", {"position": [0, i, 1]}) for i in range(9)})
         for i in range(v.VIEW_PORTS):

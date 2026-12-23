@@ -5,6 +5,9 @@ Needs the authoring extra (trimesh, usd-core, pillow, matplotlib): skipped witho
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import http.server
 import importlib.util
 import json
 import os
@@ -12,7 +15,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +60,24 @@ def door_glb(path: Path) -> None:
     knob.apply_translation([0.35, 0, 0.1])
     knob.visual.face_colors = [220, 20, 20, 255]
     trimesh.Scene([door, knob]).export(str(path))
+
+
+@contextlib.contextmanager
+def serve(folder: Path):
+    """The folder over HTTP; gives its URL."""
+    folder.mkdir()
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    handler = functools.partial(Quiet, directory=str(folder))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
 
 
 def knob_dir(mesh: Mesh) -> np.ndarray:
@@ -179,6 +203,33 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(manifest.read_yaml(Path(r["dir"]) / "asset.yaml")["import"]["front"], "+X")
         self.assertTrue((Path(r["dir"]) / "src" / "door.glb").exists())
 
+    def test_reimport_keeps_what_was_said_of_the_asset(self):
+        said = {
+            "name": "Barn Door",
+            "category": "structure",
+            "tags": ["old", "red"],
+            "placement": "wall",
+            "collision": "convex_hull",
+            "static": False,
+            "mass": 12.5,
+            "surface_height": 1.25,
+            "layer": 2,
+            "license": "CC0-1.0",
+            "source": {"url": "https://x/door", "author": "A"},
+        }
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=1", **said))
+        yaml = Path(r["dir"]) / "asset.yaml"
+        before = manifest.read_yaml(yaml)
+        self.assertEqual({k: before[k] for k in said}, said)
+        importer.reimport(r["dir"])
+        self.assertEqual(manifest.read_yaml(yaml), before)
+        # a factor takes the place of the size it was brought to, and the size the factor's
+        self.assertEqual(importer.reimport(r["dir"], scale=0.25)["bbox"][2], 0.5)
+        self.assertEqual(importer.reimport(r["dir"], scale_to={"height": 3.0})["bbox"][2], 3.0)
+        after = manifest.read_yaml(yaml)
+        self.assertEqual({k: after[k] for k in said}, said)
+        self.assertNotIn("scale", after["import"])
+
     def test_ground_placement_records_its_surface(self):
         r = importer.import_asset(
             self.glb, importer.ImportOptions(library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
@@ -222,6 +273,21 @@ class ImportTest(unittest.TestCase):
         self.assertIn("old/crate", refs)  # the v1 one
         self.assertEqual(manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")["fw_asset"], 2)
         self.assertEqual({s["asset"] for s in res["skipped"]}, {"desk", "road"})  # v2 already
+
+    def test_upgrade_with_a_presets_rules(self):
+        """They say what an asset is for; where its front is, and what it says of itself, is the asset's own."""
+        lib = self.tmp / "old"
+        shutil.copytree(FIXTURES / "libraries" / "fixlib", lib)
+        rules = {
+            "license": "CC0-1.0",
+            "defaults": {"category": "props"},
+            "rules": [{"match": "crate", "placement": "on_top", "layer": 3, "front": "+X"}],
+        }
+        before = manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")
+        self.assertEqual([r["ref"] for r in importer.upgrade(lib, rules=rules)["upgraded"]], ["old/crate"])
+        after = manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")
+        self.assertEqual((after["placement"], after["layer"], after["license"]), ("on_top", 3, "CC0-1.0"))
+        self.assertEqual(after["import"]["front"], before.get("front", "-Y"))
 
 
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
@@ -270,6 +336,62 @@ class SourcesTest(unittest.TestCase):
             self.assertTrue((tmp / "libs" / "kf" / "LICENSE.txt").exists())
         finally:
             shutil.rmtree(tmp)
+
+    def test_a_file_that_is_no_model_does_not_stop_the_kit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp) / "kit"
+            kit.mkdir()
+            door_glb(kit / "door.glb")
+            (kit / "broken.glb").write_bytes(b"no model")
+            lib = Path(tmp) / "kf"
+            res = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib)
+            self.assertEqual([r["ref"] for r in res["imported"]], ["kf/door"])
+            self.assertEqual([s["file"] for s in res["skipped"]], ["broken.glb"])
+            again = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="door*")
+            self.assertEqual((again["imported"], again["skipped"][0]["why"]), ([], "exists (--overwrite)"))
+            again = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="door*", overwrite=True)
+            self.assertEqual(len(again["imported"]), 1)
+            with self.assertRaisesRegex(ValueError, "no files match .* and sofa"):
+                packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="sofa*")
+
+    def test_a_kit_as_a_zip_and_one_that_writes_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            door_glb(Path(tmp) / "door.glb")
+            good, bad = Path(tmp) / "kit.zip", Path(tmp) / "bad.zip"
+            for archive, name in ((good, "Models/door.glb"), (bad, "../door.glb")):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.write(Path(tmp) / "door.glb", name)
+            lib = Path(tmp) / "libs" / "kf"
+            res = packs.import_pack(good, preset="kenney-furniture", library_dir=lib)
+            self.assertEqual([r["ref"] for r in res["imported"]], ["kf/door"])
+            with self.assertRaisesRegex(ValueError, "unsafe archive entry"):
+                packs.import_pack(bad, preset="kenney-furniture", library_dir=lib)
+
+    def test_polyhaven_fetch(self):
+        """From a server here that answers as api.polyhaven.com does."""
+        with tempfile.TemporaryDirectory() as tmp, serve(Path(tmp) / "api") as url:
+            api = Path(tmp) / "api"
+            box = trimesh.creation.box(extents=[0.5, 1.0, 0.25])
+            for name, data in trimesh.Scene([box]).export(file_type="gltf").items():
+                (api / ("chair.gltf" if name.endswith(".gltf") else name)).write_bytes(data)
+            parts = {f.name: {"url": f"{url}/{f.name}"} for f in api.iterdir() if f.suffix == ".bin"}
+            self.assertTrue(parts)
+            info = {"name": "Old Chair", "categories": ["seating"], "tags": ["wood"], "authors": {"Jo": "All"}}
+            files = {"gltf": {"1k": {"gltf": {"url": f"{url}/chair.gltf", "include": parts}}}}
+            for path, doc in (("info", info), ("files", files)):
+                (api / path).mkdir()
+                (api / path / "chair").write_text(json.dumps(doc))
+            options = importer.ImportOptions(library_dir=Path(tmp) / "ph", unit=2.0, front="+X")
+            with unittest.mock.patch.object(polyhaven, "API", url):
+                r = polyhaven.fetch("polyhaven:chair", options)
+                self.assertEqual((r["ref"], r["bbox"]), ("ph/chair", [0.5, 1.0, 2.0]), "in its unit, its front turned")
+                says = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
+                self.assertEqual((says["name"], says["category"], says["license"]), ("Old Chair", "seating", "CC0-1.0"))
+                self.assertEqual(says["source"], {"url": "https://polyhaven.com/a/chair", "author": "Jo"})
+                files["gltf"]["1k"]["gltf"]["include"] = {"../../evil.bin": {"url": f"{url}/info/chair"}}
+                (api / "files" / "chair").write_text(json.dumps(files))
+                with self.assertRaisesRegex(ValueError, "unsafe relative path"):
+                    polyhaven.fetch("chair", options)
 
     def test_polyhaven_parsing(self):
         index = {

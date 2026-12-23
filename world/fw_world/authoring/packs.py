@@ -49,11 +49,16 @@ def get_preset(name: str) -> dict[str, Any]:
     return p[name]
 
 
+def _matches(rel: str, pattern: str) -> bool:
+    """fnmatch, but `**/` also stands for no folder at all: a file at the root."""
+    return fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(f"/{rel}", pattern)
+
+
 def _files(root: Path, glob: str, exclude: list[str]) -> list[Path]:
     out = []
     for f in sorted(root.rglob("*")):
         rel = f.relative_to(root).as_posix()
-        if f.is_file() and fnmatch.fnmatch(rel, glob) and not any(fnmatch.fnmatch(rel, x) for x in exclude):
+        if f.is_file() and _matches(rel, glob) and not any(_matches(rel, x) for x in exclude):
             out.append(f)
     return out
 
