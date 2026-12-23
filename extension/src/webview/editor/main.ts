@@ -96,6 +96,10 @@ bindEditorInteractions(st, {
 window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
   const m = ev.data;
   if (m.type === "snapshot") {
+    const shown = () =>
+      st.selected &&
+      JSON.stringify([st.selected, entryOf(st.snapshot, st.selected), st.snapshot?.problems[st.selected.name]]);
+    const before = shown();
     const prev = st.snapshot;
     st.snapshot = m.snapshot;
     // what is under the pointer stays there: world.yaml lags behind a drag
@@ -107,15 +111,13 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
         next.yaw = live.yaw;
       }
     }
-    const shown = () => (st.selected ? JSON.stringify(entryOf(st.snapshot, st.selected)) : undefined);
-    const before = st.selected ? JSON.stringify(entryOf(prev, st.selected)) : undefined;
     if (m.select) st.selected = m.select;
     if (st.selected && !entryOf(st.snapshot, st.selected)) st.selected = null;
     updateToolbar();
     renderPalette(st, inspectorDeps);
-    // a snapshot that leaves the selection as it was does not take away what is being typed
+    // a snapshot that leaves what the inspector shows as it was does not take away what is being typed
     const typing = inspectorEl.contains(document.activeElement);
-    if (!typing || m.select || shown() !== before) renderInspector(st, inspectorDeps);
+    if (!typing || shown() !== before) renderInspector(st, inspectorDeps);
     draw();
   } else if (m.type === "focusObject" && st.snapshot?.objects[m.name]) {
     const o = st.snapshot.objects[m.name];

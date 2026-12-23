@@ -36,6 +36,7 @@ export function renderPalette(st: EditorState, deps: InspectorDeps): void {
     div.className = "palette-item";
     div.draggable = true;
     div.tabIndex = 0;
+    div.role = "button";
     div.dataset.kind = "asset";
     div.dataset.ref = a.ref;
     div.innerHTML =
