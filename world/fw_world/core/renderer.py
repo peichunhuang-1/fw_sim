@@ -29,8 +29,7 @@ class _AtOnce(Executor):
 
 
 class Renderer:
-    """Its jobs are done one after the other, all on one thread: an OpenGL context belongs to the thread that made it.
-    What one of them raises is raised to who asks for the next, or waits."""
+    """Its jobs are done one after the other, all on one thread: an OpenGL context belongs to the thread that made it."""
 
     def __init__(self, backend: SimBackend, cost: StepMetrics) -> None:
         self.backend, self.cost = backend, cost
@@ -41,16 +40,23 @@ class Renderer:
     # -- on the thread that steps the world --------------------------------------------------------
     def do(self, t_ns: int, job: Callable[[], T]) -> Future[T]:
         """Have `job` done with the scene as it is now, at `t_ns`: `view`, `sensor` and the backend's `lidar_ranges`
-        show it so."""
+        show it so. What it raises is raised to who asks for the next, or waits."""
         self.wait(MOST)
+        self._jobs.append(self._submit(t_ns, job))
+        return self._jobs[-1]
+
+    def now(self, t_ns: int, job: Callable[[], T]) -> T:
+        """`do` it and wait for it. What it raises is raised here, and to nobody else."""
+        return self._submit(t_ns, job).result()
+
+    def _submit(self, t_ns: int, job: Callable[[], T]) -> Future[T]:
         frozen = self.backend.freeze(t_ns)
 
         def run() -> T:
             self.backend.thaw(frozen)
             return job()
 
-        self._jobs.append(self._thread.submit(run))
-        return self._jobs[-1]
+        return self._thread.submit(run)
 
     def wait(self, leave: int = 0) -> None:
         """Until no more than `leave` jobs are to be done: 0 before the scene is changed other than by a step."""

@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
@@ -39,7 +40,8 @@ class Beside(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         robots = {"r1": {"robot_yaml": harness.robot(folder.name, CAMERA)}}
         self.b = Slow()
-        self.w, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots), backend=self.b)
+        views = {"top": {"position": [0, 0, 9]}, "lost": {"follow": "r9"}}
+        self.w, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots, views=views), backend=self.b)
         self.addCleanup(self.w.close)
         self.addCleanup(self.b.gate.set)
 
@@ -128,6 +130,25 @@ class Beside(unittest.TestCase):
         self.w.views.tick(t0 + 10)
         self.w.settle()
         self.assertEqual(len(self.b.drawn) - drawn, 2, "what changed meanwhile is shown next")
+
+    def test_a_view_may_open_while_a_camera_shows_its_picture(self):
+        views, showing, go = self.w.views, threading.Event(), threading.Event()
+        views.open_view(TOPIC[1:])
+        show = views._show_sensor
+        views._show_sensor = lambda *args: (showing.set(), go.wait(10.0), show(*args))
+        self.steps(2)
+        self.assertTrue(showing.wait(10.0))
+        views.open_view("lost")  # there is no r9 to look at, so it has no first picture to wait for
+        go.set()
+        self.w.settle()
+        self.assertEqual(sorted(views.open), ["lost", TOPIC[1:]])
+
+    def test_a_view_that_cannot_be_drawn_is_refused_and_the_world_goes_on(self):
+        with mock.patch.object(self.b, "render_view", side_effect=OSError("no GL")), self.assertRaises(OSError):
+            self.w.views.open_view("top")
+        self.steps(4)
+        self.w.settle()
+        self.assertEqual((self.w.views.open, len(self.ros.msgs(TOPIC))), ({}, 2))
 
     def test_what_a_picture_dies_of_ends_the_world_too(self):
         self.b.render_sensor = lambda *_: 1 / 0

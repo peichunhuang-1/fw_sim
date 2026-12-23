@@ -58,9 +58,7 @@ class HttpViews(Views):
     def _open(self, v: HttpView) -> HttpView:
         """With its first frame: the stream's size and codec are known from it."""
         try:
-            self._render(v, time.monotonic(), sync=True)
-            if v.picture is not None:
-                v.picture.result()
+            self._render(v, time.monotonic(), first=True)
         except Exception:
             v.close()
             raise
@@ -107,7 +105,7 @@ class HttpViews(Views):
 
     def taken(self, s: PerceptionSensor, frame: SensorFrame) -> None:
         """A robot's camera or depth took an image."""
-        for v in self.open.values():
+        for v in list(self.open.values()):  # the world's loop may open one meanwhile
             if v.sensor == (s.ns, s.name):
                 self._show_sensor(v, frame)
 
@@ -126,8 +124,8 @@ class HttpViews(Views):
         v.render_s += time.perf_counter() - t0
 
     # -- when --------------------------------------------------------------------------------------
-    def _render(self, v: HttpView, now: float, sync: bool = False) -> None:
-        """Have a frame made of the scene as it is now. `sync`: it is done once it is encoded."""
+    def _render(self, v: HttpView, now: float, first: bool = False) -> None:
+        """Have a frame made of the scene as it is now. The `first` one is waited for, until it is encoded."""
         w, t_ns = self.world, self.world.t_ns
         v.dirty = False
         if v.sensor is not None:
@@ -138,8 +136,11 @@ class HttpViews(Views):
                 return
             eye, target, up = (x.tolist() for x in look)
             what = {"position": eye, "look_at": target, "up": up, "fov": self.spec(v.name)["fov"]}
-        v.asked = now
-        v.picture = w.renderer.do(t_ns, partial(self._draw, v, what, t_ns, sync))
+        v.asked, draw = now, partial(self._draw, v, what, t_ns, first)
+        if first:
+            w.renderer.now(t_ns, draw)
+        else:
+            v.picture = w.renderer.do(t_ns, draw)
 
     def tick(self, now: float) -> None:
         if not self.open:
