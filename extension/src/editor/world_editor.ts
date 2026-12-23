@@ -6,7 +6,7 @@ import * as vscode from "vscode";
 import { readConfig } from "../config";
 import { Robots } from "../robots";
 import { errorMessage, roundNum } from "../shared/format";
-import { LayoutEntry, Vec3 } from "../shared/types";
+import { Vec3 } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
 import type { EditorToHostMessage, HostToEditorMessage, SelectionRef } from "../shared/webview_protocol";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
@@ -131,6 +131,7 @@ export class WorldEditor {
     }
   }
 
+  /** One edit of the scene: the world paused, world.yaml written, and the world brought in line with it. */
   private async commitMutation(
     actionLabel: string,
     mutate: (scene: EditorSceneState) => {
@@ -140,16 +141,14 @@ export class WorldEditor {
     recordHistory = true,
   ): Promise<void> {
     const worldFile = this.ctl.worldFile();
-    const beforeWorld = loadWorld(worldFile);
-    const copy = (): EditorSceneState =>
-      structuredClone({ objects: beforeWorld.objects, robots: beforeWorld.robots, layout: beforeWorld.layout ?? {} });
-    const before = copy();
-    const next = copy();
-    const res = mutate(next);
     await ensurePausedForEdit(this.ctl, actionLabel, notifyAutoPaused);
-    if (recordHistory) this.history.record(before);
-
+    // from the file as it is now to the file as it will be without a pause between: another edit may be under way
+    const { objects, robots, layout = {} } = loadWorld(worldFile);
+    const next = structuredClone({ objects, robots, layout });
+    const res = mutate(next);
+    if (recordHistory) this.history.record({ objects, robots, layout });
     const updatedWorld = applySceneStateToWorldFile(worldFile, next);
+
     if (this.ctl.running) {
       if (res.poseOnly && this.ctl.capabilities.hot_edit_pose) {
         await this.ctl
@@ -196,20 +195,11 @@ export class WorldEditor {
   }
 
   private async handleUndoRedo(direction: "undo" | "redo"): Promise<void> {
-    const curWorld = loadWorld(this.ctl.worldFile());
-    const cur: EditorSceneState = {
-      objects: curWorld.objects,
-      robots: curWorld.robots,
-      layout: curWorld.layout ?? {},
-    };
-    const restored = direction === "undo" ? this.history.undo(cur) : this.history.redo(cur);
-    if (!restored) return;
+    if (!(direction === "undo" ? this.history.canUndo : this.history.canRedo)) return;
     await this.commitMutation(
       direction,
       (scene) => {
-        scene.objects = restored.objects;
-        scene.robots = restored.robots;
-        scene.layout = restored.layout ?? ({} as Record<string, LayoutEntry>);
+        Object.assign(scene, direction === "undo" ? this.history.undo(scene) : this.history.redo(scene));
         return {};
       },
       false,

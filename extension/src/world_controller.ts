@@ -3,15 +3,13 @@
 
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
 import { Docker } from "./docker";
 import { ensureLivoxPatterns, LivoxPatternName, missingLivoxPatterns, requiredLivoxPatterns } from "./omniperception";
-import { checkRobotFolder, checkRoot } from "./robot_root";
-import { loadRobotFolder } from "./robot_yaml";
+import { checkWorldRobots, readableRobots } from "./robot_root";
 import { createRuntime } from "./runtime/registry";
 import { SessionRegistry } from "./runtime/session_registry";
 import { SimulatorRuntime } from "./runtime/types";
@@ -46,6 +44,9 @@ const PICTURE_TICKS = 3;
 export const COMPILING_NOTE =
   "Compiling the shaders for the first pictures: several minutes, only the first time with this Isaac Sim image. " +
   "The world stands still and answers nothing meanwhile; Pause and Reset take effect once it is done.";
+
+/** What the state says of a world that is not there. */
+const NO_WORLD = { status: undefined, instances: [], participants: { launches: [], refused: [] } };
 
 export interface ControllerState {
   phase: Phase;
@@ -160,6 +161,7 @@ export class WorldController extends EventEmitter {
   async ensureSensorData(robots: Iterable<Robot>): Promise<void> {
     await this.ensureLidarPatterns(requiredLivoxPatterns(robots));
   }
+
   /** Maps a host robot.yaml path to the path readable by the active simulator runtime. */
   mapRobotYaml(robotName: string, hostRobotYaml: string, hostRobotFolder: string): string {
     return this.runtime.mapRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
@@ -260,7 +262,7 @@ export class WorldController extends EventEmitter {
       return;
     }
     this.set({ imagePresent: !info.needsPrepare, container: info.containerState });
-    if (!info.running) this.set({ instances: [], participants: { launches: [], refused: [] } });
+    if (!info.running) this.set({ ...NO_WORLD, status: this.state.status });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
     const ours = info.elsewhereFolder && this.ownWorld(info.elsewhereFolder);
     if (ours) {
@@ -274,13 +276,7 @@ export class WorldController extends EventEmitter {
     if (info.elsewhereFolder) {
       this.client?.close();
       this.client = undefined;
-      this.set({
-        phase: "elsewhere",
-        status: undefined,
-        instances: [],
-        participants: { launches: [], refused: [] },
-        detail: info.detail,
-      });
+      this.set({ ...NO_WORLD, phase: "elsewhere", detail: info.detail });
       return;
     }
     if (info.running) {
@@ -374,27 +370,8 @@ export class WorldController extends EventEmitter {
         `fwSim.renderDt (${config.renderDt} s) must be 0 (on demand) or at least the world's physics_dt (${world.physicsDt} s)`,
       );
     }
-    const loadedRobots: Robot[] = [];
-    if (rt.requiresRobotsRoot) {
-      checkRoot(config.robotsRoot);
-      for (const [ns, r] of Object.entries(world.robots)) {
-        const folder = path.join(config.robotsRoot, r.robot);
-        if (!fs.existsSync(path.join(folder, "robot.yaml"))) {
-          throw new Error(
-            `${world.file}: ${ns} is a ${r.robot}, but the robots root ${config.robotsRoot} has no ${r.robot}/robot.yaml`,
-          );
-        }
-        const robot = loadRobotFolder(folder);
-        checkRobotFolder(robot, folder, config.robotsRoot);
-        loadedRobots.push(robot);
-      }
-    } else if (config.robotsRoot) {
-      for (const r of Object.values(world.robots)) {
-        const folder = path.join(config.robotsRoot, r.robot);
-        if (fs.existsSync(path.join(folder, "robot.yaml"))) loadedRobots.push(loadRobotFolder(folder));
-      }
-    }
-    if (loadedRobots.length) await this.ensureSensorData(loadedRobots);
+    if (rt.requiresRobotsRoot) checkWorldRobots(world, config.robotsRoot);
+    await this.ensureSensorData(readableRobots(world, config.robotsRoot));
     const worldIR = this.compileWorldIR(world, config.robotsRoot, config.assetsRoot);
     const runWorld = { folder: world.folder, json: JSON.stringify(worldIR) };
     this.set({
@@ -603,12 +580,10 @@ export class WorldController extends EventEmitter {
       if (rt.usesDocker) this.logProc?.kill();
       this.logProc = undefined;
       this.set({
+        ...NO_WORLD,
         phase: "unknown",
         ...this.compileState(false),
-        status: undefined,
         world: undefined,
-        instances: [],
-        participants: { launches: [], refused: [] },
       });
       await this.refresh();
     }

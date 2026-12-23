@@ -1,11 +1,11 @@
 // Palette and right-hand Inspector rendering for the World Editor webview.
 // Every dynamic string is HTML-escaped and every input is queried explicitly (zero implicit ID globals).
 
-import { escapeHtml } from "../../shared/format";
+import { escapeHtml, snapValue } from "../../shared/format";
 import type { WorldObject } from "../../shared/types";
 import type { ArrangeOp, EditorToHostMessage } from "../../shared/webview_protocol";
-import { byId } from "../dom";
-import { EditorState, getObjBBox, hexToRgb, rgbToHex, snapCoord } from "./state";
+import { byId, onActivate } from "../dom";
+import { EditorState, getObjBBox, hexToRgb, rgbToHex } from "./state";
 
 export interface InspectorDeps {
   inspectorEl: HTMLElement;
@@ -41,14 +41,14 @@ export function renderPalette(st: EditorState, deps: InspectorDeps): void {
       `<div class="palette-head"><strong>${escapeHtml(a.id)}</strong>` +
       `<span class="badge ${a.scope === "global" ? "global" : "project"}">${escapeHtml(a.scope)}</span></div>` +
       `<span class="sub">${escapeHtml(a.library)} · ${escapeHtml(a.category)}</span>`;
-    div.addEventListener("click", () => {
+    onActivate(div, () => {
       const step = deps.gridStep();
       deps.post({
         type: "addObject",
         kind: "asset",
         ref: a.ref,
-        x: snapCoord(st.cam2d.cx, step),
-        y: snapCoord(st.cam2d.cy, step),
+        x: snapValue(st.cam2d.cx, step),
+        y: snapValue(st.cam2d.cy, step),
       });
     });
     div.addEventListener("dragstart", (ev) => {
@@ -298,7 +298,8 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
       if (sc[0] !== 1 || sc[1] !== 1 || sc[2] !== 1) next.scale = sc;
       else delete next.scale;
     }
-    next.color = hexToRgb(inpColor.value);
+    // only a colour picked here: a model without one keeps its own, and [0.5, 0.5, 0.5] is no exact #rrggbb
+    if (inpColor.value !== rgbToHex(o.color)) next.color = hexToRgb(inpColor.value);
     if (inpCollision.value !== "coacd" || "collision" in next) {
       next.collision = inpCollision.value as WorldObject["collision"];
     }

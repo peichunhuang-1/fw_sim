@@ -237,6 +237,52 @@ test("World Editor: Repeat in a row, then Undo, gives the object back and takes 
   }
 });
 
+test("World Editor: edits made while the world is being paused for the first one are all kept, and undone one by one", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\nname: w\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n");
+  const asked: string[] = [];
+  const state = { worldFile: file, status: { paused: false }, backend: "mock" };
+  const ctl = {
+    running: true,
+    capabilities: { hot_edit_pose: false, hot_edit_topology: "in_place" },
+    state,
+    worldFile: () => file,
+    on: () => undefined,
+    log: () => undefined,
+    noteApplied: () => undefined,
+    request: async (cmd: string) => {
+      await new Promise((r) => setTimeout(r, 5));
+      asked.push(cmd);
+      state.status.paused = true;
+    },
+  };
+  const lines: string[] = [];
+  const robots = { apply: async () => [] };
+  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
+  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  try {
+    await Promise.all([
+      send({ type: "commitPose", name: "a", position: [2, 0, 0.5], yaw: 0 }),
+      send({ type: "addObject", kind: "sphere", x: 1, y: 1 }),
+      send({ type: "duplicateObject", name: "a" }),
+    ]);
+    const objects = loadWorld(file).objects;
+    assert.deepEqual(Object.keys(objects), ["a", "sphere", "a_1"]);
+    assert.deepEqual(objects.a.position, [2, 0, 0.5]);
+    assert.deepEqual(objects.a_1.position, [2.5, 0.5, 0.5]);
+    for (const left of [["a", "sphere"], ["a"], ["a"]]) {
+      await send({ type: "undo" });
+      assert.deepEqual(Object.keys(loadWorld(file).objects), left);
+    }
+    assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
+    assert.deepEqual([...new Set(asked)], ["pause"]);
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("a world server that dies while booting: the start error quotes why, not 'did not answer'", () => {
   assert.equal(
     bootError([
@@ -343,6 +389,7 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
     state: { instances: [], config: settings },
     capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
     worldFile: () => file,
+    ensureSensorData: async () => undefined,
     compileWorldIR: (w: { objects: unknown }) => ({ objects: w.objects }),
     async request(cmd: string, f: Record<string, unknown> = {}) {
       await new Promise((r) => setTimeout(r, 5));
@@ -356,7 +403,7 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
       return {};
     },
   };
-  const robots = new Robots(ctl as never, { get: () => undefined, update: async () => undefined } as never);
+  const robots = new Robots(ctl as never);
   const [a, b] = await Promise.all([robots.apply(), robots.apply()]);
   assert.deepEqual(calls, ["upsert_object plant"]);
   assert.equal(a.length + b.length, 1);

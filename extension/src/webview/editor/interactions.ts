@@ -1,17 +1,9 @@
 // Canvas pointer/wheel/drop interactions, toolbar controls, and keyboard shortcuts for the World Editor webview.
 
+import { snapValue } from "../../shared/format";
 import type { EditorToHostMessage, PrimitivePaletteKind } from "../../shared/webview_protocol";
-import { byId } from "../dom";
-import {
-  clamp,
-  DEFAULT_CAM2D,
-  DEFAULT_CAM3D,
-  EditorState,
-  hitTest2d,
-  rad2deg,
-  screenToWorld,
-  snapCoord,
-} from "./state";
+import { byId, onActivate } from "../dom";
+import { clamp, DEFAULT_CAM2D, DEFAULT_CAM3D, EditorState, hitTest2d, rad2deg, screenToWorld } from "./state";
 
 export interface InteractionDeps {
   canvas: HTMLCanvasElement;
@@ -27,13 +19,13 @@ export interface InteractionDeps {
 
 export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): void {
   const { canvas } = deps;
-  const snap = (v: number) => snapCoord(v, deps.gridStep());
+  const snap = (v: number) => snapValue(v, deps.gridStep());
 
   // Primitive palette clicks & drag
   for (const el of document.querySelectorAll<HTMLElement>("#primPalette .palette-item")) {
     const kind = el.dataset.kind as PrimitivePaletteKind | undefined;
     if (!kind) continue;
-    el.addEventListener("click", () => {
+    onActivate(el, () => {
       deps.post({ type: "addObject", kind, x: snap(st.cam2d.cx), y: snap(st.cam2d.cy) });
     });
     el.addEventListener("dragstart", (ev) => {

@@ -6,6 +6,12 @@ export function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-export function maybeById<T extends HTMLElement>(id: string): T | null {
-  return document.getElementById(id) as T | null;
+/** `f` on a click, and on Enter or Space while `el` has the focus. */
+export function onActivate(el: HTMLElement, f: () => void): void {
+  el.addEventListener("click", f);
+  el.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    ev.preventDefault();
+    f();
+  });
 }

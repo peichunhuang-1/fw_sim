@@ -1,6 +1,5 @@
 // Mutable interactive state, coordinate transforms, hit testing, and color helpers for the World Editor webview.
 
-import { snapValue } from "../../shared/format";
 import type { Vec3 } from "../../shared/types";
 import type { EditorSnapshot, SelectionRef } from "../../shared/webview_protocol";
 
@@ -63,10 +62,6 @@ export function createEditorState(): EditorState {
 export const deg2rad = (d: number): number => (d * Math.PI) / 180;
 export const rad2deg = (r: number): number => (r * 180) / Math.PI;
 export const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
-
-export function snapCoord(v: number, step: number): number {
-  return snapValue(v, step);
-}
 
 export function colorCss(c: readonly number[] | undefined, fallback: string): string {
   if (!Array.isArray(c) || c.length < 3) return fallback;

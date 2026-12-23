@@ -3,16 +3,15 @@
 // read-only at /robots. Importing a robot writes it into world.yaml; the world places every robot of world.yaml when
 // it starts. Mutating a running world automatically pauses it with a warning notification first.
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
-import { checkRobotFolder, checkRoot } from "./robot_root";
+import { checkRobotFolder, checkRoot, readableRobots } from "./robot_root";
 import { loadRobotFolder, nextNs } from "./robot_yaml";
 import { NAME, ROBOT_NAME_RULE } from "./shared/constants";
 import { RootProblem } from "./shared/errors";
 import { realPath } from "./shared/paths";
-import { Robot, World, WorldRobot } from "./shared/types";
+import { World, WorldRobot } from "./shared/types";
 import type { WorldController } from "./world_controller";
 import { ensurePausedForEdit, WarnHandler } from "./world/auto_pause";
 import { loadWorld, setEntry } from "./world/io";
@@ -190,23 +189,7 @@ export class Robots {
   private async applyNow(): Promise<string[]> {
     const cfg = readConfig();
     const w = this.world();
-    if (cfg.robotsRoot) {
-      const seen = new Set<string>();
-      const loaded: Robot[] = [];
-      for (const r of Object.values(w.robots)) {
-        if (seen.has(r.robot)) continue;
-        seen.add(r.robot);
-        const folder = path.join(cfg.robotsRoot, r.robot);
-        if (fs.existsSync(path.join(folder, "robot.yaml"))) {
-          try {
-            loaded.push(loadRobotFolder(folder));
-          } catch {
-            // let syncWorldToRunning / server report any malformed robot.yaml
-          }
-        }
-      }
-      if (loaded.length) await this.ctl.ensureSensorData(loaded);
-    }
+    await this.ctl.ensureSensorData(readableRobots(w, cfg.robotsRoot));
     return syncWorldToRunning(
       this.ctl,
       w,
