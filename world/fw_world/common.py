@@ -5,6 +5,9 @@ from __future__ import annotations
 import ctypes
 import gc
 import math
+import os
+import platform
+import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, fields
@@ -24,6 +27,8 @@ class WarnOnceMixin:
 
 
 PR_SET_TIMERSLACK = 29  # linux/prctl.h
+SCHED_SETATTR = {"x86_64": 314, "aarch64": 274}  # the system call: glibc has a function for it only since 2.41
+SCHED_FLAG_RESET_ON_FORK = 1  # linux/sched.h: the threads it starts are not to have it
 
 
 def punctual() -> None:
@@ -35,7 +40,22 @@ def punctual() -> None:
     gc.freeze()
     sys.setswitchinterval(1e-4)
     if sys.platform.startswith("linux"):
-        ctypes.CDLL(None).prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
+        libc = ctypes.CDLL(None)
+        libc.prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
+        _go_first(libc)
+
+
+def _go_first(libc: Any) -> None:
+    """Where threads wait for a processor, Linux goes by the length of the turn each has asked for, the shortest first
+    (since 6.12: docs.kernel.org/scheduler/sched-eevdf.html; before, this changes nothing). This thread sleeps most of the
+    time and does not mind to be interrupted, but on a machine full of others' work it would wait for their turns of
+    3 ms to end. It gets no more of the processor for it, and needs no privilege."""
+    number, policy = SCHED_SETATTR.get(platform.machine()), os.sched_getscheduler(0)
+    if number is None or policy != os.SCHED_OTHER:  # who started it with another policy meant that one
+        return
+    nice, turn_ns = os.getpriority(os.PRIO_PROCESS, 0), 100_000
+    attr = struct.pack("=IIQiIQQQ", 48, policy, SCHED_FLAG_RESET_ON_FORK, nice, 0, turn_ns, 0, 0)  # struct sched_attr
+    libc.syscall(number, 0, attr, 0)
 
 
 def is_finite_number(x: Any) -> bool:

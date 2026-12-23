@@ -66,6 +66,7 @@ class Scenario:
     view: bool = False  # somebody watches one that follows the first robot, 960x540
     rtf: float = 1.0
     lockstep: bool = False
+    crowded: bool = False
 
 
 SCENARIOS = {
@@ -73,6 +74,7 @@ SCENARIOS = {
     "rover": Scenario("the example rover, realtime"),
     "cameras": Scenario("the rover with 640x480 colour and depth at 30 Hz, realtime", cameras=True),
     "view": Scenario("the rover and a view that somebody watches, realtime", view=True),
+    "crowded": Scenario("the rover on 4 processors that 8 busy processes keep full, realtime", crowded=True),
     "fast": Scenario("the rover, as fast as it goes", rtf=0),
     "fleet": Scenario("8 rovers, as fast as they go", robots=8, rtf=0),
     "lockstep": Scenario("the rover in lockstep with a box that answers each step at once", lockstep=True),
@@ -250,6 +252,17 @@ def watch(url: str) -> None:
             pass
 
 
+@contextlib.contextmanager
+def crowd(folder: Path, env: dict[str, str]) -> Iterator[dict[str, str]]:
+    """Busy processes, two to a processor, and the environment of a process that is to share those processors."""
+    cpus = sorted(os.sched_getaffinity(0))[-4:]
+    there = {**env, "BENCH_CPUS": json.dumps(cpus)}
+    with contextlib.ExitStack() as busy:
+        for _ in range(2 * len(cpus)):
+            busy.enter_context(process(["--busy"], there, folder / "busy.log"))
+        yield there
+
+
 def lateness(name: str, at: np.ndarray, due: np.ndarray) -> Iterator[tuple[str, float]]:
     """How late things due at `due` came `at` (ns), beside the most punctual of them."""
     late = (at - due) - (at - due).min()
@@ -283,7 +296,11 @@ def measure(s: Scenario, backend: str, tree: Path, seconds: float) -> dict[str, 
         argv = ["--backend", backend, "--port", str(port), "--view-port", str(free_port()), "--rtf", f"{s.rtf:g}"]
         began = time.monotonic_ns()
         try:
-            with process(["--world", str(steps_file), *argv], env, log) as world, contextlib.ExitStack() as beside:
+            with (
+                crowd(folder, env) if s.crowded else contextlib.nullcontext(env) as there,
+                process(["--world", str(steps_file), *argv], there, log) as world,
+                contextlib.ExitStack() as beside,
+            ):
                 world_control = None
                 while world_control is None:
                     if world.poll() is not None:
@@ -378,7 +395,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--world"]:
+    if "BENCH_CPUS" in os.environ:
+        os.sched_setaffinity(0, json.loads(os.environ["BENCH_CPUS"]))
+    if sys.argv[1:2] == ["--busy"]:
+        while True:
+            pass
+    elif sys.argv[1:2] == ["--world"]:
         run_world(sys.argv[2], sys.argv[3:])
     elif sys.argv[1:2] == ["--client"]:
         run_client(sys.argv[2], sys.argv[3])
