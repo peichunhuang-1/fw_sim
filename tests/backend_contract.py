@@ -391,6 +391,7 @@ class EditContract(unittest.TestCase):
     """Edits that build the scene again: a scene of its own, small."""
 
     name = ""
+    dynamics = True
 
     @classmethod
     def make(cls):
@@ -419,6 +420,30 @@ class EditContract(unittest.TestCase):
         self.b.step(DT)
         self.assertEqual((set(self.b.objects), self.b.namespaces()), (set(), {"r2"}))
         self.assertIsNone(self.b.link_pose("r1"))
+
+    def test_an_object_placed_again_is_what_it_is_now(self):
+        """As from the World Editor, where a box gets another place, or is to stand still no longer."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 4}, "r1")
+
+        def seen() -> tuple[dict[str, float], float]:
+            for _ in range(round(0.8 / DT)):
+                self.b.step(DT)
+            ahead = float(self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))[2])
+            x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+            return {n: round(o.position[2], 1) for n, o in self.b.export_state(0).objects.items()}, round(x + ahead, 1)
+
+        box = {"box": [0.4, 0.4, 0.4], "position": [2.2, 0.0, 1.0]}
+        self.b.upsert_object("a", box)
+        self.assertEqual(seen(), ({"a": 1.0}, math.inf), "it stands still, above the beam")
+        self.b.upsert_object("a", {**box, "static": False})
+        self.b.upsert_object("b", {**box, "static": False, "position": [3.2, 0.0, 1.0]})
+        self.assertEqual(seen(), ({"a": 0.2, "b": 0.2}, 2.0), "both fell")
+        self.b.upsert_object("a", {**box, "static": False, "position": [2.2, 2.0, 1.0]})
+        self.assertEqual(seen(), ({"a": 0.2, "b": 0.2}, 3.0), "a is out of the way")
+        self.b.upsert_object("b", box)
+        self.assertEqual(seen(), ({"a": 0.2, "b": 1.0}, math.inf), "b stands still, above the beam")
 
     def test_what_is_refused_changes_nothing(self):
         for edit in (

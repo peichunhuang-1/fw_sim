@@ -1,8 +1,8 @@
 """Isaac Sim's physics: a USD stage that PhysX steps. Import it only in a running Kit app (SimulationApp).
 
 The scene is edited in place, so nothing is built again and no robot moves when another comes or goes. What is new on
-the stage reaches PhysX when it steps, and a robot in full sometimes only a few steps later; until then the robot has no
-sensors (`incomplete`)."""
+the stage reaches PhysX when it steps, and a robot in full sometimes only a few steps later. Until then the robot has no
+sensors (`incomplete`), and an object that is not static is where it was placed (`_late`)."""
 
 from __future__ import annotations
 
@@ -52,6 +52,7 @@ class IsaacPhysics(PhysicsEngine):
         self._view: Any = None  # of the whole physics, through the tensor API
         self._bodies: Any = None  # the objects that are not static, in it
         self._body_paths: list[str] = []
+        self._late = False  # some of them are not in it yet
         self._k = 0  # steps made: which one the lidars' scene is of
         self._warned: set[Any] = set()
         self._lidars = WarpLidars(self._lidar_shapes, self.warn_once)
@@ -237,7 +238,11 @@ class IsaacPhysics(PhysicsEngine):
         objects = stage.GetPrimAtPath(OBJECTS)
         paths = usd.with_api(objects, UsdPhysics.RigidBodyAPI) if objects else []
         self._bodies = self._view.create_rigid_body_view(paths) if paths else None
-        self._body_paths = list(self._bodies.prim_paths) if self._bodies is not None else []
+        try:
+            self._body_paths = list(self._bodies.prim_paths) if paths else []
+        except AttributeError:  # what a view raises that has found nothing
+            self._bodies, self._body_paths = None, []
+        self._late = len(self._body_paths) < len(paths)
         self._lidars.changed()
 
     def _attach_fabric(self) -> None:
@@ -255,12 +260,14 @@ class IsaacPhysics(PhysicsEngine):
         self._k += 1
         for robot in self.robots.values():
             robot.stepped()
-        if self.incomplete:
+        if self.incomplete or self._late:
             self._tries += 1
             self._find()
-            if self.incomplete and self._tries >= BIND_STEPS:
-                self._load_again()
-            if not self.incomplete:
+            if self._tries >= BIND_STEPS:
+                if self.incomplete:
+                    self._load_again()
+                self._late = False
+            if not (self.incomplete or self._late):
                 self._attach_fabric()
 
     def reset(self) -> None:
