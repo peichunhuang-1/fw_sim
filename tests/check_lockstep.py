@@ -48,6 +48,7 @@ def main():
     imu_t, truth_t = f"/{a.ns}/imu", f"/{a.ns}/truth/base_link"
     got = {imu_t: 0, truth_t: 0}
     st = {"world": None, "step": None, "steps": [], "control": [], "bad_stamp": 0}
+    st["ready_as"] = None  # the launch that answers a reset at once
 
     def on_data(topic):
         def cb(m):
@@ -78,7 +79,15 @@ def main():
         st["steps"].append(s)
 
     node.create_subscription(String, "/fw_sim/step", on_step, latched1)
-    node.create_subscription(String, "/fw_sim/control", lambda m: st["control"].append(json.loads(m.data)), rel)
+
+    def on_control(m):  # as an fw box: a reset is answered with ready
+        c = json.loads(m.data)
+        st["control"].append(c)
+        if c.get("op") == "reset" and st["ready_as"]:
+            ready = {"proto": 1, "op": "ready", "launch": st["ready_as"], "box": "ctl", "epoch": c["epoch"], "cmds": {}}
+            status_pub.publish(String(data=json.dumps(ready)))
+
+    node.create_subscription(String, "/fw_sim/control", on_control, rel)
     hello_pub = node.create_publisher(String, "/fw_sim/hello", latched)
     done_pub = node.create_publisher(
         String, "/fw_sim/done", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
@@ -239,6 +248,7 @@ def main():
         answer(launch, 50)
         was = st["step"]
         say("bye", launch)  # run again with no pause between: from step 0 all the same
+        st["ready_as"] = launch + "b"
         say("hello", launch + "b")
         if not spin(lambda: st["step"]["epoch"] > was["epoch"] and st["world"]["epoch"] == st["step"]["epoch"], 5):
             problems.append(f"run again right after the bye: the world went on from step {was['k']}, no new epoch")
@@ -248,13 +258,9 @@ def main():
             print(f"run again right after the bye: from step {was['k']} to epoch {st['step']['epoch']}, step 0")
         answer(launch + "b", 50)
         was = st["step"]
-        st["control"].clear()
+        st["ready_as"] = launch + "c"
         say("hello", launch + "c")  # no bye before it: the launch before was killed
-        if spin(lambda: any(c.get("op") == "reset" for c in st["control"]), 5):
-            ep = next(c["epoch"] for c in st["control"] if c.get("op") == "reset")
-            ready = {"proto": 1, "op": "ready", "launch": launch + "c", "box": "ctl", "epoch": ep, "cmds": {}}
-            status_pub.publish(String(data=json.dumps(ready)))
-            spin(lambda: st["step"]["epoch"] == ep, 15)
+        spin(lambda: st["step"]["epoch"] > was["epoch"], 15)
         if st["step"]["epoch"] <= was["epoch"] or st["step"]["k"] != 0:
             problems.append(
                 f"run again after a kill: at epoch {st['step']['epoch']}, step {st['step']['k']}, want step 0"

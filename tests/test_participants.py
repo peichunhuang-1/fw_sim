@@ -44,23 +44,15 @@ class Hello(unittest.TestCase):
         p.hello(hello("sense", ns="r1"), "realtime", {"r1"}, 0)  # relaunched right
         self.assertEqual(p.snapshot()["refused"], [])
 
-    def test_a_hello_in_the_other_mode_switches_the_world(self):
+    def test_a_hello_in_the_other_mode_says_which_launch_is_in_its_way(self):
         p = Participants()
-        self.assertEqual(p.takes_mode(hello("sense", mode="lockstep"), "realtime"), "lockstep")
-        self.assertIsNone(p.takes_mode(hello("sense", mode="realtime"), "realtime"))  # already
-        self.assertIsNone(p.takes_mode(hello("sense", mode="paused"), "realtime"))  # not a mode
-        self.assertIsNone(p.takes_mode(hello("sense", op="bye", mode="lockstep"), "realtime"))
-
-    def test_not_while_another_launch_takes_part(self):
-        p = Participants()
+        self.assertEqual(p.others("L2"), [])
         p.hello(hello("sense", launch="L1"), "realtime", {"r1"}, 0)
-        self.assertIsNone(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime"))
-        # its own launch's other boxes do not hold it back, and once L1 is gone L2 switches it
-        self.assertEqual(p.takes_mode(hello("ctl", launch="L1", mode="lockstep"), "realtime"), "lockstep")
+        self.assertEqual((p.others("L2"), p.others("L1")), (["L1"], []))  # its own other boxes are not
         line = p.hello(hello("sense", launch="L2", mode="lockstep"), "realtime", {"r1"}, 0)
         self.assertIn("mode 'lockstep', the world runs realtime for launch L1", line)
         p.hello(hello("sense", launch="L1", op="bye"), "realtime", {"r1"}, 0)
-        self.assertEqual(p.takes_mode(hello("sense", launch="L2", mode="lockstep"), "realtime"), "lockstep")
+        self.assertEqual(p.others("L2"), [])
 
     def test_bye_drops_the_box_and_an_empty_launch(self):
         p = Participants()
@@ -92,15 +84,29 @@ class Leaving(unittest.TestCase):
             self.assertEqual(p.supersede(hello(box)), [])  # its own hello again
         self.assertEqual(p.supersede(hello("sense", launch="L2", op="bye")), [])
         self.assertEqual(p.supersede(hello("sense", launch="L2", node="/r2/sense")), [])  # another robot's launch
-        self.assertFalse(p.starts_anew())
+        self.assertFalse(p.needs_reset("lockstep", (0, 7)))
         self.assertIn("L1/sense", p.supersede(hello("sense", launch="L2"))[0])
-        p.hello(hello("sense", launch="L2"), "realtime", {"r1"}, 1)
-        self.assertFalse(p.starts_anew())  # L1/ctl still counts, and L2 lacks its own ctl
+        p.hello(hello("sense", launch="L2"), "realtime", {"r1"}, 1, (0, 7))
+        self.assertFalse(p.needs_reset("lockstep", (0, 7)))  # L1/ctl still counts, and L2 lacks its own ctl
         p.supersede(hello("ctl", launch="L2"))
-        p.hello(hello("ctl", launch="L2"), "realtime", {"r1"}, 1)
+        p.hello(hello("ctl", launch="L2"), "realtime", {"r1"}, 1, (0, 7))
         self.assertEqual([x["launch"] for x in p.snapshot()["launches"]], ["L2"])
-        self.assertTrue(p.starts_anew())
-        self.assertFalse(p.starts_anew())  # once
+        self.assertTrue(p.needs_reset("lockstep", (0, 7)))
+        self.assertFalse(p.needs_reset("realtime", (0, 7)))  # that goes on from where it is
+        self.assertFalse(p.needs_reset("lockstep", (1, 0)))  # it started over
+        self.assertFalse(p.needs_reset("lockstep", (1, 7)))
+
+    def test_a_box_that_missed_a_reset_is_told_once_its_launch_is_there_whoever_else_takes_part(self):
+        p = Participants()
+        p.tell(("L1", "sense"))  # it does not take part
+        p.hello(hello("drive", launch="other", boxes=("drive",), node="/r2/drive"), "realtime", {"r1"}, 0)
+        p.hello(hello("sense"), "realtime", {"r1"}, 0)
+        p.tell(("L1", "sense"))
+        self.assertFalse(p.needs_reset("realtime", (1, 0)))  # ctl is missing
+        p.hello(hello("ctl"), "realtime", {"r1"}, 0)
+        self.assertTrue(p.needs_reset("realtime", (1, 0)))
+        p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 0)
+        self.assertFalse(p.needs_reset("realtime", (1, 0)))
 
 
 class Prune(unittest.TestCase):

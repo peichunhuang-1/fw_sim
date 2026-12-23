@@ -32,6 +32,7 @@ from .views import Views
 WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON: not an argument, on which Isaac's libcarb crashes
 IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the world stands still
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
+STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
 # These change the scene: only while the world is paused
 EDITS = frozenset(
@@ -146,6 +147,8 @@ class WorldServer(ABC):
         self.gate = LockstepGate(config.step_timeout)
         self._held: list[tuple[float, dict[str, Any]]] = []  # hellos that wait to switch the mode: (since, hello)
         self._next_held = self._next_prune = self._waiting_logged = 0.0
+        self._said = (self.mode, self.epoch)  # as /fw_sim/world says, where a box that starts reads it
+        self._epoch_ended = float("-inf")  # when it last stopped saying so of an epoch that a box may count from
         self._next_wall = time.monotonic()  # realtime: when the next step is due
 
         self.cost = StepMetrics()
@@ -215,6 +218,11 @@ class WorldServer(ABC):
         return [line for t in self.topics.values() for line in t.pubs.unmatched(subscribed)]
 
     def publish_world(self) -> None:
+        says = (self.mode, self.epoch)
+        # Not realtime's when lockstep follows it: a lockstep box reads on until the world runs in lockstep
+        if says != self._said and (self._said[0] == "lockstep" or self.mode == "realtime"):
+            self._epoch_ended = time.monotonic()
+        self._said = says
         msg = protocol.world_message(
             self.name, self.mode, self.dt, self.epoch, self.scene.instances_describe(), self.geo_origin
         )
@@ -252,38 +260,40 @@ class WorldServer(ABC):
 
     def _hello(self, m: dict[str, Any]) -> None:
         # What this box said before no longer counts, nor what one of an earlier launch did by the same node name
-        who, node = (m.get("launch"), m.get("box")), m.get("node")
+        who, node, mode = (m.get("launch"), m.get("box")), m.get("node"), m.get("mode")
         self._held = [
             (since, h) for since, h in self._held if (h.get("launch"), h.get("box")) != who and h.get("node") != node
         ]
         for line in self.participants.supersede(m):
             self.log(line)
-        want = self.participants.takes_mode(m, self.mode)
-        # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
-        if want and not self.reset_wait.pending and node in self.ros.node_names():
-            self.switch_mode(want, f"launch {m.get('launch')} said hello in {want}")
-        elif want:
-            self._held.append((time.monotonic(), m))
-        line = self.participants.hello(m, self.mode, self.scene.namespaces(), time.monotonic())
+        now, resetting = time.monotonic(), self.reset_wait.pending
+        if m.get("op") == "hello" and mode in protocol.MODES and mode != self.mode:
+            # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
+            if not resetting and not self.participants.others(who[0]) and node in self.ros.node_names():
+                self.switch_mode(mode, f"launch {who[0]} said hello in {mode}")
+            else:
+                self._held.append((now, m))
+        line = self.participants.hello(m, self.mode, self.scene.namespaces(), now, (self.epoch, self.k))
+        # It may count from an epoch that is over, having read of that one (_epoch_ended) or missed the reset under way
+        if resetting or (self.mode == "lockstep" and now - self._epoch_ended < STALE_S):
+            self.participants.tell(who)
         if line:
             self.log(line, "warn" if "refused" in line else "info")
             self.broadcast_participants()
-        # Not only at the loop's next pass: the next launch's hello may be the very next message, and it finds the world
-        # as it was opened only if this one's bye has been followed by then
-        self.follow_launches()
 
     def _retry_held(self, now: float) -> None:
-        """A hello in the other mode whose node was not in the ROS graph yet, once it is; or that came during a reset,
-        after it."""
+        """A hello in the other mode whose node was not in the ROS graph yet, once it is; one that came during a reset,
+        after it; one that another launch was in the way of, once that is gone."""
         if not self._held or now < self._next_held or self.reset_wait.pending:
             return
         self._next_held = now + 0.1
         held, self._held, present = self._held, [], self.ros.node_names()
         for since, m in held:
-            if m.get("node") in present:
+            there = m.get("node") in present
+            if there and (m["mode"] == self.mode or not self.participants.others(m.get("launch"))):
                 self._hello(m)
-            elif now - since < GONE_AFTER_S:
-                self._held.append((since, m))
+            elif there or now - since < GONE_AFTER_S:
+                self._held.append((now if there else since, m))
 
     def on_status(self, text: str) -> None:
         m = self._parse("status", text)
@@ -307,13 +317,13 @@ class WorldServer(ABC):
             self.broadcast_participants()
 
     def follow_launches(self) -> None:
-        """As soon as no launch takes part any more, the world is as it was opened: in that mode (left in lockstep it
-        would stand still and look as if it ran), and at step 0 if that is lockstep. So a lockstep launch always starts
-        from step 0, however soon it follows the one before; also one that took the place of one that was killed."""
+        """A lockstep launch always starts from step 0, however soon it follows the one before, and one that may not know
+        of the epoch is told of it. Once no launch takes part any more, the world is as it was opened: in that mode (left
+        in lockstep it would stand still and look as if it ran), and at step 0 if that is lockstep."""
         if self.reset_wait.pending:
             return
         if self.participants.launches:
-            if self.mode == "lockstep" and self.participants.starts_anew():
+            if self.participants.needs_reset(self.mode, (self.epoch, self.k)):
                 self.begin_reset()
         elif self.mode != self.cfg.mode:
             self.switch_mode(self.cfg.mode, "no fw launch takes part any more")
@@ -336,6 +346,7 @@ class WorldServer(ABC):
         if self.reset_wait.pending:
             return
         self.epoch += 1
+        self.participants.untold.clear()  # those that take part now hear of it
         self.reset_wait.begin(self.epoch, time.monotonic())
         self.log(f"reset: epoch {self.epoch}, waiting for {len(self.participants.keys())} box(es) to be ready")
         sent = {"sent": self.sent()} if self.mode == "lockstep" else {}
@@ -344,7 +355,8 @@ class WorldServer(ABC):
 
     def _poll_reset(self, now: float) -> None:
         received = self.gate.with_lost(self.received())
-        finished, lines = self.reset_wait.check(self.participants.keys(), received, now, self.gate.link_offset)
+        boxes = self.participants.keys() - self.participants.untold  # one that came since has not heard of it
+        finished, lines = self.reset_wait.check(boxes, received, now, self.gate.link_offset)
         for line in lines:
             self.log(line, "warn")
         if finished:
@@ -358,7 +370,6 @@ class WorldServer(ABC):
     def start_epoch(self, announce: bool = True) -> None:
         """The scene as it was placed, the clock at 0. `announce`: the boxes were told of the reset, so they are told of
         its start."""
-        self.participants.anew = None
         self.reset_scene()
         for t in self.topics.values():
             t.reset()

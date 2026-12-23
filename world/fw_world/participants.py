@@ -27,6 +27,7 @@ class Launch:
     boxes: set[Any] = field(default_factory=set)  # all of them, as its hellos say
     joined: set[Any] = field(default_factory=set)  # those taking part now
     left: set[Any] = field(default_factory=set)  # those that took part and ended
+    since: tuple[int, int] = (0, 0)  # the (epoch, step) at which the first of them came
 
     @property
     def missing(self) -> set[Any]:
@@ -36,12 +37,15 @@ class Launch:
 class Participants:
     def __init__(self) -> None:
         self.launches: dict[Any, Launch] = {}
-        self.anew: Any = None  # the launch that took the place of one that ended without a bye (supersede)
+        self.untold: set[BoxKey] = set()  # boxes that may count from an epoch that has ended (tell)
         self.nodes: dict[BoxKey, tuple[str, float]] = {}  # its node, and when the ROS graph last had it
         self.refused: dict[BoxKey, dict[str, Any]] = {}  # {"node", "ns", "problems": [...]}, as the extension gets it
 
-    def hello(self, m: dict[str, Any], mode: str, namespaces: set[str], now: float) -> str | None:
-        """Handle a hello or bye. Returns a line for the log, or None when nothing changed."""
+    def hello(
+        self, m: dict[str, Any], mode: str, namespaces: set[str], now: float, at: tuple[int, int] = (0, 0)
+    ) -> str | None:
+        """Handle a hello or bye, in a world that is `at` this (epoch, step). Returns a line for the log, or None when
+        nothing changed."""
         launch, box = m.get("launch"), m.get("box")
         key = (launch, box)
         if m.get("op") == "bye":
@@ -53,15 +57,15 @@ class Participants:
         if m.get("op") != "hello":
             return None
         problems = protocol.hello_problems(m, mode, namespaces)
-        others = sorted(x for x in self.launches if x != launch)
-        if others and m.get("mode") != mode:  # why it did not switch the world (takes_mode)
+        others = self.others(launch)
+        if others and m.get("mode") != mode:  # why it did not switch the world
             problems = [p + f" for launch {', '.join(others)}" if p.startswith("mode ") else p for p in problems]
         if problems:
             self.refused[key] = {"node": m.get("node"), "ns": m.get("ns"), "problems": problems}
             self.drop(key)
             return f"hello from {launch}/{box} refused: " + "; ".join(problems)
         self.refused.pop(key, None)
-        info = self.launches.setdefault(launch, Launch(ns=m.get("ns")))
+        info = self.launches.setdefault(launch, Launch(ns=m.get("ns"), since=at))
         info.boxes |= set(m.get("boxes") or [box])
         info.joined.add(box)
         info.left.discard(box)
@@ -69,14 +73,10 @@ class Participants:
             self.nodes[key] = (m["node"], now)
         return f"hello from {launch}/{box} ({len(info.joined)}/{len(info.boxes)} of its launch)"
 
-    def takes_mode(self, m: dict[str, Any], mode: str) -> str | None:
-        """The mode a hello asks a world in `mode` to switch to, or None. The world runs in the mode of the fw launch
-        that connects (sim-protocol.md, hello): a hello in the other mode switches it when no other launch takes part;
-        else it is refused (hello_problems says why)."""
-        want = m.get("mode")
-        if m.get("op") != "hello" or want == mode or want not in protocol.MODES:
-            return None
-        return None if any(launch != m.get("launch") for launch in self.launches) else want
+    def others(self, launch: Any) -> list[Any]:
+        """The launches that take part beside this one. The world runs in the mode of the fw launch that connects
+        (sim-protocol.md, hello): a hello in the other mode switches it when there are none."""
+        return sorted(x for x in self.launches if x != launch)
 
     def supersede(self, m: dict[str, Any]) -> list[str]:
         """A hello whose node name an earlier launch holds: that launch's box is gone without a bye (it was killed) and
@@ -88,20 +88,25 @@ class Participants:
         old = [key for key, (its, _) in self.nodes.items() if its == node and key[0] != launch]
         for key in old:
             self.drop(key, left=True)
-        if old:
-            self.anew = launch
         return [
             f"{key[0]}/{key[1]}: node {node} now belongs to launch {launch}; no longer waiting for it" for key in old
         ]
 
-    def starts_anew(self) -> bool:
-        """True once, when the launch that superseded another takes part alone and complete: a lockstep world, which
-        never left lockstep in between, is then reset, so that this launch too starts from step 0."""
-        info = self.launches.get(self.anew)
-        if self.anew is None or not info or len(self.launches) > 1 or info.missing:
+    def tell(self, key: BoxKey) -> None:
+        """This box, if it takes part, may count from an epoch that has ended: needs_reset."""
+        if key in self.keys():
+            self.untold.add(key)
+
+    def needs_reset(self, mode: str, at: tuple[int, int]) -> bool:
+        """Whether a launch whose boxes are all there now has to be told of a reset, in a world that is `at` this (epoch,
+        step): one with an untold box, for which lockstep would wait without end; and in lockstep one that is there
+        alone and came into an epoch under way, of a launch that had been killed: it too starts from step 0."""
+        if any(not self.launches[launch].missing for launch, _ in self.untold):
+            return True
+        if mode != "lockstep" or at[1] == 0 or len(self.launches) != 1:
             return False
-        self.anew = None
-        return True
+        (info,) = self.launches.values()
+        return not info.missing and info.since == at
 
     def drop(self, key: BoxKey, left: bool = False) -> None:
         """left: the box took part and ended (a bye, or its node is gone), rather than being refused."""
@@ -114,6 +119,7 @@ class Participants:
             if not info.joined:
                 del self.launches[launch]
         self.nodes.pop(key, None)
+        self.untold.discard(key)
 
     def prune(self, present: set[str], now: float) -> list[str]:
         """Drop boxes whose node has been out of the ROS graph for GONE_AFTER_S. Returns log lines."""

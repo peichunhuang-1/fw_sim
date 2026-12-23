@@ -168,6 +168,43 @@ class Modes(ServerCase):
         self.assertEqual((s.mode, s.k, list(s.participants.launches)), ("lockstep", 0, ["L"]))
         self.assertEqual(s.participants.refused, {})
 
+    def test_a_box_that_comes_during_a_reset_has_not_heard_of_it(self):
+        """It is not waited for, and told of another one: lockstep would wait without end for a box that counts from the
+        epoch before."""
+        for mode in protocol.MODES:
+            s = self.srv
+            self.ros.hello(mode)
+            s.handle({"cmd": "reset"})
+            self.ros.hello(mode, launch="M")  # L was killed, and M run at once
+            epoch = s.epoch
+            s._poll_reset(time.monotonic())
+            self.assertEqual((s.reset_wait.pending, s.k), (False, 0), mode)
+            s.follow_launches()
+            self.assertEqual((s.reset_wait.pending, s.epoch), (True, epoch + 1), mode)
+            s._poll_reset(time.monotonic())
+            self.assertTrue(s.reset_wait.pending, "it is waited for now")
+            self.ros.say("status", "ready", launch="M", epoch=s.epoch)
+            s._poll_reset(time.monotonic())
+            s.follow_launches()
+            self.assertEqual((s.reset_wait.pending, s.mode), (False, mode))
+            self.ros.hello(mode, launch="M", op="bye")
+
+    def test_a_box_refused_for_another_launch_is_taken_once_that_is_gone(self):
+        """A realtime launch was killed and one in lockstep is run at once: until the new ctl says hello, the old one is
+        in the way of the new other."""
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl", "/fw/other"}
+        boxes = {"boxes": ["ctl", "other"]}
+        self.ros.hello("realtime", **boxes)
+        self.ros.hello("lockstep", box="other", launch="M", **boxes)
+        self.assertEqual((s.mode, list(s.participants.refused)), ("realtime", [("M", "other")]))
+        s._retry_held(time.monotonic() + 1)
+        self.assertEqual(list(s.participants.refused), [("M", "other")], "L is still there")
+        self.ros.hello("lockstep", launch="M", **boxes)
+        self.assertEqual((s.mode, s.participants.launches["M"].missing), ("lockstep", {"other"}))
+        s._retry_held(time.monotonic() + 2)
+        self.assertEqual((s.participants.launches["M"].missing, s.participants.refused, s._held), (set(), {}, []))
+
     def test_what_a_killed_launch_said_does_not_come_back(self):
         s = self.srv
         self.ros.nodes = set()
@@ -187,26 +224,40 @@ class Modes(ServerCase):
         s.handle({"cmd": "pause"})
         self.assertEqual(s.waiting_for(), [])  # stands still because it is paused
         self.ros.hello("lockstep", op="bye")
+        s.follow_launches()
         self.assertEqual((s.mode, s.epoch, s.k, s.paused), ("realtime", epoch, 500, True))  # from where it stood
         self.assertEqual(self.last("/fw_sim/world")["mode"], "realtime")
         self.assertIn({"event": "mode", "mode": "realtime"}, s.events)
 
-    def test_a_launch_run_again_at_once_starts_from_step_0(self):
-        """Its hello may be the very next message after the bye of the one before, handled in the same spin."""
+    def test_a_launch_run_again_starts_from_step_0_however_soon_it_comes(self):
+        """In the same look at ROS as the bye of the one before, or right after it, it may have read of the epoch that
+        had not ended yet: it is told of a reset. A launch that comes later has not."""
         s = self.srv
-        self.ros.hello("lockstep")
-        s.k, s.t_ns, epoch = 500, 5_000_000_000, s.epoch
-        self.ros.hello("lockstep", op="bye")
-        self.ros.hello("lockstep", launch="M")
-        self.assertEqual((s.mode, s.epoch, s.k), ("lockstep", epoch + 1, 0))
-        s.follow_launches()
-        self.assertFalse(s.reset_wait.pending)  # it has started over: not once more
+        self.ros.hello("lockstep", launch="L0")
+        for n, (same_look, later, told) in enumerate([(True, 0, True), (False, 0, True), (False, 60, False)]):
+            with self.subTest(same_look=same_look, later=later):
+                s.k, s.t_ns, epoch = 500, 5_000_000_000, s.epoch
+                del self.ros.log[:]
+                self.ros.hello("lockstep", op="bye", launch=f"L{n}")
+                if not same_look:
+                    s.follow_launches()
+                    self.assertEqual(s.mode, "realtime")
+                s._epoch_ended -= later
+                self.ros.hello("lockstep", launch=f"L{n + 1}")
+                s.follow_launches()
+                self.assertEqual([m["op"] for m in self.ros.msgs("/fw_sim/control")], ["reset"] if told else [])
+                self.ros.say("status", "ready", launch=f"L{n + 1}", epoch=s.epoch)
+                s._poll_reset(time.monotonic())
+                self.assertEqual((s.mode, s.epoch > epoch, s.k), ("lockstep", True, 0))
+                s.follow_launches()
+                self.assertFalse(s.reset_wait.pending)  # it has started over: not once more
 
     def test_a_launch_run_again_after_a_kill_starts_from_step_0(self):
         s = self.srv
         self.ros.hello("lockstep")
         s.k, epoch = 500, s.epoch
         self.ros.hello("lockstep", launch="M")  # no bye from L, and its node name is in the graph again
+        s.follow_launches()
         self.assertEqual(set(s.participants.launches), {"M"})
         self.assertEqual(
             self.last("/fw_sim/control"), {"proto": protocol.PROTO, "op": "reset", "epoch": epoch + 1, "sent": {}}
@@ -216,6 +267,21 @@ class Modes(ServerCase):
         self.assertEqual((s.epoch, s.k), (epoch + 1, 0))
         s.follow_launches()
         self.assertFalse(s.reset_wait.pending)
+
+    def test_a_launch_whose_box_comes_after_the_killed_one_was_dropped_starts_from_step_0(self):
+        """L was killed; M's ctl came while L's other box still counted, and M's other box once that was dropped."""
+        s = self.srv
+        self.ros.nodes = {"/fw/ctl", "/fw/other"}
+        boxes = {"boxes": ["ctl", "other"]}
+        for box in boxes["boxes"]:
+            self.ros.hello("lockstep", box=box, **boxes)
+        s.k, epoch = 500, s.epoch
+        self.ros.nodes = {"/fw/ctl"}
+        self.ros.hello("lockstep", launch="M", **boxes)
+        s._prune(time.monotonic() + 60)
+        self.ros.hello("lockstep", box="other", launch="M", **boxes)
+        s.follow_launches()
+        self.assertEqual((s.reset_wait.pending, s.epoch), (True, epoch + 1))
 
     def test_the_loop_runs_on_after_the_launch(self):
         s = self.srv
@@ -237,8 +303,12 @@ class OpenedInLockstep(ServerCase):
         self.tick()
         self.assertEqual(s.k, 1)
         self.ros.hello("lockstep", op="bye")
+        s.follow_launches()
         self.assertEqual((s.mode, s.k, s.epoch), ("lockstep", 0, 1))
         self.assertEqual(s.waiting_for(), ["an fw launch"])
+        self.ros.hello("lockstep", launch="M")  # at once: it may count from epoch 0, and is told of another
+        s.follow_launches()
+        self.assertEqual((self.last("/fw_sim/control")["op"], s.epoch), ("reset", 2))
 
 
 class Lockstep(ServerCase):
