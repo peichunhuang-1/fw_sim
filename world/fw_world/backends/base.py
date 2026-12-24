@@ -10,13 +10,13 @@ import sys
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
 from .. import rayscene as rs
 from ..core.bodies import Body, assemble
-from ..core.interfaces import SceneState, SimBackend
+from ..core.interfaces import ObjectJoint, SceneState, SimBackend
 from ..core.view_math import safe_look, view_pose
 
 
@@ -120,6 +120,15 @@ class WarpLidars:
         return lidar.cast(self._scene, p, q, k, rng) if self._ready(lidar.n) else None
 
 
+class BuiltJoint(NamedTuple):
+    """A joint of world.yaml's objects in the built scene. `at`: what the simulator finds it by."""
+
+    at: Any
+    kind: str
+    range: tuple[float, ...] | None
+    start: float
+
+
 class SceneBackedSimBackend(SimBackend):
     """A backend whose scene is built from the record as a whole. An edit changes the record and builds it again; moving
     an object does not need that."""
@@ -129,6 +138,7 @@ class SceneBackedSimBackend(SimBackend):
         self._world: dict[str, Any] = {}
         self._render_state: SceneState | None = None
         self._held: dict[str, dict[str, Any]] = {}  # ns -> {actuator: what it was told last}
+        self._object_joints: dict[str, BuiltJoint] = {}  # object_joints' names; _build_scene finds them
         self._warned: set[Any] = set()
 
     # -- each simulator's --------------------------------------------------------------------------
@@ -138,7 +148,18 @@ class SceneBackedSimBackend(SimBackend):
 
     @abstractmethod
     def _place_bodies(self, roots: list[Body]) -> None:
-        """Bring built bodies (bodies.assemble) to where these are, with the joints on them at their start, at rest."""
+        """Bring built bodies (bodies.assemble) to where these are, at rest."""
+
+    @abstractmethod
+    def _joint_position(self, at: Any) -> float: ...
+
+    @abstractmethod
+    def _put_joint(self, at: Any, position: float) -> None:
+        """Bring a joint there, at rest."""
+
+    @abstractmethod
+    def _moved(self) -> None:
+        """Something was put somewhere else: what follows from where things are is out of date."""
 
     @abstractmethod
     def _has_link(self, ns: str, name: str) -> bool:
@@ -213,7 +234,24 @@ class SceneBackedSimBackend(SimBackend):
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
         self._place_bodies(assemble({name: o}))
+        self._joints_to_start(name)
+        self._moved()
         return {"object": dict(o)}
+
+    def object_joints(self) -> dict[str, ObjectJoint]:
+        return {
+            name: ObjectJoint(j.kind, j.range, self._joint_position(j.at)) for name, j in self._object_joints.items()
+        }
+
+    def _move_joint(self, name: str, position: float) -> None:
+        self._put_joint(self._object_joints[name].at, position)
+        self._moved()
+
+    def _joints_to_start(self, of: str | None = None) -> None:
+        """The joints in object `of` of world.yaml; None: all."""
+        for name, j in self._object_joints.items():
+            if of is None or name.split("/")[0] == of:
+                self._put_joint(j.at, j.start)
 
     def remove_object(self, name: str) -> None:
         self.object(name)

@@ -7,9 +7,9 @@ its entity. Genesis's quaternions are (w, x, y, z), fw_sim's (x, y, z, w).
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any
 
 import numpy as np
 
@@ -17,11 +17,10 @@ from ... import kinematics as km
 from ... import rayscene as rs
 from ... import robot_schema
 from ...core.asset_cache import default_cache_root, prepare_genesis_asset
-from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, rgba_from_spec
+from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, placed, rgba_from_spec
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
-    ObjectJoint,
     RobotState,
     SceneState,
     SensorFrame,
@@ -32,6 +31,7 @@ from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
 from ..base import (
+    BuiltJoint,
     SceneBackedSimBackend,
     WarpLidars,
     configure_headless_gl,
@@ -120,14 +120,6 @@ class _Entity:
         return self.read("links_pos")[link], np.array(quat_wxyz_to_xyzw(self.read("links_quat")[link]))
 
 
-class _ObjectJoint(NamedTuple):
-    entity: _Entity
-    dof: int
-    start: float
-    kind: str
-    range: tuple[float, ...] | None
-
-
 class GenesisBackend(SceneBackedSimBackend):
     backend_name = "genesis"
     render_backend_name = "genesis"
@@ -141,10 +133,8 @@ class GenesisBackend(SceneBackedSimBackend):
         self._scene: Any = None
         self._ground: Any = None
         self._bodies: dict[str, _Entity] = {}  # of bodies.assemble's bodies that hang on no other
-        self._parts: dict[
-            str, tuple[_Entity, int, Pose]
-        ] = {}  # an object that is no group -> its link, and where on it
-        self._object_joints: dict[str, _ObjectJoint] = {}
+        # an object that is no group -> its link, and where on it
+        self._parts: dict[str, tuple[_Entity, int, Pose]] = {}
         self._displaced: set[str] = set()  # bodies moved since the scene was built: a reset of the scene undoes that
         self._robots: dict[str, _Entity] = {}
         self._state: _State | None = None
@@ -230,7 +220,7 @@ class GenesisBackend(SceneBackedSimBackend):
             entity = self._bodies[root.name]
             for body in root.tree():
                 link = 0 if body is root else entity.links[body.name]
-                self._parts.update({part.name: (entity, link, (part.p, part.q)) for part in body.parts})
+                self._parts.update({part.name: (entity, link, part.on) for part in body.parts})
             for joint in entity.entity.joints:
                 kind = {gs.JOINT_TYPE.REVOLUTE: "hinge", gs.JOINT_TYPE.PRISMATIC: "slide"}.get(joint.type)
                 if kind is None:
@@ -244,15 +234,17 @@ class GenesisBackend(SceneBackedSimBackend):
                 limits = np.array([float(_numpy(x)[dof]) for x in entity.entity.get_dofs_limit()])
                 start = own[name].start if name in own else 0.0
                 bounded = tuple(limits.tolist()) if np.isfinite(limits).all() else None
-                self._object_joints[name] = _ObjectJoint(entity, dof, start, kind, bounded)
+                self._object_joints[name] = BuiltJoint((entity, dof), kind, bounded, start)
                 if name not in own:
                     self._parts.setdefault(named(joint.link.name), (entity, int(joint.link.idx_local), HERE))
 
-    def _joints_to_start(self, objects: Collection[str] | None = None) -> None:
-        """The joints of these objects of world.yaml (None: of all), at rest."""
-        for name, j in self._object_joints.items():
-            if objects is None or name.split("/")[0] in objects:
-                j.entity.entity.set_dofs_position(np.array([j.start], dtype=np.float32), dofs_idx_local=[j.dof])
+    def _joint_position(self, at: tuple[_Entity, int]) -> float:
+        entity, dof = at
+        return float(entity.read("dofs_position")[dof])
+
+    def _put_joint(self, at: tuple[_Entity, int], position: float) -> None:
+        entity, dof = at
+        entity.entity.set_dofs_position(np.array([position], dtype=np.float32), dofs_idx_local=[dof])
 
     def _object_morph(self, gs: Any, o: dict[str, Any]) -> Any:
         pose = {"pos": tuple(o["position"]), "quat": tuple(quat_xyzw_to_wxyz(o["quat"]))}
@@ -357,25 +349,12 @@ class GenesisBackend(SceneBackedSimBackend):
         for root in roots:
             self._displaced.add(root.name)
             self._place(root)
-        self._joints_to_start({root.name.split("/")[0] for root in roots})
         self._lidars.changed()
-        self._moved()
 
     def _place(self, root: Body) -> None:
         entity, (p, q) = self._bodies[root.name].entity, root.home
         entity.set_pos(np.array(p, dtype=np.float32))
         entity.set_quat(np.array(quat_xyzw_to_wxyz(q), dtype=np.float32))
-
-    def object_joints(self) -> dict[str, ObjectJoint]:
-        return {
-            name: ObjectJoint(j.kind, j.range, float(j.entity.read("dofs_position")[j.dof]))
-            for name, j in self._object_joints.items()
-        }
-
-    def _move_joint(self, name: str, position: float) -> None:
-        j = self._object_joints[name]
-        j.entity.entity.set_dofs_position(np.array([position], dtype=np.float32), dofs_idx_local=[j.dof])
-        self._moved()
 
     # -- stepping ----------------------------------------------------------------------------------
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
@@ -461,7 +440,7 @@ class GenesisBackend(SceneBackedSimBackend):
             )
         objects = {}
         for name, (entity, link, on_link) in self._parts.items():
-            p, q = km.compose(*entity.pose(link), *on_link)
+            p, q = placed(entity.pose(link), on_link)
             objects[name] = BodyPose(p.tolist(), q.tolist())
         return SceneState(t_ns, objects, robots, joints=self.joint_positions())
 

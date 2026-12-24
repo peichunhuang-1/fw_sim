@@ -24,7 +24,7 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
-from ...core.bodies import HERE, Pose, assemble
+from ...core.bodies import HERE, Pose, assemble, placed
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
 from ..base import WarpLidars
@@ -334,39 +334,46 @@ class IsaacPhysics(PhysicsEngine):
         return np.asarray(self._bodies.get_transforms(), dtype=np.float32)
 
     def object_joints(self) -> dict[str, ObjectJoint]:
-        bodies = self._pose_of
+        pose = self._poses()
         return {
-            name: ObjectJoint(j.kind, j.range, j.position(bodies(j.parent), bodies(j.child)))
+            name: ObjectJoint(j.kind, j.range, j.position(pose(j.parent), pose(j.child)))
             for moving in self._moving.values()
             for name, j in moving.joints.items()
         }
 
-    def _pose_of(self, path: str) -> Pose:
-        """Where a body is, or what stands still ("": the world)."""
-        if not path:
-            return HERE
-        if path in self._body_paths:
-            tf = self._body_poses()[self._body_paths.index(path)].astype(float)
-            return tf[:3], tf[3:]
-        return usd.world_pose(UsdGeom.XformCache(), self.stage.GetPrimAtPath(path))
+    def _poses(self) -> Callable[[str], Pose]:
+        """Tells where a body is, or what stands still ("": the world), as everything is now."""
+        rows = {path: i for i, path in enumerate(self._body_paths)}
+        bodies = self._body_poses().astype(float) if rows else np.empty((0, 7))
+        cache = UsdGeom.XformCache()
+
+        def pose(path: str) -> Pose:
+            if not path:
+                return HERE
+            if path in rows:
+                return bodies[rows[path], :3], bodies[rows[path], 3:]
+            return usd.world_pose(cache, self.stage.GetPrimAtPath(path))
+
+        return pose
 
     def _move_joint(self, name: str, position: float) -> None:
         moving = next(m for m in self._moving.values() if name in m.joints)
-        joint = moving.joints[name]
-        was, now = self._pose_of(joint.child), joint.child_at(self._pose_of(joint.parent), position)
+        joint, pose = moving.joints[name], self._poses()
+        was, now = pose(joint.child), joint.child_at(pose(joint.parent), position)
         carried = [joint.child]  # with all that hangs on it
         for path in carried:
             carried += [j.child for j in moving.joints.values() if j.parent == path and j.child not in carried]
-        self._put_bodies({path: km.compose(*now, *km.relative(*was, *self._pose_of(path))) for path in carried})
+        self._put_bodies({path: km.compose(*now, *km.relative(*was, *pose(path))) for path in carried})
         self._k += 1
         get_physx_fabric_interface().force_update(0.0, 0.0)  # what RTX draws, without a step of the physics
         RenderingManager.render()  # which it draws one update later
 
     def _put_bodies(self, where: dict[str, Pose]) -> None:
         """Bodies brought there, at rest; those PhysX does not have yet, on the stage, where it will find them."""
+        now = self._poses()
         found = {self._body_paths.index(path): pose for path, pose in where.items() if path in self._body_paths}
         for path in where.keys() - set(self._body_paths):
-            self._starts.setdefault(path, self._pose_of(path))
+            self._starts.setdefault(path, now(path))
             usd.move_prim(self.stage.GetPrimAtPath(path), where[path])
         if not found:
             return
@@ -378,10 +385,10 @@ class IsaacPhysics(PhysicsEngine):
         self._bodies.set_velocities(velocities, at)
 
     def export_state(self, t_ns: int) -> SceneState:
-        state = SceneState(t_ns)
+        state, pose = SceneState(t_ns), self._poses()
         for moving in self._moving.values():
             for name, (path, on_body) in moving.parts.items():
-                p, q = km.compose(*self._pose_of(path), *on_body)
+                p, q = placed(pose(path), on_body)
                 state.objects[name] = BodyPose(p.tolist(), q.tolist())
         state.joints = self.joint_positions()
         for ns, robot in self.robots.items():

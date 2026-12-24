@@ -7,7 +7,7 @@ object only moves its body. MuJoCo's quaternions are (w, x, y, z), fw_sim's (x, 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
@@ -17,11 +17,10 @@ from ... import kinematics as km
 from ... import rayscene as rs
 from ... import robot_schema
 from ...core.asset_cache import prepare_mujoco_asset
-from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat
+from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, placed
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
-    ObjectJoint,
     RobotState,
     SceneState,
     SensorFrame,
@@ -31,6 +30,7 @@ from ...core.mjcf import add_shape, mechanism_model, object_model
 from ...core.scene import Instance
 from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
+    BuiltJoint,
     SceneBackedSimBackend,
     WarpLidars,
     configure_headless_gl,
@@ -81,14 +81,6 @@ class _Frozen(NamedTuple):
     steps: int  # MuJoCoBackend._steps then
 
 
-class _ObjectJoint(NamedTuple):
-    qpos: int  # where it is in MjData.qpos
-    qvel: int
-    start: float
-    kind: str
-    range: tuple[float, ...] | None
-
-
 class _Robot:
     """Where one robot is in the compiled model: indices into MjModel and MjData."""
 
@@ -129,7 +121,6 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._default_fovy = 45.0
         self._bodies: dict[str, int] = {}  # of bodies.assemble's bodies
         self._parts: dict[str, tuple[int, Pose]] = {}  # an object that is no group -> its body, and where on it
-        self._object_joints: dict[str, _ObjectJoint] = {}
         self._robots: dict[str, _Robot] = {}
         self._vel6 = np.zeros(6)  # mj_objectVelocity's and mj_objectAcceleration's result
         self._accelerations_at = -1  # the step whose body accelerations are computed
@@ -273,7 +264,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
             for actuator in held if ns in self._robots else ():
                 self._write_controls(ns, actuator)
         self._joints_to_start()
-        self._moved(shapes_too=True)
+        self._lidars.changed()
+        self._moved()
 
     def _find_objects(self, roots: list[Body]) -> None:
         """Where world.yaml's objects are in the compiled model. The links and joints of a model file, which it names
@@ -284,7 +276,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             for body in root.tree():
                 at = mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{body.name}")
                 self._bodies[body.name] = at if at >= 0 else m.body(f"fw_obj/{body.name}/object").id  # object_model's
-                self._parts.update({part.name: (self._bodies[body.name], (part.p, part.q)) for part in body.parts})
+                self._parts.update({part.name: (self._bodies[body.name], part.on) for part in body.parts})
         own = joints(roots)
         for j in range(m.njnt):
             name = m.joint(j).name
@@ -296,26 +288,22 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 continue
             at, limits = int(m.jnt_qposadr[j]), tuple(m.jnt_range[j].tolist()) if m.jnt_limited[j] else None
             start = own[name].start if name in own else float(m.qpos0[at])
-            self._object_joints[name] = _ObjectJoint(
-                at, int(m.jnt_dofadr[j]), start, "hinge" if hinge else "slide", limits
-            )
+            kind = "hinge" if hinge else "slide"
+            self._object_joints[name] = BuiltJoint((at, int(m.jnt_dofadr[j])), kind, limits, start)
             if name not in own:
                 link = int(m.jnt_bodyid[j])
                 link_name = m.body(link).name[len("fw_obj/") :].replace("/model/", "/")
                 self._parts.setdefault(link_name, (link, HERE))
 
-    def _joints_to_start(self, objects: Collection[str] | None = None) -> None:
-        """The joints of these objects of world.yaml (None: of all), at rest."""
-        for name, j in self._object_joints.items():
-            if objects is None or name.split("/")[0] in objects:
-                self._data.qpos[j.qpos], self._data.qvel[j.qvel] = j.start, 0.0
+    def _joint_position(self, at: tuple[int, int]) -> float:
+        return float(self._data.qpos[at[0]])
 
-    def _moved(self, shapes_too: bool = False) -> None:
-        """Something was put somewhere else: what follows from where things are is computed again."""
+    def _put_joint(self, at: tuple[int, int], position: float) -> None:
+        self._data.qpos[at[0]], self._data.qvel[at[1]] = position, 0.0
+
+    def _moved(self) -> None:
         self._ensure_mj().mj_forward(self._model, self._data)
         self._steps += 1
-        if shapes_too:
-            self._lidars.changed()
 
     def _has_link(self, ns: str, name: str) -> bool:
         return name in self._robots[ns].links
@@ -402,19 +390,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 d.qvel[dof : dof + 6] = 0.0
             else:
                 m.body_pos[body], m.body_quat[body] = p, q
-        self._joints_to_start({root.name.split("/")[0] for root in roots})
-        self._moved(shapes_too=True)
-
-    def object_joints(self) -> dict[str, ObjectJoint]:
-        return {
-            name: ObjectJoint(j.kind, j.range, float(self._data.qpos[j.qpos]))
-            for name, j in self._object_joints.items()
-        }
-
-    def _move_joint(self, name: str, position: float) -> None:
-        j = self._object_joints[name]
-        self._data.qpos[j.qpos], self._data.qvel[j.qvel] = position, 0.0
-        self._moved()
+        self._lidars.changed()
 
     # -- what it knows -----------------------------------------------------------------------------
     @staticmethod
@@ -467,7 +443,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             )
         objects = {}
         for name, (body, on_body) in self._parts.items():
-            p, q = km.compose(*self._pose(self._data, body), *on_body)
+            p, q = placed(self._pose(self._data, body), on_body)
             objects[name] = BodyPose(p.tolist(), q.tolist())
         return SceneState(t_ns, objects, robots, joints=self.joint_positions())
 

@@ -82,11 +82,10 @@ class Joint:
 
 @dataclass
 class Part:
-    """An object that is no group: its spec, with its whole scale, and where it is on its body."""
+    """An object that is no group: its spec, with its whole scale, and where it is `on` its body."""
 
     name: str
-    p: np.ndarray
-    q: np.ndarray
+    on: Pose
     spec: dict[str, Any]
 
 
@@ -160,7 +159,7 @@ def assemble(objects: dict[str, dict[str, Any]]) -> list[Body]:
         leaf["static"] = not body.moves
         if size.tolist() != [1.0, 1.0, 1.0]:
             leaf["scale"] = size.tolist()
-        body.parts.append(Part(name, *km.relative(*body.home, *home), leaf))
+        body.parts.append(Part(name, HERE if home is body.home else km.relative(*body.home, *home), leaf))
 
     for name, spec in objects.items():
         walk(name, spec, HERE, np.ones(3), None)
@@ -184,20 +183,22 @@ def poses(roots: list[Body], at: Mapping[str, float] | None = None) -> dict[str,
     return out
 
 
+def placed(body: Pose, on: Pose) -> Pose:
+    """Where in the world is what is `on` a body that is there. Most objects are their whole body."""
+    return body if on is HERE else km.compose(*body, *on)
+
+
 def placed_parts(roots: list[Body], at: Mapping[str, float] | None = None) -> dict[str, Pose]:
     """Where each object that is no group is then."""
     where = poses(roots, at)
     return {
-        part.name: km.compose(*where[body.name], part.p, part.q)
-        for root in roots
-        for body in root.tree()
-        for part in body.parts
+        part.name: placed(where[body.name], part.on) for root in roots for body in root.tree() for part in body.parts
     }
 
 
 def flatten_objects(objects: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
-    """Every object that is not a group, those inside groups as "<group>/<name>", placed in the world with every joint at
-    its start: its `position`, its `quat` (xyzw), its `scale`, and whether it is `static`."""
+    """Every object that is not a group, those inside groups as "<group>/<name>", placed in the world with every joint
+    at its start: its `position`, its `quat` (xyzw), its `scale`, and whether it is `static`."""
     roots = assemble(objects)
     where = placed_parts(roots)
     return [

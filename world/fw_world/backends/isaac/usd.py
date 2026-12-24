@@ -219,8 +219,8 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
             if part.spec.get("color"):
                 UsdGeom.Gprim(shape).CreateDisplayColorAttr([Gf.Vec3f(*part.spec["color"][:3])])
             _add_physics(shape, {**part.spec, "static": True})
-            _pose(shape, (part.p, part.q), size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
-            moving.parts[part.name] = (str(prim.GetPath()), (part.p, part.q))
+            _pose(shape, part.on, size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
+            moving.parts[part.name] = (str(prim.GetPath()), part.on)
             if body.moves and part.spec.get("mass") is not None:
                 _set_mass(shape, part.spec["mass"])
         if body.moves:

@@ -118,6 +118,30 @@ def _() -> Callable[[], Any]:
     return step
 
 
+def state(backend: Any) -> Callable[[], Any]:
+    """What a renderer with a scene of its own is given for each picture: the poses of 30 boxes and 10 doors."""
+    leaf = {"box": [1, 0.04, 2], "position": [0.5, 0, 1], "joint": {"type": "hinge", "at": [-0.5, 0, 0]}}
+    frame = {"box": [0.1, 0.1, 2], "position": [-0.05, 0, 1]}
+    doors = {f"door{i}": {"position": [2 * i, 4, 0], "group": {"frame": frame, "leaf": leaf}} for i in range(10)}
+    boxes = {f"box{i}": {"box": [0.4, 0.4, 1], "position": [i, -4, 0.5]} for i in range(30)}
+    backend.startup(harness.world(physics_dt=DT, objects={**boxes, **doors}))
+    return lambda: backend.export_state(0)
+
+
+@part("state: 40 objects for a renderer, MuJoCo")
+def _() -> Callable[[], Any]:
+    from fw_world.backends.mujoco import MuJoCoBackend
+
+    return state(MuJoCoBackend())
+
+
+@part("state: 40 objects for a renderer, mock")
+def _() -> Callable[[], Any]:
+    from fw_world.backends.mock import MockBackend
+
+    return state(MockBackend())
+
+
 def scan(channels: int, samples: int) -> Callable[[], Any]:
     backend, (it, _) = rover(), lidar(channels, samples)
     rng = sensor_rng("r1", "lidar")

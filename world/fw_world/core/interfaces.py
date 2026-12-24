@@ -66,7 +66,7 @@ class SceneState:
     """What a renderer with a scene of its own needs of the physics, at one instant.
 
     `objects`: every object that is no group, those inside groups as "<group>/<name>", and the links a model file has on
-    joints of its own as "<object>/<link>". `joints`: where the objects' joints are (rad or m), as object_joints names them.
+    joints of its own as "<object>/<link>". `joints`: where the objects' joints are (rad or m), by object_joints' names.
     `particles` and `deformables` (name -> Nx3 positions) are for materials that are not rigid bodies: an engine that
     simulates them fills these in, and a renderer that can draw them reads them.
     """

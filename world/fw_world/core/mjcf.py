@@ -1,5 +1,5 @@
-"""World.yaml's objects in MuJoCo's spec: a model file with the scale, mass, colour and collision its object asks for, and
-bodies with what is on joints on them. MuJoCo attaches the spec; Genesis is given it as a file."""
+"""World.yaml's objects in MuJoCo's spec: a model file with the scale, mass, colour and collision its object asks for,
+and bodies with what is on joints on them. MuJoCo attaches the spec; Genesis is given it as a file."""
 
 from __future__ import annotations
 
@@ -83,8 +83,8 @@ def add_shape(
 
 
 def mechanism_model(mj: Any, root: Body, warn: Callable[[str], None]) -> Any:
-    """The MjSpec of `root`, at the origin, and all that hangs on it, each body and joint by its name. Its parts do not collide with one
-    another (bodies.py)."""
+    """The MjSpec of `root`, at the origin, and all that hangs on it, each body and joint by its name. Its parts do not
+    collide with one another (bodies.py)."""
     spec = mj.MjSpec()
     spec.compiler.degree = False
     built = {}
@@ -103,7 +103,7 @@ def mechanism_model(mj: Any, root: Body, warn: Callable[[str], None]) -> Any:
             if j.range is not None:
                 joint.limited, joint.range = mj.mjtLimited.mjLIMITED_TRUE, j.range
         for part in b.parts:
-            add_shape(mj, spec, body, part.name, part.spec, warn, (part.p, _wxyz(part.q)))
+            add_shape(mj, spec, body, part.name, part.spec, warn, (part.on[0], _wxyz(part.on[1])))
     _name_bodies(spec)
     names = [root.name] + [body.name for body in built[root.name].find_all("body")]
     for i, one in enumerate(names):

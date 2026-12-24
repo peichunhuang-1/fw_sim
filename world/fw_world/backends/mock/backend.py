@@ -20,14 +20,13 @@ from ...core.bodies import Body, assemble, flatten_objects, joints, placed_parts
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
-    ObjectJoint,
     RobotState,
     SceneState,
     SensorFrame,
     ViewFrame,
 )
 from ...core.scene import Instance
-from ..base import SceneBackedSimBackend
+from ..base import BuiltJoint, SceneBackedSimBackend
 
 CAPABILITIES = BackendCapabilities(
     hot_edit_topology="in_place",
@@ -78,14 +77,14 @@ class MockBackend(SceneBackedSimBackend):
     def __init__(self) -> None:
         super().__init__()
         self._robots: dict[str, _Robot] = {}
-        self._opened: dict[str, float] = {}  # the objects' joints that were moved from their start
+        self._joints_at: dict[str, float] = {}
+        self._objects_at: dict[str, BodyPose] = {}
 
     def capabilities(self) -> BackendCapabilities:
         return CAPABILITIES
 
     def _build_scene(self) -> None:
         """The robots that stay are where they were: an edit in place."""
-        self._opened.clear()
         for _, o in flatten_objects(self.objects):
             if "file" in o and not os.path.isfile(o["file"]):
                 raise FileNotFoundError(f"asset file not found: {o['file']}")
@@ -94,20 +93,23 @@ class MockBackend(SceneBackedSimBackend):
         for ns, inst in self.instances.items():
             was = old.get(ns)
             self._robots[ns] = was if was is not None and was.inst == inst else _Robot(inst)
+        own = joints(assemble(self.objects))  # those of world.yaml: it reads no model files
+        self._object_joints = {name: BuiltJoint(name, j.kind, j.range, j.start) for name, j in own.items()}
+        self._joints_to_start()
+        self._moved()
 
     def _place_bodies(self, roots: list[Body]) -> None:
-        for name in joints(roots):
-            self._opened.pop(name, None)
+        """Nothing to do: _moved goes by the record."""
 
-    def object_joints(self) -> dict[str, ObjectJoint]:
-        """Those of world.yaml: it reads no model files."""
-        return {
-            name: ObjectJoint(j.kind, j.range, self._opened.get(name, j.start))
-            for name, j in joints(assemble(self.objects)).items()
-        }
+    def _joint_position(self, at: str) -> float:
+        return self._joints_at[at]
 
-    def _move_joint(self, name: str, position: float) -> None:
-        self._opened[name] = position
+    def _put_joint(self, at: str, position: float) -> None:
+        self._joints_at[at] = position
+
+    def _moved(self) -> None:
+        where = placed_parts(assemble(self.objects), self._joints_at)
+        self._objects_at = {name: BodyPose(p.tolist(), q.tolist()) for name, (p, q) in where.items()}
 
     def _has_link(self, ns: str, name: str) -> bool:
         return True
@@ -121,7 +123,8 @@ class MockBackend(SceneBackedSimBackend):
 
     def reset(self) -> None:
         self._held.clear()
-        self._opened.clear()
+        self._joints_to_start()
+        self._moved()
         for r in self._robots.values():
             r.reset()
 
@@ -161,9 +164,7 @@ class MockBackend(SceneBackedSimBackend):
                 joint_positions=dict(r.joint_pos),
                 joint_velocities=dict(r.joint_vel),
             )
-        where = placed_parts(assemble(self.objects), self._opened)
-        objects = {name: BodyPose(p.tolist(), q.tolist()) for name, (p, q) in where.items()}
-        return SceneState(t_ns, objects, robots, joints=self.joint_positions())
+        return SceneState(t_ns, dict(self._objects_at), robots, joints=self.joint_positions())
 
     # -- pictures and rays -------------------------------------------------------------------------
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
