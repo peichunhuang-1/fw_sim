@@ -1,0 +1,88 @@
+# 計畫：輕量視角，以及會動的東西的後續
+
+> 狀態（2026-12-24）：會動的東西**第一輪完成**（branch `perf/smoother-views`，還沒 push）。輕量視角**已評估、暫緩**，等使用者決定。第 2～5 節都還沒開始。
+
+---
+
+## 1. 已完成：物件移動與關節
+
+四個後端都能推動單一物件、整組一起移動，以及用 `joint:` 做門、窗、抽屜。用法見[操作指南](../guides/doors-and-drawers.md)，設計見[概念](../concepts/moving-objects.md)。
+
+| 決定 | 理由 |
+|---|---|
+| 關節用引擎原生的，模型用各引擎的匯入器 | 不重複造輪子，也不影響和現有套件的相容 |
+| 四個後端從同一棵樹（`core/bodies.py`）建場景 | 同一份 `world.yaml` 的結構到處一樣 |
+| 有關節的群組，零件互不碰撞 | 門貼著門框會卡住 |
+| `SceneState` 帶每個零件的姿態和 `joints` | 混合後端的渲染器、強化學習的觀測都從這裡拿 |
+
+加上關節之後，讀取 `SceneState` 曾經變慢（MuJoCo 2 倍、Mock 4 倍），已修好，並補了 benchmark：`bench_parts.py state` 和 `bench_backends.py doors`。
+
+驗證：契約測試在四個後端和 MuJoCo＋Mock 上通過；範例 rover 在 Isaac、MuJoCo、Genesis 都能把 5 kg 和 15 kg 的門推開。
+
+## 2. 輕量視角（暫緩，等使用者決定）
+
+**目的**：視角只是讓人看機器人在做什麼，不必擬真。現在每張都由模擬器 render 再編碼成影片，佔 GPU，也拖慢模擬。
+
+**建議**：用 [viser](https://github.com/nerfstudio-project/viser)（MIT，現成的機器人 3D 檢視器）嵌進 VS Code 的 webview。模型傳一次，之後只傳位置，在使用者的電腦上畫。機器人自己的相機仍然顯示模擬器的影像。
+
+用 `room_world` 加一台機器人在一般的內嵌頁面試過（viser 1.1.1，還沒放進真的 VS Code）：
+
+| | 結果 |
+|---|---|
+| 送出整個房間 | 約 0.4 MB，一次 |
+| 之後的流量 | 18 KB/s（現在的影片約 1 MB/s） |
+| 每秒更新 60 次 | 一顆核心的 3 %，不用 GPU |
+| fps | 只在沒有顯示卡的環境量過，13；一般電腦上還沒量 |
+
+比過的其他選項：Rerun 的網頁元件約 77 MB，太重；MeshCat 最後一版是 2021 年；three.js 和 Babylon.js 要自己寫操作和場景管理。
+
+**做法**（先做 Isaac）：
+
+1. viser 在自己的行程裡跑。它要 `websockets` 13.1 以上，Isaac 內建 12.0，裝在一起可能弄壞 Isaac；分開也不會干擾 `/clock`。
+2. 每個會動的零件是一個節點，不只機器人，門和抽屜也是。位置從 `SceneState` 拿。
+3. 面板可以在「輕量 3D」和「擬真」之間切換，`world.yaml` 的固定、跟隨、可移動視角對應到 viser 的相機。
+
+**要先決定的**：
+
+- [ ] 要不要做。
+- [ ] 預設用哪一種。建議輕量 3D，擬真當選項。
+
+**要確認的**：控制面板能不能完全藏起來；Remote-SSH 要多轉送一個 port；安裝約 160 MB，放在哪個環境。
+
+## 3. 會動的東西：還沒做的
+
+| # | 做什麼 | 為什麼 | 大小 |
+|---|---|---|---|
+| 1 | VS Code 裡開關門：Objects 或 World Editor 的滑桿，送 `set_object_joint` | 現在只能改 `start` 或自己送指令 | 小 |
+| 2 | World Editor 編輯 `joint`：軸、門軸位置、範圍，並畫出來 | 現在只會保留，不能改 | 中 |
+| 3 | 真 VS Code 測試加一扇門 | 那 19 項裡沒有 | 小 |
+| 4 | 用 fw 的控制器推門（lockstep 與 realtime 各一次） | 目前只試過直接給輪速和車速 | 小 |
+| 5 | 跑著時開關門：在指定的步套用 | 現在要先暫停。自動門、情境測試需要；時間點要寫進紀錄，lockstep 才能重現 | 中 |
+| 6 | Isaac：自帶關節的模型可以放進會動的群組 | PhysX 不接受剛體包剛體，要把模型拆開掛到群組上 | 中 |
+| 7 | 素材庫裡門片、抽屜分開的家具 | 現有家具都是單一模型，加了關節也打不開 | 中 |
+
+## 4. 和其他計畫的關係
+
+- **混合後端**（[架構計畫](2026-12-06-plan-sim-architecture-and-world-editor.md) Step 2.4）：物件和關節的姿態已經在 `SceneState` 裡，但只有 Mock 的渲染器會套用。Isaac 或 Genesis 要當渲染器，得先讓 `apply_state` 真的移動場景裡的東西；還要讓物理和渲染各拿到自己格式的模型檔。
+- **強化學習的批次世界**（[效能計畫](2026-12-24-plan-performance.md)第 5 節第 1 項）：關節的位置可以當觀測。每個環境用不同的門角度起跑，需要在 reset 時指定關節位置；和「每個環境各自重置」的介面一起定。
+- **gamepad、LLM**：開關門的指令走控制通道。要給它們用，先做第 3 節第 5 項。
+
+## 5. 零碎的已知問題
+
+- [ ] 沒有 OpenGL 的電腦上，有相機的世界在第一張圖就結束。應該說清楚原因並繼續跑。
+- [ ] 收到 SIGTERM 時，世界以狀態 1 結束並印出 rclpy 的 traceback（`quit` 和 Ctrl+C 正常）。
+- [ ] 帶著不存在的 `ns` 的 hello，會讓世界的模式短暫切換。
+- [ ] 用資料夾連結安裝的素材庫，`library.yaml` 的名字和宣告的不同時，仍被當成沒安裝。
+- [ ] 視窗關著時 `world.yaml` 被別的程式改過，重開視窗後會以為已經套用，直到下一次編輯。
+- [ ] World Editor 右側的標籤沒有和輸入框相連（點標籤不會選到，螢幕閱讀器讀不出來）。
+- [ ] log 裡的 `MaxListenersExceededWarning`，無害。
+
+沒測過：macOS、Remote-SSH、Isaac 連續跑一兩個小時。
+
+## 6. 發行
+
+使用者試過沒問題才 push。三個 branch 疊在一起，照順序開 PR：
+
+1. `refactor/health-check`
+2. `perf/leaner-worlds`
+3. `perf/smoother-views`

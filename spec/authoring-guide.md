@@ -87,6 +87,8 @@ objects:
   screen: { asset: kenney_furniture/computer_screen, position: [-2, -1], on: desks/r1_c1 }
 ```
 
+A door, a window or a drawer is a group whose moving part has a `joint` (`fw-sim spec conventions`, What moves).
+
 Placing against a wall: a room `size: [8, 6]` at the origin has its inside from x -4..4, y -3..3. A desk (bbox
 1.54 × 0.82) against the east wall (x = 4), facing into the room (-x, yaw -90): at yaw -90 its depth (0.82) runs
 along x, so x = 4 - 0.82/2 = 3.59.

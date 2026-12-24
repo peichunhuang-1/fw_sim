@@ -203,7 +203,7 @@ world/fw_world/
    - 支援 `physics: mujoco` + `renderer: isaac | genesis`（或 `physics: genesis` + `renderer: isaac`）。
    - 僅在相機或觀眾視角到期時才執行 `state = physics.export_state()` → `renderer.apply_state(state)` → `renderer.render()`，兼顧物理速度與視覺畫質。
    - **現況（2026-12-24）**：這條邊界已由 `core/interfaces.py` 的 `PhysicsEngine` / `RenderEngine` / `SceneState` 與 `core/renderer.py` 定義，`tests/test_hybrid_backend.py` 以 MuJoCo 物理＋Mock 渲染跑過整套後端合約（`tests/backend_contract.py`）；新的組合先通過這份合約再談其他。渲染器若能在自己的執行緒上畫（`draws_beside`），`freeze` 在步進的執行緒上取下當下的狀態、`thaw` 在繪圖的執行緒上放進渲染器，物理就不等畫面（MuJoCo 已經這樣跑）。
-   - **尚缺**：資產的模型檔目前只依*一個*後端的 `asset_model_key` 解析（extension 的 `resolveAsset`），物理要 MJCF、渲染要 USD 的組合拿不到兩份檔。啟用前先讓 extension 對物理與渲染各解析一次，WorldIR 的物件多帶一個 `render_file`（沒有就用 `file`）；姿態已用攤平名稱（`group/child`）交換，不必再改。
+   - **尚缺**：資產的模型檔目前只依*一個*後端的 `asset_model_key` 解析（extension 的 `resolveAsset`），物理要 MJCF、渲染要 USD 的組合拿不到兩份檔。啟用前先讓 extension 對物理與渲染各解析一次，WorldIR 的物件多帶一個 `render_file`（沒有就用 `file`）；姿態已用攤平名稱（`group/child`）交換，不必再改；門和抽屜的關節位置在 `SceneState.joints`。除了 Mock，渲染器收到狀態（`apply_state`）只會存著，還不會套用到自己的場景。
    - **輕量 RTX 渲染路線**：待 NVIDIA 嵌入式 RTX SDK **`ovrtx` + `ovstage`** 脫離 pre-release 後，評估以其取代整包 Isaac Sim Kit 作為 Hybrid Mode 的獨立 `RenderEngine`（詳見 [2026-12-11-plan-isaac-camera-rendering.md](./2026-12-11-plan-isaac-camera-rendering.md) Phase 2–3）。
 2. **多物理與未來引擎擴充**：
    - 需剛體+粒子/軟體雙向互動時，直接啟用 **Genesis 內建 `MPMSolver` / `SPHSolver` / `FEMSolver` + `Coupler`**；中長期追蹤 Linux Foundation **Newton** 成熟度，必要時以一個新 `backends/newton/` 掛入（零動到上層）。
