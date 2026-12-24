@@ -38,6 +38,7 @@ from .cameras import APERTURE, DEVICE, VIEW_DLSS, Camera, set_render_quality
 VIEWS = "/World/fw_sim_views"  # the prim the spectators' cameras are under
 MOUNT = "/fw_sim"  # of the RTSP server
 
+IDLE_RENDERS = 6  # paused: from an edit to the first picture that shows it, RTX takes up to five
 STAMP_RATE = 2  # nanoseconds of the clock to one of a frame's stamp
 
 logger = logging.getLogger(__name__)
@@ -366,10 +367,10 @@ class RtspViews(Views):
             self.world.render()
             return
         self._next_idle = now + IDLE_EVERY_S
-        self.world.render()
-        for v in self.spectators():
-            v.shown = 0.0  # what it got shows the scene before: the next render's is due whatever the time
-        self.world.render()
+        for _ in range(IDLE_RENDERS):
+            for v in self.spectators():
+                v.shown = 0.0  # what it got shows the scene before: the next render's is due whatever the time
+            self.world.render()
         for v in self.spectators():
             v.dirty = False
 
