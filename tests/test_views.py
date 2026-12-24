@@ -178,6 +178,19 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(view_steps), 60)
         self.assertTrue(cam_steps.issubset(view_steps))
 
+    def test_smooth_views_in_lockstep_settle_on_a_rate(self):
+        """Whatever the speed without them, though each render makes the world slower."""
+        for speed in [0.05 * i for i in range(8, 60)]:
+            rate, rtf, seen = v.SmoothRate(), speed, []
+            for _ in range(20):
+                multiple = rate(20.0, rtf) / 20.0
+                rtf = speed / (1 + 0.0043 * 20.0 * speed * (multiple - 1))
+                seen.append(multiple)
+            self.assertEqual(len(set(seen[3:])), 1, f"{speed}: {seen}")
+            fps = seen[-1] * 20.0 * rtf
+            self.assertTrue(24 <= fps <= 46 or seen[-1] == 1, f"{speed}: {fps}")
+        self.assertEqual(rate(20.0, 0.001), 80.0)  # it waited for fw
+
     def test_pacer_gives_way(self):
         p = v.Pacer()
         self.assertEqual(p.fps, v.FPS_START)

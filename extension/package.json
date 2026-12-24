@@ -920,7 +920,7 @@
         "fwSim.smoothViews": {
           "type": "boolean",
           "default": false,
-          "description": "Isaac Sim, lockstep, robots with cameras: render the open views up to 60 times a second instead of only when the cameras render. The cameras' images still come at the same steps and show the same moments, but their pixels differ a little from a run without a view, and the simulation runs about a fifth slower while a view is open. Takes effect at the next start."
+          "description": "Isaac Sim, lockstep, robots with cameras: render the open views about 40 times a second instead of only when the cameras render. The cameras' images still come at the same steps and show the same moments, but their pixels differ a little from a run without a view, and the simulation runs a little slower while a view is open. Takes effect at the next start."
         },
         "fwSim.cpuThreads": {
           "type": "integer",

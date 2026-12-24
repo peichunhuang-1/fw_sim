@@ -24,9 +24,9 @@ from ...core.view_math import (
     FPS_MAX,
     IDLE_EVERY_S,
     KEEPALIVE_S,
-    LOCKSTEP_SMOOTH_FPS,
     SIZES,
     SimRate,
+    SmoothRate,
     lockstep_period,
     realtime_grid_rate,
     stream_scale,
@@ -248,6 +248,7 @@ class RtspViews(Views):
         self._render_s = 0.0  # since the last take_stats
         self._renders = 0
         self._next_idle = 0.0
+        self._smooth_rate = SmoothRate()
         self._next_camera = 0.0
 
     # -- opening -----------------------------------------------------------------------------------
@@ -294,9 +295,8 @@ class RtspViews(Views):
             return False
         w = self.world
         if w.mode == "lockstep":
-            if w.cfg.smooth_views and w.render_grid:  # as in realtime, at the speed it has
-                rate = realtime_grid_rate(w.render_grid, LOCKSTEP_SMOOTH_FPS, w.rtf)
-                return rate is not None and protocol.due(rate, k, w.dt)
+            if w.cfg.smooth_views and w.render_grid:
+                return protocol.due(self._smooth_rate(w.render_grid, w.rtf), k, w.dt)
             period = lockstep_period(w.dt, w.render_grid)
             return period is not None and k % period == 0
         if w.render_grid and w.cfg.rtf > 0:
