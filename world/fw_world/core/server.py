@@ -65,6 +65,7 @@ class ServerConfig:
     mode: str = "realtime"
     step_timeout: float = 2.0
     reset_timeout: float = 10.0
+    smooth_views: bool = False
 
     @classmethod
     def add_arguments(cls, p: argparse.ArgumentParser) -> None:
@@ -103,6 +104,13 @@ class ServerConfig:
             type=float,
             default=cls.reset_timeout,
             help="how long a reset waits for the fw boxes' ready (s, default %(default)s)",
+        )
+        p.add_argument(
+            "--smooth-views",
+            action="store_true",
+            help="Isaac, lockstep with robot cameras: render the open views between the cameras' renders too. The "
+            "cameras' images come at the same steps and show the same moments, but their pixels differ a little "
+            "from a run without a view",
         )
 
     @classmethod

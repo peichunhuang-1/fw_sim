@@ -177,6 +177,7 @@ export function runArgs(
       String(c.rtf),
       "--cpu-threads",
       String(c.cpuThreads),
+      ...(c.smoothViews ? ["--smooth-views"] : []),
     ],
   });
 }

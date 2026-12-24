@@ -14,6 +14,7 @@ VIEW_PORTS = 8  # open views at once: a port each
 MIN_SIDE = 256  # of a robot camera's image as a view shows it
 FPS_MIN, FPS_MAX, FPS_START, FPS_UNPACED = 5.0, 60.0, 30.0, 15.0  # realtime; FPS_UNPACED: rtf 0 (as fast as it can)
 LOCKSTEP_FPS, LOCKSTEP_FPS_MIN = 15.0, 5.0  # Hz of simulated time
+LOCKSTEP_SMOOTH_FPS = 60.0  # and with --smooth-views at most this, of wall time
 KEEPALIVE_S = 1.0  # the last frame again after this long without a new one
 ORPHAN_S = 20.0  # a view nobody has watched for this long closes (a panel gone without a word: VS Code closed)
 IDLE_EVERY_S = 0.2  # paused: renders for a changed view at most this often

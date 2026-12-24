@@ -130,8 +130,8 @@ test("a whole session: OPTIONS, DESCRIBE, SETUP, PLAY, then access units over th
     assert.deepEqual(
       aus.map((a) => [a.key, a.ts]),
       [
-        [true, 3000],
-        [false, 6000],
+        [true, 66_667], // µs: the world's stamps run at half speed
+        [false, 133_333],
       ],
     );
     assert.deepEqual(methods, ["OPTIONS", "DESCRIBE", "SETUP", "PLAY"]);

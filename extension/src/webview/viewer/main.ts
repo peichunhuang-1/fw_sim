@@ -4,6 +4,7 @@
 
 import type { HostToViewerMessage, ViewerToHostMessage, ViewerWorldStats } from "../../shared/webview_protocol";
 import { byId } from "../dom";
+import { Playout } from "./playout";
 
 interface ViewerPersistedState {
   detail?: boolean;
@@ -51,6 +52,7 @@ let decoded = 0;
 let errors = 0;
 let shown = 0;
 let lastShown = performance.now();
+const playout = new Playout<VideoFrame>();
 let lastFps = 0;
 let sizeKey = "";
 let decodingImage = false;
@@ -58,12 +60,13 @@ let pendingImage: { mime?: string; data: Uint8Array | ArrayLike<number> } | null
 
 // Free-camera state
 const MOVE_MS = 16;
+const HURRY_MS = 300;
 const HINT = "Drag: orbit · Right/Shift drag: pan · Wheel: zoom · Double-click: reset";
 let hinted = false;
 let hintTimer: ReturnType<typeof setTimeout> | null = null;
 let cam: FreeCamera | null = null;
 let grab: { x: number; y: number; pan: boolean } | null = null;
-let lastMove = 0;
+let lastMove = -Infinity;
 let moveTimer: ReturnType<typeof setTimeout> | null = null;
 
 type Vec3 = [number, number, number];
@@ -89,7 +92,7 @@ function renderStats(): void {
   const simHz = world && now - worldAt < 3000 && typeof world.sim_hz === "number" ? world.sim_hz : null;
   let text = cfg ? `${fps.toFixed(0)} fps${simHz !== null ? ` · ${simHz.toFixed(1)} Hz sim` : ""}` : "";
   if (cfg && detail) {
-    text = `shown     ${fps.toFixed(1)} fps · ${cfg.width}×${cfg.height}${lastSkipped ? ` · ${lastSkipped} skipped` : ""}`;
+    text = `shown     ${fps.toFixed(1)} fps · ${cfg.width}×${cfg.height}${lastSkipped ? ` · ${lastSkipped} skipped` : ""}${cfg.codec === "image" ? "" : ` · smoothing ${playout.delay.toFixed(0)} ms`}`;
     if (world && now - worldAt < 3000) {
       const cost =
         world.encode_ms !== undefined && world.encode_ms !== null
@@ -131,19 +134,16 @@ function configureDecoder(): void {
   clearTimeout(nextTry);
   closeDecoder();
   waitKey = true;
-  if (!cfg || !ctx) return;
-  canvas.width = cfg.width;
-  canvas.height = cfg.height;
+  playout.clear();
+  if (!cfg) return;
   canvas.classList.toggle("pixelated", Boolean(cfg.pixelated));
   const { codec } = cfg;
   dec = new VideoDecoder({
     output: (frame) => {
       if (failures >= FEW_FAILURES) showStatus("");
       failures = 0;
-      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-      frame.close();
       decoded++;
-      shown++;
+      playout.push(frame, frame.timestamp / 1000, performance.now());
     },
     error: (err) => {
       errors++;
@@ -155,6 +155,22 @@ function configureDecoder(): void {
   });
   dec.configure({ codec: cfg.codec, codedWidth: cfg.width, codedHeight: cfg.height, optimizeForLatency: true });
 }
+
+/** At each refresh of the screen: the picture that is due. While the mouse moves the camera, the newest at once. */
+function showDue(now: number): void {
+  requestAnimationFrame(showDue);
+  const frame = playout.take(now, now - lastMove < HURRY_MS);
+  if (!frame || !ctx || !cfg) return frame?.close();
+  if (canvas.width !== cfg.width || canvas.height !== cfg.height) {
+    // only now: setting it clears the canvas, which shows the last stream's picture until here
+    canvas.width = cfg.width;
+    canvas.height = cfg.height;
+  }
+  ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+  frame.close();
+  shown++;
+}
+requestAnimationFrame(showDue);
 
 function reportSize(): void {
   const r = window.devicePixelRatio || 1;
@@ -309,8 +325,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       cfg = { codec: m.codec, width: m.width, height: m.height, pixelated: m.pixelated };
       if (m.codec === "image") {
         closeDecoder();
-        canvas.width = cfg.width;
-        canvas.height = cfg.height;
+        playout.clear();
         canvas.classList.toggle("pixelated", Boolean(cfg.pixelated));
       } else {
         configureDecoder();

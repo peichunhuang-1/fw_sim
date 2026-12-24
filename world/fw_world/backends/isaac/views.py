@@ -24,6 +24,7 @@ from ...core.view_math import (
     FPS_MAX,
     IDLE_EVERY_S,
     KEEPALIVE_S,
+    LOCKSTEP_SMOOTH_FPS,
     SIZES,
     SimRate,
     lockstep_period,
@@ -37,13 +38,19 @@ from .cameras import APERTURE, DEVICE, VIEW_DLSS, Camera, set_render_quality
 VIEWS = "/World/fw_sim_views"  # the prim the spectators' cameras are under
 MOUNT = "/fw_sim"  # of the RTSP server
 
+STAMP_RATE = 2  # nanoseconds of the clock to one of a frame's stamp
+
 logger = logging.getLogger(__name__)
 
 
 class Stream:
     """One RTSP server and the thread that hands it frames. It has three buffers on the GPU: the last frame (sent again
     after KEEPALIVE_S), one waiting for the thread or being sent, and one to write the next into. A frame still waiting
-    when a newer one comes is dropped for it."""
+    when a newer one comes is dropped for it.
+
+    The server sends a frame when its stamp comes, counted from a client's first one, and that is 60 to 110 ms after it
+    got it. Stamped with a clock that runs at half speed (STAMP_RATE) every frame is late, and is sent at once;
+    extension/src/rtsp.ts undoes it."""
 
     def __init__(self, port: int, w: int, h: int) -> None:
         from omni.kit.livestream.core import (  # pyright: ignore[reportMissingImports]  there once RtspViews enabled it
@@ -62,7 +69,9 @@ class Stream:
         self._written = [wp.Event(DEVICE, enable_timing=False) for _ in range(3)]  # on the GPU, one for each buffer
         self._sources: list[Any] = [None] * 3  # what a buffer is still being written from
         self._cv = threading.Condition()
-        self._waiting: tuple[int, bool] | None = None  # (buffer, whether it may still be being written)
+        self._waiting: tuple[int, bool, float] | None = (
+            None  # (buffer, whether it may still be being written, its time)
+        )
         self._busy: set[int] = set()
         self._last: int | None = None
         self._closed = False
@@ -83,14 +92,14 @@ class Stream:
         return i
 
     def push(self, i: int, now: float) -> None:
-        """Buffer i to the clients, once what was launched to write it is done."""
+        """Buffer i, the picture of time `now`, to the clients, once what was launched to write it is done."""
         wp.get_stream(DEVICE).record_event(self._written[i])
         with self._cv:
             if self._waiting is not None:
                 self._busy.discard(self._waiting[0])
                 self._sources[self._waiting[0]] = None
                 self.dropped += 1
-            self._waiting, self._last, self.pushed_at = (i, True), i, now
+            self._waiting, self._last, self.pushed_at = (i, True, now), i, now
             self._busy.add(i)
             self._cv.notify()
 
@@ -100,7 +109,7 @@ class Stream:
             self.pushed_at = now
             if self._last is None or self._waiting is not None or self._last in self._busy:
                 return
-            self._waiting = (self._last, False)
+            self._waiting = (self._last, False, now)
             self._busy.add(self._last)
             self._cv.notify()
 
@@ -114,11 +123,11 @@ class Stream:
                     self._cv.wait()
                 if self._closed or self._waiting is None:
                     return
-                (i, fresh), self._waiting = self._waiting, None
+                (i, fresh, at), self._waiting = self._waiting, None
             if fresh:
                 wp.synchronize_event(self._written[i])
             self._sources[i] = None
-            t = time.monotonic_ns()
+            t = int(at * 1e9) // STAMP_RATE
             ok = self._server.stream_video_cuda_buffer_timed(self.buffers[i].ptr, self.w * 4, self.w, self.h, t, t)
             with self._cv:
                 self._busy.discard(i)
@@ -285,6 +294,9 @@ class RtspViews(Views):
             return False
         w = self.world
         if w.mode == "lockstep":
+            if w.cfg.smooth_views and w.render_grid:  # as in realtime, at the speed it has
+                rate = realtime_grid_rate(w.render_grid, LOCKSTEP_SMOOTH_FPS, w.rtf)
+                return rate is not None and protocol.due(rate, k, w.dt)
             period = lockstep_period(w.dt, w.render_grid)
             return period is not None and k % period == 0
         if w.render_grid and w.cfg.rtf > 0:

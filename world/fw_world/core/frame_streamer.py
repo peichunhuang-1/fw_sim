@@ -125,9 +125,11 @@ class FrameStreamServer:
         return self._h264.codec if self._h264 else None
 
     # -- the world's side --------------------------------------------------------------------------
-    def push_rgb(self, rgb: np.ndarray, *, sync: bool = False) -> int:
-        """Show `rgb` (copied). `sync`: come back once it is encoded, with its size in bytes."""
-        picture, ts_us = checked(np.array(rgb, copy=True)), time.monotonic_ns() // 1000
+    def push_rgb(self, rgb: np.ndarray, *, sync: bool = False, at: float | None = None) -> int:
+        """Show `rgb` (copied), the scene at time `at` (monotonic; None: now). `sync`: come back once it is encoded, with
+        its size in bytes."""
+        picture = checked(np.array(rgb, copy=True))
+        ts_us = time.monotonic_ns() // 1000 if at is None else int(at * 1e6)
         with self._cond:
             if self._waiting is not None:
                 self.dropped += 1

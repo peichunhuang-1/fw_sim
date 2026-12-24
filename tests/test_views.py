@@ -262,7 +262,7 @@ class Opened(unittest.TestCase):
     def open(self, name, *size):
         """Open it, its frames kept instead of encoded from then on; (the reply, the view)."""
         reply, view = self.views.open_view(name, *size), self.views.open[name]
-        view.server.push_rgb = lambda rgb, sync=False: self.shown.append(rgb)
+        view.server.push_rgb = lambda rgb, sync=False, at=None: self.shown.append(rgb)
         self.renders.clear()
         return reply, view
 
@@ -416,12 +416,28 @@ class Running(Opened):
         self.views.pace(0.5, 1.0)
         self.assertEqual(self.views.pacer.fps, v.FPS_START, "no spectator is open: nothing to give way")
         self.open("overview", 64, 48)
+        self.views._opened -= 10  # not just now
         for _ in range(10):
             self.views.pace(0.5, 1.0)
         self.assertEqual(self.views.pacer.fps, v.FPS_MIN)
         for _ in range(300):
             self.views.pace(1.0, 1.0)
         self.assertEqual(self.views.pacer.fps, v.FPS_MAX)
+
+    def test_the_pacers_rate_is_kept_though_steps_are_coarse(self):
+        _, view = self.open("overview", 64, 48)
+        self.views.pacer.fps, view.dirty = 60.0, True
+        rendered = sum(self.views._due(view, 1000 + i * 0.002, False, None) for i in range(1000))
+        self.assertAlmostEqual(rendered, 120, delta=2)
+
+    def test_the_moment_a_view_opens_says_nothing_of_the_rate_it_can_keep(self):
+        self.open("overview", 64, 48)
+        fps = self.views.pacer.fps
+        self.views.pace(0.5, 1.0)
+        self.assertEqual((self.views.pacer.fps, self.views.pacer.ceiling), (fps, None))
+        self.views._opened -= 10
+        self.views.pace(0.5, 1.0)
+        self.assertLess(self.views.pacer.fps, fps)
 
 
 class WaitingInLockstep(Opened):
