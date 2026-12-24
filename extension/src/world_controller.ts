@@ -266,8 +266,10 @@ export class WorldController extends EventEmitter {
       image: rt.image?.(config, this.worldDir) ?? config.image,
     });
     this.locate();
-    const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
-    const info = await rt.inspect(config, mine, this.worldDir);
+    const { worldFile, started } = this.state;
+    // a world that runs stays this window's while its world.yaml is gone, as git may take it away for a moment
+    const mine = worldFile ? path.dirname(worldFile) : this.running ? started?.folder : "";
+    const info = await rt.inspect(config, mine ?? "", this.worldDir);
     if (!info.available) {
       this.set({ phase: "failed", detail: info.detail, imagePresent: false, container: info.containerState });
       return;

@@ -4,6 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -14,10 +15,13 @@ import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/impor
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
+import { type World } from "../src/shared/types";
 import { lateText, missingText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
-import { settings } from "./vscode_stub";
+import { worldKey } from "../src/world/wire";
+import { setupWorldWatcher } from "../src/world/world_watcher";
+import { settings, watchers } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-authoring-"));
@@ -459,6 +463,19 @@ test("a world left running when its window closed: the window of its folder take
   assert.equal(reopened.ctl.state.worldFile, path.join(a, "world.yaml"));
   assert.equal(reopened.attached(), 1);
 
+  // attached, and its world.yaml is gone: a's world is still this window's
+  const attached = window([a]);
+  await attached.ctl.refresh();
+  Object.assign(attached.ctl, { client: { connected: true, close: () => assert.fail("it let go of the world") } });
+  Object.assign(attached.ctl.state, { phase: "running", started: loadWorld(path.join(a, "world.yaml")) });
+  fs.renameSync(path.join(a, "world.yaml"), path.join(a, "kept"));
+  await attached.ctl.refresh();
+  assert.deepEqual([attached.ctl.running, attached.ctl.state.worldFile], [true, undefined]);
+  fs.renameSync(path.join(a, "kept"), path.join(a, "world.yaml"));
+  await attached.ctl.refresh();
+  assert.deepEqual([attached.ctl.running, attached.ctl.state.worldFile], [true, path.join(a, "world.yaml")]);
+  Object.assign(attached.ctl, { client: undefined });
+
   // b picked in that window: a's world is another folder's
   const picked = window([a, b]);
   picked.ctl.chosen = path.join(b, "world.yaml");
@@ -475,7 +492,7 @@ test("a world left running when its window closed: the window of its folder take
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8"));
   const stopMenu = pkg.contributes.menus["view/title"].find((m: { command: string }) => m.command === "fwSim.stop");
   assert.match(stopMenu.when, /elsewhere/);
-  [reopened, picked, other].forEach((w) => w.ctl.dispose());
+  [reopened, attached, picked, other].forEach((w) => w.ctl.dispose());
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -516,6 +533,49 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
   assert.deepEqual(calls, ["upsert_object plant"]);
   assert.equal(a.length + b.length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("world.yaml written over, replaced by a new file, or gone for a moment: applied once, however often VS Code tells of it", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const file = path.join(tmp(), "world.yaml");
+  const write = (name: string) => fs.writeFileSync(file, `fw_world: 1\nobjects:\n  ${name}: { box: [1, 1, 1] }\n`);
+  const applied: string[][] = [];
+  const state = { worldFile: file as string | undefined, status: { paused: true }, applied: "" };
+  const ctl = Object.assign(new EventEmitter(), {
+    running: true,
+    state,
+    refresh: async () => void (state.worldFile = fs.existsSync(file) ? file : undefined),
+    request: async () => ({}),
+    noteWorldChanged: () => undefined,
+    noteApplied: (w: World) => void (state.applied = worldKey(w)),
+  });
+  const robots = { apply: async () => (applied.push(Object.keys(loadWorld(file).objects)), []) };
+  setupWorldWatcher({
+    ctx: { subscriptions: [] },
+    ctl,
+    robots,
+    viewsView: { reload: () => undefined },
+    out: { appendLine: () => undefined },
+    run: (_what: string, f: () => Promise<void>) => f,
+  } as never);
+  const say = async (events: ("change" | "create" | "delete")[], fsPath = file) => {
+    for (const e of events) watchers.at(-1)![e]({ fsPath });
+    await new Promise(setImmediate);
+    t.mock.timers.tick(150);
+    await new Promise(setImmediate);
+  };
+  write("over");
+  await say(["change", "change"]);
+  write("anew");
+  await say(["create", "create", "change"]);
+  fs.rmSync(file);
+  await say(["delete"]);
+  assert.equal(state.worldFile, undefined);
+  write("back");
+  await say(["create"]);
+  await say(["change"]); // nothing new in it
+  await say(["create"], "/another/world.yaml");
+  assert.deepEqual(applied, [["over"], ["anew"], ["back"]]);
 });
 
 test("lockstep that stands still says what it waits for, and a box that ended is not one that never came", async () => {
