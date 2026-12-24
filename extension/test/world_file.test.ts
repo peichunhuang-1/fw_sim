@@ -2,6 +2,7 @@
 //   npm test
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -13,6 +14,7 @@ import { defaultWorldText, loadWorld, locateWorld, setEntry } from "../src/world
 import { checkWorld, describeView } from "../src/world/schema";
 import { freeSpot, wire, worldKey } from "../src/world/wire";
 
+const WORLDC = path.resolve(__dirname, "../../../world/fw_world/authoring/worldc.cjs");
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-world-"));
 
 test("the default world: every key with its default, and nothing in it", () => {
@@ -163,6 +165,50 @@ test("an edit writes one entry and keeps the rest of the file, comments too", ()
   assert.equal(parse(text).name, "x");
   assert.throws(() => setEntry(file, "robots", "r3", { robot: "Bad", position: [0, 0, 0], yaw: 0 }), WorldError);
   assert.deepEqual(Object.keys(loadWorld(file).robots), ["r2"], "a refused edit writes nothing");
+});
+
+test("an edit puts a new file in the old one's place: a link to it and its mode stay, nothing is left beside it", () => {
+  const dir = scratch();
+  const kept = path.join(dir, "kept");
+  fs.mkdirSync(kept);
+  const [link, file] = [path.join(dir, WORLD_FILE), path.join(kept, WORLD_FILE)];
+  fs.writeFileSync(file, defaultWorldText("x"));
+  fs.chmodSync(file, 0o600); // less than a new one gets
+  fs.symlinkSync(file, link);
+  const before = fs.openSync(file, "r"); // who reads it now has the old one to the end
+  setEntry(link, "objects", "crate", { box: [1, 1, 1], position: [0, 0, 0.5] });
+  assert.deepEqual([Object.keys(loadWorld(file).objects), fs.readlinkSync(link)], [["crate"], file]);
+  assert.equal(fs.readFileSync(before, "utf8"), defaultWorldText("x"));
+  fs.closeSync(before);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(fs.readdirSync(kept), [WORLD_FILE]);
+});
+
+test("a folder that takes no new file: world.yaml is written over; one that is only to be read is refused", (t) => {
+  if (process.getuid?.() === 0) return t.skip("root may write everything");
+  const dir = scratch();
+  const file = path.join(dir, WORLD_FILE);
+  fs.writeFileSync(file, defaultWorldText("x"));
+  fs.chmodSync(dir, 0o555);
+  setEntry(file, "objects", "crate", { box: [1, 1, 1], position: [0, 0, 0.5] });
+  fs.chmodSync(dir, 0o755);
+  assert.deepEqual(Object.keys(loadWorld(file).objects), ["crate"]);
+  fs.chmodSync(file, 0o444);
+  assert.throws(() => setEntry(file, "objects", "crate", undefined), /EACCES/);
+  assert.deepEqual(Object.keys(loadWorld(file).objects), ["crate"]);
+});
+
+test("a disk that takes only part of an edit: world.yaml stays as it was, and the error says so", () => {
+  const dir = scratch();
+  const file = path.join(dir, WORLD_FILE);
+  const text = `${defaultWorldText("x")}${"# a line of its own\n".repeat(400)}`;
+  fs.writeFileSync(file, text);
+  // a file may have 4 KiB in this shell: the write is cut short there, as it is on a disk with one block left
+  const set = [process.execPath, WORLDC, "set", file, "objects", "crate", '{"box":[1,1,1]}'];
+  const r = spawnSync("bash", ["-c", 'trap "" XFSZ; ulimit -f 4; exec "$@"', "bash", ...set], { encoding: "utf8" });
+  assert.match(r.stdout + r.stderr, /EFBIG/);
+  assert.equal(fs.readFileSync(file, "utf8"), text);
+  assert.deepEqual(fs.readdirSync(dir), [WORLD_FILE]);
 });
 
 test("which world a window has", () => {

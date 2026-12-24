@@ -27,6 +27,8 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `upsert_object` | `name`, `spec` | yes | `object`: the object as the world has it. One of that name is replaced |
 | `update_object_pose` | `name`, `position`, `yaw?` or `rotation?` | yes | `object`. Moves it in place; no backend rebuilds its scene for this |
 | `remove_object` | `name` | yes | |
+| `object_joints` | | | `joints`: each joint of the objects by name, `{type, range, position}` in degrees or m. The name is that of the object on it (`door/leaf`), or `<object>/<joint>` for a joint of a model file |
+| `set_object_joint` | `name`, `position` | yes | `name`, `joint`: as above. Opens a door: the joint is there at once, at rest; a reset puts it back to its start |
 | `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
 | `pose` | `ns`, `link?` | | `position` of a robot's link (without `link`: its base) in the world. Isaac also takes a prim's `path`, and adds its rotation |
 | `inspect` | `ns` | | Isaac only: the masses and collision shapes PhysX has for a robot |
@@ -51,8 +53,10 @@ A view that nobody has been connected to for 20 s is closed.
 |---|---|
 | `mode`, `name`, `paused`, `k`, `t_ns`, `epoch`, `resetting` | the mode it runs in now; the step, simulated time and epoch it is at |
 | `waiting` | what lockstep stands still for, in words; empty while it runs |
+| `unrated` | the sensors without a `rate` (`r1/encoders`) for whose data alone lockstep waited for fw at a third of the last second's steps or more; empty when fw had something else to do at them |
 | `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
-| `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render |
+| `late_ms` | realtime: how long after its time the latest step of the last second began, which a controller hears as jitter |
+| `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render. On MuJoCo the scans and renders of a realtime world run on a thread of their own, beside the steps |
 | `instances` | the robots: `ns`, `robot`, `path`, `prim`, `position`, `yaw`, `built`, `declared`, `cameras`, `topics` |
 | `objects` | world.yaml's objects, by name |
 | `views`, `cameras`, `open_views`, `view_fps` | world.yaml's views; where the free ones look from now; the open ones with their stream; the rate the views render at |
@@ -67,5 +71,5 @@ A view that nobody has been connected to for 20 s is closed.
 | `participants` | `launches`, `refused` | a fw box comes, goes or is refused |
 | `mode` | `mode` | it takes the mode of a launch, or goes back to its own |
 | `reset`, `start` | `epoch` | a reset begins; the new epoch starts |
-| `tick` | `k`, `t_ns`, `rtf`, `paused`, `waiting`, `step_ms`, `render_ms`, `views` | once a second. `views`: for each open view `fps`, `sim_hz`, `render_ms`, `encode_ms`, `kib`, `dropped` |
+| `tick` | `k`, `t_ns`, `rtf`, `paused`, `waiting`, `unrated`, `late_ms`, `step_ms`, `render_ms`, `views` | once a second. `views`: for each open view `fps`, `sim_hz`, `render_ms`, `encode_ms`, `kib`, `dropped` |
 | `view` | `name`, `open: false`, `why` | a view closed |

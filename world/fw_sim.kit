@@ -3,8 +3,9 @@
 # SimulationApp's default experience (isaacsim.exp.base.python.kit -> isaacsim.exp.base.kit) loads
 # the editor's windows, menus and viewport, cortex, motion generation, manipulators, domain
 # randomization and more: about 9 GiB of RAM and CPU spent updating them on every frame. This app
-# keeps physics, the ROS 2 bridge, OmniGraph, the URDF importer and the sensors (IMU, cameras, RTX
-# lidar). Settings are those of isaacsim.exp.base.kit that matter headless.
+# keeps physics, the URDF importer, the renderer, replicator's annotators (the cameras' images) and
+# rclpy. IMUs, lidars and all messages are fw_world's own. Settings are those of isaacsim.exp.base.kit
+# that matter headless.
 
 [package]
 title = "fw_sim world"
@@ -20,7 +21,6 @@ keywords = ["experience", "app", "isaacsim"]
 "isaacsim.core.experimental.objects" = {}
 "isaacsim.core.experimental.prims" = {}
 "isaacsim.core.experimental.utils" = {}
-"isaacsim.core.nodes" = {}
 "isaacsim.core.rendering_manager" = {}
 "isaacsim.core.simulation_manager" = {}
 "isaacsim.core.utils" = {}
@@ -36,23 +36,19 @@ keywords = ["experience", "app", "isaacsim"]
 "omni.physx.fabric" = {}    # physics results go to Fabric, where RTX renders from (see physics.updateToUsd)
 # robots: import and articulations
 "isaacsim.asset.importer.urdf" = {}
-# raw .glb / .obj / .stl objects (file:): converted to USD once, cached (main.py); imported assets bring their own USD
+# raw .glb / .obj / .stl objects (file:): converted to USD once, cached (backends/isaac/usd.py); imported
+# assets bring their own USD
 "omni.kit.asset_converter" = {}
 "isaacsim.robot.schema" = {}
-# sensors: IMU (physics), cameras and RTX lidar (rendered)
-"isaacsim.sensors.experimental.physics" = {}
-"isaacsim.sensors.physics.nodes" = {}
-"isaacsim.sensors.physx" = {}
-"isaacsim.sensors.camera" = {}
-"isaacsim.sensors.rtx" = {}
+# cameras: replicator's annotators, which are OmniGraph nodes
 "omni.replicator.core" = {}
 "omni.syntheticdata" = {}
-# OmniGraph and the ROS 2 bridge
-"omni.graph.action" = {}
 "omni.graph.core" = {}
-"omni.graph.nodes" = {}
-"isaacsim.ros2.bridge" = {}
-# rendering (no viewport: cameras bring their own render products)
+# ROS 2: rclpy, without the bridge (its nodes, its windows, its examples)
+"isaacsim.ros2.core" = {}
+# rendering: cameras and views bring their own render products. isaacsim.core.rendering_manager brings the editor's
+# viewport too, which draws its own 1280x720 picture at every render unless SimulationApp's
+# disable_viewport_updates is set (fw_world/backends/isaac/__init__.py)
 "omni.hydra.rtx" = {}
 "omni.hydra.usdrt_delegate" = {}
 "omni.rtx.spg" = {}
@@ -63,6 +59,7 @@ exts."omni.usd".locking.onClose = false
 foundation.verifyOsVersion.enabled = false
 omni.replicator.asyncRendering = false
 physics.autoPopupSimulationOutputWindow = false
+renderer.debug.perfsdk.enabled = false                  # Nsight's counters: 80 MB of RAM
 # Writing every moving body's pose and every joint's state back to USD costs ~0.7 ms a step while a
 # robot moves (USD notices). The world reads the physics through tensor views and cameras render from
 # Fabric (omni.physx.fabric), so USD keeps the poses things were placed at (which a reset returns to).
@@ -77,7 +74,7 @@ rtx-transient.dlssg.enabled = false
 # reached their annotators about 200 ms late, with one skipped now and then. Quality costs about 16 ms per render,
 # the view runs at 60 fps, and the frames arrive about 30 ms late with none skipped. Sharpness is a little lower
 # (ORB keypoints -6%). This is the default for any render product: the robots' cameras and the views set their
-# own (fw_world/views_math.py CAMERA_DLSS, VIEW_DLSS).
+# own (fw_world/backends/isaac/cameras.py CAMERA_DLSS, VIEW_DLSS).
 rtx.post.dlss.execMode = 2
 rtx.hydra.supportMultiTickRate = true                    # each sensor renders at its own rate
 rtx.rendering.perSensorTickTlas = true

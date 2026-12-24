@@ -32,6 +32,18 @@
           "scale": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 },
           "file": { "type": "string" },
           "static": { "type": "boolean" },
+          "joint": {
+            "type": "object",
+            "required": ["type"],
+            "properties": {
+              "type": { "type": "string", "enum": ["hinge", "slide"] },
+              "axis": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+              "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+              "start": { "type": "number" },
+              "damping": { "type": "number", "minimum": 0 }
+            }
+          },
           "color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 4 }
         }
       }

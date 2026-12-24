@@ -10,15 +10,17 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, fields
 from functools import partial
 from typing import Any
 
 from .. import protocol, world_schema
-from ..common import StepMetrics
+from ..common import StepMetrics, punctual
 from ..control import ControlServer
 from ..coordination import LockstepGate, ResetWait
 from ..kinematics import FrameState
@@ -31,12 +33,24 @@ from .views import Views
 
 WORLD_ENV = "FW_SIM_WORLD"  # the world to build, as JSON: not an argument, on which Isaac's libcarb crashes
 IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the world stands still
+WAIT_S = 0.005  # and between two at the control channel while lockstep waits for a message of ROS 2's
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
+QUIET_NS = 100_000_000  # lockstep: the longest simulated time in which fw hears of no step
+UNRATED_SHARE = 0.33  # lockstep names the sensors without a `rate` that alone cost it this much of the steps
+BURST_S = 0.001  # and the longest in which nothing that comes in is looked at while such steps are taken
 STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
 # These change the scene: only while the world is paused
 EDITS = frozenset(
-    {"add_instance", "remove_instance", "upsert_object", "update_object_pose", "remove_object", "reload_world"}
+    {
+        "add_instance",
+        "remove_instance",
+        "upsert_object",
+        "update_object_pose",
+        "remove_object",
+        "set_object_joint",
+        "reload_world",
+    }
 )
 
 
@@ -59,6 +73,7 @@ class ServerConfig:
     mode: str = "realtime"
     step_timeout: float = 2.0
     reset_timeout: float = 10.0
+    smooth_views: bool = False
 
     @classmethod
     def add_arguments(cls, p: argparse.ArgumentParser) -> None:
@@ -98,6 +113,13 @@ class ServerConfig:
             default=cls.reset_timeout,
             help="how long a reset waits for the fw boxes' ready (s, default %(default)s)",
         )
+        p.add_argument(
+            "--smooth-views",
+            action="store_true",
+            help="Isaac, lockstep with robot cameras: render the open views between the cameras' renders too. The "
+            "cameras' images come at the same steps and show the same moments, but their pixels differ a little "
+            "from a run without a view",
+        )
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, physics_dt: float) -> ServerConfig:
@@ -127,6 +149,8 @@ class WorldServer(ABC):
 
     def __init__(self, scene: PhysicsEngine, world: dict[str, Any], config: ServerConfig, ros: Any) -> None:
         """`scene` was started with `world` (world_schema.world_spec)."""
+        self._thread = threading.get_ident()  # the one that runs the loop
+        self._unsaid: deque[tuple[str, str]] = deque()  # what others logged: (text, level)
         self.scene, self.cfg, self.ros = scene, config, ros
         scene.log = self.log
         self.name = str(world["name"])
@@ -139,6 +163,10 @@ class WorldServer(ABC):
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
+        self.quiet = False  # lockstep: fw has not been told of step k, at which there is nothing for it
+        self._fw_until = 0.0  # lockstep: until when (simulated ns) it need not be
+        self.unrated: list[str] = []  # lockstep: the sensors without a `rate` for which alone it was told of many steps
+        self._said_unrated: list[str] = []  # the last ones the log named
 
         self.control = ControlServer()
         self.topics: dict[str, RobotTopics] = {}  # by instance
@@ -164,18 +192,25 @@ class WorldServer(ABC):
         """The simulator and how it runs, for the log."""
 
     @abstractmethod
-    def publish_data(self) -> None:
-        """What the robots' sensors and the truth say at step k, rendered first where they or the views need it."""
+    def look(self) -> None:
+        """What the cameras, depths and lidars due at step k see, published, and what the views need rendered."""
 
     @abstractmethod
     def rebind(self) -> None:
         """Robots or objects were added, moved or removed: the sensors and topics follow."""
+
+    def settle(self) -> None:  # noqa: B027  not every simulator does anything beside the steps
+        """Until everything of the steps so far is published and shown: before the scene changes other than by a step,
+        and before anybody hears that the epoch is over."""
 
     def running(self) -> bool:
         return not self.quit
 
     # -- log and topics ----------------------------------------------------------------------------
     def log(self, text: str, level: str = "info") -> None:
+        if threading.get_ident() != self._thread:  # the control channel is the loop's
+            self._unsaid.append((text, level))
+            return
         line = f"[fw_sim t={self.t_ns / 1e9:.3f}s k={self.k} epoch={self.epoch}] {text}"
         print(line, flush=True)
         self.control.broadcast({"event": "log", "level": level, "text": line})
@@ -195,10 +230,16 @@ class WorldServer(ABC):
                 tell = partial(self.scene.set_command, ns)
                 self.topics[ns] = RobotTopics(inst, self.ros, self.geo_origin, tell, self.log)
 
-    def publish_robots(self, stamp: Any, namespaces: Iterable[str]) -> None:
+    def readable(self) -> Iterable[str]:
+        """The robots whose sensors can be read."""
+        return self.topics
+
+    def publish_robots(self) -> None:
         """The proprioceptive sensors due at step k, and the truth."""
-        for ns in namespaces:
-            self.topics[ns].pubs.publish(self.k, self.dt, stamp, _Robot(self.scene, ns))
+        t0 = time.perf_counter()
+        for ns in self.readable():
+            self.topics[ns].pubs.publish(self.k, self.dt, self.t_ns, _Robot(self.scene, ns))
+        self.cost.publish += time.perf_counter() - t0
 
     def publish_scan(self, sample: Sample, stamp: Any) -> None:
         s = sample.sensor
@@ -229,19 +270,15 @@ class WorldServer(ABC):
         self.ros.publish_world(msg)
         self.control.broadcast({"event": "world", "world": msg, "instances": self.scene.instances_summary()})
 
-    def publish_step(self) -> None:
-        """Lockstep: after the step's data and /clock, the step itself, with what was sent this epoch."""
-        self.ros.publish_step(
-            {
-                "proto": protocol.PROTO,
-                "op": "step",
-                "epoch": self.epoch,
-                "k": self.k,
-                "t_ns": self.t_ns,
-                "sent": self.sent(),
-            }
-        )
-        self.gate.stepped(time.monotonic())
+    def tell(self) -> None:
+        """Where the world is, once the step's data is out: /clock, and then in lockstep the step itself, with what was
+        sent this epoch."""
+        self.quiet = False
+        self.ros.publish_clock(self.t_ns)
+        if self.mode == "lockstep":
+            step = {"epoch": self.epoch, "k": self.k, "t_ns": self.t_ns, "sent": self.sent()}
+            self.ros.publish_step({"proto": protocol.PROTO, "op": "step", **step})
+            self.gate.stepped(time.monotonic())
 
     def broadcast_participants(self) -> None:
         self.control.broadcast({"event": "participants", **self.participants.snapshot()})
@@ -261,6 +298,7 @@ class WorldServer(ABC):
     def _hello(self, m: dict[str, Any]) -> None:
         # What this box said before no longer counts, nor what one of an earlier launch did by the same node name
         who, node, mode = (m.get("launch"), m.get("box")), m.get("node"), m.get("mode")
+        self._fw_until = 0.0  # the world stands where this box finds it
         self._held = [
             (since, h) for since, h in self._held if (h.get("launch"), h.get("box")) != who and h.get("node") != node
         ]
@@ -345,6 +383,7 @@ class WorldServer(ABC):
     def begin_reset(self) -> None:
         if self.reset_wait.pending:
             return
+        self.settle()
         self.epoch += 1
         self.participants.untold.clear()  # those that take part now hear of it
         self.reset_wait.begin(self.epoch, time.monotonic())
@@ -370,6 +409,7 @@ class WorldServer(ABC):
     def start_epoch(self, announce: bool = True) -> None:
         """The scene as it was placed, the clock at 0. `announce`: the boxes were told of the reset, so they are told of
         its start."""
+        self.settle()
         self.reset_scene()
         for t in self.topics.values():
             t.reset()
@@ -382,9 +422,7 @@ class WorldServer(ABC):
         self.log("start")
         if announce:
             self.ros.publish_control({"proto": protocol.PROTO, "op": "start", "epoch": self.epoch})
-        self.ros.publish_clock(self.t_ns)
-        if self.mode == "lockstep":
-            self.publish_step()
+        self.tell()
         self.control.broadcast({"event": "start", "epoch": self.epoch})
 
     # -- the control channel -----------------------------------------------------------------------
@@ -394,8 +432,10 @@ class WorldServer(ABC):
         run: Callable[[dict[str, Any]], dict[str, Any]] | None = getattr(self, f"cmd_{cmd}", None)
         if run is None:
             raise ValueError(f"unknown command {cmd!r}")
-        if cmd in EDITS and not self.paused:
-            raise ValueError("the world changes only while it is paused (or stopped): pause it first")
+        if cmd in EDITS:
+            if not self.paused:
+                raise ValueError("the world changes only while it is paused (or stopped): pause it first")
+            self.settle()
         return run(req)
 
     @staticmethod
@@ -432,6 +472,7 @@ class WorldServer(ABC):
             "epoch": self.epoch,
             "resetting": self.reset_wait.pending,
             "waiting": self.waiting_for(),
+            "unrated": self.unrated,
             "physics_dt": self.dt,
             "render_dt": self.cfg.render_dt,
             "rtf_target": self.cfg.rtf,
@@ -489,6 +530,15 @@ class WorldServer(ABC):
         self.scene_changed()
         return reply
 
+    def cmd_object_joints(self, _req: dict[str, Any]) -> dict[str, Any]:
+        return {"joints": {name: joint.describe() for name, joint in sorted(self.scene.object_joints().items())}}
+
+    def cmd_set_object_joint(self, req: dict[str, Any]) -> dict[str, Any]:
+        name = self.need(req, "name")
+        reply = {"name": name, "joint": self.scene.set_object_joint(name, self.need(req, "position"))}
+        self.scene_changed()
+        return reply
+
     def cmd_remove_object(self, req: dict[str, Any]) -> dict[str, Any]:
         self.scene.remove_object(self.need(req, "name"))
         self.scene_changed()
@@ -531,35 +581,76 @@ class WorldServer(ABC):
         self.scene.reset()
 
     def step(self) -> None:
-        """One physics step, its data, then its /clock (the order lockstep needs)."""
+        """One physics step, its data and its /clock. In realtime that does not wait for the pictures and scans, which
+        take long. In lockstep all the data comes before it, and a step without any is quiet: fw is told of it only when
+        the next one could be too late for it (_lockstep_tick)."""
+        before = self._published()
         self.step_physics()
         self.k += 1
         self.t_ns += self.dt_ns
-        self.publish_data()
-        self.ros.publish_clock(self.t_ns)
+        self.publish_robots()
+        if self.mode == "lockstep":
+            self.look()
+            self.settle()
+            sent = self._published() - before
+            # Step 1 never is: ROS 2 has no time at 0, so the periods of fw's boxes count from the first step after it
+            self.quiet = self.k > 1 and not sent
+            if not self.quiet:
+                if self.t_ns < self._fw_until and sent == sum(
+                    sum(t.pubs.unrated.values()) for t in self.topics.values()
+                ):
+                    self.cost.unrated += 1
+                self.tell()
+        else:
+            self.tell()
+            self.look()
         self.views.stepped()
         self.cost.steps += 1
 
+    def _published(self) -> int:
+        """How many messages the robots' topics have published so far."""
+        return sum(t.pubs.published for t in self.topics.values())
+
     def waiting_for(self) -> list[str]:
         """What lockstep stands still for now, for the extension; empty: it runs, or a person paused it."""
-        if self.mode != "lockstep" or self.paused or self.reset_wait.pending:
+        if self.mode != "lockstep" or self.quiet or self.paused or self.reset_wait.pending:
             return []
         return self.gate.waiting_for(self.participants.launches, self.k, self.received(), time.monotonic())
 
     def _lockstep_tick(self, now: float) -> None:
-        launches, received = self.participants.launches, self.received()
-        go, line = self.gate.may_step(launches, self.k, received, now, self._unmatched)
-        if line:
-            self.log(line, "warn")
-        if go:
+        """A step, once fw is done with the last one it was told of, and for as long as there is nothing for it to do
+        (sim-protocol.md: "The world may skip steps it need not wait on")."""
+        if self.quiet and self.t_ns + self.dt_ns > self._fw_until:
+            self.tell()
+        if not self.quiet:
+            launches, received = self.participants.launches, self.received()
+            go, line = self.gate.may_step(launches, self.k, received, now, self._unmatched)
+            if line:
+                self.log(line, "warn")
+            if not go:
+                if now - max(self.gate.waited_since, self._waiting_logged) > 5:
+                    self._waiting_logged = now
+                    blockers = self.gate.blockers(launches, self.k, received)
+                    self.log("lockstep waiting: " + "; ".join(blockers[:5]) + (" ..." if len(blockers) > 5 else ""))
+                self.ros.spin(WAIT_S)
+                return
+            self._fw_until = min(self.gate.next_due(), self.t_ns + QUIET_NS)
+        self.step()
+        while self.quiet and self.t_ns + self.dt_ns <= self._fw_until and time.monotonic() - now < BURST_S:
             self.step()
-            self.publish_step()
-            return
-        if now - max(self.gate.waited_since, self._waiting_logged) > 5:
-            self._waiting_logged = now
-            blockers = self.gate.blockers(launches, self.k, received)
-            self.log("lockstep waiting: " + "; ".join(blockers[:5]) + (" ..." if len(blockers) > 5 else ""))
-        self.ros.spin(0.0005)
+
+    def _note_unrated(self) -> None:
+        """Whether lockstep could take many more steps on its own but for sensors without a `rate`, which have data at each.
+        Not so where a box of fw has something to do that often itself: then it has a use for them."""
+        share = self.cost.unrated / max(self.cost.steps, 1)
+        many = share >= UNRATED_SHARE
+        self.unrated = [f"{ns}/{n}" for ns, t in self.topics.items() for n in t.pubs.unrated] if many else []
+        if self.unrated and self.unrated != self._said_unrated:
+            self._said_unrated = self.unrated
+            self.log(
+                f"lockstep waits for fw at every step for the data of {', '.join(self.unrated)}: with a `rate` in "
+                f"robot.yaml the world could take up to {share:.0%} of the steps on its own"
+            )
 
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""
@@ -569,6 +660,7 @@ class WorldServer(ABC):
             return
         self._window = (now, self.k)
         self.rtf = round((self.k - k0) * self.dt / window_s, 3)
+        self._note_unrated()
         self.timings = self.cost.means(window_s)
         self.cost.reset()
         if self.mode == "realtime" and not self.paused:
@@ -581,6 +673,8 @@ class WorldServer(ABC):
                 "rtf": self.rtf,
                 "paused": self.paused,
                 "waiting": self.waiting_for(),
+                "unrated": self.unrated,
+                "late_ms": self.timings["late_ms"],
                 "step_ms": self.timings["step_ms"],
                 "render_ms": self.timings["render_ms"],
                 "views": self.views.take_stats(window_s),
@@ -588,6 +682,8 @@ class WorldServer(ABC):
         )
 
     def run(self) -> None:
+        self._thread = threading.get_ident()
+        punctual()
         self.open()
         while self.running():
             self.turn()
@@ -595,22 +691,22 @@ class WorldServer(ABC):
     def open(self) -> None:
         """What it says first, and the control channel."""
         self.publish_world()
-        self.ros.publish_clock(self.t_ns)
-        if self.mode == "lockstep":
-            self.publish_step()
+        self.tell()
         self.control.listen(self.cfg.host, self.cfg.port)
         self.log(f"world '{self.name}' up: {self.mode}, dt {self.dt * 1e3:g} ms, {self.about()}")
         self._next_wall = time.monotonic()
 
     def turn(self) -> None:
         """One turn of the loop: what came in, then a step when it is time for one."""
+        while self._unsaid:
+            self.log(*self._unsaid.popleft())
         self.ros.spin_once()
         self.control.poll(self.handle)
         now = time.monotonic()
         self._measure(now)
         self._prune(now)
-        self.follow_launches()
         self._retry_held(now)
+        self.follow_launches()  # after everything a hello can come by: no step is taken before it has seen who is there
         self.views.tick(now)
         if self.reset_wait.pending:
             self._poll_reset(now)
@@ -627,12 +723,15 @@ class WorldServer(ABC):
         if self.cfg.rtf > 0:
             if now < self._next_wall:
                 time.sleep(self._next_wall - now)
+                now = time.monotonic()
+            self.cost.late = max(self.cost.late, now - self._next_wall)
             self._next_wall += self.dt / self.cfg.rtf
         self.step()
         if time.monotonic() - self._next_wall > LATE_S:
             self._next_wall = time.monotonic()
 
     def close(self) -> None:
+        self.settle()
         self.views.close_all()
         for t in self.topics.values():
             t.close()

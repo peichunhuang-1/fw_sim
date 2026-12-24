@@ -25,6 +25,7 @@ from .view_math import (
 )
 
 CHECK_EVERY_S = 0.5  # how often the open views are looked at for one nobody watches
+SETTLE_S = 2.0  # opening a view holds the world up for a moment, which says nothing of the rate it can keep
 
 
 class OpenView(ABC):
@@ -71,6 +72,7 @@ class Views(ABC):
         self.open: dict[str, Any] = {}
         self.pacer = Pacer()
         self._next_check = 0.0
+        self._opened = float("-inf")  # when the last view opened
 
     # -- each simulator's --------------------------------------------------------------------------
     @abstractmethod
@@ -188,6 +190,7 @@ class Views(ABC):
         else:
             raise ValueError(f"no view {name!r} in world.yaml (it has: {', '.join(sorted(self.specs)) or 'none'})")
         self.open[name] = v
+        self._opened = time.monotonic()
         return self._reply(v)
 
     def _free_port(self) -> int:
@@ -202,9 +205,10 @@ class Views(ABC):
         return {**reply, "camera": self.camera(v.name)} if v.kind == "view" else reply
 
     def close_view(self, name: str, why: str = "closed") -> None:
-        v = self.open.pop(name, None)
-        if v is None:
+        if name not in self.open:
             return
+        self.world.settle()  # a picture may be on its way to it
+        v = self.open.pop(name)
         try:
             v.close()
         except Exception as e:
@@ -256,6 +260,6 @@ class Views(ABC):
     def pace(self, rtf: float, target: float) -> None:
         """The spectators give way while the world is slower than it should be. With robot cameras they render on those
         cameras' grid, so their rate moves a whole step of it at a time (40 <-> 60, not 45, 50)."""
-        if self.spectators():
+        if self.spectators() and time.monotonic() - self._opened > SETTLE_S:
             grid = self.world.render_grid
             self.pacer.update(rtf, target, quantum=grid * target if grid and target > 0 else None)

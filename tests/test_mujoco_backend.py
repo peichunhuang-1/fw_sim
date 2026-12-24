@@ -16,7 +16,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world.backends.base import configure_headless_gl
-from fw_world.backends.mujoco.backend import MuJoCoBackend
+from fw_world.backends.mujoco.backend import GPU_RAYS, MuJoCoBackend
 from fw_world.lidar import Lidar
 
 DT = 0.002
@@ -46,8 +46,8 @@ f 4 5 8
 
 @unittest.skipUnless(importlib.util.find_spec("mujoco"), "mujoco is not installed")
 class MuJoCo(unittest.TestCase):
-    def start(self, use_warp: bool = True, **spec) -> MuJoCoBackend:
-        b = MuJoCoBackend(use_warp=use_warp)
+    def start(self, gpu_rays: float = GPU_RAYS, **spec) -> MuJoCoBackend:
+        b = MuJoCoBackend(gpu_rays=gpu_rays)
         self.addCleanup(b.shutdown)
         b.startup(harness.world(physics_dt=DT, **spec))
         return b
@@ -101,6 +101,7 @@ class Rays(MuJoCo):
         "cyl": {"cylinder": [0.3, 1.2], "position": [0.0, 2.0, 0.6]},
         "ball": {"sphere": 0.25, "position": [-1.5, 0.0, 0.25]},
         "crate": {"box": [0.4, 0.4, 0.4], "position": [1.0, 1.0, 0.5], "static": False, "mass": 1.0},
+        "ghost": {"box": [0.2, 0.2, 1.0], "position": [1.0, 0.0, 0.5], "collision": "none"},
     }
     SCANS = (
         {"samples": 360, "range_max": 10.0},
@@ -111,7 +112,7 @@ class Rays(MuJoCo):
     )
 
     def test_the_gpu_and_mujoco_itself_see_the_same(self):
-        ours, native = self.start(objects=self.OBJECTS), self.start(use_warp=False, objects=self.OBJECTS)
+        ours, native = (self.start(gpu_rays=n, objects=self.OBJECTS) for n in (0, math.inf))
         for b in (ours, native):
             for _ in range(50):  # the crate falls
                 b.step(DT)
@@ -125,6 +126,23 @@ class Rays(MuJoCo):
             # round shapes are 32-sided on the GPU: a few rays at their edges pass, or go a little further
             self.assertLess(float((np.isfinite(a) != np.isfinite(b)).mean()), 0.01, entry)
             self.assertLess(float(np.quantile(np.abs(a[both] - b[both]), 0.95)), 0.01, entry)
+
+    def test_a_lidar_sees_what_collides_drawn_or_not(self):
+        model = """<mujoco><worldbody>
+          <geom type="box" size=".1 5 1" pos="4 0 0" group="3"/>
+          <geom type="box" size=".1 5 1" pos="-4 0 0" rgba="1 0 0 0"/>
+          <geom type="box" size="5 .1 1" pos="0 4 0"/>
+          <geom type="box" size="5 .1 1" pos="0 -2 0" contype="0" conaffinity="0"/>
+          <geom type="box" size="5 .1 1" pos="0 -4 0" group="4"/>
+        </worldbody></mujoco>"""
+        with tempfile.TemporaryDirectory() as folder:
+            walls = Path(folder) / "walls.xml"
+            walls.write_text(model, encoding="utf-8")
+            for rays in (0, math.inf):
+                b = self.start(gpu_rays=rays, objects={"walls": {"file": str(walls)}}, ground=False)
+                x, y, _ = b.link_pose("r1", "lidar_link")[0]
+                ranges = self.scan(b, samples=4, range_max=10.0)
+                np.testing.assert_allclose(ranges, [3.9 + x, 3.9 + y, 3.9 - x, 3.9 - y], atol=1e-3, err_msg=str(rays))
 
     def test_a_livox_scan_goes_on_from_the_last_one(self):
         b = self.start(objects=self.OBJECTS)

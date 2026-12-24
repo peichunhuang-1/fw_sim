@@ -84,6 +84,12 @@ class Hybrid(SimBackend):
         self.physics.remove_object(name)
         self.pictures.remove_object(name)
 
+    def object_joints(self):
+        return self.physics.object_joints()
+
+    def _move_joint(self, name, position):
+        self.physics._move_joint(name, position)
+
     def add_instance(self, robot_yaml, ns=None, position=None, yaw=0.0):
         out = self.physics.add_instance(robot_yaml, ns, position, yaw)
         self.pictures.add_instance(robot_yaml, out["ns"], out["position"], yaw)
@@ -158,13 +164,19 @@ class Contract(backend_contract.BackendContract):
         before = orange()
         self.b.set_command("r1", "wheels", dict.fromkeys(("fl", "fr", "rl", "rr"), 8.0))
         self.run_for(2.0)
-        x = float(self.b.frame_state("r1", None).p[0])
+        x = self.b.frame_state("r1", None).p[0]
         self.assertGreater(x, 0.5)
         np.testing.assert_allclose(orange() - before, [x * 40, 0.0], atol=2.0)  # 40 pixels to a metre
 
 
 @unittest.skipUnless(mujoco, "mujoco is not installed")
 class Edits(backend_contract.EditContract):
+    name = "mujoco+mock"
+    make = staticmethod(make)
+
+
+@unittest.skipUnless(mujoco, "mujoco is not installed")
+class Moving(backend_contract.MovingContract):
     name = "mujoco+mock"
     make = staticmethod(make)
 

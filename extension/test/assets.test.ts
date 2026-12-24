@@ -73,6 +73,31 @@ test("checkWorld accepts fw_world: 2 with primitives, assets, files, groups, and
   assert.deepEqual(collectAssetRefs(w.objects), ["industrial/rack_a"]);
 });
 
+test("checkWorld reads joints, and says what is no joint", () => {
+  const door = (joint: unknown, rest = {}) =>
+    checkWorld({ fw_world: 2, objects: { door: { box: [1, 0.04, 2], joint, ...rest } } }, "world.yaml").objects.door;
+  const hinge = { type: "hinge", at: [-0.5, 0, 0], range: [0, 110], start: 20, damping: 2 };
+  assert.deepEqual(door(hinge).joint, hinge);
+  for (const [joint, why] of [
+    ["hinge", /type: hinge or slide/],
+    [{ type: "hinge", limits: [0, 1] }, /unknown key limits/],
+    [{ type: "hinge", range: [0, 270] }, /within -180 and 180/],
+    [{ type: "slide", range: [0, 0.4], start: 0.5 }, /within its range/],
+  ] as const) {
+    assert.throws(() => door(joint), why);
+  }
+  assert.throws(() => door(hinge, { static: false }), /static is not for/);
+});
+
+test("an asset on a joint moves, whatever its asset.yaml says of static", () => {
+  const asset = () => ({ file: "/a/door.usd", static: true, mass: 12 });
+  const world = (joint: object) =>
+    checkWorld({ fw_world: 2, objects: { door: { asset: "lab/door", ...joint } } }, "world.yaml");
+  assert.equal(wire(world({}), String, asset).objects.door.static, true);
+  const sent = wire(world({ joint: { type: "hinge" } }), String, asset).objects.door;
+  assert.deepEqual([sent.static, sent.mass], [undefined, 12]);
+});
+
 test("checkWorld rejects malformed v2 object shapes and multiple geometry keys", () => {
   assert.throws(
     () =>
@@ -173,6 +198,36 @@ test("dual-scope Asset Library: project overrides global, importSingleAsset, cop
 
     uninstallLibrary(path.join(worldDir, "libraries", "props"));
     assert.equal(resolveAsset("props/crate", worldDir, globalRoot).scope, "global");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an asset.yaml is read again when it has changed, and only then", () => {
+  const root = mkTempDir("fw-sim-reread-");
+  try {
+    const asset = path.join(root, "lib", "assets", "crate");
+    const manifest = path.join(asset, "asset.yaml");
+    fs.mkdirSync(asset, { recursive: true });
+    fs.writeFileSync(path.join(asset, "crate.obj"), "v 0 0 0\n");
+    const mass = () => listLibraries(undefined, root)[0].assets[0].manifest.mass;
+    assert.equal(mass(), undefined, "no asset.yaml yet");
+    const now = Date.now() / 1000;
+    for (const [text, secondsAgo, expected] of [
+      ["mass: 1\n", 0, 1],
+      ["mass: 2\n", 0, 2], // in the same tick of the clock, and as long as before
+      ["mass: [\n", 40, undefined],
+      ["mass: 3\n", 30, 3],
+      ["mass: 4\n", 20, 4],
+      ["mass: 5\n", 20, 4], // nothing tells that it changed: it was not read
+    ] as const) {
+      fs.writeFileSync(manifest, text);
+      if (secondsAgo) fs.utimesSync(manifest, now, now - secondsAgo);
+      assert.equal(mass(), expected, text);
+      assert.equal(mass(), expected, `${text} again`);
+    }
+    fs.rmSync(manifest);
+    assert.equal(mass(), undefined, "it is gone");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

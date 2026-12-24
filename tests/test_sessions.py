@@ -1,6 +1,7 @@
 """What a person does in the extension while a world runs, in any order (hypothesis draws it): views opened, moved and
-closed, robots and objects edited, pause, reset, launches of both modes. Whatever comes when, the world runs on, refuses
-with a reason what cannot be done, and publishes every picture a camera is due, once, in order and of its own step."""
+closed, robots and objects edited, pause, reset, launches of both modes. The pictures are drawn by a thread of their own,
+as MuJoCo's are, and take a while. Whatever comes when, the world runs on, refuses with a reason what cannot be done, and
+publishes every picture a camera is due, once, in order and of its own step."""
 
 from __future__ import annotations
 
@@ -18,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 import test_launches as launches
 from fw_world import protocol
-from fw_world.backends.mock import MockBackend
 from fw_world.core import server
 
 try:
@@ -47,6 +47,8 @@ POSITIONS = st.sampled_from([[1.0, 2.0, 0.5], [-3.0, 0.0, 2.0]])
 EDITS: list[tuple[str, dict[str, Any]]] = [
     ("upsert_object", {"name": "box", "spec": {"box": [1, 1, 1], "position": [2, 0, 0.5]}}),
     ("update_object_pose", {"name": "box", "position": [3, 0, 0.5]}),
+    ("upsert_object", {"name": "door", "spec": {"box": [1, 0.1, 2], "joint": {"type": "hinge", "range": [0, 90]}}}),
+    ("set_object_joint", {"name": "door", "position": 45}),
     ("remove_object", {"name": "box"}),
     ("add_instance", {"ns": "r2", "robot_yaml": EYES, "position": [0, 2, 0]}),
     ("add_instance", {"ns": "r3", "robot_yaml": os.path.join(FOLDER.name, "gone", "robot.yaml")}),
@@ -56,7 +58,7 @@ EDITS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-class Sleepy(MockBackend):
+class Sleepy(harness.Beside):
     """Its pictures take `slow` seconds each."""
 
     slow = 0.0
@@ -101,6 +103,7 @@ class Sessions(RuleBasedStateMachine):
     def teardown(self) -> None:
         if hasattr(self, "srv"):
             try:
+                self.srv.settle()
                 self.every_picture_came()
             finally:
                 for panel in self.panels:

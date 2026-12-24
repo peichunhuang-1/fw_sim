@@ -22,7 +22,8 @@ AllRules == {
   "hold behind another",  \* a hello in the other mode that another launch is in the way of waits until that is gone
   "tell who came early",  \* boxes that may count from a lockstep epoch that has ended are told of a reset, once all are there
   "tell who came late",   \* and so are those that came during a reset, which does not wait for them: they heard nothing
-  "from step 0"           \* a launch that came into an epoch under way starts with a reset, once it is there alone
+  "from step 0",          \* a launch that came into an epoch under way starts with a reset, once it is there alone
+  "stand for a hello"     \* a box that comes while the world passes steps without a word finds it standing at one
 }
 Has(rule) == rule \in Rules
 
@@ -55,10 +56,11 @@ SayWorld(W) ==
       a == [W EXCEPT !.world = m, !.early = IF W.world.mode = "lockstep" \/ w.resetting
                                             THEN {rb \in Rb : bx[rb].pc \in {"said", "active"}} \ W.joined ELSE @]
   IN Say(a, [op |-> "world"] @@ m)
-SayStep(W) == LET m == [epoch |-> W.epoch, k |-> W.k] IN Say([W EXCEPT !.step = m], [op |-> "step"] @@ m)
+SayStep(W) == LET m == [epoch |-> W.epoch, k |-> W.k] IN
+  Say([W EXCEPT !.step = m, !.quiet = FALSE, !.stand = FALSE], [op |-> "step"] @@ m)
 
 StartEpoch(W, announce) ==
-  LET a == SayWorld([W EXCEPT !.k = 0, !.resetting = FALSE, !.ready = {}, !.done = {}])
+  LET a == SayWorld([W EXCEPT !.k = 0, !.quiet = FALSE, !.stand = FALSE, !.resetting = FALSE, !.ready = {}, !.done = {}])
       b == IF announce THEN Say(a, [op |-> "start", epoch |-> W.epoch]) ELSE a
   IN IF W.mode = "lockstep" THEN SayStep(b) ELSE b
 NewEpoch(W) == StartEpoch([W EXCEPT !.epoch = @ + 1], FALSE)
@@ -67,7 +69,8 @@ BeginReset(W) ==
   ELSE Say([W EXCEPT !.epoch = @ + 1, !.resetting = TRUE, !.ready = {}, !.untold = {}, !.early = {}],
            [op |-> "reset", epoch |-> W.epoch + 1])
 SwitchMode(W, mode) ==
-  LET a == [W EXCEPT !.mode = mode, !.done = {}] IN IF mode = "lockstep" THEN NewEpoch(a) ELSE SayWorld(a)
+  LET a == [W EXCEPT !.mode = mode, !.quiet = FALSE, !.stand = FALSE, !.done = {}] IN
+  IF mode = "lockstep" THEN NewEpoch(a) ELSE SayWorld(a)
 
 Launches(W) == {rb[1] : rb \in W.joined}
 Complete(W, run) == \A b \in Boxes : <<run, b>> \in W.joined
@@ -88,7 +91,8 @@ Drop(W, rbs) == [W EXCEPT !.joined = @ \ rbs, !.ready = @ \ rbs, !.done = @ \ rb
 
 Hello(W, rb) ==  \* _hello of a hello
   LET run == rb[1]
-      a == [W EXCEPT !.held = @ \ (IF Has("forget by node") THEN {q \in Rb : SameNode(q, rb)} ELSE {rb})]
+      a == [W EXCEPT !.held = @ \ (IF Has("forget by node") THEN {q \in Rb : SameNode(q, rb)} ELSE {rb}),
+                     !.stand = @ \/ (W.quiet /\ Has("stand for a hello"))]
       old == {q \in a.joined : SameNode(q, rb) /\ q[1] # run}
       b == Drop(a, old)
       other == b.mode # wants[run]
@@ -131,6 +135,8 @@ Init ==
   /\ w = [mode |-> opened, epoch |-> 0, k |-> 0, resetting |-> FALSE, joined |-> {}, untold |-> {},
           since |-> [run \in 1..Runs |-> <<0, 0>>],  \* the step at which the first box of a launch came
           held |-> {}, early |-> {}, ready |-> {}, done |-> {}, out |-> <<>>, world |-> [mode |-> opened, epoch |-> 0],
+          quiet |-> FALSE,  \* the boxes have not been told of step k: there is nothing for them at it
+          stand |-> FALSE,  \* they are before the next one
           step |-> IF opened = "lockstep" THEN [epoch |-> 0, k |-> 0] ELSE None]
   /\ bx = [rb \in Rb |-> Off]
   /\ graph = {}
@@ -220,19 +226,27 @@ EndsReset ==
   /\ w.resetting /\ (w.joined \ w.untold) \subseteq w.ready
   /\ World(StartEpoch(w, TRUE), bx)
   /\ UNCHANGED <<opened, wants, graph, resets, missed>>
-StepsOn ==
+StepsOn ==  \* once the last step they were told of is done; `quiet`: there is nothing for them at this one
   /\ ~w.resetting /\ w.k < Steps
-  /\ w.mode = "lockstep" => /\ w.joined # {} /\ w.joined \subseteq w.done
-                            /\ \A run \in Launches(w) : Complete(w, run)
+  /\ Follow(w) = w  \* each turn follows the launches last before it steps
+  /\ w.mode = "lockstep" => \/ w.quiet /\ ~w.stand
+                            \/ /\ ~w.quiet /\ w.joined # {} /\ w.joined \subseteq w.done
+                               /\ \A run \in Launches(w) : Complete(w, run)
   /\ LET a == [w EXCEPT !.k = @ + 1, !.done = {}] IN
-     World(IF w.mode = "lockstep" THEN SayStep(a) ELSE a, bx)
-  /\ missed' = (missed \/ (w.mode = "lockstep" /\ \E rb \in w.joined :
+     IF w.mode = "lockstep" THEN \E quiet \in {w.k + 1 < Steps, FALSE} :
+                                   World(IF quiet THEN [a EXCEPT !.quiet = TRUE] ELSE SayStep(a), bx)
+                            ELSE World(a, bx)
+  /\ missed' = (missed \/ (w.mode = "lockstep" /\ ~w.quiet /\ \E rb \in w.joined :
                              bx[rb].pc = "active" /\ bx[rb].last # [epoch |-> w.epoch, k |-> w.k]))
   /\ UNCHANGED <<opened, wants, graph, resets>>
+Tells ==  \* of a step that was quiet: something is due before the next one, or a box has come
+  /\ w.mode = "lockstep" /\ w.quiet /\ ~w.resetting
+  /\ World(SayStep(w), bx)
+  /\ UNCHANGED <<opened, wants, graph, resets, missed>>
 
 (* What happens without a person: it comes to an end.                        *)
 System ==
-  \/ FollowsLaunches \/ EndsReset \/ StepsOn
+  \/ FollowsLaunches \/ EndsReset \/ StepsOn \/ Tells
   \/ \E rb \in Rb : \/ NodeComes(rb) \/ NodeGoes(rb)
                     \/ Activates(rb) \/ HearsControl(rb) \/ SaysReady(rb) \/ Answers(rb)
                     \/ GetsHello(rb) \/ RetriesHello(rb) \/ GetsReady(rb) \/ GetsDone(rb)

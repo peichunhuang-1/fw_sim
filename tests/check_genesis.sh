@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# The Genesis backend, on this machine: its image is 18 GB and wants a GPU, more than CI's runners have
-# (CONTRIBUTING.md). First what every backend does alike (tests/backend_contract.py), then a world end to end
+# The Genesis backend, on this machine: its image is 18 GB, more than CI's runners have room for (CONTRIBUTING.md).
+# First what every backend does alike (tests/backend_contract.py), then a world end to end
 # (extension/test/backend_e2e.ts with FW_SIM_E2E_BACKEND=genesis). Both run in the image the extension uses
 # (fw-sim-genesis:humble-<hash of its Dockerfile and requirements>, docker_runtime.ts backendImage), built here when it
 # is missing; the repo and /tmp at their own paths, the host network.
 #
-#   tests/check_genesis.sh            (FW_SIM_GPUS=none: no --gpus, Genesis on its CPU backend)
+#   tests/check_genesis.sh            (FW_SIM_GPUS=none: as on a machine without a GPU)
 set -euo pipefail
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 HASH=$(cat "$REPO/docker/Dockerfile.genesis" "$REPO/world/requirements/base.txt" "$REPO/world/requirements/genesis.txt" |

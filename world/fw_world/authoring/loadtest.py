@@ -43,7 +43,7 @@ def _backend(kind: str) -> Any:
 
 def overview_view(ir: dict[str, Any]) -> dict[str, Any]:
     """A fixed view that sees every object: from the south-west, above."""
-    from ..backends.base import flatten_objects
+    from ..core.bodies import flatten_objects
 
     pts = [o["position"] for _, o in flatten_objects(ir.get("objects") or {})]
     pts += [r["position"] for r in (ir.get("robots") or {}).values()]

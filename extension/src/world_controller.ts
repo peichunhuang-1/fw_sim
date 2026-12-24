@@ -266,8 +266,10 @@ export class WorldController extends EventEmitter {
       image: rt.image?.(config, this.worldDir) ?? config.image,
     });
     this.locate();
-    const mine = this.state.worldFile ? path.dirname(this.state.worldFile) : "";
-    const info = await rt.inspect(config, mine, this.worldDir);
+    const { worldFile, started } = this.state;
+    // a world that runs stays this window's while its world.yaml is gone, as git may take it away for a moment
+    const mine = worldFile ? path.dirname(worldFile) : this.running ? started?.folder : "";
+    const info = await rt.inspect(config, mine ?? "", this.worldDir);
     if (!info.available) {
       this.set({ phase: "failed", detail: info.detail, imagePresent: false, container: info.containerState });
       return;
@@ -564,11 +566,20 @@ export class WorldController extends EventEmitter {
     }
     if (e.event === "tick" && this.state.status) {
       this.set({
-        status: { ...this.state.status, k: e.k, t_ns: e.t_ns, rtf: e.rtf, paused: e.paused, waiting: e.waiting },
+        status: {
+          ...this.state.status,
+          k: e.k,
+          t_ns: e.t_ns,
+          rtf: e.rtf,
+          paused: e.paused,
+          waiting: e.waiting,
+          late_ms: e.late_ms,
+          unrated: e.unrated,
+        },
       });
     }
     if (e.event === "mode" && this.state.status) {
-      this.set({ status: { ...this.state.status, mode: e.mode, waiting: undefined } });
+      this.set({ status: { ...this.state.status, mode: e.mode, waiting: undefined, unrated: undefined } });
     }
   }
 

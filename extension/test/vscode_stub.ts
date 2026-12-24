@@ -2,6 +2,9 @@
 // (test/e2e.ts). Settings come from FW_SIM_E2E_SETTINGS (JSON); dialogs answer nothing.
 export const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}");
 
+/** The files the extension watches: a test says by these what became of one. */
+export const watchers: Record<"change" | "create" | "delete", (uri: { fsPath: string }) => void>[] = [];
+
 export const workspace = {
   getConfiguration: (_section: string) => ({
     get: <T>(key: string, def?: T): T => (key in settings ? (settings[key] as T) : (def as T)),
@@ -10,6 +13,16 @@ export const workspace = {
     },
   }),
   workspaceFolders: undefined,
+  onDidChangeWorkspaceFolders: () => undefined,
+  createFileSystemWatcher: (_glob: string) => {
+    const on = {} as (typeof watchers)[number];
+    watchers.push(on);
+    return {
+      onDidChange: (f: typeof on.change) => void (on.change = f),
+      onDidCreate: (f: typeof on.create) => void (on.create = f),
+      onDidDelete: (f: typeof on.delete) => void (on.delete = f),
+    };
+  },
 };
 
 export enum ConfigurationTarget {

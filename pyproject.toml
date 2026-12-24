@@ -43,7 +43,7 @@ authoring = [
 fw-sim = "fw_world.authoring.cli:main"
 
 # The package is world/fw_world: setuptools' discovery refused the repo's several top-level folders, so
-# `pip install -e .[authoring]` (docs/quickstart.md) failed
+# `pip install -e .[authoring]` (docs/guides/build-a-world.md) failed
 [tool.setuptools.packages.find]
 where = ["world"]
 include = ["fw_world*"]

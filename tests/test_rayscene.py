@@ -1,9 +1,10 @@
-"""The lidar's shapes (world/fw_world/rayscene.py) and rays (lidar.py), numpy only.
+"""The lidar's shapes (world/fw_world/rayscene.py) and rays (lidar.py), numpy only, and where warp casts them.
 
 Each shape is checked as a closed surface with its triangles facing out: its signed volume (divergence theorem)
 is the shape's own. A ray caster in numpy (Moller-Trumbore) then checks that rays hit the shapes where they are.
 """
 
+import importlib.util
 import math
 import os
 import sys
@@ -13,6 +14,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
 from fw_world import rayscene as rs
+from fw_world.backends.base import CPU_WORK, WarpLidars
 from fw_world.core.sensor_math import rotate_many
 from fw_world.lidar import Lidar
 
@@ -172,6 +174,54 @@ class LidarRays(unittest.TestCase):
         np.testing.assert_allclose(np.linalg.norm(d1, axis=1), 1.0, atol=1e-5)
         off = np.degrees(np.arccos(np.clip((d1 * d0).sum(axis=1), -1.0, 1.0)))
         self.assertAlmostEqual(float(off.mean()), 0.5 * math.sqrt(math.pi / 2), delta=0.05)  # Rayleigh's mean
+
+
+@unittest.skipUnless(importlib.util.find_spec("warp"), "needs warp-lang")
+class CastByWarp(unittest.TestCase):
+    """A wall 3 m ahead and a robot of two boxes, r2, that moves; the lidar is r1's, 0.5 m up."""
+
+    def setUp(self):
+        self.said: list[str] = []
+        self.at = 0.0  # where r2 is, on y
+        self.moving = [(*rs.box((0.2, 0.2, 0.5)), 0), (*rs.box((0.1, 0.1, 0.1)), 1)]
+        self.lidars = WarpLidars(self.shapes, lambda _key, text: self.said.append(text))
+        self.rng = np.random.default_rng(0)
+
+    def shapes(self):
+        v, t = rs.box((0.1, 5.0, 2.0))
+        where = np.array([[2.0, 0.0, 0.5, 0, 0, 0, 1], [1.0, -3.0, 0.5, 0, 0, 0, 1]], dtype=np.float32)
+        return [(v + (3.1, 0.0, 0.0), t)], {"r2": (self.moving, lambda: where + (0, self.at, 0, 0, 0, 0, 0))}
+
+    def scan(self, L: Lidar, k: int) -> np.ndarray:
+        ranges = self.lidars.ranges(L, np.array([0.0, 0.0, 0.5]), LEVEL, k, self.rng)
+        assert ranges is not None, self.said
+        return ranges
+
+    def test_what_moves_is_seen_where_it_is_and_a_scan_stays_as_it_was(self):
+        L = lidar(samples=360)
+        before = self.scan(L, 1)
+        self.at = 1.0
+        after = self.scan(L, 2)
+        self.assertAlmostEqual(float(before[180]), 1.8, places=4)  # r2, straight ahead
+        self.assertAlmostEqual(float(after[180]), 3.0, places=4)  # gone from there: the wall
+        self.assertEqual(float(after[0]), math.inf)
+
+    def test_a_scan_is_cast_on_the_cpu_until_one_is_too_large_for_it(self):
+        import warp as wp
+
+        small, large = lidar(samples=360), lidar(samples=1024, channels=CPU_WORK // 1024, vertical_fov=30)
+        on_cpu = self.scan(small, 1)
+        self.assertRegex(self.said[-1], "lidar scene: 36 triangles .* on cpu")
+        self.scan(large, 1)
+        self.assertRegex(self.said[-1], " on cuda:0" if wp.is_cuda_available() else " on cpu")
+        np.testing.assert_allclose(self.scan(small, 1), on_cpu, atol=1e-4)
+
+    def test_what_moves_counts_too(self):
+        import warp as wp
+
+        self.moving = [(*rs.sphere(0.5, n=140), 0)]
+        self.scan(lidar(samples=8), 1)
+        self.assertRegex(self.said[-1], " on cuda:0" if wp.is_cuda_available() else " on cpu")
 
 
 if __name__ == "__main__":

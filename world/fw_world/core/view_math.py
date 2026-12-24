@@ -14,6 +14,7 @@ VIEW_PORTS = 8  # open views at once: a port each
 MIN_SIDE = 256  # of a robot camera's image as a view shows it
 FPS_MIN, FPS_MAX, FPS_START, FPS_UNPACED = 5.0, 60.0, 30.0, 15.0  # realtime; FPS_UNPACED: rtf 0 (as fast as it can)
 LOCKSTEP_FPS, LOCKSTEP_FPS_MIN = 15.0, 5.0  # Hz of simulated time
+LOCKSTEP_SMOOTH_FPS = 40.0  # and with --smooth-views about this, of wall time
 KEEPALIVE_S = 1.0  # the last frame again after this long without a new one
 ORPHAN_S = 20.0  # a view nobody has watched for this long closes (a panel gone without a word: VS Code closed)
 IDLE_EVERY_S = 0.2  # paused: renders for a changed view at most this often
@@ -107,6 +108,26 @@ def realtime_grid_rate(grid: float | None, target_fps: float, rtf_target: float)
     wall_grid = grid * rtf_target
     m = max(1, int(min(target_fps, FPS_MAX) // wall_grid))
     return m * grid if m > 1 else None
+
+
+class SmoothRate:
+    """--smooth-views: the spectators' rate in lockstep (sim Hz), a whole multiple of the cameras' `grid` that is about
+    LOCKSTEP_SMOOTH_FPS at the speed the world has. More renders make it slower, and the speed says how many fit: so a
+    multiple stays while its rate is near enough, else the two would chase each other."""
+
+    LOW, HIGH = 0.6 * LOCKSTEP_SMOOTH_FPS, 1.15 * LOCKSTEP_SMOOTH_FPS
+    MOST = 4  # the speed is near 0 while the world waits for fw, and it goes on at full speed
+
+    def __init__(self) -> None:
+        self.multiple = 1
+        self._seen: tuple[float, float] | None = None  # the grid and speed it was last looked at with
+
+    def __call__(self, grid: float, rtf: float) -> float:
+        if (grid, rtf) != self._seen and rtf > 0:
+            self._seen = grid, rtf
+            if not self.LOW <= self.multiple * grid * rtf <= self.HIGH:
+                self.multiple = min(self.MOST, max(1, round(LOCKSTEP_SMOOTH_FPS / (grid * rtf))))
+        return self.multiple * grid
 
 
 class Pacer:

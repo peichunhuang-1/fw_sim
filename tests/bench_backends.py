@@ -51,6 +51,7 @@ ROVER = REPO / "examples" / "rover"
 WARM_UP_S = 1.0
 HAS_ROS = importlib.util.find_spec("rclpy") is not None
 UNITS = {"ram": "byte"}  # the others are seconds
+CYCLE_HZ = 50  # of the box in lockstep, which has nothing to do in between
 
 CAMERAS = {
     "rgb": {"kind": "camera", "frame": "cam_link", "rate": 30, "width": 640, "height": 480},
@@ -66,6 +67,9 @@ class Scenario:
     view: bool = False  # somebody watches one that follows the first robot, 960x540
     rtf: float = 1.0
     lockstep: bool = False
+    policy: bool = False  # the robots feel at the rate of the box's cycle, and nothing in between
+    crowded: bool = False
+    doors: int = 0
 
 
 SCENARIOS = {
@@ -73,27 +77,38 @@ SCENARIOS = {
     "rover": Scenario("the example rover, realtime"),
     "cameras": Scenario("the rover with 640x480 colour and depth at 30 Hz, realtime", cameras=True),
     "view": Scenario("the rover and a view that somebody watches, realtime", view=True),
+    "crowded": Scenario("the rover on 4 processors that 8 busy processes keep full, realtime", crowded=True),
     "fast": Scenario("the rover, as fast as it goes", rtf=0),
     "fleet": Scenario("8 rovers, as fast as they go", robots=8, rtf=0),
+    "doors": Scenario("the rover among 20 doors that turn on hinges, as fast as it goes", rtf=0, doors=20),
     "lockstep": Scenario("the rover in lockstep with a box that answers each step at once", lockstep=True),
+    "policy": Scenario("the same with sensors at 50 Hz, as a learned policy is run", lockstep=True, policy=True),
 }
 
 
 def world_of(s: Scenario, folder: Path) -> dict[str, Any]:
     robot = ROVER / "robot.yaml"
-    if s.cameras:
+    if s.cameras or s.policy:
         import yaml
 
         entry = yaml.safe_load(robot.read_text())
-        entry["sensors"] = {**{k: v for k, v in entry["sensors"].items() if v["kind"] != "camera"}, **CAMERAS}
+        if s.cameras:
+            entry["sensors"] = {**{k: v for k, v in entry["sensors"].items() if v["kind"] != "camera"}, **CAMERAS}
+        else:
+            felt = {k: v for k, v in entry["sensors"].items() if v["kind"] not in ("camera", "lidar")}
+            entry["sensors"] = {k: {**v, "rate": CYCLE_HZ} for k, v in felt.items()}
         with contextlib.suppress(FileExistsError):
             (folder / "urdf").symlink_to(ROVER / "urdf")
         robot = folder / "robot.yaml"
         robot.write_text(yaml.safe_dump(entry))
+    boxes = {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8 * bool(s.robots))}
+    leaf = {"box": [1, 0.04, 2], "position": [0.5, 0, 1], "mass": 10, "joint": {"type": "hinge", "at": [-0.5, 0, 0]}}
+    door = {"frame": {"box": [0.1, 0.1, 2], "position": [-0.05, 0, 1]}, "leaf": leaf}
+    doors = {f"door{i}": {"position": [2 * i - s.doors, 6, 0], "group": door} for i in range(s.doors)}
     return {
         "fw_world": 1,
         "name": "bench",
-        "objects": {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8 * bool(s.robots))},
+        "objects": {**boxes, **doors},
         "robots": {
             f"r{i + 1}": {"robot_yaml": str(robot), "position": [0, i - s.robots // 2, 0.1]} for i in range(s.robots)
         },
@@ -113,8 +128,10 @@ def stand_in_for_rclpy() -> None:
         def create_publisher(self, *_: Any) -> Any:
             return SimpleNamespace(publish=lambda _m: None, get_subscription_count=lambda: 0)
 
-        def create_subscription(self, *_: Any) -> Any:
-            return None
+        def create_subscription(self, msg_type: Any, *_: Any) -> Any:
+            handle: Any = contextlib.nullcontext()
+            handle.take_message = lambda *_: None
+            return SimpleNamespace(handle=handle, msg_type=msg_type, raw=False, callback=None)
 
         def count_subscribers(self, _topic: str) -> int:
             return 0
@@ -125,7 +142,7 @@ def stand_in_for_rclpy() -> None:
         def __getattr__(self, name: str) -> Any:
             return lambda *_args: None  # destroy_...
 
-    rclpy, qos = ModuleType("rclpy"), ModuleType("rclpy.qos")
+    rclpy, qos, serialization = (ModuleType(name) for name in ("rclpy", "rclpy.qos", "rclpy.serialization"))
     rclpy.ok = lambda: True
     rclpy.create_node = lambda _name: Node()
     rclpy.spin_once = lambda _node, timeout_sec=None: time.sleep(timeout_sec) if timeout_sec else None
@@ -134,7 +151,8 @@ def stand_in_for_rclpy() -> None:
     policy = SimpleNamespace(RELIABLE=1, VOLATILE=1, TRANSIENT_LOCAL=2, KEEP_LAST=1)
     qos.QoSProfile = SimpleNamespace
     qos.ReliabilityPolicy = qos.DurabilityPolicy = qos.HistoryPolicy = policy
-    sys.modules.update({"rclpy": rclpy, "rclpy.qos": qos})
+    serialization.serialize_message = ros_stubs.serialize
+    sys.modules.update({m.__name__: m for m in (rclpy, qos, serialization)})
 
 
 def run_world(steps_file: str, argv: list[str]) -> None:
@@ -188,9 +206,14 @@ def run_client(kind: str, out: str) -> None:
         def say(pub: Any, **fields: Any) -> None:
             pub.publish(String(data=json.dumps({**me, **fields})))
 
+        began: dict[int, int] = {}  # by epoch: when its first step after 0 was, from which a box's cycles count
+
         def on_step(m: Any) -> None:
-            at = json.loads(m.data)
-            say(done, op="done", k=at["k"], epoch=at["epoch"], links={}, cmds={}, next_ns=None)
+            at, cycle, after = json.loads(m.data), 10**9 // CYCLE_HZ, None
+            if at["t_ns"]:
+                start = began.setdefault(at["epoch"], at["t_ns"])
+                after = start + ((at["t_ns"] - start) // cycle + 1) * cycle
+            say(done, op="done", k=at["k"], epoch=at["epoch"], links={}, cmds={}, next_ns=after)
 
         def on_control(m: Any) -> None:
             told = json.loads(m.data)
@@ -247,6 +270,17 @@ def watch(url: str) -> None:
             pass
 
 
+@contextlib.contextmanager
+def crowd(folder: Path, env: dict[str, str]) -> Iterator[dict[str, str]]:
+    """Busy processes, two to a processor, and the environment of a process that is to share those processors."""
+    cpus = sorted(os.sched_getaffinity(0))[-4:]
+    there = {**env, "BENCH_CPUS": json.dumps(cpus)}
+    with contextlib.ExitStack() as busy:
+        for _ in range(2 * len(cpus)):
+            busy.enter_context(process(["--busy"], there, folder / "busy.log"))
+        yield there
+
+
 def lateness(name: str, at: np.ndarray, due: np.ndarray) -> Iterator[tuple[str, float]]:
     """How late things due at `due` came `at` (ns), beside the most punctual of them."""
     late = (at - due) - (at - due).min()
@@ -280,7 +314,11 @@ def measure(s: Scenario, backend: str, tree: Path, seconds: float) -> dict[str, 
         argv = ["--backend", backend, "--port", str(port), "--view-port", str(free_port()), "--rtf", f"{s.rtf:g}"]
         began = time.monotonic_ns()
         try:
-            with process(["--world", str(steps_file), *argv], env, log) as world, contextlib.ExitStack() as beside:
+            with (
+                crowd(folder, env) if s.crowded else contextlib.nullcontext(env) as there,
+                process(["--world", str(steps_file), *argv], there, log) as world,
+                contextlib.ExitStack() as beside,
+            ):
                 world_control = None
                 while world_control is None:
                     if world.poll() is not None:
@@ -375,7 +413,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--world"]:
+    if "BENCH_CPUS" in os.environ:
+        os.sched_setaffinity(0, json.loads(os.environ["BENCH_CPUS"]))
+    if sys.argv[1:2] == ["--busy"]:
+        while True:
+            pass
+    elif sys.argv[1:2] == ["--world"]:
         run_world(sys.argv[2], sys.argv[3:])
     elif sys.argv[1:2] == ["--client"]:
         run_client(sys.argv[2], sys.argv[3])

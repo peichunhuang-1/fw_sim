@@ -156,6 +156,20 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   await expect(page.locator("#assetList")).toHaveText("No installed assets match filter.");
 });
 
+test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, show }) => {
+  const joint = "{ type: hinge, at: [-0.5, 0, 0], range: [0, 110] }";
+  const hinged = makeWorld(TWO_BOXES.replace("0, 0.5] }", `0, 0.5], mass: 8, joint: ${joint} }`), true);
+  const other = hinged.editor();
+  await show(new PageServer(() => other.open()));
+  await select(page, -2, 0);
+  await expect(inspector(page)).toContainText("box on a hinge");
+  await expect(page.locator("#inpStatic")).toBeDisabled();
+  await page.locator("#dim1").fill("0.4");
+  await page.locator("#btnApply").click();
+  await expect.poll(() => hinged.now.objects.a.box).toEqual([1, 0.4, 1]);
+  expect(hinged.yaml).toContain(`a: { box: [1, 0.4, 1], position: [-2, 0, 0.5], mass: 8, joint: ${joint} }`);
+});
+
 test("a long list of assets scrolls and leaves the search above it its height", async ({ page, makeWorld, show }) => {
   const many = makeWorld(TWO_BOXES, true);
   const library = path.join(many.folder, "libraries", "fixlib", "assets");

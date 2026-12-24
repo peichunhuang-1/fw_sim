@@ -18,7 +18,7 @@ import numpy as np
 
 from .. import robot_schema
 from ..kinematics import FrameState
-from .scene import BackendCapabilities, Instance, Scene
+from .scene import BackendCapabilities, Instance, ObjectJoint, Scene
 from .sensor_math import camera_view_spec
 
 __all__ = [
@@ -26,6 +26,7 @@ __all__ = [
     "BackendCapabilities",
     "BodyPose",
     "Instance",
+    "ObjectJoint",
     "PhysicsEngine",
     "RenderEngine",
     "RobotState",
@@ -64,6 +65,8 @@ class RobotState:
 class SceneState:
     """What a renderer with a scene of its own needs of the physics, at one instant.
 
+    `objects`: every object that is no group, those inside groups as "<group>/<name>", and the links a model file has on
+    joints of its own as "<object>/<link>". `joints`: where the objects' joints are (rad or m), by object_joints' names.
     `particles` and `deformables` (name -> Nx3 positions) are for materials that are not rigid bodies: an engine that
     simulates them fills these in, and a renderer that can draw them reads them.
     """
@@ -73,6 +76,7 @@ class SceneState:
     robots: dict[str, RobotState] = field(default_factory=dict)
     particles: dict[str, np.ndarray] = field(default_factory=dict)
     deformables: dict[str, np.ndarray] = field(default_factory=dict)
+    joints: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -170,6 +174,17 @@ class RenderEngine(ABC):
 
 
 class SimBackend(PhysicsEngine, RenderEngine, ABC):
-    """One engine that steps the scene and draws it."""
+    """One engine that steps the scene and draws it. A picture or a scan is taken in two parts: `freeze`, on the thread
+    that steps, and what is drawn and scanned after `thaw`, on the one that draws (core/renderer.py)."""
 
     render_backend_name = "unknown"
+    draws_beside = False  # the second part may be done on another thread, while the physics steps on
+
+    def freeze(self, t_ns: int) -> Any:
+        """The scene as it is now, for `thaw`."""
+        return self.export_state(t_ns) if self.needs_render_state else None
+
+    def thaw(self, frozen: Any) -> None:
+        """What RenderEngine draws and `lidar_ranges` scans from here on is the scene as it was frozen."""
+        if frozen is not None:
+            self.apply_state(frozen)

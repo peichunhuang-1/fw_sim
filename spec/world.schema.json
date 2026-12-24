@@ -473,7 +473,8 @@
         },
         "static": {
           "type": "boolean",
-          "default": true
+          "default": true,
+          "description": "false: it can be pushed and falls; a group then moves in one piece"
         },
         "mass": {
           "type": "number",
@@ -494,6 +495,45 @@
               ]
             }
           ]
+        },
+        "joint": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "description": "the object moves on a hinge (degrees) or a slide (m), in its own frame; not with static",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "hinge",
+                "slide"
+              ]
+            },
+            "axis": {
+              "$ref": "#/$defs/vec3",
+              "description": "what it turns about or slides along; default [0, 0, 1]"
+            },
+            "at": {
+              "$ref": "#/$defs/vec3",
+              "description": "m: a point of the hinge's line; default [0, 0, 0], the object's origin"
+            },
+            "range": {
+              "$ref": "#/$defs/vec2",
+              "description": "[lowest, highest] in degrees (within -180 and 180) or m; without it there is no end"
+            },
+            "start": {
+              "type": "number",
+              "description": "where it is at the start and after a reset; default 0, or the end of its range next to it"
+            },
+            "damping": {
+              "type": "number",
+              "minimum": 0,
+              "default": 1,
+              "description": "N m s/rad or N s/m"
+            }
+          },
+          "additionalProperties": false
         },
         "on": {
           "type": "string",

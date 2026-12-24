@@ -95,6 +95,26 @@ test("DockerBackendRuntime maps paths as Isaac does: /robots, /scene, /assets/gl
   assert.equal(rt.mapAssetPath("/g/lib/a/m.obj", "global", "/w", "/g"), "/assets/global/lib/a/m.obj");
 });
 
+test("MuJoCo and Genesis start with docker alone, and draw on the GPU where docker has one", async () => {
+  for (const kind of ["mujoco", "genesis"] as const) {
+    for (const gpu of [false, true]) {
+      const docker = new Docker("true"); // whose log ends at once
+      let started: string[] = [];
+      docker.run = async (args: string[]) => {
+        if (args[0] === "run") started = args;
+        const stdout = args[0] === "info" ? `{"runc":{}${gpu ? ',"nvidia":{}' : ""}}` : "";
+        return { code: args[0] === "container" ? 1 : 0, stdout, stderr: "" };
+      };
+      const rt = new DockerBackendRuntime(kind, docker);
+      await rt.checkPrerequisites(DEFAULTS);
+      await rt.start(DEFAULTS, "/w", "/robots", { folder: "/w", json: "{}" }, () => {});
+      assert.equal(started.includes("--gpus"), gpu, `${kind}: ${started.join(" ")}`);
+      assert.equal(started.includes("NVIDIA_DRIVER_CAPABILITIES=all"), gpu);
+      assert.equal(started.includes("MUJOCO_GL=egl"), gpu && kind === "mujoco");
+    }
+  }
+});
+
 test("backendImage is tagged by its Dockerfile and requirements: a change to either asks for a new build", () => {
   const dist = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-img-"));
   try {

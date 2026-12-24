@@ -21,7 +21,7 @@ export function resolveObjectForWire(
       ...obj,
       file: resolved.file,
       ...(obj.collision === undefined && resolved.collision !== undefined ? { collision: resolved.collision } : {}),
-      ...(obj.static === undefined && resolved.static !== undefined ? { static: resolved.static } : {}),
+      ...(obj.static === undefined && !obj.joint && resolved.static !== undefined ? { static: resolved.static } : {}),
       ...(obj.mass === undefined && resolved.mass !== undefined ? { mass: resolved.mass } : {}),
     };
     delete out.asset;

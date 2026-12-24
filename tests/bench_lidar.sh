@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A lidar scan's cost (status lidar_ms: the rays cast on the GPU and the robots' meshes moved, wall ms) and the
+# A lidar scan's cost (status lidar_ms: the rays cast and the robots' meshes moved, wall ms) and the
 # messages' (publish_ms a step) for lidars of 1 x 360, 16 x 360, 32 x 1024, Livox Mid-360 (20k rolling rays),
 # height_scanner (41 x 41 = 1681 parallel rays), and 8 robots with 16 x 360,
 # in a test world of its own (tests/test_world.sh) with a robots root of this script's own: the example rover with only

@@ -15,7 +15,7 @@ sys.path[:0] = [HERE, os.path.join(HERE, "..", "world")]
 from backend_contract import write_cube
 from fw_world import kinematics as km
 from fw_world import rayscene as rs
-from fw_world.backends.base import flatten_objects
+from fw_world.core.bodies import HERE, assemble, flatten_objects, joints, placed_parts, poses
 from fw_world.world_schema import object_spec
 
 try:
@@ -111,6 +111,61 @@ class Objects(Stage):
             p, q = stage_of.world_pose(cache, self.stage.GetPrimAtPath(f"/{name}"))
             np.testing.assert_allclose(p, leaf["position"], atol=1e-6, err_msg=name)
             self.assertAlmostEqual(abs(float(np.dot(q, leaf["quat"]))), 1.0, places=6, msg=name)
+
+    def test_a_mechanism_is_where_the_other_engines_have_it_wherever_its_joints_are(self):
+        """The frames of its joints, read back from the stage, say the same as bodies.poses."""
+        leaf = {"box": [1, 0.1, 2], "position": [0.5, 0, 1], "yaw": 20}
+        handle = {
+            "sphere": 0.05,
+            "position": [0.4, -0.1, 0],
+            "joint": {"type": "hinge", "axis": [1, 2, 0], "start": 30},
+        }
+        door = {
+            "position": [1, 2, 0],
+            "rotation": [10, 20, 30],
+            "group": {
+                "frame": {"box": [0.1, 0.1, 2]},
+                "leaf": {
+                    "position": [0.1, 0, 0],
+                    "joint": {"type": "hinge", "at": [0, 0.2, 0], "range": [-90, 100], "start": 10},
+                    "group": {"panel": leaf, "handle": handle},
+                },
+                "bolt": {"box": [0.1, 0.1, 0.1], "joint": {"type": "slide", "axis": [0, -1, 1], "range": [0, 0.3]}},
+            },
+        }
+        roots = assemble({"door": object_spec("door", door)})
+        moving = stage_of.build_bodies(self.stage, "/door", roots)
+        cache = UsdGeom.XformCache()
+
+        def on_stage(path):
+            return stage_of.world_pose(cache, self.stage.GetPrimAtPath(path)) if path else HERE
+
+        for name, (p, q) in placed_parts(roots).items():
+            path, on_body = moving.parts[name]
+            got = km.compose(*on_stage(path), *on_body)
+            np.testing.assert_allclose(got[0], p, atol=1e-6, err_msg=name)
+            self.assertAlmostEqual(abs(float(np.dot(got[1], q))), 1.0, places=6, msg=name)
+        for name, joint in joints(roots).items():
+            frames = moving.joints[name]
+            parent = on_stage(frames.parent)
+            self.assertAlmostEqual(frames.position(parent, on_stage(frames.child)), joint.start, places=5, msg=name)
+            self.assertEqual(frames.range is None, joint.range is None)
+            for value in (0.2, 0.05):
+                body = next(b for b in roots[0].tree() if b.name == name)
+                others = {n: j.start for n, j in joints(roots).items()}
+                p, q = frames.child_at(parent, value)
+                np.testing.assert_allclose(p, poses(roots, {**others, name: value})[body.name][0], atol=1e-5)
+                self.assertAlmostEqual(frames.position(parent, (p, q)), value, places=5, msg=name)
+
+    def test_a_prim_is_moved_in_the_world_whatever_it_is_under(self):
+        self.build("shelf", position=[1, 0, 0], yaw=90, scale=[2, 2, 2], group={"box": {"box": [1, 2, 3], "yaw": 30}})
+        prim = self.stage.GetPrimAtPath("/shelf/box")
+        there = np.array([3.0, 4.0, 5.0]), np.array([0.5, 0.5, 0.5, 0.5])
+        stage_of.move_prim(prim, there)
+        p, q = stage_of.world_pose(UsdGeom.XformCache(), prim)
+        np.testing.assert_allclose(p, there[0], atol=1e-6)
+        self.assertAlmostEqual(abs(float(np.dot(q, there[1]))), 1.0, places=6)
+        np.testing.assert_allclose(self.bounds(prim)[1], (6, 2, 4), atol=1e-5)  # x, y, z are now along y, z, x
 
     def test_a_moved_object_keeps_its_turn_and_its_size(self):
         prim = self.build(box=[1, 2, 3], position=[0, 0, 0], yaw=90)

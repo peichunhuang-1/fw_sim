@@ -169,6 +169,11 @@ test("configProblems: the defaults pass; bad values are named", () => {
     );
 });
 
+test("the world is told of smooth views only when they are asked for", () => {
+  const has = (smoothViews: boolean) => runArgs({ ...DEFAULTS, smoothViews }, "/w").includes("--smooth-views");
+  assert.deepEqual([has(false), has(true)], [false, true]);
+});
+
 test("bootCrash: Isaac's crash while starting is told apart from other exits", () => {
   // the lines of the 2026-11-28 crash (Vulkan's start, the driver out of host memory)
   const gpu =

@@ -115,7 +115,7 @@ export const IN_CONTAINER = {
 /** Path of a robot folder inside a container (mounted read-only from the assets folder's robots/). */
 export const robotDir = (robotName: string): string => `${IN_CONTAINER.robots}/${robotName}`;
 
-/** Genesis compiles Metal/CUDA kernels on its first launch (~1-2 min). */
+/** Genesis compiles its kernels on its first launch (~1 min). */
 export const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000;
 
 /** The world's default WGS84 point of its (0, 0, 0); as world/fw_world/world_schema.py's GEO_ORIGIN. */

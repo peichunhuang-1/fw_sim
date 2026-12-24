@@ -186,7 +186,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     .map(([v, text]) => `<option value="${v}"${v === collision ? " selected" : ""}>${text}</option>`)
     .join("");
   const staticByDefault = snap.assets.find((a) => a.ref === o.asset)?.static ?? true;
-  const isStatic = o.static ?? staticByDefault;
+  const isStatic = !o.joint && (o.static ?? staticByDefault); // on a joint it moves, and says nothing of static
   const probs = snap.problems[name] ?? [];
   const probHtml = probs.length
     ? `<div class="problem-list">${probs
@@ -221,7 +221,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
 
   deps.inspectorEl.innerHTML =
     `<h3>Object · ${escapeHtml(name)}</h3>` +
-    `<div class="empty-note">Type: <strong>${escapeHtml(shapeType)}</strong>${heightNote ? `<br>${heightNote}` : ""}</div>` +
+    `<div class="empty-note">Type: <strong>${escapeHtml(shapeType)}</strong>${o.joint ? ` on a ${escapeHtml(o.joint.type)}` : ""}${heightNote ? `<br>${heightNote}` : ""}</div>` +
     probHtml +
     `<div class="field"><label>Position [X, Y, Z] (m)</label><div class="row3">` +
     `<input id="inpX" type="number" step="0.1" value="${o.position[0]}">` +
@@ -237,7 +237,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     `<div class="field"><label>Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
     `</div>` +
     `<div class="row2">` +
-    `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}> Static</label>` +
+    `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}${o.joint ? " disabled" : ""}> Static</label>` +
     `<div class="field"><label>Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
     `placeholder="${o.asset ? "the asset's" : "from its size"}" value="${o.mass ?? ""}"${isStatic ? " disabled" : ""}></div>` +
     `</div>` +
@@ -306,7 +306,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     if (inpColor.value !== rgbToHex(o.color)) next.color = hexToRgb(inpColor.value);
     if (inpCollision.value) next.collision = inpCollision.value as WorldObject["collision"];
     else delete next.collision;
-    if (inpStatic.checked === staticByDefault) delete next.static;
+    if (o.joint || inpStatic.checked === staticByDefault) delete next.static;
     else next.static = inpStatic.checked;
     const mass = Number(inpMass.value);
     if (!inpStatic.checked && mass > 0) next.mass = mass;

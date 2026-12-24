@@ -456,6 +456,49 @@ suite("fw sim in VS Code", () => {
     );
   });
 
+  test("world.yaml edited outside: written over, replaced by a new file, gone for a moment: the paused world has it", async () => {
+    const file: string = api.ctl.state.worldFile;
+    const text = fs.readFileSync(file, "utf8");
+    const withObjects = (names: string[]) => {
+      const entries = names.map((n, i) => `\n  ${n}: { box: [0.2, 0.2, 0.2], position: [2, ${i}, 0.1] }`);
+      return text.replace(/^objects:.*$/m, `objects:${entries.join("") || " {}"}`);
+    };
+    const inWorld = async (want: string[]) => {
+      const objects = async () => Object.keys((await api.ctl.request("status")).objects).sort();
+      for (let i = 0; i < 80 && String(await objects()) !== String(want); i++) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      assert.deepStrictEqual(await objects(), want);
+    };
+    const warned: string[] = [];
+    const origWarn = api.ui.warn;
+    api.ui.warn = async (t: string) => void warned.push(t);
+    fs.writeFileSync(file, withObjects(["a"]));
+    await inWorld(["a"]);
+    api.ui.warn = origWarn;
+    assert.ok(api.ctl.state.status.paused);
+    assert.deepStrictEqual(
+      warned.map((w) => /automatically paused/.test(w)),
+      [true],
+      `one warning: ${warned.join(" | ")}`,
+    );
+    fs.writeFileSync(`${file}.new`, withObjects(["a", "b"]));
+    fs.renameSync(`${file}.new`, file); // as vim, git and the extension itself write it
+    await inWorld(["a", "b"]);
+    fs.rmSync(file);
+    await until(
+      "no world.yaml",
+      () => api.ctl.state.worldFile,
+      (f: unknown) => !f,
+      30_000,
+    );
+    fs.writeFileSync(file, withObjects(["c"]));
+    await inWorld(["c"]);
+    fs.writeFileSync(file, text);
+    await inWorld([]);
+    await vscode.commands.executeCommand("fwSim.resume");
+  });
+
   test("Remove (the item's menu, paused): r1 leaves the world and world.yaml", async () => {
     const [r1] = api.views.instances.getChildren();
     await vscode.commands.executeCommand("fwSim.pause");
