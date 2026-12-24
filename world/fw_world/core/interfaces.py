@@ -18,7 +18,7 @@ import numpy as np
 
 from .. import robot_schema
 from ..kinematics import FrameState
-from .scene import BackendCapabilities, Instance, Scene
+from .scene import BackendCapabilities, Instance, ObjectJoint, Scene
 from .sensor_math import camera_view_spec
 
 __all__ = [
@@ -26,6 +26,7 @@ __all__ = [
     "BackendCapabilities",
     "BodyPose",
     "Instance",
+    "ObjectJoint",
     "PhysicsEngine",
     "RenderEngine",
     "RobotState",
@@ -64,6 +65,8 @@ class RobotState:
 class SceneState:
     """What a renderer with a scene of its own needs of the physics, at one instant.
 
+    `objects`: every object that is no group, those inside groups as "<group>/<name>", and the links a model file has on
+    joints of its own as "<object>/<link>". `joints`: where the objects' joints are (rad or m), by object_joints' names.
     `particles` and `deformables` (name -> Nx3 positions) are for materials that are not rigid bodies: an engine that
     simulates them fills these in, and a renderer that can draw them reads them.
     """
@@ -73,6 +76,7 @@ class SceneState:
     robots: dict[str, RobotState] = field(default_factory=dict)
     particles: dict[str, np.ndarray] = field(default_factory=dict)
     deformables: dict[str, np.ndarray] = field(default_factory=dict)
+    joints: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass

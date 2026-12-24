@@ -14,6 +14,16 @@ export interface GeoOrigin {
 
 export type CollisionMode = boolean | "coacd" | "convex_hull" | "box" | "none";
 
+/** How an object moves on a joint (world/fw_world/core/bodies.py), in the object's own frame. */
+export interface WorldJoint {
+  type: "hinge" | "slide";
+  axis?: Vec3; // [0, 0, 1]
+  at?: Vec3; // a point of the hinge's line, m: [0, 0, 0]
+  range?: Vec2; // degrees or m; without it, it goes on and on
+  start?: number; // 0, or the end of its range next to it
+  damping?: number; // N m s/rad or N s/m: 1
+}
+
 export interface WorldObject {
   box?: Vec3;
   cylinder?: { radius: number; height: number };
@@ -30,6 +40,7 @@ export interface WorldObject {
   static?: boolean;
   mass?: number;
   collision?: CollisionMode;
+  joint?: WorldJoint;
   on?: string; // world.yaml: stands on this object's top (its surface_height): z is worked out (world/layout.ts)
   autoZ?: boolean; // world.yaml gave position as [x, y]: z from the asset's placement (world/layout.ts)
 }

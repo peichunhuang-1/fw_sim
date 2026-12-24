@@ -69,6 +69,7 @@ class Scenario:
     lockstep: bool = False
     policy: bool = False  # the robots feel at the rate of the box's cycle, and nothing in between
     crowded: bool = False
+    doors: int = 0
 
 
 SCENARIOS = {
@@ -79,6 +80,7 @@ SCENARIOS = {
     "crowded": Scenario("the rover on 4 processors that 8 busy processes keep full, realtime", crowded=True),
     "fast": Scenario("the rover, as fast as it goes", rtf=0),
     "fleet": Scenario("8 rovers, as fast as they go", robots=8, rtf=0),
+    "doors": Scenario("the rover among 20 doors that turn on hinges, as fast as it goes", rtf=0, doors=20),
     "lockstep": Scenario("the rover in lockstep with a box that answers each step at once", lockstep=True),
     "policy": Scenario("the same with sensors at 50 Hz, as a learned policy is run", lockstep=True, policy=True),
 }
@@ -99,10 +101,14 @@ def world_of(s: Scenario, folder: Path) -> dict[str, Any]:
             (folder / "urdf").symlink_to(ROVER / "urdf")
         robot = folder / "robot.yaml"
         robot.write_text(yaml.safe_dump(entry))
+    boxes = {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8 * bool(s.robots))}
+    leaf = {"box": [1, 0.04, 2], "position": [0.5, 0, 1], "mass": 10, "joint": {"type": "hinge", "at": [-0.5, 0, 0]}}
+    door = {"frame": {"box": [0.1, 0.1, 2], "position": [-0.05, 0, 1]}, "leaf": leaf}
+    doors = {f"door{i}": {"position": [2 * i - s.doors, 6, 0], "group": door} for i in range(s.doors)}
     return {
         "fw_world": 1,
         "name": "bench",
-        "objects": {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8 * bool(s.robots))},
+        "objects": {**boxes, **doors},
         "robots": {
             f"r{i + 1}": {"robot_yaml": str(robot), "position": [0, i - s.robots // 2, 0.1]} for i in range(s.robots)
         },

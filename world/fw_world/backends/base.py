@@ -5,19 +5,18 @@ from __future__ import annotations
 
 import copy
 import ctypes.util
-import math
 import os
 import sys
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
-from .. import kinematics as km
 from .. import rayscene as rs
-from ..core.interfaces import SceneState, SimBackend
+from ..core.bodies import Body, assemble
+from ..core.interfaces import ObjectJoint, SceneState, SimBackend
 from ..core.view_math import safe_look, view_pose
 
 
@@ -49,50 +48,6 @@ def quat_wxyz_to_xyzw(q: Any) -> list[float]:
 
 def quat_xyzw_to_wxyz(q: Any) -> list[float]:
     return [float(q[3]), float(q[0]), float(q[1]), float(q[2])]
-
-
-def object_quat(spec: dict[str, Any]) -> np.ndarray:
-    """An object's rotation (xyzw), from its `rotation` (degrees about x, then y, then z) or its `yaw`."""
-    rotation = spec.get("rotation")
-    rx, ry, rz = rotation if rotation is not None else (0.0, 0.0, spec.get("yaw") or 0.0)
-
-    def about(axis: int, deg: float) -> np.ndarray:
-        half = math.radians(float(deg)) / 2.0
-        q = np.array([0.0, 0.0, 0.0, math.cos(half)])
-        q[axis] = math.sin(half)
-        return q
-
-    return km.quat_mul(about(2, rz), km.quat_mul(about(1, ry), about(0, rx)))
-
-
-OBJECT_COLOR = (0.30, 0.62, 0.82)  # of an object whose spec gives none
-
-
-def rgba_from_spec(spec: dict[str, Any]) -> list[float]:
-    """An object's [r, g, b, a], each 0 to 1."""
-    r, g, b, *a = spec.get("color") or OBJECT_COLOR
-    return [float(r), float(g), float(b), float(a[0]) if a else 1.0]
-
-
-def flatten_objects(objects: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
-    """Every object that is not a group, those inside groups as "<group>/<name>", placed in the world: its `position`,
-    its `quat` (xyzw) and its `scale`."""
-    out: list[tuple[str, dict[str, Any]]] = []
-
-    def walk(children: dict[str, dict[str, Any]], prefix: str, p: np.ndarray, q: np.ndarray, scale: np.ndarray) -> None:
-        for name, spec in children.items():
-            where, turn = km.compose(p, q, np.asarray(spec["position"], dtype=float) * scale, object_quat(spec))
-            size = scale * np.asarray(spec.get("scale") or (1.0, 1.0, 1.0), dtype=float)
-            if "group" in spec:
-                walk(spec["group"], f"{prefix}{name}/", where, turn, size)
-            else:
-                leaf = {**copy.deepcopy(spec), "position": where.tolist(), "quat": turn.tolist()}
-                if size.tolist() != [1.0, 1.0, 1.0]:
-                    leaf["scale"] = size.tolist()
-                out.append((prefix + name, leaf))
-
-    walk(objects, "", np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]), np.ones(3))
-    return out
 
 
 def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
@@ -165,6 +120,15 @@ class WarpLidars:
         return lidar.cast(self._scene, p, q, k, rng) if self._ready(lidar.n) else None
 
 
+class BuiltJoint(NamedTuple):
+    """A joint of world.yaml's objects in the built scene. `at`: what the simulator finds it by."""
+
+    at: Any
+    kind: str
+    range: tuple[float, ...] | None
+    start: float
+
+
 class SceneBackedSimBackend(SimBackend):
     """A backend whose scene is built from the record as a whole. An edit changes the record and builds it again; moving
     an object does not need that."""
@@ -174,6 +138,7 @@ class SceneBackedSimBackend(SimBackend):
         self._world: dict[str, Any] = {}
         self._render_state: SceneState | None = None
         self._held: dict[str, dict[str, Any]] = {}  # ns -> {actuator: what it was told last}
+        self._object_joints: dict[str, BuiltJoint] = {}  # object_joints' names; _build_scene finds them
         self._warned: set[Any] = set()
 
     # -- each simulator's --------------------------------------------------------------------------
@@ -182,8 +147,19 @@ class SceneBackedSimBackend(SimBackend):
         """Build the scene of `_world`, `objects` and `instances`."""
 
     @abstractmethod
-    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
-        """Bring built objects (flatten_objects) to where these have them."""
+    def _place_bodies(self, roots: list[Body]) -> None:
+        """Bring built bodies (bodies.assemble) to where these are, at rest."""
+
+    @abstractmethod
+    def _joint_position(self, at: Any) -> float: ...
+
+    @abstractmethod
+    def _put_joint(self, at: Any, position: float) -> None:
+        """Bring a joint there, at rest."""
+
+    @abstractmethod
+    def _moved(self) -> None:
+        """Something was put somewhere else: what follows from where things are is out of date."""
 
     @abstractmethod
     def _has_link(self, ns: str, name: str) -> bool:
@@ -257,8 +233,25 @@ class SceneBackedSimBackend(SimBackend):
         self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
-        self._place_objects(flatten_objects({name: o}))
+        self._place_bodies(assemble({name: o}))
+        self._joints_to_start(name)
+        self._moved()
         return {"object": dict(o)}
+
+    def object_joints(self) -> dict[str, ObjectJoint]:
+        return {
+            name: ObjectJoint(j.kind, j.range, self._joint_position(j.at)) for name, j in self._object_joints.items()
+        }
+
+    def _move_joint(self, name: str, position: float) -> None:
+        self._put_joint(self._object_joints[name].at, position)
+        self._moved()
+
+    def _joints_to_start(self, of: str | None = None) -> None:
+        """The joints in object `of` of world.yaml; None: all."""
+        for name, j in self._object_joints.items():
+            if of is None or name.split("/")[0] == of:
+                self._put_joint(j.at, j.start)
 
     def remove_object(self, name: str) -> None:
         self.object(name)

@@ -1,6 +1,7 @@
 # 計畫：效能（記憶體、速度、抖動）
 
 > 狀態：**第一輪完成**（2026-12-24，branch `perf/leaner-worlds`）。第 5 節是下一輪可以做的，還沒開始。
+> 之後在 `perf/smoother-views` 改善了視角：滑鼠移動到看見畫面 116 → 51 ms（realtime）、154 → 44 ms（lockstep），Isaac 的 lockstep 可以用 `fwSim.smoothViews` 讓視角到每秒約 40 次。接下來的視角工作在[輕量視角的計畫](2026-12-24-plan-light-views-and-moving-objects.md)。
 > 目標：記憶體 ÷5、速度 ×10、抖動 ÷10。第 1 節是每一項實際到哪裡。
 > 測試環境：32 核、60 GB RAM、NVIDIA RTX 5070 Ti（16 GB）、Linux 7.0；Isaac Sim 6.1.0、MuJoCo 3.17、Genesis 1.4.5、ROS 2 Humble、Cyclone DDS。
 

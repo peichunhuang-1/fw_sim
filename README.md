@@ -10,8 +10,8 @@ Install, in a terminal of the machine that will run the world (over Remote SSH, 
 V=0.2.0-rc.4; curl -fLO https://github.com/peichunhuang-1/fw_sim/releases/download/v$V/fw-sim-$V.vsix && code --install-extension fw-sim-$V.vsix --force
 ```
 
-Then run **Developer: Reload Window**. How to use it: [docs/quickstart.md](docs/quickstart.md) (Chinese). Changing it:
-[CONTRIBUTING.md](CONTRIBUTING.md).
+Then run **Developer: Reload Window**. How to use it: [docs](docs/README.md) (Chinese), from a first world
+to every setting. Changing it: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

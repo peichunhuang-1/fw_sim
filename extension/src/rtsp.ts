@@ -11,10 +11,13 @@ import { connectTcp } from "./shared/net";
 export interface AccessUnit {
   data: Uint8Array; // Annex B: each NAL unit after 00 00 00 01
   key: boolean; // an IDR picture is in it
-  ts: number; // RTP timestamp, 90 kHz
+  ts: number; // when the world made it: µs of a clock of its own
 }
 
 const START = Buffer.from([0, 0, 0, 1]);
+
+/** µs of the world's clock to a tick of RTP's 90 kHz: its stamps run at half speed (STAMP_RATE, isaac/views.py). */
+const US_PER_TICK = (2 * 1e6) / 90_000;
 
 /** RTP packets of one H.264 stream (RFC 6184: single NAL units, STAP-A, FU-A) to access units, on the marker bit.
  *  An access unit with a packet missing is dropped (the decoder then waits for the next key frame). */
@@ -24,7 +27,7 @@ export class H264Depacketizer {
   private lastSeq: number | undefined;
   private broken = false;
 
-  /** One RTP packet; an access unit when it is the last of one. */
+  /** One RTP packet; an access unit, its `ts` RTP's, when it is the last of one. */
   push(pkt: Buffer): AccessUnit | undefined {
     if (pkt.length < 12 || pkt[0] >> 6 !== 2) return undefined;
     const cc = pkt[0] & 0x0f,
@@ -124,6 +127,7 @@ export class RtspClient extends EventEmitter {
   private cseq = 0;
   private waiting: { resolve: (r: Reply) => void; reject: (e: Error) => void } | undefined;
   private depay = new H264Depacketizer();
+  private ticks: number | undefined; // the last access unit's RTP time, not wrapped
   private playing = false;
   private session = "";
   private keepAlive: NodeJS.Timeout | undefined;
@@ -227,7 +231,11 @@ export class RtspClient extends EventEmitter {
         this.buf = this.buf.subarray(4 + n);
         if (ch === 0 && this.playing) {
           const au = this.depay.push(pkt);
-          if (au) this.emit("au", au);
+          if (au) {
+            // 32 bits wrap after a day: the step from the last one, forwards or back
+            this.ticks = this.ticks === undefined ? au.ts : this.ticks + ((au.ts - this.ticks) | 0);
+            this.emit("au", { ...au, ts: Math.round(this.ticks * US_PER_TICK) } satisfies AccessUnit);
+          }
         }
         continue;
       }

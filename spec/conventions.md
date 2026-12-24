@@ -64,7 +64,55 @@ renderer does not flicker between them (z-fighting). A room's floor (`layout: ro
 
 asset.yaml `collision`: `box` (its bounding box: buildings, furniture), `convex_hull`, `coacd` (convex parts: an arch,
 a chair a robot passes under), `none` (visual only: flat ground, rugs, plants a robot drives through). An object in
-world.yaml may override it. `static: false` with a `mass` makes it something a robot can push.
+world.yaml may override it.
+
+## What moves
+
+`static: false` with a `mass` makes an object something a robot can push. A group with `static: false` moves in one piece,
+and its `mass` is that of all its parts.
+
+`joint:` puts an object, or a whole group, on a hinge or a slide:
+
+```yaml
+objects:
+  door:
+    position: [2, 0, 0]
+    group:
+      frame: { box: [0.1, 0.1, 2.1], position: [-0.05, 0, 1.05] }
+      leaf:
+        box: [0.9, 0.04, 2.0]
+        position: [0.45, 0, 1.0]
+        mass: 15
+        joint: { type: hinge, at: [-0.45, 0, 0], range: [0, 110] }   # upright, along the leaf's edge
+  desk:
+    position: [0, 3, 0]
+    group:
+      body: { box: [1.2, 0.6, 0.7], position: [0, 0, 0.35] }
+      drawer:
+        position: [0, -0.31, 0.55]
+        joint: { type: slide, axis: [0, -1, 0], range: [0, 0.4] }
+        group:                                                        # in one piece: the front and its knob
+          front: { box: [0.5, 0.02, 0.15] }
+          knob: { sphere: 0.015, position: [0, -0.025, 0] }
+```
+
+| Key | | Default |
+|---|---|---|
+| `type` | `hinge` (degrees) or `slide` (m) | |
+| `axis` | what it turns about or slides along, in the object's own frame | `[0, 0, 1]` |
+| `at` | a point of the hinge's line, m from the object's origin (a box's centre, an asset's base) | `[0, 0, 0]` |
+| `range` | `[lowest, highest]`; a hinge's within -180 and 180 | no end |
+| `start` | where it is at the start and after a reset | 0, or the end of the range next to it |
+| `damping` | N m s/rad or N s/m: how soon it comes to rest | 1 |
+
+- In a group that moves, what has a joint hangs on the group; anywhere else it hangs on the world.
+- The parts of a group with a joint in it do not collide with one another: only `range` stops a door.
+  With anything else they do: a door in a wall of another object needs a gap, half its thickness and more on the
+  hinge's side, or it is pushed back as it turns. Or put the wall into the door's group.
+- A model file keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on MuJoCo
+  and Genesis. With `static: true` its base is fixed. On Isaac Sim such a model cannot be a part of a group that moves.
+- A paused world opens a door on `set_object_joint` (control-protocol-v2.md).
+- The mock computes no forces: there things move only when told to (`update_object_pose`, `set_object_joint`).
 
 ## Names
 

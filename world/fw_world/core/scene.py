@@ -3,6 +3,7 @@ simulator; each adds what puts the things there."""
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
@@ -11,7 +12,7 @@ from typing import Any, Literal
 import numpy as np
 
 from .. import protocol, robot_schema, world_schema
-from ..common import parse_vec3
+from ..common import is_finite_number, parse_vec3
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
 StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
@@ -55,6 +56,27 @@ class BackendCapabilities:
             "model_formats": list(self.model_formats),
             "sensors": list(self.sensors),
             "particles": self.particles,
+        }
+
+
+@dataclass(frozen=True)
+class ObjectJoint:
+    """A joint of an object: `kind` hinge (rad) or slide (m), its range (None: it has none) and where it is now."""
+
+    kind: str
+    range: tuple[float, ...] | None
+    position: float
+
+    def describe(self) -> dict[str, Any]:
+        """In world.yaml's units: degrees or metres."""
+
+        def said(x: float) -> float:
+            return round(math.degrees(x) if self.kind == "hinge" else x, 4)
+
+        return {
+            "type": self.kind,
+            "range": [said(x) for x in self.range] if self.range else None,
+            "position": said(self.position),
         }
 
 
@@ -183,6 +205,15 @@ class Scene(ABC):
     def remove_object(self, name: str) -> None: ...
 
     @abstractmethod
+    def object_joints(self) -> dict[str, ObjectJoint]:
+        """The joints of world.yaml's objects: one that world.yaml gives by the name of the object on it, one of a model
+        file as "<object>/<joint>"."""
+
+    @abstractmethod
+    def _move_joint(self, name: str, position: float) -> None:
+        """Bring a joint there (rad or m), at rest, with what hangs on it."""
+
+    @abstractmethod
     def add_instance(
         self,
         robot_yaml: str,
@@ -198,6 +229,22 @@ class Scene(ABC):
     @abstractmethod
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
         """World pose (position, quaternion xyzw) of robot `ns`'s link (None: its base); None: there is no such link."""
+
+    def set_object_joint(self, name: str, position: float) -> dict[str, Any]:
+        """Open a door: a joint brought to `position` (degrees or m), at rest. A reset puts it back to its start."""
+        joint = self.object_joints().get(name)
+        if joint is None:
+            raise ValueError(f"no joint {name!r} (there are: {', '.join(sorted(self.object_joints())) or 'none'})")
+        if not is_finite_number(position):
+            raise ValueError(f"{name}: position must be a number, got {position!r}")
+        value = math.radians(position) if joint.kind == "hinge" else float(position)
+        if joint.range and not joint.range[0] - 1e-6 <= value <= joint.range[1] + 1e-6:
+            raise ValueError(f"{name}: {position:g} is outside its range {joint.describe()['range']}")
+        self._move_joint(name, value)
+        return self.object_joints()[name].describe()
+
+    def joint_positions(self) -> dict[str, float]:
+        return {name: joint.position for name, joint in self.object_joints().items()}
 
     # -- the record --------------------------------------------------------------------------------
     def objects_spec(self) -> dict[str, Any]:

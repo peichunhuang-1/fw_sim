@@ -27,6 +27,8 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `upsert_object` | `name`, `spec` | yes | `object`: the object as the world has it. One of that name is replaced |
 | `update_object_pose` | `name`, `position`, `yaw?` or `rotation?` | yes | `object`. Moves it in place; no backend rebuilds its scene for this |
 | `remove_object` | `name` | yes | |
+| `object_joints` | | | `joints`: each joint of the objects by name, `{type, range, position}` in degrees or m. The name is that of the object on it (`door/leaf`), or `<object>/<joint>` for a joint of a model file |
+| `set_object_joint` | `name`, `position` | yes | `name`, `joint`: as above. Opens a door: the joint is there at once, at rest; a reset puts it back to its start |
 | `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
 | `pose` | `ns`, `link?` | | `position` of a robot's link (without `link`: its base) in the world. Isaac also takes a prim's `path`, and adds its rotation |
 | `inspect` | `ns` | | Isaac only: the masses and collision shapes PhysX has for a robot |

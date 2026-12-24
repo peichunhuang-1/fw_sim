@@ -1,7 +1,8 @@
 """MockBackend: robots that go where they are told and a map drawn from above, in numpy alone. It starts in
 milliseconds and needs no simulator: the extension, the protocol and the views are tested on it.
 
-It reads no model. Every link of a robot is at its base, a joint is where its commands took it, and nothing collides.
+It reads no model. Every link of a robot is at its base, a joint is where its commands took it, and nothing collides or
+falls: an object moves when it is moved (update_object_pose), and a door when its joint is (set_object_joint).
 """
 
 from __future__ import annotations
@@ -15,9 +16,17 @@ import numpy as np
 
 from ... import kinematics as km
 from ... import robot_schema
-from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
+from ...core.bodies import Body, assemble, flatten_objects, joints, placed_parts, rgba_from_spec
+from ...core.interfaces import (
+    BackendCapabilities,
+    BodyPose,
+    RobotState,
+    SceneState,
+    SensorFrame,
+    ViewFrame,
+)
 from ...core.scene import Instance
-from ..base import SceneBackedSimBackend, flatten_objects, rgba_from_spec
+from ..base import BuiltJoint, SceneBackedSimBackend
 
 CAPABILITIES = BackendCapabilities(
     hot_edit_topology="in_place",
@@ -68,6 +77,8 @@ class MockBackend(SceneBackedSimBackend):
     def __init__(self) -> None:
         super().__init__()
         self._robots: dict[str, _Robot] = {}
+        self._joints_at: dict[str, float] = {}
+        self._objects_at: dict[str, BodyPose] = {}
 
     def capabilities(self) -> BackendCapabilities:
         return CAPABILITIES
@@ -82,9 +93,23 @@ class MockBackend(SceneBackedSimBackend):
         for ns, inst in self.instances.items():
             was = old.get(ns)
             self._robots[ns] = was if was is not None and was.inst == inst else _Robot(inst)
+        own = joints(assemble(self.objects))  # those of world.yaml: it reads no model files
+        self._object_joints = {name: BuiltJoint(name, j.kind, j.range, j.start) for name, j in own.items()}
+        self._joints_to_start()
+        self._moved()
 
-    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
-        pass  # drawn from the record
+    def _place_bodies(self, roots: list[Body]) -> None:
+        """Nothing to do: _moved goes by the record."""
+
+    def _joint_position(self, at: str) -> float:
+        return self._joints_at[at]
+
+    def _put_joint(self, at: str, position: float) -> None:
+        self._joints_at[at] = position
+
+    def _moved(self) -> None:
+        where = placed_parts(assemble(self.objects), self._joints_at)
+        self._objects_at = {name: BodyPose(p.tolist(), q.tolist()) for name, (p, q) in where.items()}
 
     def _has_link(self, ns: str, name: str) -> bool:
         return True
@@ -98,6 +123,8 @@ class MockBackend(SceneBackedSimBackend):
 
     def reset(self) -> None:
         self._held.clear()
+        self._joints_to_start()
+        self._moved()
         for r in self._robots.values():
             r.reset()
 
@@ -137,8 +164,7 @@ class MockBackend(SceneBackedSimBackend):
                 joint_positions=dict(r.joint_pos),
                 joint_velocities=dict(r.joint_vel),
             )
-        objects = {name: BodyPose(o["position"], o["quat"]) for name, o in flatten_objects(self.objects)}
-        return SceneState(t_ns=t_ns, objects=objects, robots=robots)
+        return SceneState(t_ns, dict(self._objects_at), robots, joints=self.joint_positions())
 
     # -- pictures and rays -------------------------------------------------------------------------
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:

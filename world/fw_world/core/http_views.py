@@ -28,6 +28,7 @@ class HttpView(OpenView):
         self.render_s = 0.0
         self.picture: Future[None] | None = None  # the last one asked for: there is one at a time in the making
         self.asked = float("-inf")  # when that was (monotonic)
+        self.next = float("-inf")  # when the next one is due, at the pacer's rate
         self.shot: int | None = None  # the simulated time of its last frame
         self.slot: int | None = None  # a spectator on the cameras' grid: the slot of its last render
         self.sensor: tuple[str, str] | None = None  # a robot's camera or depth: its (ns, sensor)
@@ -94,8 +95,8 @@ class HttpViews(Views):
         return [v.sensor for v in self.open.values() if v.sensor is not None]
 
     # -- frames, in jobs of the renderer -----------------------------------------------------------
-    def _show(self, v: HttpView, rgb: Any, t_ns: int, sync: bool = False) -> None:
-        v.server.push_rgb(rgb, sync=sync)
+    def _show(self, v: HttpView, rgb: Any, t_ns: int, sync: bool = False, at: float | None = None) -> None:
+        v.server.push_rgb(rgb, sync=sync, at=at)
         v.sim_rate.note(t_ns)
         v.shot = t_ns
         v.frames += 1
@@ -120,7 +121,7 @@ class HttpViews(Views):
         else:
             frame = self.world.renderer.view(what, v.width, v.height, t_ns)
             if frame is not None:
-                self._show(v, frame.rgb, t_ns, sync)
+                self._show(v, frame.rgb, t_ns, sync, v.asked)
         v.render_s += time.perf_counter() - t0
 
     # -- when --------------------------------------------------------------------------------------
@@ -173,7 +174,12 @@ class HttpViews(Views):
         if idle:
             return now - v.asked >= IDLE_EVERY_S
         if grid is None:
-            return now - v.asked >= 1.0 / self.pacer.fps
+            if now < v.next:
+                return False
+            # A schedule, not so long after the last one: steps of 2 ms would make 18 ms of every 16.7
+            period = 1.0 / self.pacer.fps
+            v.next = max(v.next, now - period) + period
+            return True
         slot = int(w.k * w.dt * grid + 1e-9)
         if slot == v.slot:
             return False

@@ -6,6 +6,7 @@ other client of the control channel. A ValueError names what does not fit.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .common import is_finite_number as _number
@@ -54,6 +55,43 @@ _SHAPES = {
 }
 
 
+JOINT_KEYS = ("type", "axis", "at", "range", "start", "damping")
+
+
+def joint_spec(where: str, j: Any) -> dict[str, Any]:
+    """How an object moves (core/bodies.py): a hinge (degrees) or a slide (m) along `axis` through `at`, in the object's
+    own frame; its `range`, where it `start`s and its `damping` (N m s/rad or N s/m)."""
+    if not isinstance(j, dict) or j.get("type") not in ("hinge", "slide"):
+        raise ValueError(f"{where} must be a map with type: hinge or slide")
+    for k in j:
+        if k not in JOINT_KEYS:
+            raise ValueError(f"{where}: unknown key {k} (known: {', '.join(JOINT_KEYS)})")
+    out: dict[str, Any] = {"type": j["type"]}
+    for k in ("axis", "at"):
+        if k in j:
+            out[k] = parse_vec3(j[k], f"{where}.{k}")
+    if "axis" in out and not any(out["axis"]):
+        raise ValueError(f"{where}.axis must not be [0, 0, 0]")
+    lowest, highest = (-180.0, 180.0) if j["type"] == "hinge" else (-math.inf, math.inf)
+    if "range" in j:
+        r = j["range"]
+        if not (isinstance(r, list) and len(r) == 2 and all(_number(x) for x in r) and r[0] < r[1]):
+            raise ValueError(f"{where}.range must be [lowest, highest], got {r!r}")
+        if r[0] < lowest or r[1] > highest:
+            raise ValueError(f"{where}.range of a hinge must be within -180 and 180 degrees, got {r!r}")
+        out["range"] = [float(x) for x in r]
+        lowest, highest = out["range"]
+    if "start" in j:
+        if not _number(j["start"]) or not lowest <= j["start"] <= highest:
+            raise ValueError(f"{where}.start must be a number within its range, got {j['start']!r}")
+        out["start"] = float(j["start"])
+    if "damping" in j:
+        if not _number(j["damping"]) or j["damping"] < 0:
+            raise ValueError(f"{where}.damping must be at least 0, got {j['damping']!r}")
+        out["damping"] = float(j["damping"])
+    return out
+
+
 def object_spec(name: str, o: Any) -> dict[str, Any]:
     """One object: a box, cylinder, sphere, plane, model file, or group of objects, and where it stands."""
     where = f"objects.{name}"
@@ -98,6 +136,10 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         out["mass"] = float(o["mass"])
     if o.get("collision") is not None:
         out["collision"] = o["collision"]
+    if o.get("joint") is not None:
+        out["joint"] = joint_spec(f"{where}.joint", o["joint"])
+        if "static" in out:
+            raise ValueError(f"{where}: static is not for an object with a joint, which moves by it")
     return out
 
 

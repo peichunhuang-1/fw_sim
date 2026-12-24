@@ -35,6 +35,7 @@ class IsaacServer(WorldServer):
         self._renders: collections.deque[tuple[float, int]] = collections.deque(maxlen=64)  # (Isaac's time s, t_ns)
         self._sender = ThreadPoolExecutor(1, "fw_sim send")
         self._sending: Future[None] | None = None  # the last pictures
+        self._early: list[Camera] = []  # taken at a view's render: lockstep sends them where it would without the view
         self.rebind()
 
     def about(self) -> str:
@@ -48,6 +49,7 @@ class IsaacServer(WorldServer):
         self.settle()
         self.sampler.rebuild()
         self.cameras.rebuild()
+        self._early = [c for c in self._early if c in self.cameras.by_sensor.values()]
         self.render_grid = self.sampler.grid(self.dt)
         self.sync_topics()
         for ns, inst in sorted(self.scene.instances.items()):
@@ -59,6 +61,7 @@ class IsaacServer(WorldServer):
         self.sampler.reset()
         self.cameras.reset()
         self._renders.clear()
+        self._early = []
         self.rebind()
 
     # -- a step ------------------------------------------------------------------------------------
@@ -98,13 +101,16 @@ class IsaacServer(WorldServer):
             for sample in self.sampler.sample(self.sampler.due(k, dt, lidars), self.t_ns):
                 self.publish_scan(sample, stamp)
         self.cost.publish += time.perf_counter() - t0
-        due = self.cameras.due(k, dt) or self.views.due(k, time.monotonic())
-        if not (due or (self.render_every and k % self.render_every == 0)):
+        own = self.cameras.due(k, dt) or bool(self.render_every and k % self.render_every == 0)
+        if not own and not self.views.due(k, time.monotonic()):
             return
         self.render()
         self.settle()  # the last ones are out of the buffers that the next go to
         t0 = time.perf_counter()
-        taken = self.cameras.take(self._time_of, dt)
+        taken = self._early + self.cameras.take(self._time_of, dt)
+        self._early = []
+        if self.mode == "lockstep" and not own:
+            taken, self._early = [], taken
         if taken and self.ros.robots:
             self._sending = self._sender.submit(self._send, taken)
         self.cost.publish += time.perf_counter() - t0

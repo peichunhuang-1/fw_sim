@@ -16,6 +16,7 @@ export interface WorldConfig {
   viewPort: number; // the first of the views' RTSP ports (8: one per open view)
   renderDt: number;
   rtf: number;
+  smoothViews: boolean; // Isaac, lockstep: views render between the robot cameras' renders too
   startPaused: boolean;
   cpuThreads: number; // Kit's worker threads (carb.tasking, TBB)
   rosDomainId: number | null; // null: the extension host's ROS_DOMAIN_ID, else 0
@@ -38,6 +39,7 @@ export const DEFAULTS: WorldConfig = {
   viewPort: 47820,
   renderDt: 0,
   rtf: 1,
+  smoothViews: false,
   startPaused: false,
   cpuThreads: 1,
   rosDomainId: null,
