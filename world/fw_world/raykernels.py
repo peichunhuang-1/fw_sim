@@ -1,4 +1,4 @@
-"""rayscene's warp kernels (imported only when a warp RayScene is made: warp is in Isaac and Genesis)."""
+"""rayscene.py's kernels: importing this needs warp."""
 
 from typing import Any
 
@@ -66,12 +66,8 @@ def cast(
     noise_seed: int,
     out: wp.array(dtype=float),
 ):
-    """Ray i along `dirs[(offset + i * stride) % table_len]` from range_min out: nearest hit range, or -1.
-
-    Supports zero-copy rolling scan tables (Livox), multi-origin height scanners (`has_origins == 1` with
-    `align_mode` 0=full / 1=yaw / 2=world), optional self-occlusion (`skip == -1` hits own robot), and GPU
-    angular jitter (`angle_sigma > 0` and `noise_seed != 0`).
-    """
+    """Ray i of a scan, along `dirs[(offset + i * stride) % table_len]`: how far the nearest thing from rmin to rmax is,
+    or -1. ids: the static mesh, then one per robot; `skip` is the one the rays go through (-1: none)."""
     i = wp.tid()
     idx = (offset + i * stride) % table_len
     local_d = _jitter_dir(dirs[idx], angle_sigma, noise_seed, i)
@@ -83,7 +79,7 @@ def cast(
         base_o = p + wp.quat_rotate(q, origins[i])
     o = base_o
     best = rmax
-    hit = int(0)  # noqa: UP018 (explicit int type for Warp kernel)
+    hit = int(0)
     for m in range(1 - has_static, robots + 1):
         if m != skip:
             q_hit = wp.mesh_query_ray(ids[m], o, d, best)

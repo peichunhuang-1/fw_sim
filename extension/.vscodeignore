@@ -3,9 +3,9 @@ test/**
 node_modules/**
 dist/test/**
 **/*.map
-tsconfig.json
-esbuild.mjs
-eslint.config.mjs
+tsconfig*.json
+*.mjs
+playwright.config.ts
 .prettierrc
 .vscode/**
 .vscode-test/**

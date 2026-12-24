@@ -3,13 +3,13 @@
 
     python3 tests/check_world.py [--seconds 5] [--min-rtf 0.5]
 
-S0 checks: /fw_sim/world arrives (latched) and is well formed; /clock moves at every physics
+/fw_sim/world arrives (latched) and is well formed; /clock moves at every physics
 step: each message advances by physics_dt, never goes back, and arrives at about 1/physics_dt
 per simulated second.
-S2 checks, for every sensor and truth topic /fw_sim/world lists (imu, joint_state, odometry,
-truth): it arrives at its rate per simulated second (none: every step), stamped on the step grid
-and never going back, with the protocol's frames; an IMU at rest reads about +9.81 up. Run it against fw's tools/fw_sim_mock.py first: that proves the checker.
-D10 checks: proto_minor >= 1; an instance built from the robots root has robot_dir /robots/<robot>, any other has none;
+Every sensor and truth topic /fw_sim/world lists (imu, joint_state, odometry, truth) arrives at its rate per simulated second (none: every step), stamped on the step grid
+and never going back, with the protocol's frames; an IMU at rest reads about +9.81 up. Run it
+against fw's tools/fw_sim_mock.py first: that proves the checker.
+proto_minor >= 1; an instance built from the robots root has robot_dir /robots/<robot>, any other has none;
 its hardware entries are {value, unit, doc} with a unit exactly on numbers.
 gps: NavSatFix with a fix and a diagonal covariance; at rest (--at-rest), around the truth and spread as declared.
 Exit status 0 when everything holds.
@@ -24,8 +24,8 @@ import time
 UNITS = ("m", "cm", "mm", "rad", "deg", "s", "ms", "kg", "m/s", "rad/s", "rpm", "N", "N*m", "A", "V", "Hz", "1")
 
 
-def check_d10(i, minor):
-    """D10 (proto_minor 1): instances[].hardware is name -> {value, unit, doc} as robot.yaml writes it;
+def check_hardware(i, minor):
+    """Since proto_minor 1: instances[].hardware is name -> {value, unit, doc} as robot.yaml writes it;
     robot_dir is /robots/<robot> exactly when the instance was built from the robots root."""
     out, ns = [], i.get("ns")
     from_root = str(i.get("robot_yaml", "")).startswith(f"/robots/{i.get('robot')}/")
@@ -93,20 +93,17 @@ def main():
     for key, want in (("proto", 1), ("op", "world"), ("ros_distro", "humble")):
         if w.get(key) != want:
             problems.append(f"/fw_sim/world: {key} is {w.get(key)!r}, want {want!r}")
-    for key in ("name", "mode", "physics_dt", "epoch", "instances"):
-        if key not in w:
-            problems.append(f"/fw_sim/world: no {key}")
+    wanted = ("name", "mode", "physics_dt", "epoch", "instances")
+    problems += [f"/fw_sim/world: no {key}" for key in wanted if key not in w]
     if args.show:
         print(json.dumps(w, indent=1))
     listed = {i.get("ns") for i in w.get("instances", [])}
-    for ns in args.instance:
-        if ns not in listed:
-            problems.append(f"/fw_sim/world: no instance {ns!r} (there are: {', '.join(sorted(listed)) or 'none'})")
+    there = ", ".join(sorted(listed)) or "none"
+    problems += [f"/fw_sim/world: no instance {ns!r} (there are: {there})" for ns in args.instance if ns not in listed]
+    wanted = ("ns", "robot", "fw_robot", "sensors", "actuators", "truth")
     for i in w.get("instances", []):
-        for key in ("ns", "robot", "fw_robot", "sensors", "actuators", "truth"):
-            if key not in i:
-                problems.append(f"/fw_sim/world: instance {i.get('ns')!r} has no {key}")
-        problems += check_d10(i, w.get("proto_minor", 0))
+        problems += [f"/fw_sim/world: instance {i.get('ns')!r} has no {key}" for key in wanted if key not in i]
+        problems += check_hardware(i, w.get("proto_minor", 0))
     dt_ns = round(w.get("physics_dt", 0) * 1e9)
     print(
         f"world '{w.get('name')}': {w.get('mode')}, physics_dt {w.get('physics_dt')}, epoch {w.get('epoch')}, "

@@ -1,7 +1,7 @@
 // Shared domain types used across world.yaml, robot.yaml, layout, runtimes, and the control channel.
 // Pure leaf module: must never import from higher-level directories (world/, runtime/, assets/, etc.).
 
-import { VIEW_MODES } from "./constants";
+import { type VIEW_MODES } from "./constants";
 
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
@@ -158,7 +158,7 @@ export interface Robot {
   sensors: Record<string, RobotEntry>;
   actuators: Record<string, RobotEntry>;
   truth: string[];
-  hardware?: Record<string, HardwareEntry>; // D10; absent: no section
+  hardware?: Record<string, HardwareEntry>; // absent: no section
   warnings: string[]; // the entries skipped for a kind this fw_sim does not know, a line each
 }
 

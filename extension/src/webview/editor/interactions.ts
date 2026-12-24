@@ -1,17 +1,20 @@
 // Canvas pointer/wheel/drop interactions, toolbar controls, and keyboard shortcuts for the World Editor webview.
 
+import { snapValue } from "../../shared/format";
 import type { EditorToHostMessage, PrimitivePaletteKind } from "../../shared/webview_protocol";
-import { byId } from "../dom";
+import { byId, onActivate } from "../dom";
 import {
   clamp,
   DEFAULT_CAM2D,
   DEFAULT_CAM3D,
-  EditorState,
+  type EditorState,
+  entryOf,
   hitTest2d,
   rad2deg,
   screenToWorld,
-  snapCoord,
 } from "./state";
+
+const PREVIEW_EVERY_MS = 50; // while dragging, the running world follows at most this often
 
 export interface InteractionDeps {
   canvas: HTMLCanvasElement;
@@ -27,13 +30,13 @@ export interface InteractionDeps {
 
 export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): void {
   const { canvas } = deps;
-  const snap = (v: number) => snapCoord(v, deps.gridStep());
+  const snap = (v: number) => snapValue(v, deps.gridStep());
 
   // Primitive palette clicks & drag
   for (const el of document.querySelectorAll<HTMLElement>("#primPalette .palette-item")) {
     const kind = el.dataset.kind as PrimitivePaletteKind | undefined;
     if (!kind) continue;
-    el.addEventListener("click", () => {
+    onActivate(el, () => {
       deps.post({ type: "addObject", kind, x: snap(st.cam2d.cx), y: snap(st.cam2d.cy) });
     });
     el.addEventListener("dragstart", (ev) => {
@@ -89,7 +92,7 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
     deps.draw();
     const snapState = st.snapshot;
     if (!snapState) return;
-    const entry = hit.kind === "object" ? snapState.objects[hit.name] : snapState.robots[hit.name];
+    const entry = entryOf(snapState, hit);
     if (!entry) return;
     const [wx, wy] = screenToWorld(canvas, st.cam2d, sx, sy);
     if (hit.part === "rotate") {
@@ -129,36 +132,27 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
       deps.draw();
       return;
     }
-    const entry = drag.kind === "object" ? snapState.objects[drag.name] : snapState.robots[drag.name];
+    const entry = entryOf(snapState, drag);
     if (!entry) return;
     const [wx, wy] = screenToWorld(canvas, st.cam2d, sx, sy);
     if (drag.type === "move") {
       const nx = snap(wx + drag.offX);
       const ny = snap(wy + drag.offY);
-      if (nx !== entry.position[0] || ny !== entry.position[1]) {
-        entry.position[0] = nx;
-        entry.position[1] = ny;
-        drag.changed = true;
-        deps.draw();
-        const now = performance.now();
-        if (drag.kind === "object" && now - st.lastPreviewTs > 50) {
-          st.lastPreviewTs = now;
-          deps.post({ type: "previewPose", name: drag.name, position: entry.position, yaw: entry.yaw ?? 0 });
-        }
-      }
-    } else if (drag.type === "rotate") {
-      let deg = rad2deg(Math.atan2(wy - entry.position[1], wx - entry.position[0]));
-      deg = ev.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
-      if (deg !== (entry.yaw ?? 0)) {
-        entry.yaw = deg;
-        drag.changed = true;
-        deps.draw();
-        const now = performance.now();
-        if (drag.kind === "object" && now - st.lastPreviewTs > 50) {
-          st.lastPreviewTs = now;
-          deps.post({ type: "previewPose", name: drag.name, position: entry.position, yaw: deg });
-        }
-      }
+      if (nx === entry.position[0] && ny === entry.position[1]) return;
+      entry.position[0] = nx;
+      entry.position[1] = ny;
+    } else {
+      const deg = rad2deg(Math.atan2(wy - entry.position[1], wx - entry.position[0]));
+      const yaw = ev.shiftKey ? Math.round(deg / 15) * 15 : Math.round(deg);
+      if (yaw === (entry.yaw ?? 0)) return;
+      entry.yaw = yaw;
+    }
+    drag.changed = true;
+    deps.draw();
+    const now = performance.now();
+    if (drag.kind === "object" && now - st.lastPreviewTs > PREVIEW_EVERY_MS) {
+      st.lastPreviewTs = now;
+      deps.post({ type: "previewPose", name: drag.name, position: entry.position, yaw: entry.yaw ?? 0 });
     }
   });
 

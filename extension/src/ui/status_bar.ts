@@ -3,7 +3,7 @@
 import * as vscode from "vscode";
 import { formatSeconds } from "../shared/format";
 import { waitingText } from "../world_client";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 
 export function createStatusBar(ctl: WorldController): vscode.StatusBarItem {
   const bar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);

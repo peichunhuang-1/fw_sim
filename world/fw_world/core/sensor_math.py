@@ -1,8 +1,5 @@
-"""Simulator-agnostic sensor math shared across Isaac Sim, Genesis, MuJoCo, and Mock backends.
-
-Centralizes GPS WGS84 conversion + noise, odometry origin tracking, and false-color depth mapping
-so sensor semantics remain identical regardless of which physics engine runs underneath.
-"""
+"""What the simulators share of making a sensor's reading: a camera's numbers, noise, and depth in false colour (numpy
+only)."""
 
 from __future__ import annotations
 
@@ -13,37 +10,10 @@ from typing import Any, Union
 import numpy as np
 
 from .. import kinematics as km
+from .. import robot_schema
 
 # A quaternion (xyzw): a sequence, or the numpy array the backends read their poses into
 Quat = Union[Sequence[float], np.ndarray]
-
-
-def gps_sample(
-    world_pos: Sequence[float],
-    geo_origin: Sequence[float],
-    sigma_h: float = 0.0,
-    sigma_v: float = 0.0,
-    rng: np.random.Generator | None = None,
-) -> tuple[float, float, float]:
-    """Convert world ENU position (m) to noisy WGS84 (lat, lon, alt)."""
-    p = np.asarray(world_pos, dtype=float).copy()
-    if rng is not None:
-        if sigma_h > 0.0:
-            p[0] += float(rng.normal(0.0, sigma_h))
-            p[1] += float(rng.normal(0.0, sigma_h))
-        if sigma_v > 0.0:
-            p[2] += float(rng.normal(0.0, sigma_v))
-    return km.navsat(p.tolist(), geo_origin)
-
-
-def odom_relative(
-    origin_p: Sequence[float],
-    origin_q: Sequence[float],
-    p: Sequence[float],
-    q: Sequence[float],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Express world pose (p, q) relative to the odometry origin pose (origin_p, origin_q)."""
-    return km.relative(origin_p, origin_q, p, q)
 
 
 def turbo_lut(n: int = 256) -> np.ndarray:
@@ -70,30 +40,23 @@ def colorize_depth(depth_m: np.ndarray, near_m: float = 0.2, far_m: float = 10.0
     return rgb
 
 
-def camera_hfov(entry: dict[str, Any]) -> float:
-    """A camera or depth entry's horizontal field of view (degrees; protocol.camera_model)."""
-    from .. import protocol
-
-    return protocol.camera_model(entry)["hfov"]
-
-
 def vertical_fov(hfov_deg: float, width: int, height: int) -> float:
     """The vertical field of view (degrees) of a pinhole image `width` x `height` whose horizontal one is `hfov_deg`."""
     return math.degrees(2.0 * math.atan(height / width * math.tan(math.radians(hfov_deg) / 2.0)))
 
 
-def camera_intrinsics(width: int, height: int, hfov_deg: float) -> list[float]:
-    """Row-major 3x3 K of a square-pixel pinhole camera centred on its image (sensor_msgs/CameraInfo.k)."""
-    f = width / 2.0 / math.tan(math.radians(hfov_deg) / 2.0)
-    return [f, 0.0, width / 2.0, 0.0, f, height / 2.0, 0.0, 0.0, 1.0]
-
-
 def camera_k(entry: dict[str, Any]) -> list[float]:
-    """CameraInfo.k of a camera or depth entry (protocol.camera_model: its fov or its intrinsics)."""
-    from .. import protocol
-
-    m = protocol.camera_model(entry)
+    """CameraInfo.k of a camera or depth entry (robot_schema.camera_model: its fov or its intrinsics)."""
+    m = robot_schema.camera_model(entry)
     return [m["fx"], 0.0, m["cx"], 0.0, m["fy"], m["cy"], 0.0, 0.0, 1.0]
+
+
+def camera_optics(entry: dict[str, Any]) -> tuple[Any, ...]:
+    """What cameras and depths on one frame must have alike to see the same: one render serves them all."""
+    m = robot_schema.camera_model(entry)
+    model, d = robot_schema.camera_distortion(entry)
+    lens = (round(m[key], 6) for key in ("fx", "fy", "cx", "cy"))
+    return (m["width"], m["height"], *lens, model, *d, robot_schema.camera_dlss(entry))
 
 
 def camera_view_spec(ns: str, entry: dict[str, Any]) -> dict[str, Any]:
@@ -104,24 +67,27 @@ def camera_view_spec(ns: str, entry: dict[str, Any]) -> dict[str, Any]:
         "mode": "full",
         "offset": [0.0, 0.0, 0.0],
         "look_at": [1.0, 0.0, 0.0],
-        "fov": camera_hfov(entry),
+        "fov": robot_schema.camera_model(entry)["hfov"],
     }
 
 
 class DepthColorizer:
-    """Depth to false colour for a viewer, from 0 to the far end of what it sees, smoothed (it does not flicker):
-    the same mapping as Isaac's CameraView."""
+    """Depth to false colour for a viewer, from 0 to the far end of what it sees, smoothed: it does not flicker."""
 
     def __init__(self) -> None:
-        self.far: float | None = None
+        self._far: float | None = None
+
+    def far(self, depth_m: np.ndarray) -> float:
+        """The far end (m) for this image, the next one of the view."""
+        seen = depth_m[::4, ::4]
+        seen = seen[np.isfinite(seen) & (seen > 0)]
+        far = float(seen.max()) if seen.size else 10.0
+        self._far = far if self._far is None else self._far + 0.2 * (far - self._far)
+        return max(0.5, self._far)
 
     def __call__(self, depth_m: np.ndarray) -> np.ndarray:
         d = np.asarray(depth_m, dtype=np.float32)
-        seen = d[::4, ::4]
-        seen = seen[np.isfinite(seen) & (seen > 0)]
-        far = float(seen.max()) if seen.size else 10.0
-        self.far = far if self.far is None else self.far + 0.2 * (far - self.far)
-        return colorize_depth(d, near_m=0.0, far_m=max(0.5, self.far))
+        return colorize_depth(d, near_m=0.0, far_m=self.far(d))
 
 
 def rotate_many(q: Quat, v: np.ndarray) -> np.ndarray:
@@ -143,19 +109,12 @@ def inverse_rotate_many(q: Quat, v: np.ndarray) -> np.ndarray:
     return rotate_many((-x, -y, -z, w), v)
 
 
-def yaw_only_quat(q: Quat) -> np.ndarray:
-    """Extract the yaw-only rotation quaternion (xyzw) from unit quaternion `q` (xyzw)."""
-    x, y, z, w = (float(c) for c in q)
-    yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
-    return np.array([0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0)], dtype=float)
-
-
 def align_quat(q: Quat, align: str) -> np.ndarray:
     """World rotation quaternion (xyzw) for a height_scanner ray frame (`full`, `yaw`, or `world`)."""
     if align == "full":
         return np.asarray(q, dtype=float)
     if align == "yaw":
-        return yaw_only_quat(q)
+        return km.yaw_quat(km.yaw_of(q))
     return np.array([0.0, 0.0, 0.0, 1.0], dtype=float)
 
 

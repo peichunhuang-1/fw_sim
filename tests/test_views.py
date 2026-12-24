@@ -1,22 +1,24 @@
-"""Unit tests for the views' math and rules (world/fw_world/views.py) and world.yaml's views (protocol.view_spec),
-numpy only:
-    python3 -m unittest tests/test_views.py
-"""
+"""The views: world.yaml's (world_schema.view_spec), where they look from and how often they render (core/view_math.py), and
+opening, moving and closing them in a world (core/views.py, core/http_views.py) on the mock backend."""
 
 import math
 import os
 import sys
+import time
 import unittest
+import urllib.request
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world import protocol  # noqa: E402
-from fw_world import views as v  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness
+from fw_world import kinematics as km
+from fw_world import protocol, world_schema
+from fw_world.core import view_math as v
 
 
 def quat_z(deg):
-    return v.yaw_quat(math.radians(deg))
+    return km.yaw_quat(math.radians(deg))
 
 
 def quat_axis(axis, deg):
@@ -27,11 +29,11 @@ def quat_axis(axis, deg):
 
 class ViewSpec(unittest.TestCase):
     def test_defaults(self):
-        f = protocol.view_spec("top", {"position": [0, 0, 10]})
+        f = world_schema.view_spec("top", {"position": [0, 0, 10]})
         self.assertEqual(
             (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
         )
-        c = protocol.view_spec("chase", {"follow": "r1"})
+        c = world_schema.view_spec("chase", {"follow": "r1"})
         self.assertEqual(
             (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
         )
@@ -50,43 +52,43 @@ class ViewSpec(unittest.TestCase):
         ]
         for d, says in bad:
             with self.assertRaisesRegex(ValueError, says, msg=d):
-                protocol.view_spec("x", d)
+                world_schema.view_spec("x", d)
 
     def test_free(self):
-        f = protocol.view_spec("orbit", {"position": [0, 0, 10], "free": True})
+        f = world_schema.view_spec("orbit", {"position": [0, 0, 10], "free": True})
         self.assertTrue(f["free"])
-        self.assertFalse(protocol.view_spec("top", {"position": [0, 0, 10]})["free"])
+        self.assertFalse(world_schema.view_spec("top", {"position": [0, 0, 10]})["free"])
         with self.assertRaisesRegex(ValueError, "free is for a fixed view"):
-            protocol.view_spec("x", {"follow": "r1", "free": True})
+            world_schema.view_spec("x", {"follow": "r1", "free": True})
         with self.assertRaisesRegex(ValueError, "free must be true or false"):
-            protocol.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
-        move = protocol.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
+            world_schema.view_spec("x", {"position": [0, 0, 1], "free": "yes"})
+        move = world_schema.view_move(f, "orbit", {"position": [1, 2, 3], "look_at": [0, 0, 0]})
         self.assertEqual(move, {"position": [1.0, 2.0, 3.0], "look_at": [0.0, 0.0, 0.0]})
-        self.assertIsNone(protocol.view_move(f, "orbit", {"reset": True}))
+        self.assertIsNone(world_schema.view_move(f, "orbit", {"reset": True}))
         with self.assertRaisesRegex(ValueError, "not free"):
-            protocol.view_move(protocol.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
+            world_schema.view_move(world_schema.view_spec("top", {"position": [0, 0, 10]}), "top", {"reset": True})
         with self.assertRaisesRegex(ValueError, "no view"):
-            protocol.view_move(None, "gone", {"reset": True})
+            world_schema.view_move(None, "gone", {"reset": True})
 
     def test_in_the_world(self):
-        w = protocol.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
+        w = world_schema.world_spec({"fw_world": 1, "views": {"top": {"position": [0, 0, 9]}}})
         self.assertEqual(w["views"]["top"]["position"], [0.0, 0.0, 9.0])
-        self.assertEqual(protocol.world_spec({"fw_world": 1})["views"], {})
+        self.assertEqual(world_schema.world_spec({"fw_world": 1})["views"], {})
         with self.assertRaisesRegex(ValueError, "views: a map of names"):
-            protocol.world_spec({"fw_world": 1, "views": {"Top": {"position": [0, 0, 9]}}})
+            world_schema.world_spec({"fw_world": 1, "views": {"Top": {"position": [0, 0, 9]}}})
 
 
 class Pose(unittest.TestCase):
     def follow(self, mode, **kw):
-        return protocol.view_spec("x", {"follow": "r1", "mode": mode, **kw})
+        return world_schema.view_spec("x", {"follow": "r1", "mode": mode, **kw})
 
     def test_fixed(self):
-        eye, target, up, _ = v.view_pose(protocol.view_spec("x", {"position": [1, 2, 3], "look_at": [4, 5, 6]}))
+        eye, target, up, _ = v.view_pose(world_schema.view_spec("x", {"position": [1, 2, 3], "look_at": [4, 5, 6]}))
         np.testing.assert_allclose([eye, target, up], [[1, 2, 3], [4, 5, 6], [0, 0, 1]])
 
     def test_yaw_follows_the_heading_and_stays_level(self):
         # a robot at (10, 0, 0) heading +y (90 deg), pitched 30 deg nose down
-        q = v.km.quat_mul(quat_z(90), quat_axis([0, 1, 0], 30))
+        q = km.quat_mul(quat_z(90), quat_axis([0, 1, 0], 30))
         eye, target, up, fwd = v.view_pose(self.follow("yaw", offset=[-3, 0, 1.5]), ([10, 0, 0], q))
         np.testing.assert_allclose(eye, [10, -3, 1.5], atol=1e-9)  # behind it (-y), level
         np.testing.assert_allclose(target, [10, 0, 0], atol=1e-9)
@@ -114,7 +116,7 @@ class Pose(unittest.TestCase):
         np.testing.assert_allclose(target, [2, 1, 1])
         # looking straight down along a forward that is the line of sight too
         eye, target, up = v.safe_look([0, 0, 10], [0, 0, 0], [0, 0, 1], [0, 0, -1])
-        self.assertGreater(np.linalg.norm(v.km.cross(target - eye, up)), 0.5)
+        self.assertGreater(np.linalg.norm(km.cross(target - eye, up)), 0.5)
 
 
 class Smoothing(unittest.TestCase):
@@ -231,11 +233,210 @@ class Rules(unittest.TestCase):
         self.assertEqual((p.fps, p.ceiling), (40.0, None))
         self.assertEqual(p.update(1.0, 1.0, quantum=20.0), 60.0)
 
-    def test_turbo(self):
-        t = v.turbo()
-        self.assertEqual(t.shape, (256, 3))
-        self.assertGreater(t[25, 2], t[25, 0])  # near: blue
-        self.assertGreater(t[-25, 0], t[-25, 2])  # far: red
+
+class Opened(unittest.TestCase):
+    """The views of a world: every render a view asks the backend for is in `renders`, every frame shown in `shown`."""
+
+    VIEWS = {
+        "overview": {"position": [-4, -4, 3], "look_at": [0, 0, 0.5]},
+        "orbit": {"position": [5, 0, 2], "free": True},
+        "chase": {"follow": "r1", "mode": "yaw", "offset": [-2, 0, 1], "look_at": [0, 0, 0]},
+    }
+    paused = True
+
+    def setUp(self):
+        objects = {"wall": {"box": [0.2, 2.0, 1.0], "position": [2.0, 0.0, 0.5]}}
+        ir = harness.world(views=self.VIEWS, objects=objects)
+        self.srv, self.ros = harness.start(ir, paused=self.paused)
+        self.addCleanup(self.srv.close)
+        self.views = self.srv.views
+        self.renders, self.shown = [], []
+        render = self.srv.backend.render_view
+
+        def recorded(spec, width, height, t_ns):
+            self.renders.append((spec, width, height))
+            return render(spec, width, height, t_ns)
+
+        self.srv.backend.render_view = recorded  # type: ignore[method-assign]
+
+    def open(self, name, *size):
+        """Open it, its frames kept instead of encoded from then on; (the reply, the view)."""
+        reply, view = self.views.open_view(name, *size), self.views.open[name]
+        view.server.push_rgb = lambda rgb, sync=False: self.shown.append(rgb)
+        self.renders.clear()
+        return reply, view
+
+
+class Opening(Opened):
+    def test_a_view_of_world_yaml(self):
+        reply = self.srv.handle({"cmd": "open_view", "name": "overview", "width": 640, "height": 360})
+        self.assertEqual((reply["kind"], reply["transport"]), ("view", "mjpeg_http"))
+        self.assertEqual((reply["width"], reply["height"]), (640, 360))
+        self.assertEqual(
+            reply["camera"], {"free": False, "position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
+        )
+        self.assertEqual(self.views.open_view("overview", 640, 360)["port"], reply["port"], "the same one")
+        larger = self.views.open_view("overview", 1280, 720)
+        self.assertEqual((larger["width"], larger["height"], len(self.views.open)), (1280, 720, 1))
+        self.srv.handle({"cmd": "close_view", "name": "overview"})
+        self.assertEqual(self.views.open, {})
+        self.assertEqual(self.srv.events[-1], {"event": "view", "name": "overview", "open": False, "why": "closed"})
+
+    def test_a_robots_camera(self):
+        reply = self.views.open_view("r1/front")
+        self.assertEqual((reply["kind"], reply["width"], reply["height"]), ("camera", 64, 48))
+        spec, w, h = self.renders[-1]
+        self.assertEqual((w, h, spec["follow"], spec["link"], spec["mode"]), (64, 48, "r1", "cam_link", "full"))
+
+    def test_what_is_not_there_is_refused(self):
+        for name, says in (("nowhere", "no view"), ("r1/lidar", "no camera"), ("r9/front", "r9")):
+            with self.assertRaisesRegex(ValueError, says):
+                self.views.open_view(name)
+
+    def test_a_view_that_follows_a_link_the_robot_has_not_says_so_once(self):
+        s = self.srv
+        s.backend.link_pose = lambda ns, link=None: None if link == "mast" else (np.zeros(3), quat_z(0))
+        s.handle({"cmd": "set_views", "views": {"up": {"follow": "r1", "link": "mast"}, "chase": {"follow": "r1"}}})
+        for name in ("up", "chase"):
+            s.handle({"cmd": "open_view", "name": name})
+        for _ in range(20):
+            s.step()
+        said = [text for text in s.logs(level="warn") if "mast" in text]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("r1", said[0])
+
+    def test_only_so_many_at_once(self):
+        self.views.set_specs({f"v{i}": world_schema.view_spec("v", {"position": [0, i, 1]}) for i in range(9)})
+        for i in range(v.VIEW_PORTS):
+            self.views.open_view(f"v{i}", 32, 32)
+        with self.assertRaisesRegex(ValueError, "8 views are open already"):
+            self.views.open_view("v8", 32, 32)
+
+    def test_one_nobody_watches_is_closed(self):
+        watched, left = self.views.open_view("overview", 32, 32), self.views.open_view("orbit", 32, 32)
+        with urllib.request.urlopen(watched["url"], timeout=5) as resp:
+            resp.readline()
+            urllib.request.urlopen(left["url"], timeout=5).close()
+            end = time.monotonic() + 5
+            while self.views.open["orbit"].watched() and time.monotonic() < end:
+                time.sleep(0.01)
+            now = time.monotonic()
+            self.views.drop_unwatched(now + v.ORPHAN_S / 2)
+            self.assertEqual(set(self.views.open), {"overview", "orbit"})
+            self.views.drop_unwatched(now + v.ORPHAN_S + 1)
+            self.assertEqual(set(self.views.open), {"overview"})
+
+    def test_a_camera_whose_robot_is_removed_closes_and_a_view_that_follows_it_stays(self):
+        self.open("r1/front")
+        self.open("chase", 64, 48)
+        self.views.tick(time.monotonic())
+        self.srv.handle({"cmd": "remove_instance", "ns": "r1"})
+        self.views.tick(time.monotonic())
+        self.assertEqual(set(self.views.open), {"chase"})
+        self.assertEqual(self.shown, [], "nothing to follow, nothing to show")
+
+
+class Paused(Opened):
+    def test_only_what_changed_is_rendered(self):
+        _, view = self.open("overview", 64, 48)
+        for i in range(5):
+            self.views.tick(view.shown + 10 + i)
+        self.assertEqual(self.renders, [])
+        self.srv.handle({"cmd": "status"})
+        self.assertFalse(view.dirty)
+        self.srv.handle({"cmd": "update_object_pose", "name": "wall", "position": [3, 0, 0.5]})
+        for i in range(5):
+            self.views.tick(view.shown + 1 + i)
+        self.assertEqual(len(self.renders), 1)
+
+    def test_a_free_view_follows_the_mouse(self):
+        _, view = self.open("orbit", 64, 48)
+        moved = self.srv.handle({"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]})
+        self.assertEqual(moved["position"], [0.0, 5.0, 2.0])
+        self.assertEqual(self.views.specs["orbit"]["position"], [5.0, 0.0, 2.0], "world.yaml's stays")
+        self.views.tick(view.moved + v.DRAG_EVERY_S)
+        self.assertEqual(len(self.renders), 1)
+        spec = self.renders[0][0]
+        self.assertEqual((spec["position"], spec["look_at"]), ([0.0, 5.0, 2.0], [0.0, 0.0, 1.0]))
+        self.views.tick(view.moved + v.DRAG_EVERY_S + 1.0)
+        self.assertEqual(len(self.renders), 1)  # it does not move any more
+
+    def test_where_the_mouse_moved_it_is_kept_until_world_yaml_changes_it(self):
+        self.open("orbit", 64, 48)
+        move = {"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]}
+        self.srv.handle(move)
+        self.srv.handle({"cmd": "close_view", "name": "orbit"})
+        self.assertEqual(self.views.open_view("orbit", 64, 48)["camera"]["position"], [0.0, 5.0, 2.0])
+        changed = {**self.VIEWS, "orbit": {"position": [5, 0, 3], "free": True}}
+        reply = self.srv.handle({"cmd": "set_views", "views": changed})
+        self.assertEqual(reply["cameras"]["orbit"]["position"], [5.0, 0.0, 3.0])
+        self.srv.handle(move)
+        self.srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})
+        self.assertEqual(self.views.spec("orbit")["position"], [5.0, 0.0, 3.0])
+        with self.assertRaisesRegex(ValueError, "not free"):
+            self.srv.handle({**move, "name": "overview"})
+        self.srv.handle({"cmd": "set_views", "views": {}})
+        self.assertEqual(self.views.open, {}, "gone from world.yaml: closed")
+
+
+class Running(Opened):
+    paused = False
+
+    def step(self, n=1, wall_s=0.0):
+        """n steps, the views looked at after each, `wall_s` apart."""
+        for _ in range(n):
+            self.srv.step()
+            self.now = getattr(self, "now", time.monotonic()) + wall_s
+            self.views.tick(self.now)
+
+    def test_a_camera_view_shows_the_very_images_its_sensor_takes(self):
+        _, view = self.open("r1/front")
+        self.step(100)  # one simulated second
+        rate = self.srv.scene.instance("r1").sensor("front")["rate"]
+        self.assertEqual((len(self.shown), len(self.renders)), (rate, rate))
+        self.assertEqual(self.views.take_stats(1.0)["r1/front"]["sim_hz"], rate)
+        self.assertEqual(view.shot, self.ros.msgs("/r1/front")[-1].header.stamp.nanosec % 10**9 or 10**9)
+
+    def test_a_spectator_rides_on_the_cameras_grid(self):
+        self.open("overview", 64, 48)
+        grid = self.srv.render_grid
+        self.views.pacer.fps = 2 * grid
+        self.step(100)
+        self.assertEqual(len(self.shown), 1 + 2 * grid)  # the first at once, then each slot of the grid
+
+    def test_a_smoothed_view_moves_a_part_of_the_way(self):
+        self.srv.handle({"cmd": "set_views", "views": {"chase": {**self.VIEWS["chase"], "smooth": 1.0}}})
+        self.open("chase", 64, 48)
+        self.srv.backend.set_command("r1", "base", ((1.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        self.step(100)
+        x = self.renders[-1][0]["position"][0]
+        self.assertAlmostEqual(x, -2 + math.exp(-1), delta=0.05)  # behind a robot that has come 1 m
+
+    def test_the_views_give_way_when_the_world_is_slow(self):
+        self.views.pace(0.5, 1.0)
+        self.assertEqual(self.views.pacer.fps, v.FPS_START, "no spectator is open: nothing to give way")
+        self.open("overview", 64, 48)
+        for _ in range(10):
+            self.views.pace(0.5, 1.0)
+        self.assertEqual(self.views.pacer.fps, v.FPS_MIN)
+        for _ in range(300):
+            self.views.pace(1.0, 1.0)
+        self.assertEqual(self.views.pacer.fps, v.FPS_MAX)
+
+
+class WaitingInLockstep(Opened):
+    paused = False
+
+    def test_a_scene_that_did_not_change_is_not_rendered_again(self):
+        self.ros.nodes = {"/fw/ctl"}
+        self.ros.hello("lockstep")
+        _, view = self.open("overview", 64, 48)
+        for i in range(20):
+            self.views.tick(view.shown + 1 + i / 10)
+        self.assertEqual(self.renders, [])
+        self.srv.step()
+        self.views.tick(view.shown + 1)
+        self.assertEqual(len(self.renders), 1)
 
 
 if __name__ == "__main__":

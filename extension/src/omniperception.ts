@@ -6,8 +6,8 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { LIVOX_PATTERNS } from "./shared/constants";
-import { Robot } from "./shared/types";
+import { type LIVOX_PATTERNS } from "./shared/constants";
+import { type Robot } from "./shared/types";
 
 export const OMNIPERCEPTION_REPO = "https://github.com/aCodeDog/OmniPerception";
 export const OMNIPERCEPTION_COMMIT = "a1059ae3ffb91ebea2854f8633a28027a0477d1c";

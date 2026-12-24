@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""A world that runs, used at random as a person does with the extension: views opened, moved and closed, robots and
+objects placed, changed and removed, pause, resume, reset.
+
+    python3 tests/check_session.py [--port 47812] [--seconds 30] [--seed 1]
+
+It keeps a list of what is in the world, and so knows what the world must do and what it must refuse. It expects those
+answers, the same list in the world's status, and a world that still steps at the end. tests/test_sessions.py asks this
+of the server without an engine; this is for what an engine does with edits in any order.
+Exit status 0 when everything holds.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import os
+import random
+import sys
+import time
+from typing import Any
+
+sys.path.insert(0, os.path.dirname(__file__))
+from world_ctl import request
+
+VIEWS = {
+    "top": {"position": [0, 0, 9], "look_at": [0, 0, 0], "free": True},
+    "chase": {"follow": "r1", "offset": [-2, 0, 1], "smooth": 0.2},
+    "lost": {"follow": "nobody"},
+}
+
+
+class Session:
+    def __init__(self, port: int, seed: int, robot_yaml: str):
+        self.port, self.random, self.robot_yaml = port, random.Random(seed), robot_yaml
+        self.views = dict(VIEWS)
+        self.ask("set_views", views=self.views)
+        status = self.ask("status")
+        self.paused = status["paused"]
+        self.objects = set(status["objects"])
+        self.robots = {i["ns"] for i in status["instances"]}
+
+    def ask(self, cmd: str, **fields: Any) -> dict[str, Any]:
+        return request(self.port, cmd, **fields)
+
+    def next(self) -> tuple[str, dict[str, Any], bool | None]:
+        """A command, its fields, and whether the world must do it; None: it may refuse it."""
+        pick = self.random.choice
+        at = [round(self.random.uniform(-4, 4), 2) for _ in range(2)]
+        name, ns, height = pick(["b1", "b2"]), pick(["r1", "r2"]), round(self.random.uniform(0.3, 2), 2)
+        box = {"box": [0.4, 0.4, 0.4], "position": [*at, height], "static": pick([True, False])}
+        view = pick([*VIEWS, "r1/no_such", *self.cameras()])
+        known, there = name in self.objects, ns in self.robots
+        views = pick([VIEWS, {n: v for n, v in VIEWS.items() if n != "chase"}])
+        return pick(
+            [
+                *3 * [("open_view", {"name": view, "width": 640, "height": 360}, self.shows(view))],
+                *2 * [("close_view", {"name": view}, True)],
+                ("move_view", {"name": "top", "position": [*at, 5], "look_at": [0, 0, 0]}, True),
+                ("set_views", {"views": views}, True),
+                *2 * [("pause", {}, True)],
+                *3 * [("resume", {}, True)],
+                ("reset", {}, True),
+                *2 * [("upsert_object", {"name": name, "spec": box}, self.paused)],
+                ("update_object_pose", {"name": name, "position": [*at, height], "yaw": 1.0}, self.paused and known),
+                ("remove_object", {"name": name}, self.paused and known),
+                (
+                    "add_instance",
+                    {"ns": ns, "robot_yaml": self.robot_yaml, "position": [*at, 0]},
+                    self.paused and not there,
+                ),
+                ("remove_instance", {"ns": ns}, self.paused and there),
+            ]
+        )
+
+    def cameras(self) -> list[str]:
+        """Of the robots, as a viewer lists them."""
+        return [f"{i['ns']}/{camera}" for i in self.ask("status")["instances"] for camera in i["cameras"]]
+
+    def shows(self, view: str) -> bool | None:
+        if view == "r1/no_such":
+            return False
+        return True if "/" in view or view in self.views else None  # one that is open can be opened again
+
+    def done(self, cmd: str, fields: dict[str, Any]) -> None:
+        if cmd in ("pause", "resume"):
+            self.paused = cmd == "pause"
+        elif cmd == "set_views":
+            self.views = fields["views"]
+        elif cmd == "upsert_object":
+            self.objects.add(fields["name"])
+        elif cmd == "remove_object":
+            self.objects.discard(fields["name"])
+        elif cmd == "add_instance":
+            self.robots.add(fields["ns"])
+        elif cmd == "remove_instance":
+            self.robots.discard(fields["ns"])
+
+    def differs(self) -> str:
+        """How what the world says is in it differs from the list, which goes on from there; empty: it does not."""
+        status = self.ask("status")
+        says = (status["paused"], set(status["objects"]), {i["ns"] for i in status["instances"]})
+        expected = (self.paused, self.objects, self.robots)
+        self.paused, self.objects, self.robots = says
+        return "" if says == expected else f"paused, objects and robots are {says}, not {expected}"
+
+
+def main() -> int:
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=47812)
+    p.add_argument("--seconds", type=float, default=30.0)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--robot-yaml", default="/robots/rover/robot.yaml")
+    a = p.parse_args()
+
+    session = Session(a.port, a.seed, a.robot_yaml)
+    counts: collections.Counter[str] = collections.Counter()
+    slowest = (0.0, "")
+    fails = 0
+    end = time.monotonic() + a.seconds
+    while time.monotonic() < end:
+        cmd, fields, expected = session.next()
+        t0 = time.monotonic()
+        reply = session.ask(cmd, **fields)
+        slowest = max(slowest, (time.monotonic() - t0, cmd))
+        counts["done" if reply["ok"] else "refused"] += 1
+        if reply["ok"]:
+            session.done(cmd, fields)
+        wrong = "" if expected in (None, reply["ok"]) else f"answered {reply.get('error', 'ok')!r}"
+        wrong = wrong or session.differs()
+        if wrong:
+            print(f"FAIL {cmd} {fields}: {wrong}")
+            fails += 1
+        time.sleep(session.random.choice([0, 0, 0.01, 0.05, 0.2]))
+
+    before = session.ask("resume")["k"]
+    time.sleep(1.0)
+    steps = session.ask("status")["k"] - before
+    if steps <= 0:
+        print("FAIL the world does not step any more")
+        fails += 1
+    print(
+        f"{'FAIL' if fails else 'ok  '} seed {a.seed}: {counts['done']} commands done, {counts['refused']} refused, "
+        f"{fails} wrong; the slowest took {slowest[0]:.2f} s ({slowest[1]}); {steps} steps in the second after them"
+    )
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

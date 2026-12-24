@@ -1,0 +1,169 @@
+"""One robot's data topics on ROS 2: its sensors and truth out, its commands in, and how many of each this epoch."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+from .. import protocol, robot_schema
+from ..common import WarnOnceMixin
+from . import ros_msgs
+from .robot_messages import Reading, RobotMessages
+from .scene import Instance
+
+
+class Commands(WarnOnceMixin):
+    """fw's commands to one robot. `tell(actuator, payload)` passes each on as PhysicsEngine.set_command takes it: a
+    command holds until the next (sim-protocol.md, message conventions), so holding is the simulator's."""
+
+    def __init__(
+        self, inst: Instance, ros: Any, tell: Callable[[str, Any], None], log: Callable[[str, str], None]
+    ) -> None:
+        self.inst, self.ros, self.tell, self.log = inst, ros, tell, log
+        self.warned = set()
+        self.received: dict[str, int] = {}
+        self._subs = []
+        for name, e in inst.robot["actuators"].items():
+            if e["kind"] == "custom":
+                continue
+            topic = protocol.actuator_topic(inst.ns, name)
+            self._subs.append(
+                ros.subscription(
+                    robot_schema.actuator_type(e),
+                    topic,
+                    lambda m, name=name, topic=topic: self.on_message(name, topic, m),
+                )
+            )
+
+    def on_message(self, name: str, topic: str, m: Any) -> None:
+        self.received[topic] = self.received.get(topic, 0) + 1
+        if name not in self.inst.actuators:
+            return
+        e = self.inst.actuator(name)
+        payload = ros_msgs.command_payload(e["kind"], m)
+        if e["kind"] == "base_twist":
+            if not all(math.isfinite(x) for v in payload for x in v):
+                self.warn_once(name, f"{self.inst.ns}/{name}: a command that is not finite ({payload}); ignored")
+                return
+        else:
+            for joint, value in list(payload.items()):
+                if joint not in e["joints"]:
+                    self.warn_once(
+                        (name, joint),
+                        f"{self.inst.ns}/{name}: joint '{joint}' is not one of {e['joints']}; ignored",
+                    )
+                    del payload[joint]
+                elif not math.isfinite(value):
+                    self.warn_once(name, f"{self.inst.ns}/{name}: {joint} is told {value}; ignored")
+                    del payload[joint]
+        if payload:
+            self.tell(name, payload)
+
+    def reset(self) -> None:
+        self.received.clear()
+
+    def close(self) -> None:
+        for sub in self._subs:
+            self.ros.destroy_subscription(sub)
+        self._subs = []
+
+
+class Publishers:
+    """The publishers of one robot's built sensors and truth. The proprioceptive ones (robot_messages.KINDS) publish
+    here; a camera's, depth's or lidar's messages are made where their data is: send_image, send_scan."""
+
+    def __init__(self, inst: Instance, ros: Any, geo_origin: tuple[float, float, float]) -> None:
+        self.inst, self.ros = inst, ros
+        self.messages = RobotMessages(inst, geo_origin)
+        self.sent: dict[str, int] = {}
+        self._pubs: dict[str, Any] = {}  # by topic
+        self._due: list[tuple[str, str, float | None]] = []  # proprioceptive sensors: (name, topic, rate)
+        self._truth: list[tuple[str, str]] = []  # (link, topic)
+        self.sync()
+
+    def sync(self) -> None:
+        """Publish what the instance has built now: the same topics keep their publishers."""
+        ns, wanted = self.inst.ns, {}
+        self._due, self._truth = [], []
+        for name in self.inst.sensors:
+            e = self.inst.sensor(name)
+            topic = protocol.sensor_topic(ns, name)
+            wanted[topic] = robot_schema.sensor_type(e)
+            if e["kind"] in ("camera", "depth"):
+                wanted[f"{topic}/camera_info"] = "sensor_msgs/msg/CameraInfo"
+            elif e["kind"] != "lidar":
+                self._due.append((name, topic, e.get("rate")))
+        for link in self.inst.truth:
+            topic = protocol.truth_topic(ns, link)
+            wanted[topic] = "nav_msgs/msg/Odometry"
+            self._truth.append((link, topic))
+        for topic in [t for t in self._pubs if t not in wanted]:
+            self.ros.destroy_publisher(self._pubs.pop(topic))
+        for topic, type_name in wanted.items():
+            if topic not in self._pubs:
+                self._pubs[topic] = self.ros.publisher(type_name, topic)
+
+    def publish(self, k: int, dt: float, stamp: Any, robot: Reading) -> None:
+        """The proprioceptive sensors due at step k, and the truth, which is due at every step."""
+        for name, topic, rate in self._due:
+            if protocol.due(rate, k, dt):
+                self.send(topic, self.messages.sensor(name, stamp, robot))
+        for link, topic in self._truth:
+            self.send(topic, self.messages.truth(link, stamp, robot))
+
+    def send(self, topic: str, m: Any) -> None:
+        self._pubs[topic].publish(m)
+        self.sent[topic] = self.sent.get(topic, 0) + 1
+
+    def send_image(self, name: str, info: Any, image: Any) -> None:
+        """A camera's or depth's CameraInfo and Image: a topic each, so each is counted."""
+        topic = protocol.sensor_topic(self.inst.ns, name)
+        self.send(f"{topic}/camera_info", info)
+        self.send(topic, image)
+
+    def send_scan(self, name: str, m: Any) -> None:
+        self.send(protocol.sensor_topic(self.inst.ns, name), m)
+
+    def unmatched(self, subscribed: dict[str, int]) -> list[str]:
+        """The topics whose publisher DDS has not yet matched with every subscription there is: as many as `subscribed`
+        says, and as many as the ROS graph shows. What it sends before is lost to them."""
+        out: list[str] = []
+        for topic, pub in self._pubs.items():
+            want, have = max(subscribed.get(topic, 0), self.ros.count_subscribers(topic)), pub.get_subscription_count()
+            if have < want:
+                out.append(f"{topic}: {have} of {want} subscription(s) matched")
+        return out
+
+    def reset(self) -> None:
+        self.sent.clear()
+        self.messages.reset()
+
+    def close(self) -> None:
+        for pub in self._pubs.values():
+            self.ros.destroy_publisher(pub)
+        self._pubs, self._due, self._truth = {}, [], []
+
+
+class RobotTopics:
+    """All the topics of one robot."""
+
+    def __init__(
+        self,
+        inst: Instance,
+        ros: Any,
+        geo_origin: tuple[float, float, float],
+        tell: Callable[[str, Any], None],
+        log: Callable[[str, str], None],
+    ) -> None:
+        self.inst = inst
+        self.pubs = Publishers(inst, ros, geo_origin)
+        self.commands = Commands(inst, ros, tell, log)
+
+    def reset(self) -> None:
+        self.pubs.reset()
+        self.commands.reset()
+
+    def close(self) -> None:
+        self.pubs.close()
+        self.commands.close()

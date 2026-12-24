@@ -6,22 +6,23 @@
 // world.yaml made; a root others cannot enter is opened to them, a root that is not there is made; an unreadable robot is refused; root/rover imported while the world is stopped (written to world.yaml,
 // placed when it starts); start (a GPU crash at boot starts it once more; the root read-only at /robots, the world's
 // folder read-only at /scene, the container labelled with it, /tmp/fw_sim the world's own); an import while the world
-// runs is refused until it is paused (a PauseProblem); root/rover_c as r2, paused, built after the resume; Reload
+// runs pauses it, with a warning: root/rover_c as r2, built after the resume; Reload
 // places an edit of robot.yaml (paused); a folder in the root not named as its robot, a folder outside the root, a
 // second checkout of rover are refused; the root changed while the world runs: refused until a restart; a box written
 // into world.yaml while paused is placed, and taken out again; a world.yaml robot the root does not have stops a Start;
 // stop, start (world.yaml's robots placed again where they stand in it); reset; remove both; another folder's world
-// running is not attached to; the list remembered before world.yaml is moved into it; the views (world.yaml's, a
+// running is not attached to; the views (world.yaml's, a
 // robot's camera, one added while the world runs) stream over RTSP and close. Not here: the dialogs, the panels.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Memento } from "./vscode_stub";
+import { isDeepStrictEqual } from "node:util";
 import { Robots } from "../src/robots";
-import { WorldController, WorldProblem } from "../src/world_controller";
-import { RootProblem } from "../src/docker";
-import { defaultWorldText, loadWorld, setEntry, WORLD_FILE } from "../src/world_file";
-import { AccessUnit, RtspClient } from "../src/rtsp";
+import { type AccessUnit, RtspClient } from "../src/rtsp";
+import { WORLD_FILE } from "../src/shared/constants";
+import { RootProblem, WorldProblem } from "../src/shared/errors";
+import { WorldController } from "../src/world_controller";
+import { defaultWorldText, loadWorld, setEntry } from "../src/world/io";
 
 const out = {
   appendLine: (s: string) => {
@@ -48,8 +49,7 @@ async function main() {
   fs.chmodSync(scratch, 0o755);
   let folders: string[] = []; // the window's folders
   const ctl = new WorldController(path.join(repo, "extension", "dist", "world"), out as never, () => folders);
-  const memento = new Memento();
-  const robots = new Robots(ctl, memento as never);
+  const robots = new Robots(ctl);
   const name = ctl.state.config.containerName;
   if (name === "fw_sim_world") throw new Error("refusing to run against the user's container (fw_sim_world)");
   const root = path.join(scratch, "robots"),
@@ -192,7 +192,7 @@ async function main() {
     );
 
     const warnings: string[] = [];
-    const robotsWithWarn = new Robots(ctl, memento as never, (msg) => {
+    const robotsWithWarn = new Robots(ctl, (msg) => {
       warnings.push(msg);
     });
     await robotsWithWarn.add(path.join(root, "rover_c"), "r2");
@@ -252,7 +252,7 @@ async function main() {
     setEntry(worldFile, "objects", "wall", { box: [0.2, 4, 2], position: [3, 0, 1] });
     const placed = await robots.apply();
     check(
-      JSON.stringify((await status()).objects.wall) === JSON.stringify({ box: [0.2, 4, 2], position: [3, 0, 1] }),
+      isDeepStrictEqual((await status()).objects.wall, { box: [0.2, 4, 2], position: [3, 0, 1] }),
       `a box written into world.yaml while paused is placed: ${placed}`,
     );
     setEntry(worldFile, "objects", "wall", undefined);
@@ -350,19 +350,6 @@ async function main() {
       `another folder's window does not attach to this world: ${otherCtl.state.phase}: ${otherCtl.state.detail}`,
     );
     otherCtl.dispose();
-
-    await memento.update("fwSim.robots", [
-      { folder: rover, ns: "r7" },
-      { folder: path.join(outside, "rover_o"), ns: "r8" },
-    ]);
-    const legacy = await robots.adoptLegacy();
-    check(
-      !!loadWorld(worldFile).robots.r7 &&
-        !loadWorld(worldFile).robots.r8 &&
-        memento.get("fwSim.robots") === undefined &&
-        /r8 .*not added/.test(legacy.join(" ")),
-      `the robots remembered before world.yaml are moved into it (outside the root: reported): ${legacy}`,
-    );
   } finally {
     await ctl.stop().catch(() => undefined);
     await ctl.docker.run(["rm", "-f", name]);

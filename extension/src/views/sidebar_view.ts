@@ -10,18 +10,16 @@
 
 import * as vscode from "vscode";
 import { errorMessage } from "../shared/format";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 import {
   buildSectionSpecs,
   count,
-  Note,
-  NoteLevel,
-  SectionKey,
-  SectionProvider,
-  SectionSpec,
+  type Note,
+  type NoteLevel,
+  type SectionKey,
+  type SectionProvider,
+  type SectionSpec,
 } from "./sidebar_sections";
-
-export type { Note, NoteLevel, SectionKey };
 
 /** What a section shows now, worked out once per change of its provider. */
 interface Content {
@@ -92,7 +90,7 @@ export class SidebarView implements vscode.TreeDataProvider<vscode.TreeItem>, vs
     for (const section of dirty) {
       const was = this.content.get(section);
       const now = this.compute(section);
-      if (was && now.signature === was.signature) continue;
+      if (now.signature === was?.signature) continue;
       this.content.set(section, now);
       this.paint(section);
       changed.push(section);

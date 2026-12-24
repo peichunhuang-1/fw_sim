@@ -3,7 +3,7 @@
 
 import * as vscode from "vscode";
 import { missingText } from "../world_client";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 class LaunchItem extends BaseTreeItem<LaunchItem> {}

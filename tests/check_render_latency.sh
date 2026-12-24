@@ -12,7 +12,7 @@
 # (--render-dt 0.002); and with a view open (FW_SIM_LATENCY_VIEW=1: a view following r1, received by
 # tests/rtsp_client.py, renders between the camera's renders on wall time). A camera's annotator holds the latest frame
 # the renderer finished, which with renders close together is not the last render's: an image must still be stamped
-# with its own frame's step (perception.Camera's ReferenceTime; plan 2026-11-28-plan-viewer-and-world-folder.md, V2).
+# with its own frame's step (the ReferenceTime of backends/isaac/cameras.py).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ $# -eq 0 ] && [ -z "${FW_SIM_LATENCY_ONE:-}" ]; then

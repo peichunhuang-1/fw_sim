@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from .. import protocol
+from .. import world_schema
 from . import preview, worldc
 
 
@@ -17,7 +17,7 @@ def check(
     robots_root: str | None = None,
 ) -> dict[str, Any]:
     """world.yaml as the extension reads it (schema, layout, assets, files, robots) and lints it (overlaps, walls,
-    spawn points, floating or sunk objects), then the WorldIR as the world server checks it (protocol.world_spec)."""
+    spawn points, floating or sunk objects), then the WorldIR as the world server checks it (world_schema.world_spec)."""
     f = str(Path(world_yaml).resolve())
     res = worldc.run("check", f, assets_root=assets_root, robots_root=robots_root, backend=backend)
     if res.get("errors") and any(e.get("code") in ("schema", "layout") for e in res["errors"]):
@@ -25,7 +25,7 @@ def check(
     try:
         ir = worldc.run("wire", f, assets_root=assets_root, robots_root=robots_root, backend=backend)
         ir.pop("_sources", None)
-        protocol.world_spec(ir)
+        world_schema.world_spec(ir)
     except (ValueError, worldc.WorldcError) as e:
         res.setdefault("errors", []).append(
             {"severity": "error", "code": "world_server", "message": f"the world server refuses it: {e}", "objects": []}

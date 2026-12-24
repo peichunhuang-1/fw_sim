@@ -210,7 +210,7 @@ def guess_up(mesh: Mesh, info: SourceInfo) -> str:
     return "Y" if sy > 1.5 * sz and sy >= 0.5 * sx else "Z"
 
 
-def guess_unit(mesh: Mesh, info: SourceInfo, _up: str | None = None) -> tuple[float, str]:
+def guess_unit(mesh: Mesh, info: SourceInfo) -> tuple[float, str]:
     """Metres per unit, and why: the file's own, else a guess from its size (a model several hundred units tall is
     likely in cm or mm)."""
     if info.meters_per_unit:

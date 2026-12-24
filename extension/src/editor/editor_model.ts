@@ -1,35 +1,12 @@
 // World Editor snapshot assembly and comment-preserving YAML persistence (zero vscode dependencies).
-// History lives in editor_history.ts; geometry/layout/snapping helpers live in editor_geometry.ts.
+// Undo and redo are in editor_history.ts, geometry, rows and snapping in editor_geometry.ts.
 
-import * as fs from "node:fs";
-import { isMap, parseDocument, YAMLMap } from "yaml";
 import { listLibraries } from "../assets/store";
-import { WorldError } from "../shared/errors";
-import { Vec3, World, WorldObject } from "../shared/types";
-import { EditorAssetSummary, EditorProblem, EditorSnapshot } from "../shared/webview_protocol";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
+import { type EditorAssetSummary, type EditorProblem, type EditorSnapshot } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
-import { checkWorld, forYaml } from "../world_file";
-import { DEFAULT_OBJECT_BBOX, estimateObjectBBox, expandWorldPieces } from "./editor_geometry";
-import { EditorSceneState } from "./editor_history";
-
-export {
-  arrangeObjects,
-  arrayObject,
-  createPaletteObject,
-  DEFAULT_OBJECT_BBOX,
-  estimateObjectBBox,
-  expandWorldPieces,
-  flattenPieces,
-  nextUniqueName,
-  roundNum,
-  snapToWall,
-  snapValue,
-  wallSegments,
-} from "./editor_geometry";
-export type { ArrangeOp, LayoutPiece, PrimitivePaletteKind, WallSegment } from "./editor_geometry";
-export { EditorHistory } from "./editor_history";
-export type { EditorSceneState } from "./editor_history";
-export type { EditorAssetSummary, EditorProblem, EditorSnapshot };
+import { changeSection, editWorldFile, forYaml, loadWorld } from "../world/io";
+import { DEFAULT_OBJECT_BBOX, type EditorSceneState, estimateObjectBBox, expandWorldPieces } from "./editor_geometry";
 
 /** Builds a serializable snapshot for the World Editor webview from World + installed libraries. */
 export function buildEditorSnapshot(
@@ -56,8 +33,8 @@ export function buildEditorSnapshot(
         category: a.manifest.category,
         scope: lib.scope,
         bbox,
-        static: a.manifest.static ?? true,
-        ...(a.manifest.placement ? { placement: a.manifest.placement } : {}),
+        static: a.manifest.static,
+        placement: a.manifest.placement,
       });
     }
   }
@@ -105,56 +82,17 @@ export function buildEditorSnapshot(
   };
 }
 
-/**
- * Atomically updates `objects` and `robots` in world.yaml while preserving comments and other keys.
- * Validates the resulting YAML with `checkWorld` before touching disk.
- */
-export function applySceneStateToWorldFile(file: string, next: EditorSceneState): World {
-  const doc = parseDocument(fs.readFileSync(file, "utf8"));
-  if (doc.errors.length) throw new WorldError(`${file}: ${doc.errors[0].message}`);
-
-  const syncMap = (key: "objects" | "robots" | "layout", entries: Record<string, unknown>) => {
-    let m = doc.get(key);
-    if (!isMap(m)) {
-      if (!Object.keys(entries).length) return; // nothing to write: leave an absent or empty section as it is
-      m = new YAMLMap();
-      doc.set(key, m);
-    }
-    const map = m as YAMLMap;
-    for (const item of [...map.items]) {
-      const k = String(item.key);
-      if (!(k in entries)) map.delete(k);
-    }
-    for (const [k, val] of Object.entries(entries)) {
-      const now = map.get(k, true) as { toJSON?: () => unknown } | undefined;
-      if (now && sameValue(now.toJSON?.() ?? now, val)) continue;
-      const node = doc.createNode(val as Record<string, unknown>);
-      node.flow = true;
-      map.set(k, node);
-    }
-  };
-
-  syncMap("objects", Object.fromEntries(Object.entries(next.objects).map(([k, o]) => [k, forYaml(o)])));
-  syncMap("robots", next.robots);
-  if (next.layout) syncMap("layout", next.layout);
-
-  const validated = checkWorld(doc.toJS(), file);
-  fs.writeFileSync(file, doc.toString({ lineWidth: 0 }));
-  return validated;
-}
-
-/** Deep equality of plain YAML values, key order aside. */
-function sameValue(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) {
-    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((x, i) => sameValue(x, b[i]));
-  }
-  if (a && b && typeof a === "object" && typeof b === "object") {
-    const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
-    const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
-    return (
-      ka.length === kb.length &&
-      ka.every((k) => sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
-    );
-  }
-  return a === b;
+/** Brings `objects`, `robots` and `layout` of world.yaml in line with `next`: what differs from `was` is written. */
+export function applySceneStateToWorldFile(
+  file: string,
+  next: EditorSceneState,
+  was: EditorSceneState = loadWorld(file),
+): World {
+  const written = (objects: World["objects"]) =>
+    Object.fromEntries(Object.entries(objects).map(([name, o]) => [name, forYaml(o)]));
+  return editWorldFile(file, (doc) => {
+    changeSection(doc, "objects", written(was.objects), written(next.objects));
+    changeSection(doc, "robots", was.robots, next.robots);
+    if (next.layout) changeSection(doc, "layout", was.layout ?? {}, next.layout);
+  });
 }

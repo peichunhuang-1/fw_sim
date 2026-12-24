@@ -267,13 +267,13 @@ def model_mesh(file: str) -> Mesh:
 
 def world_scene(ir: dict[str, Any], *, flagged: set[str] | None = None, labels: bool = True) -> tuple[Scene, list[str]]:
     """The world's objects (WorldIR: files resolved, groups nested) as a Scene; and what could not be drawn."""
-    from ..backends.base import flatten_objects, quat_wxyz_to_matrix
+    from ..backends.base import flatten_objects
+    from ..core.sensor_math import rotate_many
 
     flagged = flagged or set()
     s, problems = Scene(), []
     for name, o in flatten_objects(ir.get("objects") or {}):
-        q = o.get("_quat_wxyz") or [1.0, 0.0, 0.0, 0.0]
-        rot = quat_wxyz_to_matrix(q)
+        rot = rotate_many(o["quat"], np.eye(3)).T
         pos = np.asarray(o["position"], dtype=float)
         top = name.split("/")[0]
         flag = name in flagged or top in flagged

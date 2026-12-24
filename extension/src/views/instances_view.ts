@@ -2,9 +2,9 @@
 // its robot.yaml (resources arrive by stage, and fw can bind only what is built).
 
 import * as vscode from "vscode";
-import { Robots } from "../robots";
-import { InstanceSummary } from "../world_client";
-import { WorldController } from "../world_controller";
+import { type Robots } from "../robots";
+import { type InstanceSummary } from "../world_client";
+import { type WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 export class InstanceItem extends BaseTreeItem<InstanceItem> {

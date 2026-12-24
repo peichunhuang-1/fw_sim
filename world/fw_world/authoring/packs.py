@@ -49,14 +49,16 @@ def get_preset(name: str) -> dict[str, Any]:
     return p[name]
 
 
-preset = get_preset
+def _matches(rel: str, pattern: str) -> bool:
+    """fnmatch, but `**/` also stands for no folder at all: a file at the root."""
+    return fnmatch.fnmatch(rel, pattern) or fnmatch.fnmatch(f"/{rel}", pattern)
 
 
 def _files(root: Path, glob: str, exclude: list[str]) -> list[Path]:
     out = []
     for f in sorted(root.rglob("*")):
         rel = f.relative_to(root).as_posix()
-        if f.is_file() and fnmatch.fnmatch(rel, glob) and not any(fnmatch.fnmatch(rel, x) for x in exclude):
+        if f.is_file() and _matches(rel, glob) and not any(_matches(rel, x) for x in exclude):
             out.append(f)
     return out
 
@@ -113,8 +115,7 @@ def import_pack(
                 continue
             surface = s.get("surface_height")
             try:
-                r = importer.import_asset(
-                    f,
+                options = importer.ImportOptions(
                     library_dir=lib_dir,
                     asset_id=aid,
                     category=s.get("category", "general"),
@@ -130,7 +131,7 @@ def import_pack(
                     source={"url": p.get("url", ""), "file": f.name},
                     overwrite=True,
                 )
-                imported.append(r)
+                imported.append(importer.import_asset(f, options))
             except Exception as e:  # one bad file does not stop the kit
                 skipped.append({"file": f.name, "why": f"{type(e).__name__}: {e}"})
     return {"library": str(lib_dir), "imported": imported, "skipped": skipped}

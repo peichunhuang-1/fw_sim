@@ -1,7 +1,6 @@
 // Mutable interactive state, coordinate transforms, hit testing, and color helpers for the World Editor webview.
 
-import { snapValue } from "../../shared/format";
-import type { Vec3 } from "../../shared/types";
+import type { Vec3, WorldObject, WorldRobot } from "../../shared/types";
 import type { EditorSnapshot, SelectionRef } from "../../shared/webview_protocol";
 
 export interface Cam2d {
@@ -64,10 +63,6 @@ export const deg2rad = (d: number): number => (d * Math.PI) / 180;
 export const rad2deg = (r: number): number => (r * 180) / Math.PI;
 export const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
-export function snapCoord(v: number, step: number): number {
-  return snapValue(v, step);
-}
-
 export function colorCss(c: readonly number[] | undefined, fallback: string): string {
   if (!Array.isArray(c) || c.length < 3) return fallback;
   const r = Math.round(clamp(c[0], 0, 1) * 255);
@@ -98,6 +93,11 @@ export function hexToRgb(hex: string): [number, number, number] {
     Math.round((parseInt(h.slice(2, 4), 16) / 255) * 1000) / 1000,
     Math.round((parseInt(h.slice(4, 6), 16) / 255) * 1000) / 1000,
   ];
+}
+
+/** The object or robot a selection, a hit or a drag names. */
+export function entryOf(snap: EditorSnapshot | null, ref: SelectionRef): WorldObject | WorldRobot | undefined {
+  return ref.kind === "object" ? snap?.objects[ref.name] : snap?.robots[ref.name];
 }
 
 export function getObjBBox(st: EditorState, name: string): Vec3 {
@@ -139,7 +139,7 @@ export function hitTest2d(canvas: HTMLCanvasElement, st: EditorState, sx: number
   if (!snap) return null;
   // Rotation handle of currently selected item takes precedence
   if (st.selected) {
-    const entry = st.selected.kind === "object" ? snap.objects[st.selected.name] : snap.robots[st.selected.name];
+    const entry = entryOf(snap, st.selected);
     if (entry) {
       const bb: Vec3 = st.selected.kind === "object" ? getObjBBox(st, st.selected.name) : [0.6, 0.6, 0.4];
       const [hx, hy] = handlePos2d(canvas, st.cam2d, entry.position, entry.yaw ?? 0, Math.max(bb[0], bb[1]) * 0.5);

@@ -1,11 +1,11 @@
 // Runtime factory creating the SimulatorRuntime matching the configured backend.
 
 import { Docker } from "../docker";
-import { BackendKind } from "../shared/types";
+import { type BackendKind } from "../shared/types";
 import { DockerBackendRuntime, DockerIsaacRuntime } from "./docker_runtime";
 import { LocalProcessRuntime } from "./local_runtime";
 import { RemoteRuntime } from "./remote_runtime";
-import { SimulatorRuntime } from "./types";
+import { type SimulatorRuntime } from "./types";
 
 export const BACKEND_DESCRIPTORS: Record<BackendKind, { label: string; description: string }> = {
   isaac: { label: "Isaac Sim (Docker)", description: "NVIDIA Isaac Sim headless in Docker (GPU)" },

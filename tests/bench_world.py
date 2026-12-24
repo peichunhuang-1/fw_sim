@@ -19,7 +19,9 @@ import time
 
 
 def world_pid():
-    out = subprocess.run(["pgrep", "-f", "python3 -m fw_world.main"], capture_output=True, text=True).stdout.split()
+    out = subprocess.run(
+        ["pgrep", "-f", "python3 -m fw_world --backend"], capture_output=True, text=True, check=False
+    ).stdout.split()
     pids = [int(p) for p in out if os.path.exists(f"/proc/{p}/status")]
     if not pids:
         sys.exit("no world server process on this machine")
@@ -48,6 +50,7 @@ def gpu_mem(pid):
         ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
         capture_output=True,
         text=True,
+        check=False,
     ).stdout
     total = 0
     for line in out.splitlines():

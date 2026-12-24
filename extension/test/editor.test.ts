@@ -7,54 +7,38 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { importSingleAsset } from "../src/assets/installer";
 import {
-  applySceneStateToWorldFile,
   arrangeObjects,
   arrayObject,
-  buildEditorSnapshot,
   createPaletteObject,
-  EditorHistory,
-  EditorSceneState,
+  type EditorSceneState,
   estimateObjectBBox,
   flattenPieces,
   nextUniqueName,
   snapToWall,
-  snapValue,
   wallSegments,
-} from "../src/editor/editor_model";
-import { expandWorld } from "../src/world/layout";
+} from "../src/editor/editor_geometry";
+import { EditorHistory } from "../src/editor/editor_history";
+import { applySceneStateToWorldFile, buildEditorSnapshot } from "../src/editor/editor_model";
 import { worldEditorPage } from "../src/editor/editor_page";
-import { DEFAULT_CAPABILITIES, Vec3, WorldObject } from "../src/shared/types";
-import { defaultWorldText, loadWorld } from "../src/world_file";
+import { snapValue } from "../src/shared/format";
+import { DEFAULT_CAPABILITIES, type Vec3, type WorldObject } from "../src/shared/types";
+import { defaultWorldText, loadWorld } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
 
-test("EditorHistory supports undo, redo, branch reset, and bounded capacity", () => {
-  const hist = new EditorHistory(2);
-  const s0 = { objects: {}, robots: {} };
-  const s1 = { objects: { a: createPaletteObject("box", 1, 0) }, robots: {} };
-  const s2 = { objects: { a: createPaletteObject("box", 2, 0) }, robots: {} };
-  const s3 = { objects: { a: createPaletteObject("box", 3, 0) }, robots: {} };
-
-  assert.equal(hist.canUndo, false);
-  assert.equal(hist.canRedo, false);
-
-  hist.record(s0);
-  hist.record(s1);
-  hist.record(s2); // bounded to 2 -> drops s0
-  assert.equal(hist.canUndo, true);
-
-  const u1 = hist.undo(s3);
-  assert.deepEqual(u1?.objects.a.position, [2, 0, 0.5]);
-  assert.equal(hist.canRedo, true);
-
-  const u2 = hist.undo(u1!);
-  assert.deepEqual(u2?.objects.a.position, [1, 0, 0.5]);
-  assert.equal(hist.canUndo, false); // s0 was evicted by capacity=2
-
-  const r1 = hist.redo(u2!);
-  assert.deepEqual(r1?.objects.a.position, [2, 0, 0.5]);
-
-  // New mutation clears redo branch
-  hist.record(r1!);
-  assert.equal(hist.canRedo, false);
+test("the history of edits: undone and redone in order, a new edit ends the redo, and only so many are kept", () => {
+  const history = new EditorHistory(2);
+  const step = (n: number) => ({ before: `${n}`, after: `${n + 1}` });
+  assert.deepEqual([history.last("undo"), history.last("redo")], [undefined, undefined]);
+  for (const n of [0, 1, 2]) history.record(step(n)); // the first is dropped
+  history.gone("undo");
+  assert.deepEqual([history.last("undo"), history.last("redo")], [step(1), step(2)]);
+  history.gone("undo");
+  history.gone("undo"); // nothing more
+  assert.deepEqual([history.last("undo"), history.last("redo")], [undefined, step(1)]);
+  history.gone("redo");
+  assert.deepEqual([history.last("undo"), history.last("redo")], [step(1), step(2)]);
+  history.record(step(7));
+  assert.deepEqual([history.last("undo"), history.last("redo")], [step(7), undefined]);
 });
 
 test("estimateObjectBBox, nextUniqueName, and snapValue work across all v2 object shapes", () => {
@@ -120,6 +104,62 @@ test("applySceneStateToWorldFile updates objects/robots losslessly and preserves
       }),
     );
     assert.deepEqual(Object.keys(loadWorld(file).objects), ["pillar"]);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("an edit changes its own line of world.yaml and no other, in every template", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-editor-"));
+  const templates = path.resolve(__dirname, "../../../world/fw_world/authoring/templates");
+  try {
+    for (const template of fs.readdirSync(templates)) {
+      const file = path.join(tmp, "world.yaml");
+      const text = fs.readFileSync(path.join(templates, template, "world.yaml"), "utf8");
+      fs.writeFileSync(file, text);
+      const scene: EditorSceneState = structuredClone(loadWorld(file));
+      const names = Object.keys(scene.objects);
+      const last = names.at(-1);
+      if (last) scene.objects[last].position[0] += 0.25;
+      else scene.robots.r1 = { robot: "rover", position: [0, 0, 0], yaw: 0 };
+      applySceneStateToWorldFile(file, scene);
+      const [before, after] = [text.split("\n"), fs.readFileSync(file, "utf8").split("\n")];
+      const changed = after.filter((line) => !before.includes(line));
+      assert.equal(changed.length, names.length ? 1 : 2, `${template}:\n${changed.join("\n")}`); // robots:, r1
+      assert.match(changed.at(-1)!, new RegExp(`^ {2}${last ?? "r1"}: \\{ .* \\}`));
+      assert.equal(before.length + (names.length ? 0 : 1), after.length, template);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("an entry written over several lines keeps its keys' order and its comments when some of it changes", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-editor-"));
+  const file = path.join(tmp, "world.yaml");
+  const text = `fw_world: 1
+objects:
+  table:
+    box: [1.2, 0.8, 0.7]
+    # from the door
+    position: [1, 2, 0.35] # metres
+    color: [0.5, 0.4, 0.3]
+  lamp: { sphere: { radius: 0.1 }, position: [1, 2, 0.8] }
+`;
+  try {
+    fs.writeFileSync(file, text);
+    const { objects, robots } = loadWorld(file);
+    const { color: _color, ...table } = objects.table;
+    applySceneStateToWorldFile(file, {
+      objects: { ...objects, table: { ...table, position: [1, 3, 0.35], static: false } },
+      robots,
+    });
+    assert.equal(
+      fs.readFileSync(file, "utf8"),
+      text
+        .replace("position: [1, 2, 0.35]", "position: [1, 3, 0.35]")
+        .replace("color: [0.5, 0.4, 0.3]", "static: false"),
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -278,7 +318,7 @@ test("the editor keeps [x, y] and on: as written, rewrites only what changed, an
     applySceneStateToWorldFile(file, scene);
     const text = fs.readFileSync(file, "utf8");
     assert.match(text, /# by hand/);
-    assert.match(text, /lamp: \{[^}]*position: \[ 0\.3, 0\.1 \][^}]*on: desk/);
+    assert.match(text, /lamp: \{[^}]*position: \[0\.3, 0\.1\][^}]*on: desk/);
     assert.doesNotMatch(text, /autoZ/);
     // a new asset dropped from the palette gets [x, y]
     assert.deepEqual(createPaletteObject("asset", 1, 2, "lib/rug").autoZ, true);

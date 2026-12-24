@@ -3,19 +3,19 @@
 import { listLibraries } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import {
-  AlongSpec,
-  DoorSpec,
-  GridSpec,
-  LayoutEntry,
-  LayoutItem,
-  RoadSpec,
-  RoomSpec,
-  Vec2,
-  Vec3,
-  World,
-  WorldObject,
+  type AlongSpec,
+  type DoorSpec,
+  type GridSpec,
+  type LayoutEntry,
+  type LayoutItem,
+  type RoadSpec,
+  type RoomSpec,
+  type Vec2,
+  type Vec3,
+  type World,
+  type WorldObject,
 } from "../shared/types";
-import { AssetInfo } from "./lint";
+import { type AssetInfo } from "./lint";
 
 const err = (msg: string) => new WorldError(msg);
 const r3 = (x: number) => Math.round(x * 1000) / 1000;

@@ -1,9 +1,9 @@
 // Dialog wrappers (injectable by test/vscode) and unified command error recovery.
 
 import * as vscode from "vscode";
-import { PauseProblem, RootProblem, WorldProblem } from "../shared/errors";
+import { RootProblem, WorldProblem } from "../shared/errors";
 import { errorMessage } from "../shared/format";
-import { WorldController } from "../world_controller";
+import { type WorldController } from "../world_controller";
 
 /** The dialogs the commands open: mutable fields so the VS Code tests (test/vscode) can answer them. */
 export const ui = {
@@ -66,20 +66,17 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
         out.appendLine(`${what}: ${msg}`);
         const set = "Open the robots folder";
         const restart = "Restart the world";
-        const pause = "Pause the world";
         const create = "Create a default world here";
         const open = "Open a folder…";
         const choose = "Pick the world";
         const actions =
           e instanceof RootProblem
             ? [...(e.restart ? [restart] : []), set]
-            : e instanceof PauseProblem
-              ? [pause]
-              : e instanceof WorldProblem
-                ? e.candidates.length > 1
-                  ? [choose]
-                  : [create, open]
-                : [];
+            : e instanceof WorldProblem
+              ? e.candidates.length > 1
+                ? [choose]
+                : [create, open]
+              : [];
         const pick = await ui.error(`fw sim: ${what}: ${msg}`, ...actions, "Show log");
         if (pick === set) {
           await revealRoot();
@@ -88,9 +85,6 @@ export function createCommandRunner(deps: RecoveryDeps): CommandRunner {
             await ctl.stop();
             await ctl.start();
           })();
-        } else if (pick === pause) {
-          await ctl.request("pause");
-          await run(what, f)(...args);
         } else if (pick === choose) {
           const file = await ui.pick((e as WorldProblem).candidates, "The world of this window");
           if (file) {

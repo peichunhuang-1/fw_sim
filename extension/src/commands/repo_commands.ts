@@ -5,8 +5,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
-  AssetKind,
-  AssetStatus,
+  type AssetKind,
+  type AssetStatus,
   checkBeforeDelete,
   checkoutAsset,
   cloneAsset,
@@ -26,11 +26,11 @@ import {
   setRemote,
   tagAsset,
 } from "../asset_repos";
-import { Robots } from "../robots";
+import { type Robots } from "../robots";
 import { NAME } from "../shared/constants";
-import { CommandRunner, ui } from "../ui/dialogs";
-import { RepoGroup, RepoItem, ReposView } from "../views/repos_view";
-import { WorldController } from "../world_controller";
+import { type CommandRunner, ui } from "../ui/dialogs";
+import { RepoGroup, RepoItem, type ReposView } from "../views/repos_view";
+import { type WorldController } from "../world_controller";
 import { makeCommandRegistrar } from "./common";
 
 /** The world a window opened from this section starts when it comes up (globalState, cleared there). */
@@ -150,9 +150,9 @@ export function registerRepoCommands(
   cmd("fwSim.repo.fetchAll", "fetch all", async () => {
     const repos = view.all().filter((s) => s.repo && s.remote);
     const failed: string[] = [];
-    await op(`fw sim: fetching ${repos.length} repositories`, async () => {
-      for (const s of repos) await fetchAsset(s.dir).catch((e: Error) => failed.push(`${s.name}: ${e.message}`));
-    });
+    await op(`fw sim: fetching ${repos.length} repositories`, () =>
+      Promise.all(repos.map((s) => fetchAsset(s.dir).catch((e: Error) => failed.push(`${s.name}: ${e.message}`)))),
+    );
     if (failed.length) throw new Error(`fetch failed for ${failed.join("; ")}`);
   });
 

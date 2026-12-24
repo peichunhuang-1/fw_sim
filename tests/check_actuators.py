@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S3 check: commands reach a running world's robot, and its truth reacts (rclpy, from outside).
+"""Commands reach a running world's robot, and its truth reacts (rclpy, from outside).
 
     python3 tests/check_actuators.py [--ns r1]
 

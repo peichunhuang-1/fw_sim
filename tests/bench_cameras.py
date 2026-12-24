@@ -289,7 +289,7 @@ def percentile(vals: list[float], p: float) -> float:
         return 0.0
     s = sorted(vals)
     idx = (len(s) - 1) * p / 100.0
-    lo, hi = int(math.floor(idx)), int(math.ceil(idx))
+    lo, hi = math.floor(idx), math.ceil(idx)
     if lo == hi:
         return s[lo]
     return s[lo] + (s[hi] - s[lo]) * (idx - lo)

@@ -2,7 +2,8 @@
 // and draws them on a canvas that fills the panel. Browser script is compiled from src/webview/viewer/main.ts.
 
 import viewerScript from "webview:viewer";
-import { escapeHtml, safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "./shared/webview_html";
+import { escapeHtml } from "./shared/format";
+import { safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "./shared/webview_html";
 
 export function viewerPage(nonce: string, cspSource: string, title: string): string {
   return `<!doctype html>

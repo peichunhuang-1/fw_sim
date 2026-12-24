@@ -16,14 +16,13 @@ import hashlib
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from . import export, manifest, preview
+from .constants import COLLISIONS, FRONTS, PLACEMENTS, QUANTISE_STEPS
 from .mesh import (
-    FRONTS,
-    QUANTISE_STEPS,
     Mesh,
     bbox_list,
     ground_surface,
@@ -35,34 +34,67 @@ from .mesh import (
     top_surface,
 )
 
-_OBJ_COMPANION_SUFFIXES = (".mtl", ".png", ".jpg", ".jpeg")
-_GLTF_COMPANION_SUFFIXES = (".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2")
-_FLAT_COMPANION_SUFFIXES = (".mtl", ".bin", ".png", ".jpg", ".jpeg")
+_GLTF_COMPANIONS = (".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2")
+_FLAT_COMPANIONS = (".mtl", ".bin", ".png", ".jpg", ".jpeg")
 
 
 @dataclass(frozen=True)
 class ImportOptions:
-    """Validated, structured parameters for importing one 3D model into an asset library."""
+    """How a model becomes an asset. None: left to what the file says, or to what goes with the placement."""
 
-    library_dir: Path
-    asset_id: str | None = None
+    library_dir: str | Path
+    asset_id: str | None = None  # the file's name
     name: str | None = None
     category: str = "general"
-    tags: list[str] | None = None
-    up: str | None = None
-    unit: float | None = None
-    scale: float | None = None
-    scale_to: str | dict[str, float] | None = None
-    front: str = "-Y"
+    tags: list[str] = field(default_factory=list)
+    up: str | None = None  # Y | Z
+    unit: float | None = None  # metres per file unit
+    scale: float | None = None  # a factor on top, or
+    scale_to: str | dict[str, float] | None = None  # its real size (mesh.parse_scale_to)
+    front: str = "-Y"  # where its front faces once Z is up
     placement: str = "floor"
-    collision: str | None = None
+    collision: str | None = None  # none for ground, box for the rest
     static: bool = True
     mass: float | None = None
-    surface_height: float | str | None = None
+    surface_height: float | str | None = None  # m, or "auto"
     layer: int | None = None
     license: str | None = None
     source: dict[str, Any] | str | None = None
     overwrite: bool = False
+
+    def checked(self, src: Path) -> ImportOptions:
+        """The same for the model `src`, with its library, id, collision and size worked out."""
+        if not src.is_file():
+            raise FileNotFoundError(f"model file not found: {src}")
+        if self.front not in FRONTS:
+            raise ValueError(f"--front must be one of {', '.join(FRONTS)}, got {self.front!r}")
+        if self.placement not in PLACEMENTS:
+            raise ValueError(f"--placement must be one of {', '.join(PLACEMENTS)}, got {self.placement!r}")
+        collision = self.collision if self.collision is not None else "none" if self.placement == "ground" else "box"
+        if collision not in COLLISIONS:
+            raise ValueError(f"--collision must be one of {', '.join(COLLISIONS)}, got {collision!r}")
+        if self.scale is not None and self.scale <= 0:
+            raise ValueError(f"--scale must be above 0, got {self.scale!r}")
+        if self.scale is not None and self.scale_to:
+            raise ValueError("give --scale or --scale-to, not both")
+        out = replace(
+            self,
+            library_dir=Path(self.library_dir).resolve(),
+            asset_id=sanitize_id(self.asset_id or src.stem),
+            collision=collision,
+            scale_to=parse_scale_to(self.scale_to),
+        )
+        if not self.overwrite and (out.asset_dir / "asset.yaml").exists():
+            raise FileExistsError(f"asset {out.ref} exists ({out.asset_dir}): reimport it, or pass --overwrite")
+        return out
+
+    @property
+    def asset_dir(self) -> Path:
+        return Path(self.library_dir) / "assets" / str(self.asset_id)
+
+    @property
+    def ref(self) -> str:
+        return f"{sanitize_id(Path(self.library_dir).name)}/{self.asset_id}"
 
 
 def sanitize_id(raw: str) -> str:
@@ -78,36 +110,22 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _copy_companions(src: Path, dst_dir: Path, *, exclude_names: set[str] | None = None) -> None:
-    """Copies a model file and its adjacent companion textures/materials/buffers into `dst_dir`."""
-    exclude = exclude_names or set()
+def _copy_companions(src: Path, dst_dir: Path, *, beside: bool = False) -> None:
+    """Copies a model and the textures, materials and buffers that go with it into `dst_dir`. `beside`: also what
+    lies beside a model of a kind that names no companions (a v1 asset's folder)."""
     shutil.copy2(src, dst_dir / src.name)
-    suf = src.suffix.lower()
-    if suf == ".gltf":
-        for comp in src.parent.rglob("*"):
-            if comp.is_file() and comp.suffix.lower() in _GLTF_COMPANION_SUFFIXES and comp.name not in exclude:
-                dest = dst_dir / comp.relative_to(src.parent)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(comp, dest)
-    elif suf == ".obj":
-        for comp in src.parent.iterdir():
-            if (
-                comp.is_file()
-                and comp.suffix.lower() in _OBJ_COMPANION_SUFFIXES
-                and comp != src
-                and comp.name not in exclude
-            ):
-                shutil.copy2(comp, dst_dir / comp.name)
-    elif exclude_names is not None:
-        # Generic flat-companion copy used when upgrading legacy v1 asset directories.
-        for comp in src.parent.iterdir():
-            if (
-                comp.is_file()
-                and comp.suffix.lower() in _FLAT_COMPANION_SUFFIXES
-                and comp != src
-                and comp.name not in exclude
-            ):
-                shutil.copy2(comp, dst_dir / comp.name)
+    suffix = src.suffix.lower()
+    if suffix == ".gltf":
+        found = [f for f in src.parent.rglob("*") if f.suffix.lower() in _GLTF_COMPANIONS]
+    elif suffix == ".obj" or beside:
+        found = [f for f in src.parent.iterdir() if f.suffix.lower() in _FLAT_COMPANIONS]
+    else:
+        return
+    for f in found:
+        if f != src and f.is_file() and not (beside and f.name == "thumbnail.png"):
+            dest = dst_dir / f.relative_to(src.parent)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(f, dest)
 
 
 def inspect(
@@ -127,18 +145,18 @@ def inspect(
     if unit:
         unit_why = "given"
     else:
-        unit, unit_why = guess_unit(mesh, info, up)
+        unit, unit_why = guess_unit(mesh, info)
     upright, _ = normalise(mesh, up=up, unit=unit)
     out: dict[str, Any] = {
         "file": str(src),
-        "faces": int(len(mesh.faces)),
+        "faces": len(mesh.faces),
         "raw_size": bbox_list(mesh),
         "up": up,
         "up_from": "given" if given_up else "the file" if info.up else "a guess",
         "meters_per_unit": unit,
         "unit_from": unit_why,
         "size_m": bbox_list(upright),
-        "colors": int(len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()})),
+        "colors": len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()}),
     }
     if views_out:
         preview.side_views(views_out, upright, title=src.name, up_note=f"up {up} ({out['up_from']}), {unit_why}")
@@ -160,224 +178,140 @@ def _build(asset_dir: Path, mesh: Mesh, *, asset_id: str, collision: str) -> dic
     return {"default": "model.glb", "isaac": "model.usdc", "mujoco": "mujoco/model.xml", "genesis": "mujoco/model.xml"}
 
 
-def _validate_import_args(src: Path, opts: ImportOptions) -> tuple[Path, str, str, str, dict[str, float] | None, Path]:
-    if not src.is_file():
-        raise FileNotFoundError(f"model file not found: {src}")
-    lib_dir = opts.library_dir.resolve()
-    lib_name = sanitize_id(lib_dir.name)
-    aid = sanitize_id(opts.asset_id or src.stem)
-    if opts.front not in FRONTS:
-        raise ValueError(f"--front must be one of {', '.join(FRONTS)}, got {opts.front!r}")
-    if opts.placement not in manifest.PLACEMENTS:
-        raise ValueError(f"--placement must be one of {', '.join(manifest.PLACEMENTS)}, got {opts.placement!r}")
-    collision = opts.collision if opts.collision is not None else ("none" if opts.placement == "ground" else "box")
-    if collision not in manifest.COLLISIONS:
-        raise ValueError(f"--collision must be one of {', '.join(manifest.COLLISIONS)}, got {collision!r}")
-    if opts.scale is not None and opts.scale <= 0:
-        raise ValueError(f"--scale must be above 0, got {opts.scale!r}")
-    if opts.scale is not None and opts.scale_to:
-        raise ValueError("give --scale or --scale-to, not both")
-    st = parse_scale_to(opts.scale_to)
-    asset_dir = lib_dir / "assets" / aid
-    if asset_dir.exists() and not opts.overwrite and (asset_dir / "asset.yaml").exists():
-        raise FileExistsError(f"asset {lib_name}/{aid} exists ({asset_dir}): reimport it, or pass --overwrite")
-    return lib_dir, lib_name, aid, collision, st, asset_dir
-
-
-def _build_asset_manifest(
-    *,
-    src: Path,
-    aid: str,
-    opts: ImportOptions,
-    collision: str,
-    models: dict[str, str],
-    norm: Mesh,
-    bbox: list[float],
-    up_used: str,
-    unit_used: float,
-    scale_to_parsed: dict[str, float] | None,
-    factor: float,
-) -> dict[str, Any]:
+def _manifest(src: Path, o: ImportOptions, mesh: Mesh, factor: float, models: dict[str, str]) -> dict[str, Any]:
+    """The asset.yaml of `mesh`, imported from `src` with the options as used."""
     m: dict[str, Any] = {
         "fw_asset": manifest.FW_ASSET,
-        "name": opts.name or aid.replace("_", " ").title(),
-        "category": opts.category,
-        "tags": opts.tags or [],
+        "name": o.name or str(o.asset_id).replace("_", " ").title(),
+        "category": o.category,
+        "tags": o.tags,
         "model": models,
-        "bbox": bbox,
+        "bbox": bbox_list(mesh),
         "up_axis": "Z",
         "front": "-Y",
-        "placement": opts.placement,
-        "static": opts.static,
-        "collision": collision,
+        "placement": o.placement,
+        "static": o.static,
+        "collision": o.collision,
         "import": {
             "file": f"src/{src.name}",
             "sha256": _sha256(src),
-            "src_up": up_used,
-            "meters_per_unit": float(unit_used),
-            "front": opts.front,
-            **({"scale": opts.scale} if opts.scale is not None else {}),
-            **({"scale_to": scale_to_parsed} if scale_to_parsed else {}),
+            "src_up": o.up,
+            "meters_per_unit": o.unit,
+            "front": o.front,
+            **({"scale": o.scale} if o.scale is not None else {}),
+            **({"scale_to": o.scale_to} if o.scale_to else {}),
             "factor": round(float(factor), 6),
         },
     }
-    if opts.mass is not None:
-        m["mass"] = opts.mass
-    surface_height = opts.surface_height
-    if surface_height == "auto":
-        surface_height = round(top_surface(norm), 3)
-    if surface_height is None and opts.placement == "ground":
-        surface_height = round(ground_surface(norm), 3)  # sunk to this: a road's asphalt just above the floor
-    if surface_height is not None:
-        m["surface_height"] = float(surface_height)
-    if opts.layer is not None:
-        m["layer"] = opts.layer
-    elif opts.placement == "ground":
-        m["layer"] = 1
-    if opts.license:
-        m["license"] = opts.license
-    if opts.source:
-        m["source"] = opts.source if isinstance(opts.source, dict) else {"url": opts.source}
+    if o.mass is not None:
+        m["mass"] = o.mass
+    if o.surface_height == "auto":
+        m["surface_height"] = round(top_surface(mesh), 3)
+    elif o.surface_height is not None:
+        m["surface_height"] = float(o.surface_height)
+    elif o.placement == "ground":
+        m["surface_height"] = round(ground_surface(mesh), 3)  # sunk to this: a road's asphalt just above the floor
+    if o.layer is not None or o.placement == "ground":
+        m["layer"] = 1 if o.layer is None else o.layer
+    if o.license:
+        m["license"] = o.license
+    if o.source:
+        m["source"] = o.source if isinstance(o.source, dict) else {"url": o.source}
     return m
 
 
-def import_asset(
-    file: str | Path,
-    *,
-    library_dir: str | Path,
-    asset_id: str | None = None,
-    name: str | None = None,
-    category: str = "general",
-    tags: list[str] | None = None,
-    up: str | None = None,
-    unit: float | None = None,
-    scale: float | None = None,
-    scale_to: str | dict[str, float] | None = None,
-    front: str = "-Y",
-    placement: str = "floor",
-    collision: str | None = None,
-    static: bool = True,
-    mass: float | None = None,
-    surface_height: float | str | None = None,
-    layer: int | None = None,
-    license: str | None = None,
-    source: dict[str, Any] | str | None = None,
-    overwrite: bool = False,
-) -> dict[str, Any]:
-    """Imports one model into library_dir/assets/<id>; returns {ref, dir, bbox, models, thumbnail, views, warnings}."""
+def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
+    """Imports one model into <library>/assets/<id>; returns {ref, dir, bbox, models, thumbnail, views, warnings}."""
     src = Path(file).resolve()
-    opts = ImportOptions(
-        library_dir=Path(library_dir),
-        asset_id=asset_id,
-        name=name,
-        category=category,
-        tags=tags,
-        up=up,
-        unit=unit,
-        scale=scale,
-        scale_to=scale_to,
-        front=front,
-        placement=placement,
-        collision=collision,
-        static=static,
-        mass=mass,
-        surface_height=surface_height,
-        layer=layer,
-        license=license,
-        source=source,
-        overwrite=overwrite,
-    )
-    lib_dir, lib_name, aid, resolved_collision, st, asset_dir = _validate_import_args(src, opts)
+    o = options.checked(src)
+    raw, info = load(src)
+    up = o.up or guess_up(raw, info)
+    o = replace(o, up=up, unit=float(o.unit if o.unit is not None else guess_unit(raw, info)[0]))
+    scale_to = parse_scale_to(o.scale_to)
+    mesh, factor = normalise(raw, up=up, unit=o.unit or 1.0, scale=o.scale, scale_to=scale_to, front=o.front)
 
-    mesh, info = load(src)
-    up_used = opts.up or guess_up(mesh, info)
-    unit_used = opts.unit if opts.unit is not None else guess_unit(mesh, info, up_used)[0]
-    norm, factor = normalise(mesh, up=up_used, unit=unit_used, scale=opts.scale, scale_to=st, front=opts.front)
-
-    manifest.ensure_library(lib_dir, lib_name, description="Imported with fw-sim asset import")
-    asset_dir.mkdir(parents=True, exist_ok=True)
-    src_dir = asset_dir / "src"
+    manifest.ensure_library(Path(o.library_dir), o.ref.split("/")[0], description="Imported with fw-sim asset import")
+    d = o.asset_dir
+    d.mkdir(parents=True, exist_ok=True)
+    src_dir = d / "src"
     if src.parent != src_dir.resolve():
         if src_dir.exists():
             shutil.rmtree(src_dir)
         src_dir.mkdir()
         _copy_companions(src, src_dir)
 
-    models = _build(asset_dir, norm, asset_id=aid, collision=resolved_collision)
-    bbox = bbox_list(norm)
-    m = _build_asset_manifest(
-        src=src,
-        aid=aid,
-        opts=opts,
-        collision=resolved_collision,
-        models=models,
-        norm=norm,
-        bbox=bbox,
-        up_used=up_used,
-        unit_used=unit_used,
-        scale_to_parsed=st,
-        factor=factor,
-    )
-    manifest.write_asset(asset_dir, m)
+    models = _build(d, mesh, asset_id=str(o.asset_id), collision=str(o.collision))
+    m = _manifest(src, o, mesh, factor, models)
+    manifest.write_asset(d, m)
+    bbox = m["bbox"]
     warnings = []
     if max(bbox) > 200 or max(bbox) < 0.01:
         warnings.append(f"size {bbox} m looks wrong: give --scale-to height=<m> or --unit")
-    if not info.up and not opts.up:
-        warnings.append(f"the file does not say its up axis: guessed {up_used}; check views.png, pass --up if wrong")
+    if not info.up and not options.up:
+        warnings.append(f"the file does not say its up axis: guessed {up}; check views.png, pass --up if wrong")
     return {
-        "ref": f"{lib_name}/{aid}",
-        "dir": str(asset_dir),
+        "ref": o.ref,
+        "dir": str(d),
         "bbox": bbox,
         "models": models,
         "front": "-Y",
-        "placement": opts.placement,
+        "placement": o.placement,
         "surface_height": m.get("surface_height"),
-        "collision": resolved_collision,
-        "thumbnail": str(asset_dir / "thumbnail.png"),
-        "views": str(asset_dir / "views.png"),
+        "collision": o.collision,
+        "thumbnail": str(d / "thumbnail.png"),
+        "views": str(d / "views.png"),
         "warnings": warnings,
     }
 
 
-def reimport(asset_dir: str | Path, **overrides: Any) -> dict[str, Any]:
+def _recorded(raw: dict[str, Any], library_dir: Path, asset_id: str) -> ImportOptions:
+    """What an asset.yaml says of an asset, as the options that import it again."""
+    source = raw.get("source")
+    return ImportOptions(
+        library_dir=library_dir,
+        asset_id=asset_id,
+        name=raw.get("name"),
+        category=raw.get("category", "general"),
+        tags=raw.get("tags") or [],
+        placement=raw.get("placement", "floor"),
+        collision=raw.get("collision"),
+        static=raw.get("static", True),
+        mass=raw.get("mass"),
+        surface_height=raw.get("surface_height"),
+        layer=raw.get("layer"),
+        license=raw.get("license"),
+        source=source if isinstance(source, dict) or not source else {"text": source},
+        overwrite=True,
+    )
+
+
+def _given(changes: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in changes.items() if v is not None}
+
+
+def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
     """Rebuilds an imported asset from its src/ file with its recorded settings, some of them changed (front,
-    scale, scale_to, up, unit, collision, placement, ...)."""
+    scale, scale_to, up, unit, collision, placement, ...; None: as recorded)."""
     d = Path(asset_dir).resolve()
     raw = manifest.read_yaml(d / "asset.yaml")
     imp = raw.get("import") or {}
     if not imp.get("file") or not (d / imp["file"]).exists():
         raise ValueError(f"{d}: no src/ file recorded (not imported with fw-sim asset import); import it again")
-    over = {k: v for k, v in overrides.items() if v is not None}
-    if "scale" in over:
-        imp.pop("scale_to", None)
-    if "scale_to" in over:
-        imp.pop("scale", None)
+    changes = _given(changes)
+    sized = "scale" in changes or "scale_to" in changes  # one takes the other's place
+    options = replace(
+        _recorded(raw, d.parent.parent, d.name),
+        up=imp.get("src_up"),
+        unit=imp.get("meters_per_unit"),
+        scale=None if sized else imp.get("scale"),
+        scale_to=None if sized else imp.get("scale_to"),
+        front=imp.get("front", "-Y"),
+    )
     src = d / imp["file"]
     with tempfile.TemporaryDirectory() as tmp:  # src/ is rewritten: import from a copy, companions and all
         copy = Path(tmp) / "src"
         shutil.copytree(src.parent, copy)
-        return import_asset(
-            copy / src.name,
-            library_dir=d.parent.parent,
-            asset_id=d.name,
-            name=over.get("name", raw.get("name")),
-            category=over.get("category", raw.get("category", "general")),
-            tags=over.get("tags", raw.get("tags")),
-            up=over.get("up", imp.get("src_up")),
-            unit=over.get("unit", imp.get("meters_per_unit")),
-            scale=over.get("scale", imp.get("scale")),
-            scale_to=over.get("scale_to", imp.get("scale_to")),
-            front=over.get("front", imp.get("front", "-Y")),
-            placement=over.get("placement", raw.get("placement", "floor")),
-            collision=over.get("collision", raw.get("collision")),
-            static=over.get("static", raw.get("static", True)),
-            mass=over.get("mass", raw.get("mass")),
-            surface_height=over.get("surface_height", raw.get("surface_height")),
-            layer=over.get("layer", raw.get("layer")),
-            license=over.get("license", raw.get("license")),
-            source=over.get("source", raw.get("source")),
-            overwrite=True,
-        )
+        return import_asset(copy / src.name, replace(options, **changes))
 
 
 def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, overwrite: bool = False) -> dict[str, Any]:
@@ -392,51 +326,31 @@ def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, ove
         raw = manifest.read_yaml(d / "asset.yaml")
         if not raw:
             continue
-        if raw.get("fw_asset") == 2 and not overwrite:
-            skipped.append({"asset": d.name, "why": "already fw_asset: 2"})
-            continue
-        if raw.get("fw_asset") == 2 and (raw.get("import") or {}).get("file"):  # rebuilt from its own source
-            s = settings_for(rules, d.name) if rules else {}
-            done.append(reimport(d, placement=s.get("placement"), collision=s.get("collision"), layer=s.get("layer")))
-            continue
-        models = manifest.models_of(raw)
-        rel = manifest.model_for(models, None)
+        settings = _given(settings_for(rules, d.name)) if rules else {}
+        if raw.get("fw_asset") == manifest.FW_ASSET:
+            if not overwrite:
+                skipped.append({"asset": d.name, "why": "already fw_asset: 2"})
+                continue
+            if (raw.get("import") or {}).get("file"):  # rebuilt from its own source
+                changes = {k: settings.get(k) for k in ("placement", "collision", "layer")}
+                done.append(reimport(d, **changes))
+                continue
+        rel = manifest.model_for(manifest.models_of(raw), None)
         if not rel or not (d / rel).exists():
             skipped.append({"asset": d.name, "why": "no model file"})
             continue
-        s = settings_for(rules, d.name) if rules else {}
         src = d / rel
+        says_up = src.suffix.lower() in (".usd", ".usda", ".usdc", ".glb", ".gltf")
+        own = {  # what the asset says of itself comes before the preset's rules, which are about the kit's own files
+            "up": None if says_up else raw.get("up_axis"),
+            "front": raw.get("front", "-Y"),
+            "license": raw.get("license") or (rules or {}).get("license"),
+        }
+        options = replace(_recorded(raw, lib, d.name), **{**settings, **own})
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            _copy_companions(src, tmp_dir, exclude_names={"thumbnail.png"})
+            _copy_companions(src, Path(tmp), beside=True)
             try:
-                r = import_asset(
-                    tmp_dir / src.name,
-                    library_dir=lib,
-                    asset_id=d.name,
-                    name=raw.get("name"),
-                    category=s.get("category", raw.get("category", "general")),
-                    tags=raw.get("tags"),
-                    up=raw.get("up_axis")
-                    if src.suffix.lower() not in (".usd", ".usda", ".usdc", ".glb", ".gltf")
-                    else None,
-                    front=raw.get("front", "-Y"),
-                    placement=s.get("placement", raw.get("placement", "floor")),
-                    collision=s.get("collision", raw.get("collision")),
-                    static=raw.get("static", True),
-                    mass=raw.get("mass"),
-                    surface_height=raw.get("surface_height")
-                    if s.get("surface_height") is None
-                    else s["surface_height"],
-                    layer=s.get("layer", raw.get("layer")),
-                    license=raw.get("license") or (rules or {}).get("license"),
-                    source=(
-                        raw.get("source")
-                        if isinstance(raw.get("source"), dict)
-                        else ({"text": raw["source"]} if raw.get("source") else None)
-                    ),
-                    overwrite=True,
-                )
+                r = import_asset(Path(tmp) / src.name, options)
             except Exception as e:
                 skipped.append({"asset": d.name, "why": f"{type(e).__name__}: {e}"})
                 continue

@@ -1,0 +1,252 @@
+"""The USD stage of the Isaac backend (backends/isaac/usd.py), on the real USD library and without Isaac Sim."""
+
+import math
+import os
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.join(HERE, "..", "world")]
+from backend_contract import write_cube
+from fw_world import kinematics as km
+from fw_world import rayscene as rs
+from fw_world.backends.base import flatten_objects
+from fw_world.world_schema import object_spec
+
+try:
+    from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+
+    from fw_world.backends.isaac import usd as stage_of
+except ImportError:
+    Usd = None
+
+# A lamp as an exporter that thinks in centimetres and Y up writes it: 20 x 100 x 40 cm, the shade in its own colour
+LAMP = """#usda 1.0
+(
+    defaultPrim = "lamp"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+def Xform "lamp"
+{
+    def Mesh "foot"
+    {
+        point3f[] points = [(-10, 0, -20), (10, 0, -20), (10, 0, 20), (-10, 0, 20), (0, 90, 0)]
+        int[] faceVertexCounts = [4, 3, 3, 3, 3]
+        int[] faceVertexIndices = [0, 1, 2, 3, 0, 4, 1, 1, 4, 2, 2, 4, 3, 3, 4, 0]
+    }
+    def Mesh "shade"
+    {
+        color3f[] primvars:displayColor = [(1, 1, 0)]
+        point3f[] points = [(-5, 90, 0), (5, 90, 0), (0, 100, 0)]
+        int[] faceVertexCounts = [3]
+        int[] faceVertexIndices = [0, 1, 2]
+    }
+}
+"""
+
+
+@unittest.skipUnless(Usd, "usd-core is not installed (pip install -e '.[authoring]')")
+class Stage(unittest.TestCase):
+    def setUp(self):
+        self.stage = Usd.Stage.CreateInMemory()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def build(self, name="o", **spec):
+        return stage_of.build_object(self.stage, f"/{name}", object_spec(name, spec))
+
+    def bounds(self, prim):
+        """(middle, size) of the box along the world's axes that holds `prim`."""
+        box = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default"]).ComputeWorldBound(prim).ComputeAlignedRange()
+        return np.array(box.GetMidpoint()), np.array(box.GetSize())
+
+    def lamp(self):
+        file = self.folder / "lamp.usda"
+        file.write_text(LAMP)
+        return str(file)
+
+
+class Objects(Stage):
+    def test_a_shape_has_its_size_and_stands_where_it_was_put(self):
+        for shape, size in (
+            ({"box": [1, 2, 3]}, (1, 2, 3)),
+            ({"cylinder": [0.25, 2]}, (0.5, 0.5, 2)),
+            ({"sphere": 0.5}, (1, 1, 1)),
+            ({"plane": [2, 3]}, (2, 3, stage_of.PLANE_THICKNESS)),
+            ({"box": [1, 1, 1], "scale": [1, 2, 0.5]}, (1, 2, 0.5)),
+            ({"box": [1, 2, 3], "yaw": 90}, (2, 1, 3)),
+            ({"box": [1, 2, 3], "rotation": [90, 0, 0]}, (1, 3, 2)),
+        ):
+            with self.subTest(shape):
+                middle, got = self.bounds(self.build(position=[1, -2, 0.5], **shape))
+                np.testing.assert_allclose(got, size, atol=1e-6)
+                np.testing.assert_allclose(middle, (1, -2, 0.5), atol=1e-6)
+
+    def test_every_part_is_where_the_other_engines_have_it(self):
+        """They flatten the groups (flatten_objects); USD nests them."""
+        rng = random.Random(7)
+        numbers = lambda low, high: [rng.uniform(low, high) for _ in range(3)]  # noqa: E731
+
+        def anything(depth):
+            turned = {"rotation": numbers(-180, 180)} if rng.random() < 0.5 else {"yaw": rng.uniform(-180, 180)}
+            o = {"position": numbers(-2, 2), "scale": [rng.uniform(0.5, 2)] * 3, **turned}
+            if depth and rng.random() < 0.7:
+                return {**o, "group": {name: anything(depth - 1) for name in "ab"}}
+            return {**o, "box": numbers(0.1, 1), "scale": numbers(0.5, 2)}
+
+        objects = {f"o{i}": object_spec("o", anything(3)) for i in range(30)}
+        for name, spec in objects.items():
+            stage_of.build_object(self.stage, f"/{name}", spec)
+        cache = UsdGeom.XformCache()
+        leaves = flatten_objects(objects)
+        self.assertGreater(len(leaves), 60)
+        for name, leaf in leaves:
+            p, q = stage_of.world_pose(cache, self.stage.GetPrimAtPath(f"/{name}"))
+            np.testing.assert_allclose(p, leaf["position"], atol=1e-6, err_msg=name)
+            self.assertAlmostEqual(abs(float(np.dot(q, leaf["quat"]))), 1.0, places=6, msg=name)
+
+    def test_a_moved_object_keeps_its_turn_and_its_size(self):
+        prim = self.build(box=[1, 2, 3], position=[0, 0, 0], yaw=90)
+        stage_of.place(prim, [5, 0, 1])
+        middle, size = self.bounds(prim)
+        np.testing.assert_allclose((middle, size), ((5, 0, 1), (2, 1, 3)), atol=1e-6)
+
+    def test_a_model_in_centimetres_and_y_up_is_turned_and_scaled(self):
+        middle, size = self.bounds(self.build(file=self.lamp(), position=[1, 0, 0], scale=[1, 1, 2]))
+        np.testing.assert_allclose(size, (0.2, 0.4, 2.0), atol=1e-6)
+        np.testing.assert_allclose(middle, (1, 0, 1), atol=1e-6)
+
+    def test_a_model_file_that_is_not_there_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "no model file .*gone.usd"):
+            self.build(file=str(self.folder / "gone.usd"))
+
+    def test_a_colour_is_what_a_model_has_none_of_its_own(self):
+        self.build("crate", box=[1, 1, 1], color=[1, 0, 0])
+        self.build("lamp", file=self.lamp(), color=[0, 1, 0, 0.5])
+
+        def colour(path):
+            primvars = UsdGeom.PrimvarsAPI(self.stage.GetPrimAtPath(path))
+            return tuple(primvars.FindPrimvarWithInheritance("displayColor").Get()[0])
+
+        self.assertEqual(colour("/crate"), (1, 0, 0))
+        self.assertEqual(colour("/lamp/model/foot"), (0, 1, 0))
+        self.assertEqual(colour("/lamp/model/shade"), (1, 1, 0))
+
+
+class Physics(Stage):
+    def apis(self, prim):
+        there = {"collides": UsdPhysics.CollisionAPI, "moves": UsdPhysics.RigidBodyAPI, "mass": UsdPhysics.MassAPI}
+        return {name for name, api in there.items() if prim.HasAPI(api)}
+
+    def test_what_collides_moves_and_weighs(self):
+        box = {"box": [1, 1, 1]}
+        self.assertEqual(self.apis(self.build("wall", **box)), {"collides"})
+        self.assertEqual(self.apis(self.build("ghost", collision="none", **box)), set())
+        self.assertEqual(self.apis(self.build("sign", collision=False, **box)), set())
+        self.assertEqual(self.apis(self.build("ball", sphere=0.1, static=False)), {"collides", "moves"})
+        crate = self.build("crate", static=False, mass=2.5, **box)
+        self.assertEqual(self.apis(crate), {"collides", "moves", "mass"})
+        self.assertEqual(UsdPhysics.MassAPI(crate).GetMassAttr().Get(), 2.5)
+        self.assertEqual(self.apis(self.build("rock", mass=9, **box)), {"collides"}, "what stands still has no mass")
+
+    def test_the_meshes_of_a_model_collide_as_its_collision_says(self):
+        for i, (said, physx) in enumerate(
+            ((None, "convexDecomposition"), ("trimesh", "none"), ("convex_hull", "convexHull"), ("box", "boundingCube"))
+        ):
+            prim = self.build(f"o{i}", file=self.lamp(), static=False, **({"collision": said} if said else {}))
+            self.assertEqual(self.apis(prim), {"moves"}, "its meshes collide, not it")
+            foot = self.stage.GetPrimAtPath(f"/o{i}/model/foot")
+            self.assertEqual(self.apis(foot), {"collides"})
+            self.assertEqual(UsdPhysics.MeshCollisionAPI(foot).GetApproximationAttr().Get(), physx)
+        self.build("ghost", file=self.lamp(), collision="none")
+        self.assertEqual(self.apis(self.stage.GetPrimAtPath("/ghost/model/foot")), set())
+
+    def test_colliders_come_with_the_body_they_are_part_of(self):
+        self.build("crate", box=[1, 1, 1], static=False)
+        self.build("wall", box=[1, 1, 1])
+        self.build("ghost", box=[1, 1, 1], collision="none")
+        self.build("lamp", file=self.lamp(), static=False)
+        off = self.build("off", box=[1, 1, 1])
+        UsdPhysics.CollisionAPI(off).CreateCollisionEnabledAttr(False)
+        got = {str(c.GetPath()): b and str(b.GetPath()) for c, b in stage_of.colliders(self.stage)}
+        want = {"/crate": "/crate", "/wall": None, "/lamp/model/foot": "/lamp", "/lamp/model/shade": "/lamp"}
+        self.assertEqual(got, want)
+
+    def test_colliders_inside_an_instanced_model_are_found(self):
+        cube = write_cube(str(self.folder))["isaac"]
+        self.build("a", file=cube)
+        before = len(stage_of.colliders(self.stage))
+        robot = self.stage.DefinePrim("/robot", "Xform")
+        robot.GetReferences().AddInternalReference("/a")
+        robot.SetInstanceable(True)
+        self.assertGreater(before, 0)
+        self.assertEqual(len(stage_of.colliders(self.stage)), 2 * before)
+
+    def test_a_body_has_its_colliders_in_their_size(self):
+        """Its pose, which is all PhysX tells of it later, puts them where the stage has them."""
+        crate = self.build(box=[0.4, 0.6, 0.8], position=[1, 2, 3], yaw=30, static=False)
+        cache = UsdGeom.XformCache()
+        in_world = rs.transform(stage_of.triangles(crate)[0], stage_of.world_matrix(cache, crate))
+        on_body = rs.transform(in_world, np.linalg.inv(stage_of.body_matrix(cache, crate)))
+        np.testing.assert_allclose(np.abs(on_body).max(0), (0.2, 0.3, 0.4), atol=1e-6)
+        p, q = stage_of.world_pose(cache, crate)
+        np.testing.assert_allclose(p + [km.rotate(q, v) for v in on_body], in_world, atol=1e-6)
+
+    def test_where_a_joint_starts(self):
+        for name, attribute, value, want in (
+            ("hinge", "state:angular:physics:position", 90.0, math.pi / 2),
+            ("slide", "state:linear:physics:position", 0.25, 0.25),
+            ("still", None, None, 0.0),
+        ):
+            joint = self.stage.DefinePrim(f"/{name}", "PhysicsRevoluteJoint")
+            if attribute:
+                joint.CreateAttribute(attribute, Sdf.ValueTypeNames.Float).Set(value)
+            self.assertAlmostEqual(stage_of.joint_position(joint), want, places=6)
+
+
+class Triangles(Stage):
+    """What the lidar's rays hit: every type of collider as triangles that fill the bounds USD gives it."""
+
+    def test_the_basic_shapes(self):
+        for schema, fields in (
+            (UsdGeom.Cube, {"Size": 0.5}),
+            (UsdGeom.Sphere, {"Radius": 0.75}),
+            *((UsdGeom.Cylinder, {"Radius": 0.25, "Height": 2.0, "Axis": a}) for a in "XYZ"),
+            *((UsdGeom.Capsule, {"Radius": 0.25, "Height": 1.0, "Axis": a}) for a in "XZ"),
+            (UsdGeom.Cone, {"Radius": 0.5, "Height": 1.5, "Axis": "Z"}),
+        ):
+            with self.subTest(schema.__name__, **fields):
+                gprim = schema.Define(self.stage, "/shape")
+                for name, value in fields.items():
+                    getattr(gprim, f"Create{name}Attr")(value)
+                extent = gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default())
+                v, t = stage_of.triangles(gprim.GetPrim())
+                self.assertEqual(t.max(), len(v) - 1)
+                np.testing.assert_allclose((v.min(0), v.max(0)), np.array(extent), atol=0.01)
+                self.stage.RemovePrim("/shape")
+
+    def test_a_shape_that_says_nothing_has_usds_own_defaults(self):
+        for schema in (UsdGeom.Cube, UsdGeom.Sphere, UsdGeom.Cylinder, UsdGeom.Capsule, UsdGeom.Cone):
+            gprim = schema.Define(self.stage, "/shape")
+            extent = np.array(gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default()))
+            v, _ = stage_of.triangles(gprim.GetPrim())
+            np.testing.assert_allclose((v.min(0), v.max(0)), extent, atol=0.05, err_msg=schema.__name__)
+            self.stage.RemovePrim("/shape")
+
+    def test_a_mesh_and_what_has_no_triangles(self):
+        self.build("lamp", file=self.lamp())
+        v, t = stage_of.triangles(self.stage.GetPrimAtPath("/lamp/model/foot"))
+        self.assertEqual((len(v), len(t)), (5, 6), "a square is two triangles")
+        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/empty", "Mesh")))
+        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/cloud", "Points")))
+
+
+if __name__ == "__main__":
+    unittest.main()

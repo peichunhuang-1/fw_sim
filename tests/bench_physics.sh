@@ -29,7 +29,7 @@ chmod -R o+rX "$ROOT"
 trap '"$HERE/test_world.sh" stop >/dev/null; rm -rf "$ROOT"' EXIT
 ctl() { python3 "$HERE/world_ctl.py" --port 47812 "$@"; }
 # the world it opens with: N of robot $1 side by side, 1 m apart, and the objects $3 (JSON), as the extension sends a
-# world.yaml (fw_world.main's FW_SIM_WORLD)
+# world.yaml (FW_SIM_WORLD)
 world_json() {
   python3 -c 'import json, sys
 robot, n, objects = sys.argv[1], int(sys.argv[2]), json.loads(sys.argv[3])

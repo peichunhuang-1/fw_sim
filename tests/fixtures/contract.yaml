@@ -1,6 +1,6 @@
-# The world side's rules in one form. The world (world/fw_world/protocol.py) and the extension
+# The world side's rules in one form. The world (world/fw_world/robot_schema.py) and the extension
 # (extension/src/robot_yaml.ts, which checks a folder when it is picked) both run every case here and must
-# reach the same verdict with the same message: tests/test_protocol.py and extension/test/robot_yaml.test.ts.
+# reach the same verdict with the same message: tests/test_robot_schema.py and extension/test/robot_yaml.test.ts.
 #
 # tables: the constants both sides hold. tests/check_contract.py compares them with fw's
 #   sim-protocol.md (the contract); the setting defaults are compared with package.json (unit.test.ts).
@@ -63,7 +63,7 @@ cases:
     error: "name is required: the robot's kind, e.g. name: rover"
   - case: a name with a capital
     robot: { name: Rover }
-    error: "name 'Rover': a robot's name uses only a-z, 0-9 and _ (its folder under /robots is named so too)"
+    error: 'name "Rover": a robot''s name uses only a-z, 0-9 and _ (its folder under /robots is named so too)'
   - case: a name with a dash
     robot: { name: my-rover }
     error: "a robot's name uses only a-z, 0-9 and _"
@@ -167,7 +167,7 @@ cases:
     robot: { truth: [imu] }
     expect: { truth: [imu] }
 
-  # hardware (D10)
+  # hardware
   - case: hardware forwarded as written
     robot:
       hardware:
@@ -217,7 +217,7 @@ cases:
     error: "hardware.x: a number needs a unit, one of m cm mm rad deg s ms kg m/s rad/s rpm N N*m A V Hz 1 (1: no unit)"
   - case: a unit not in the table
     robot: { hardware: { x: { value: 1, unit: furlong } } }
-    error: "hardware.x: unit 'furlong' is not one of"
+    error: 'hardware.x: unit "furlong" is not one of'
   - case: a bool with a unit
     robot: { hardware: { x: { value: true, unit: m } } }
     error: "hardware.x: a bool has no unit"

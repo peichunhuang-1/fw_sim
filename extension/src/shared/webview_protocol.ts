@@ -9,6 +9,8 @@ import type { BackendCapabilities, Vec3, WorldObject, WorldRobot } from "./types
 export type PrimitivePaletteKind = "box" | "cylinder" | "sphere" | "plane";
 export type ArrangeOp = "alignX" | "alignY" | "distributeX" | "distributeY";
 export type SelectionRef = { kind: "object" | "robot"; name: string };
+/** The commands the editor page has buttons for: the only ones it can run. */
+export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile"] as const;
 
 /** One object a layout: entry stands for (a road tile, a tree of a row, a room's wall): drawn, not edited. */
 export interface LayoutPiece {
@@ -83,7 +85,7 @@ export type EditorToHostMessage =
   | { type: "undo" }
   | { type: "redo" }
   | { type: "togglePause" }
-  | { type: "openCommand"; command: string };
+  | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number] };
 
 export type HostToEditorMessage =
   { type: "snapshot"; snapshot: EditorSnapshot; select?: SelectionRef } | { type: "focusObject"; name: string };

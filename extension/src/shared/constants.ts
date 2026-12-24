@@ -1,7 +1,7 @@
 // Shared protocol, world, and robot constants (Single Source of Truth for the extension).
 // Contract values are verified against tests/fixtures/contract.yaml in test/robot_yaml.test.ts.
 
-export const FW_ROBOT = 2; // the newest; as protocol.py
+export const FW_ROBOT = 2; // the newest; as robot_schema.py
 export const FW_ROBOT_SUPPORTED = [1, 2] as const;
 export const FW_WORLD = 1;
 export const FW_WORLD_SUPPORTED = [1, 2] as const;
@@ -23,13 +23,14 @@ export const ASSET_MODEL_SUFFIXES = [
 ] as const;
 export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
 
+/** An object's `collision` (true: coacd, false: none). */
+export const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
+
 /** robot.yaml's name, its entries' names, instance names, and world map keys (sim-protocol.md). */
 export const NAME = /^[a-z0-9_]+$/;
 export const ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _";
 export const NAME_RULE = "a name uses only a-z, 0-9 and _";
 
-export const SENSOR_KINDS = ["imu", "camera", "depth", "lidar", "joint_state", "odometry", "gps", "custom"];
-export const ACTUATOR_KINDS = ["joint_position", "joint_velocity", "joint_effort", "base_twist", "custom"];
 export const MODEL_SUFFIXES = [".urdf", ".usd", ".usda", ".usdc"];
 export const LIVOX_PATTERNS = ["mid360", "avia", "horizon", "hap", "mid40", "mid70", "tele"] as const;
 export const LIDAR_PATTERNS = [
@@ -73,7 +74,7 @@ export const LIDAR_DEFAULT_RANGES: Record<string, readonly [number, number]> = {
   height_scanner: [0.0, 20.0],
 };
 
-/** D10 hard rule 4: the units a hardware number may carry; "1" is no unit. */
+/** The units a hardware number may carry (sim-protocol.md); "1" is no unit. */
 export const UNITS = [
   "m",
   "cm",
@@ -95,7 +96,7 @@ export const UNITS = [
 ];
 export const HW_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The robots root inside the container (and in fw's container): /robots/<name> on both sides (plan D10). */
+/** The robots root inside the container (and in fw's container): /robots/<name> on both sides. */
 export const ROBOTS_ROOT = "/robots";
 
 /** The host's assets folder under the home folder (fw's sim_protocol.hpp host_assets_rel): robots/ and worlds/. */
@@ -117,7 +118,7 @@ export const robotDir = (robotName: string): string => `${IN_CONTAINER.robots}/$
 /** Genesis compiles Metal/CUDA kernels on its first launch (~1-2 min). */
 export const GENESIS_BOOT_TIMEOUT_MS = 5 * 60_000;
 
-/** The world's default WGS84 point of its (0, 0, 0); matches world/fw_world/protocol.py GEO_ORIGIN. */
+/** The world's default WGS84 point of its (0, 0, 0); as world/fw_world/world_schema.py's GEO_ORIGIN. */
 export const GEO_ORIGIN = { lat: 47.3977, lon: 8.5456, alt: 488.0 };
 export const PHYSICS_DT = 0.002;
 

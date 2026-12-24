@@ -2,21 +2,21 @@
 // Automatically resolves isolated per-backend virtualenvs (~/.local/share/fw_sim/envs/<backend>)
 // and supports one-click `prepare()` installation from bundled `world/requirements/<backend>.txt`.
 
-import { ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { WorldConfig } from "../settings";
+import { type WorldConfig } from "../settings";
 import { GENESIS_BOOT_TIMEOUT_MS } from "../shared/constants";
 import { createLineSplitter } from "../shared/streams";
-import { AssetScope, BackendKind, PullProgress, WorldRun } from "../shared/types";
+import { type AssetScope, type BackendKind, type PullProgress, type WorldRun } from "../shared/types";
 import {
   checkBackendImports,
   defaultEnvsRoot,
   installBackendEnv,
-  LocalBackendKind,
+  type LocalBackendKind,
   managedPythonPath,
 } from "./env_manager";
-import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
+import { type RuntimeEndpoint, type RuntimeInspection, type RuntimeStartInfo, type SimulatorRuntime } from "./types";
 
 const LOCAL_BOOT_TIMEOUT_MS = 60_000;
 
@@ -186,7 +186,7 @@ export class LocalProcessRuntime implements SimulatorRuntime {
     const proc = this.proc;
     this.proc = undefined;
     this.activeRobotsRoot = undefined;
-    if (!proc || proc.exitCode !== null || proc.killed) return;
+    if (proc?.exitCode !== null || proc.killed) return;
     await new Promise<void>((resolve) => {
       const killTimer = setTimeout(() => {
         try {
@@ -229,7 +229,7 @@ export class LocalProcessRuntime implements SimulatorRuntime {
   }
 
   dispose(): void {
-    if (this.proc && this.proc.exitCode === null) {
+    if (this.proc?.exitCode === null) {
       try {
         this.proc.kill("SIGTERM");
       } catch {

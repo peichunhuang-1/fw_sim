@@ -1,4 +1,4 @@
-// Unit tests for world.yaml (src/world_file.ts): what it holds, what is refused, and that an edit keeps the rest.
+// Unit tests for world.yaml (src/world/{schema,io,wire}.ts): what it holds, what is refused, and that an edit keeps the rest.
 //   npm test
 
 import assert from "node:assert/strict";
@@ -7,20 +7,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import {
-  checkWorld,
-  defaultWorldText,
-  describeView,
-  freeSpot,
-  GEO_ORIGIN,
-  loadWorld,
-  locateWorld,
-  setEntry,
-  wire,
-  WORLD_FILE,
-  WorldError,
-  worldKey,
-} from "../src/world_file";
+import { GEO_ORIGIN, WORLD_FILE } from "../src/shared/constants";
+import { WorldError } from "../src/shared/errors";
+import { defaultWorldText, loadWorld, locateWorld, setEntry } from "../src/world/io";
+import { checkWorld, describeView } from "../src/world/schema";
+import { freeSpot, wire, worldKey } from "../src/world/wire";
 
 const scratch = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-world-"));
 
@@ -160,12 +151,12 @@ test("an edit writes one entry and keeps the rest of the file, comments too", ()
   assert.match(text, /# spectator cameras/);
   assert.match(
     text,
-    /^ {2}chase: \{ follow: r2, mode: yaw, offset: \[ -3, 0, 1\.5 \], look_at: \[ 0, 0, 0 \], smooth: 0\.3, fov: 70 \}$/m,
+    /^ {2}chase: \{ follow: r2, mode: yaw, offset: \[-3, 0, 1\.5\], look_at: \[0, 0, 0\], smooth: 0\.3, fov: 70 \}$/m,
     "one line",
   );
   assert.deepEqual(Object.keys(loadWorld(file).views), ["overview", "chase"]);
   assert.match(text, /# where the world's \(0, 0, 0\) is on Earth/);
-  assert.match(text, /r2: \{ robot: rover, position: \[ 0, 1, 0 \], yaw: 0 \}/);
+  assert.match(text, /r2: \{ robot: rover, position: \[0, 1, 0\], yaw: 0 \}/);
   const w = loadWorld(file);
   assert.deepEqual(Object.keys(w.robots), ["r2"]);
   assert.deepEqual(w.objects.wall, { box: [0.2, 4, 2], position: [3, 0, 1] });

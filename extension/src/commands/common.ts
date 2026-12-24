@@ -2,8 +2,8 @@
 
 import * as vscode from "vscode";
 import { effectiveAssetsRoot } from "../assets/store";
-import { AssetScope, Vec3 } from "../shared/types";
-import { CommandHandler, CommandRunner, ui } from "../ui/dialogs";
+import { type AssetScope, type Vec3 } from "../shared/types";
+import { type CommandHandler, type CommandRunner, ui } from "../ui/dialogs";
 
 export type CommandRegistrar = (id: string, what: string, f: CommandHandler) => void;
 
@@ -54,5 +54,5 @@ export async function pickLibraryScope(
 export async function pickWorkspaceFolder(title: string, makeEmptyError: () => Error): Promise<string | undefined> {
   const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
   if (!folders.length) throw makeEmptyError();
-  return folders.length === 1 ? folders[0] : await ui.pick(folders, title);
+  return folders.length === 1 ? folders[0] : ui.pick(folders, title);
 }

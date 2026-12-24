@@ -1,4 +1,4 @@
-// The fixed assets folder fw and fw sim share on the host (fw's plan 2026-12-20): robots in <dir>/robots, mounted
+// The fixed assets folder fw and fw sim share on the host: robots in <dir>/robots, mounted
 // read-only at /robots on both sides, and worlds in <dir>/worlds. No setting picks it; FW_ASSETS_DIR overrides it
 // (tests, CI), as it does for fw. A disk that is short of space is linked in its place. Nothing here imports vscode.
 

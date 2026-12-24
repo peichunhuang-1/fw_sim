@@ -2,14 +2,18 @@
 // Zero vscode dependencies so every helper can be unit-tested in plain Node.
 
 import { WorldError } from "../shared/errors";
-import { roundNum, snapValue } from "../shared/format";
-import { LayoutEntry, Vec3, World, WorldObject } from "../shared/types";
-import { ArrangeOp, LayoutPiece, PrimitivePaletteKind } from "../shared/webview_protocol";
-import { assetInfos, expandWorld } from "../world/layout";
-import { EditorSceneState } from "./editor_history";
+import { roundNum } from "../shared/format";
+import { type LayoutEntry, type Vec3, type World, type WorldObject, type WorldRobot } from "../shared/types";
+import { type ArrangeOp, type LayoutPiece, type PrimitivePaletteKind } from "../shared/webview_protocol";
+import { assetInfos, expandWorld } from "../world/layout_expand";
 
-export { roundNum, snapValue };
-export type { ArrangeOp, LayoutPiece, PrimitivePaletteKind };
+/** What the World Editor edits of a world. */
+export interface EditorSceneState {
+  objects: Record<string, WorldObject>;
+  robots: Record<string, WorldRobot>;
+  /** world.yaml's layout: entries (the array tool writes one); left alone when absent. */
+  layout?: Record<string, LayoutEntry>;
+}
 
 export const DEFAULT_OBJECT_BBOX: Vec3 = [0.8, 0.8, 0.8];
 

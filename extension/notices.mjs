@@ -23,19 +23,33 @@ export function writeNotices(metafiles, outFile, extra = []) {
   }
   const entries = [...dirs].map((dir) => {
     const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-    const files = readdirSync(dir).filter((f) => /^(licen[cs]e|copying|notice)/i.test(f)).sort();
-    const license = typeof pkg.license === "string" ? pkg.license : pkg.license?.type ?? "(none given)";
-    return { name: pkg.name, version: pkg.version, license, texts: files.map((f) => readFileSync(path.join(dir, f), "utf8").trim()) };
+    const files = readdirSync(dir)
+      .filter((f) => /^(licen[cs]e|copying|notice)/i.test(f))
+      .sort();
+    const license = typeof pkg.license === "string" ? pkg.license : (pkg.license?.type ?? "(none given)");
+    return {
+      name: pkg.name,
+      version: pkg.version,
+      license,
+      texts: files.map((f) => readFileSync(path.join(dir, f), "utf8").trim()),
+    };
   });
   entries.sort((a, b) => a.name.localeCompare(b.name));
   const missing = entries.filter((e) => e.texts.length === 0).map((e) => e.name);
-  if (missing.length) throw new Error(`no license file in: ${missing.join(", ")}: name its text in extension/notices.mjs`);
+  if (missing.length)
+    throw new Error(`no license file in: ${missing.join(", ")}: name its text in extension/notices.mjs`);
   const rule = "=".repeat(78);
   const out = [
     "Third-party software in this extension, with the license of each.",
     "The extension itself is under the GNU General Public License version 3 only (LICENSE.txt).",
     "",
-    ...entries.flatMap((e) => [rule, `${e.name} ${e.version} (${e.license})`, rule, "", ...e.texts.flatMap((t) => [t, ""])]),
+    ...entries.flatMap((e) => [
+      rule,
+      `${e.name} ${e.version} (${e.license})`,
+      rule,
+      "",
+      ...e.texts.flatMap((t) => [t, ""]),
+    ]),
   ];
   writeFileSync(outFile, out.join("\n"));
   return entries.length;

@@ -12,11 +12,12 @@
 import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
 import { listLibraries, resolveAsset } from "../assets/store";
-import { InstalledAsset } from "../assets/types";
+import { type InstalledAsset } from "../assets/types";
 import { errorMessage } from "../shared/format";
-import { assetInfos, expandWorld } from "../world/layout";
 import { checkWorldFile, walkObjects } from "../world/check";
-import { loadWorld, resolveObjectForWire, setEntry, wire } from "../world_file";
+import { loadWorld, setEntry } from "../world/io";
+import { assetInfos, expandWorld } from "../world/layout_expand";
+import { wire } from "../world/wire";
 
 interface Args {
   cmd: string;
@@ -59,7 +60,7 @@ export function assetEntry(a: InstalledAsset) {
     collision: m.collision ?? null,
     static: m.static,
     version: m.version,
-    models: Object.fromEntries(Object.entries(m.models).map(([k, v]) => [k, path.resolve(a.assetDir, v as string)])),
+    models: Object.fromEntries(Object.entries(m.models).map(([k, v]) => [k, path.resolve(a.assetDir, v)])),
     thumbnail: m.thumbnail ?? null,
     views: m.views ?? null,
     license: m.license ?? null,
@@ -143,9 +144,6 @@ function main(argv: string[]): number {
   process.stdout.write(JSON.stringify(out, null, 1) + "\n");
   return 0;
 }
-
-// keep the resolver in the bundle's public surface (tests import it)
-export { resolveObjectForWire };
 
 if (require.main === module) {
   try {

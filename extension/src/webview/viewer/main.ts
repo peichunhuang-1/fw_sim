@@ -42,6 +42,11 @@ let lastSkipped = 0;
 let dec: VideoDecoder | null = null;
 let cfg: StreamConfig | null = null;
 let waitKey = true;
+/** Decoders that failed one after another without a picture. After a few the page says so and tries only now and then. */
+let failures = 0;
+const FEW_FAILURES = 3;
+const NEXT_TRY_MS = 5000;
+let nextTry: ReturnType<typeof setTimeout> | undefined;
 let decoded = 0;
 let errors = 0;
 let shown = 0;
@@ -117,15 +122,24 @@ function closeDecoder(): void {
   dec = null;
 }
 
+function showStatus(text: string): void {
+  statusEl.textContent = text;
+  statusEl.classList.toggle("visible", Boolean(text));
+}
+
 function configureDecoder(): void {
+  clearTimeout(nextTry);
   closeDecoder();
   waitKey = true;
   if (!cfg || !ctx) return;
   canvas.width = cfg.width;
   canvas.height = cfg.height;
   canvas.classList.toggle("pixelated", Boolean(cfg.pixelated));
+  const { codec } = cfg;
   dec = new VideoDecoder({
     output: (frame) => {
+      if (failures >= FEW_FAILURES) showStatus("");
+      failures = 0;
       ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
       frame.close();
       decoded++;
@@ -133,8 +147,10 @@ function configureDecoder(): void {
     },
     error: (err) => {
       errors++;
+      failures++;
       post({ type: "error", text: String(err) });
-      setTimeout(configureDecoder, 0);
+      if (failures >= FEW_FAILURES) showStatus(`This view's video (${codec}) cannot be decoded here: ${err.message}`);
+      nextTry = setTimeout(configureDecoder, failures < FEW_FAILURES ? 0 : NEXT_TRY_MS);
     },
   });
   dec.configure({ codec: cfg.codec, codedWidth: cfg.width, codedHeight: cfg.height, optimizeForLatency: true });
@@ -288,6 +304,8 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
   switch (m.type) {
     case "stream":
       pendingImage = null;
+      failures = 0;
+      clearTimeout(nextTry);
       cfg = { codec: m.codec, width: m.width, height: m.height, pixelated: m.pixelated };
       if (m.codec === "image") {
         closeDecoder();
@@ -305,7 +323,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     }
     case "au": {
-      if (!dec || dec.state !== "configured") return;
+      if (dec?.state !== "configured") return;
       if (waitKey && !m.key) {
         skipped++;
         return;
@@ -321,8 +339,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     }
     case "status":
-      statusEl.textContent = m.text || "";
-      statusEl.classList.toggle("visible", Boolean(m.text));
+      showStatus(m.text);
       canvas.classList.toggle("idle", !m.live);
       return;
     case "worldStats":
@@ -331,14 +348,13 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     case "camera": {
       const c = m.camera;
-      cam =
-        c && c.position
-          ? {
-              position: [c.position[0], c.position[1], c.position[2]],
-              look_at: [c.look_at[0], c.look_at[1], c.look_at[2]],
-              fov: c.fov,
-            }
-          : null;
+      cam = c?.position
+        ? {
+            position: [c.position[0], c.position[1], c.position[2]],
+            look_at: [c.look_at[0], c.look_at[1], c.look_at[2]],
+            fov: c.fov,
+          }
+        : null;
       if (!cam) grab = null;
       document.body.classList.toggle("free", Boolean(cam));
       canvas.title = cam ? HINT : "";

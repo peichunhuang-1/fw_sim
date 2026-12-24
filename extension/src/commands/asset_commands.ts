@@ -1,11 +1,11 @@
 // Registers Asset Library, 3D model import, and world object placement commands.
 
 import * as path from "node:path";
-import * as vscode from "vscode";
-import { WorldEditor } from "../editor/world_editor";
-import { Robots } from "../robots";
-import { CommandRunner } from "../ui/dialogs";
-import { WorldController } from "../world_controller";
+import type * as vscode from "vscode";
+import { type WorldEditor } from "../editor/world_editor";
+import { type Robots } from "../robots";
+import { type CommandRunner } from "../ui/dialogs";
+import { type WorldController } from "../world_controller";
 import { makeCommandRegistrar } from "./common";
 import { registerImportAssetCommand } from "./import_asset_command";
 import { registerLibraryCommands } from "./library_commands";

@@ -10,10 +10,10 @@ import { listLibraries } from "../assets/store";
 import { readConfig } from "../config";
 import { NAME, NAME_RULE } from "../shared/constants";
 import { errorMessage } from "../shared/format";
-import { CommandRunner, ui } from "../ui/dialogs";
-import { CheckResult } from "../world/check";
-import { WorldProblems } from "../world/world_problems";
-import { WorldController } from "../world_controller";
+import { type CommandRunner, ui } from "../ui/dialogs";
+import { type CheckResult } from "../world/check";
+import { type WorldProblems } from "../world/world_problems";
+import { type WorldController } from "../world_controller";
 import { makeCommandRegistrar, pickLibraryScope, pickWorkspaceFolder } from "./common";
 
 interface Preset {

@@ -1,0 +1,402 @@
+"""Isaac Sim's physics: a USD stage that PhysX steps. Import it only in a running Kit app (SimulationApp).
+
+The scene is edited in place, so nothing is built again and no robot moves when another comes or goes. What is new on
+the stage reaches PhysX when it steps, and a robot in full sometimes only a few steps later. Until then the robot has no
+sensors (`incomplete`), and an object that is not static is where it was placed (`_late`)."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Sequence
+from typing import Any
+
+import carb  # pyright: ignore[reportMissingImports]
+import isaacsim.core.experimental.utils.app as app_utils  # pyright: ignore[reportMissingImports]
+import isaacsim.core.experimental.utils.stage as stage_utils  # pyright: ignore[reportMissingImports]
+import numpy as np
+import omni.physics.tensors as tensors  # pyright: ignore[reportMissingImports]
+from isaacsim.core.experimental.objects import GroundPlane  # pyright: ignore[reportMissingImports]
+from isaacsim.core.rendering_manager import RenderingManager  # pyright: ignore[reportMissingImports]
+from isaacsim.core.simulation_manager import SimulationManager  # pyright: ignore[reportMissingImports]
+from omni.physxfabric import get_physx_fabric_interface  # pyright: ignore[reportMissingImports]
+from pxr import UsdGeom, UsdLux, UsdPhysics
+
+from ... import kinematics as km
+from ... import rayscene as rs
+from ...core.interfaces import BodyPose, PhysicsEngine, RobotState, SceneState
+from ...core.scene import BackendCapabilities, Instance
+from ..base import WarpLidars, flatten_objects
+from . import CAPABILITIES, usd
+from .articulation import Articulation
+
+OBJECTS = "/World/fw_sim_objects"  # the prim the objects are under
+MOVING_OBJECTS = "/objects"  # the owner of the objects that are not static, in the lidars' scene: no robot's name
+IMPORTED = "/tmp/fw_sim/usd"  # where a URDF is converted to: a folder this user makes
+BIND_STEPS = 10  # steps a robot placed while the physics runs may take to reach PhysX in full
+
+
+class IsaacPhysics(PhysicsEngine):
+    backend_name = "isaac"
+    render_backend_name = "isaac"
+
+    def __init__(self, device: str = "cpu") -> None:
+        """device: cpu, or gpu for PhysX's GPU dynamics and broadphase."""
+        super().__init__()
+        self.device = device
+        self.robots: dict[str, Articulation] = {}
+        self.incomplete: list[str] = []  # why robots are not in PhysX in full yet
+        # Whether the world steps on after an edit. It then finds a new robot at the next step; else the physics is
+        # loaded again to find it at once, which puts everything back where it was placed.
+        self.steps_on: Callable[[], bool] = lambda: False
+        self._tries = 0
+        self._view: Any = None  # of the whole physics, through the tensor API
+        self._bodies: Any = None  # the objects that are not static, in it
+        self._body_paths: list[str] = []
+        self._late = False  # some of them are not in it yet
+        self._k = 0  # steps made: which one the lidars' scene is of
+        self._warned: set[Any] = set()
+        self._lidars = WarpLidars(self._lidar_shapes, self.warn_once)
+
+    def capabilities(self) -> BackendCapabilities:
+        return CAPABILITIES
+
+    def about(self) -> str:
+        return (
+            f"physics on {SimulationManager.get_device()}, broadphase {SimulationManager.get_broadphase_type()}, "
+            f"gpu dynamics {SimulationManager.is_gpu_dynamics_enabled()}"
+        )
+
+    def warn_once(self, key: Any, text: str) -> None:
+        if key not in self._warned:
+            self._warned.add(key)
+            self.log(text, "warn")
+
+    # -- the stage ---------------------------------------------------------------------------------
+    @property
+    def stage(self) -> Any:
+        return stage_utils.get_current_stage(backend="usd")
+
+    def startup(self, world_ir: dict[str, Any]) -> None:
+        """A robot that cannot be placed is left out, and the log says why."""
+        stage_utils.create_new_stage()
+        if world_ir["ground"]:
+            GroundPlane(f"{self.prim_root}/GroundPlane", positions=[0, 0, 0])
+        UsdLux.DomeLight.Define(self.stage, f"{self.prim_root}/fw_sim_light").CreateIntensityAttr(world_ir["light"])
+        for name, o in world_ir["objects"].items():
+            self._put_object(name, self.check_object(name, o))
+        for ns, r in world_ir["robots"].items():
+            try:
+                self._place(self.new_instance(r["robot_yaml"], ns, r["position"], r["yaw"]))
+            except Exception as e:
+                self.log(f"world: robot {ns} ({r['robot_yaml']}) not placed: {type(e).__name__}: {e}", "error")
+        SimulationManager.set_physics_dt(world_ir["physics_dt"])
+        if self.device == "cpu":
+            SimulationManager.enable_gpu_dynamics(False)
+            SimulationManager.set_broadphase_type("MBP")
+        carb.settings.get_settings().set_bool("/omni/replicator/captureOnPlay", True)
+        self.reset()
+
+    def shutdown(self) -> None:
+        app_utils.stop()
+
+    def _object_path(self, name: str) -> str:
+        return f"{OBJECTS}/{name}"
+
+    def _put_object(self, name: str, spec: dict[str, Any]) -> None:
+        was, stage, path = self.objects.pop(name, None), self.stage, self._object_path(name)
+        stage.RemovePrim(path)
+        try:
+            usd.build_object(stage, path, spec)
+        except Exception:
+            stage.RemovePrim(path)
+            if was is not None:
+                usd.build_object(stage, path, was)
+                self.objects[name] = was
+            raise
+        self.objects[name] = spec
+        self.log(f"object {name} at {spec['position']}")
+
+    def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+        checked = self.check_object(name, spec)
+        self._put_object(name, checked)
+        self._changed()
+        return {"object": dict(checked)}
+
+    def update_object_pose(
+        self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
+    ) -> dict[str, Any]:
+        o = self.set_object_pose(name, position, yaw, rotation)
+        usd.place(self.stage.GetPrimAtPath(self._object_path(name)), o["position"], usd.object_euler(o))
+        self._changed()
+        return {"object": dict(o)}
+
+    def remove_object(self, name: str) -> None:
+        self.object(name)
+        self.stage.RemovePrim(self._object_path(name))
+        del self.objects[name]
+        self.log(f"object {name} removed")
+        self._changed()
+
+    def add_instance(
+        self, robot_yaml: str, ns: str | None = None, position: Sequence[float] | None = None, yaw: float = 0.0
+    ) -> dict[str, Any]:
+        inst = self.new_instance(robot_yaml, ns, position, yaw)
+        self._place(inst)
+        self._changed()
+        return inst.summary()
+
+    def remove_instance(self, ns: str) -> None:
+        inst = self.instance(ns)
+        stage_utils.delete_prim(inst.prim)
+        del self.instances[ns], self.robots[ns]
+        self.log(f"removed {ns}")
+        self._changed()
+
+    def _place(self, inst: Instance) -> None:
+        model = self._model_usd(inst)
+        try:
+            prim = stage_utils.add_reference_to_stage(usd_path=model, path=inst.prim)
+        except Exception:
+            self.stage.RemovePrim(inst.prim)
+            raise
+        variants = prim.GetVariantSets()
+        if "Physics" in variants.GetNames() and "physx" in variants.GetVariantSet("Physics").GetVariantNames():
+            variants.GetVariantSet("Physics").SetVariantSelection("physx")
+        usd.place(prim, inst.position, [0.0, 0.0, inst.yaw])
+        self.instances[inst.ns] = inst
+        self.robots[inst.ns] = Articulation(inst, self.stage, self.warn_once)
+        x, y, z = inst.position
+        self.log(f"placed {inst.robot['name']} as {inst.ns} at {inst.prim} ({x:g}, {y:g}, {z:g}), yaw {inst.yaw:g}°")
+
+    def _model_usd(self, inst: Instance) -> str:
+        model: str = inst.robot["model"]
+        if not model.lower().endswith(".urdf"):
+            return model
+        from isaacsim.asset.importer.urdf import (  # pyright: ignore[reportMissingImports]  not in every Kit app
+            URDFImporter,
+            URDFImporterConfig,
+        )
+
+        out = os.path.join(IMPORTED, inst.ns)
+        os.makedirs(out, exist_ok=True)
+        path: str = URDFImporter(URDFImporterConfig(urdf_path=model, usd_path=out, fix_base=False)).import_urdf()
+        self.log(f"{inst.robot['name']}: imported {os.path.basename(model)} to {path}")
+        return path
+
+    def _changed(self) -> None:
+        """The stage was edited."""
+        RenderingManager.render()  # an update of the app: PhysX and Fabric see the new prims
+        self.bind()
+
+    # -- finding it all in PhysX -------------------------------------------------------------------
+    def bind(self) -> None:
+        """Find the robots and the moving objects in PhysX, and what of each robot is built."""
+        self._tries = 0
+        self._find()
+        if self.incomplete and self.steps_on():
+            self.log(f"{'; '.join(self.incomplete)}: looking again after the next physics step")
+            return
+        if self.incomplete:
+            self._load_again()
+        self._attach_fabric()
+
+    def _load_again(self) -> None:
+        self.log(f"{'; '.join(self.incomplete)}: loading the physics again", "warn")
+        self._load()
+        self._find()
+        if self.incomplete:
+            self.log(f"{'; '.join(self.incomplete)}: still not all of it: its sensors are not built", "error")
+            self.incomplete = []
+
+    def _load(self) -> None:
+        """PhysX with everything where the stage has it, at rest."""
+        app_utils.stop()
+        RenderingManager.render()
+        app_utils.play()
+        RenderingManager.render()
+        SimulationManager.step()
+
+    def _find(self) -> None:
+        if self._view is not None:
+            self._view.invalidate()
+        stage = self.stage
+        self._view = tensors.create_simulation_view("numpy", stage_id=stage_utils.get_stage_id(stage))
+        self._view.set_subspace_roots("/")
+        g = self._view.get_gravity()
+        x, y, z = (g.x, g.y, g.z) if hasattr(g, "x") else g
+        self.gravity = float(x), float(y), float(z)
+
+        self.incomplete = [why for r in self.robots.values() if (why := r.bind(self._view))]
+        kinds = self.capabilities().sensors
+        for robot in self.robots.values():
+            if robot.view is None:
+                continue
+            for problem in robot.inst.build(kinds, robot.has_frame, robot.has_joint):
+                self.warn_once(problem, problem)
+            robot.set_drives()
+
+        objects = stage.GetPrimAtPath(OBJECTS)
+        paths = usd.with_api(objects, UsdPhysics.RigidBodyAPI) if objects else []
+        self._bodies = self._view.create_rigid_body_view(paths) if paths else None
+        try:
+            self._body_paths = list(self._bodies.prim_paths) if paths else []
+        except AttributeError:  # what a view raises that has found nothing
+            self._bodies, self._body_paths = None, []
+        self._late = len(self._body_paths) < len(paths)
+        self._lidars.changed()
+
+    def _attach_fabric(self) -> None:
+        """Fabric is where RTX renders from; it follows only the robots that were there when it attached to the stage."""
+        fabric = get_physx_fabric_interface()
+        fabric.detach_stage()
+        fabric.attach_stage(stage_utils.get_stage_id(self.stage))
+
+    # -- stepping ----------------------------------------------------------------------------------
+    def step(self, dt: float) -> None:
+        """`dt` is the world's physics_dt, which PhysX was told at the start."""
+        for robot in self.robots.values():
+            robot.apply()
+        SimulationManager.step()
+        self._k += 1
+        for robot in self.robots.values():
+            robot.stepped()
+        if self.incomplete or self._late:
+            self._tries += 1
+            self._find()
+            if self._tries >= BIND_STEPS:
+                if self.incomplete:
+                    self._load_again()
+                self._late = False
+            if not (self.incomplete or self._late):
+                self._attach_fabric()
+
+    def reset(self) -> None:
+        self._load()
+        for robot in self.robots.values():
+            robot.forget()
+        self.bind()
+        # PhysX makes a few steps of its own while it loads
+        for robot in self.robots.values():
+            if robot.view is not None:
+                robot.put_back()
+        if self._body_paths:
+            cache, stage = UsdGeom.XformCache(), self.stage
+            poses = [np.concatenate(usd.world_pose(cache, stage.GetPrimAtPath(p))) for p in self._body_paths]
+            every = np.arange(len(poses), dtype=np.uint32)
+            self._bodies.set_transforms(np.array(poses, dtype=np.float32), every)
+            self._bodies.set_velocities(np.zeros((len(poses), 6), dtype=np.float32), every)
+
+    # -- where everything is -----------------------------------------------------------------------
+    def robot(self, ns: str) -> Articulation:
+        self.instance(ns)
+        robot = self.robots[ns]
+        if robot.view is None:
+            raise ValueError(f"{ns} is not in the physics")
+        return robot
+
+    def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
+        return self.robot(ns).frame(frame, acceleration)
+
+    def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
+        return self.robot(ns).joint_state(joints)
+
+    def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        robot = self.robots.get(ns)
+        return robot.pose(link) if robot is not None and robot.has_frame(link) else None
+
+    def set_command(self, ns: str, actuator: str, payload: Any) -> None:
+        inst = self.instance(ns)
+        if actuator not in inst.actuators:
+            raise ValueError(f"{ns} has no actuator {actuator!r} built")
+        self.robots[ns].tell(inst.actuator(actuator)["kind"], payload)
+
+    def _body_poses(self) -> np.ndarray:
+        """(bodies, 7) of the objects that are not static."""
+        return np.asarray(self._bodies.get_transforms(), dtype=np.float32)
+
+    def export_state(self, t_ns: int) -> SceneState:
+        state, cache = SceneState(t_ns), UsdGeom.XformCache()
+        for name, _ in flatten_objects(self.objects):
+            path = self._object_path(name)
+            if path in self._body_paths:
+                pose = self._body_poses()[self._body_paths.index(path)].tolist()
+                state.objects[name] = BodyPose(pose[:3], pose[3:])
+            else:
+                p, q = usd.world_pose(cache, self.stage.GetPrimAtPath(path))
+                state.objects[name] = BodyPose(p.tolist(), q.tolist())
+        for ns, robot in self.robots.items():
+            if robot.view is None:
+                continue
+            base = robot.frame(None)
+            q, qd = robot.joint_state(robot.joints)
+            state.robots[ns] = RobotState(
+                ns=ns,
+                root_pose=BodyPose(base.p.tolist(), base.q.tolist()),
+                linear_vel=base.v.tolist(),
+                angular_vel=base.w.tolist(),
+                joint_positions=dict(zip(robot.joints, q)),
+                joint_velocities=dict(zip(robot.joints, qd)),
+                link_poses={
+                    path.rsplit("/", 1)[-1]: BodyPose(tf[:3], tf[3:])
+                    for path, tf in zip(robot.links, robot.link_transforms().tolist())
+                },
+            )
+        return state
+
+    # -- lidars ------------------------------------------------------------------------------------
+    def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: np.random.Generator) -> np.ndarray | None:
+        entry = self.instance(ns).sensor(name)
+        p, q = self.robot(ns).pose(entry.get("frame"))
+        return self._lidars.ranges(lidar, p, q, self._k, rng)
+
+    def _lidar_shapes(self) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
+        """The colliders on the stage, each with the link or object it moves with."""
+        moves_with: dict[str, tuple[str, int]] = {}
+        moving: rs.MovingParts = {}
+        for ns, robot in self.robots.items():
+            if robot.view is not None:
+                moving[ns] = ([], robot.link_transforms)
+                moves_with.update({path: (ns, i) for i, path in enumerate(robot.links)})
+        if self._body_paths:
+            moving[MOVING_OBJECTS] = ([], self._body_poses)
+            moves_with.update({path: (MOVING_OBJECTS, i) for i, path in enumerate(self._body_paths)})
+
+        static: list[tuple[np.ndarray, np.ndarray]] = []
+        cache = UsdGeom.XformCache()
+        for prim, body in usd.colliders(self.stage):
+            shape = usd.triangles(prim)
+            if shape is None:
+                path = str(prim.GetPath())
+                self.warn_once(path, f"lidar: the collider {path} ({prim.GetTypeName()}) is not a shape the lidar sees")
+                continue
+            vertices, faces = shape
+            in_world = rs.transform(vertices, usd.world_matrix(cache, prim))
+            owner = moves_with.get(str(body.GetPath())) if body is not None else None
+            if body is None or owner is None:
+                static.append((in_world, faces))
+            else:
+                on_body = rs.transform(in_world, np.linalg.inv(usd.body_matrix(cache, body)))
+                moving[owner[0]][0].append((on_body, faces, owner[1]))
+        return static, moving
+
+    # -- for debugging -----------------------------------------------------------------------------
+    def inspect(self, ns: str) -> dict[str, Any]:
+        """What USD and PhysX have of a robot."""
+        robot = self.robots[self.instance(ns).ns]
+        root = self.stage.GetPrimAtPath(robot.inst.prim)
+        links = zip(robot.links, robot.link_transforms().tolist()) if robot.view is not None else ()
+        return {
+            "scenes": [str(p.GetPath()) for p in self.stage.Traverse() if p.GetTypeName() == "PhysicsScene"],
+            "articulation_roots": usd.with_api(root, UsdPhysics.ArticulationRootAPI),
+            "bodies": usd.with_api(root, UsdPhysics.RigidBodyAPI),
+            "joints": robot.joints,
+            "links": {path: [round(x, 4) for x in tf[:3]] for path, tf in links},
+        }
+
+    def prim_pose(self, path: str) -> dict[str, Any]:
+        """Where the stage has a prim, whatever it is: PhysX's motion is not in it."""
+        prim = self.stage.GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            raise ValueError(f"no prim at {path}")
+        p, _ = usd.world_pose(UsdGeom.XformCache(), prim)
+        return {"path": path, "position": [round(float(x), 4) for x in p]}

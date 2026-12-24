@@ -2,9 +2,11 @@
 // cameras and depths the world built; a click opens the view's panel (viewer.ts).
 
 import * as vscode from "vscode";
-import { Viewers } from "../viewer";
-import { WorldController } from "../world_controller";
-import { describeView, loadWorld, WorldView } from "../world_file";
+import { type WorldView } from "../shared/types";
+import { type Viewers } from "../viewer";
+import { type WorldController } from "../world_controller";
+import { loadWorld } from "../world/io";
+import { describeView } from "../world/schema";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 export class ViewItem extends BaseTreeItem<ViewItem> {

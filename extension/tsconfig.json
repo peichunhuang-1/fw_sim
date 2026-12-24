@@ -14,5 +14,5 @@
     "types": ["node", "vscode"]
   },
   "include": ["src", "test"],
-  "exclude": ["src/webview"]
+  "exclude": ["src/webview", "test/ui"]
 }

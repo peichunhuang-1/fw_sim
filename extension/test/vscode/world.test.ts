@@ -1,8 +1,8 @@
 // The user's flow in a real VS Code: commands (as the buttons and menus run them), the three views,
 // the status bar, against a real Isaac world of its own (run.ts). The dialogs are answered through
-// the extension's `ui` fields; what cannot be automated is listed in docs (the plan, "manual").
+// the extension's `ui` fields.
 import * as assert from "node:assert";
-import { ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -32,15 +32,16 @@ async function until<T>(what: string, f: () => T, ok: (v: T) => boolean, ms = 18
 const labels = (items: vscode.TreeItem[]) =>
   items.map((i) => `${i.label}${i.description ? ` = ${i.description}` : ""}`);
 
-/** A fw box that says hello (or one the world refuses), from rclpy: the "fw launches" view shows it. */
-function box(mode: string, launch: string): ChildProcess {
+/** A fw box that says hello (or one the world refuses), from rclpy: the "fw launches" view shows it. Two at once need
+ * names of their own: a second hello from one node is, to the world, a launch that was killed and run again. */
+function box(mode: string, launch: string, name: string): ChildProcess {
   const py = `
 import json, time, rclpy
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
 from std_msgs.msg import String
-rclpy.init(); n = rclpy.create_node("ctl", namespace="/r1")
+rclpy.init(); n = rclpy.create_node("${name}", namespace="/r1")
 p = n.create_publisher(String, "/fw_sim/hello", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-p.publish(String(data=json.dumps({"proto": 1, "op": "hello", "launch": "${launch}", "box": "ctl", "boxes": ["ctl", "est"], "node": "/r1/ctl",
+p.publish(String(data=json.dumps({"proto": 1, "op": "hello", "launch": "${launch}", "box": "${name}", "boxes": ["ctl", "est"], "node": "/r1/${name}",
   "ns": "r1", "mode": "${mode}", "fw_version": "test", "ros_distro": "humble"})))
 end = time.time() + 600
 while time.time() < end: rclpy.spin_once(n, timeout_sec=0.1)
@@ -208,7 +209,7 @@ suite("fw sim in VS Code", () => {
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     assert.match(
       fs.readFileSync(path.join(ws, "world.yaml"), "utf8"),
-      /r1: \{ robot: rover, position: \[ 0, 0, 0 \], yaw: 0 \}/,
+      /r1: \{ robot: rover, position: \[0, 0, 0\], yaw: 0 \}/,
       "written to world.yaml",
     );
     await until(
@@ -322,7 +323,7 @@ suite("fw sim in VS Code", () => {
     const ws = vscode.workspace.workspaceFolders![0].uri.fsPath;
     assert.match(
       fs.readFileSync(path.join(ws, "world.yaml"), "utf8"),
-      /chase_r1: \{ follow: r1, mode: yaw, offset: \[ -3, 0, 1\.5 \]/,
+      /chase_r1: \{ follow: r1, mode: yaw, offset: \[-3, 0, 1\.5\]/,
     );
     const ch = api.viewers.panels.get("chase_r1");
     await until(
@@ -357,14 +358,14 @@ suite("fw sim in VS Code", () => {
 
   test("fw launches: a box that said hello, and one the world refused with its reason", async () => {
     // the world runs in the mode of the launch that connects: good1 first (realtime), so bad1 (lockstep) is refused
-    boxes.push(box("realtime", "good1"));
+    boxes.push(box("realtime", "good1", "ctl"));
     await until(
       "good1",
       () => api.views.launches.getChildren(),
       (v: vscode.TreeItem[]) => v.length >= 1,
       60_000,
     );
-    boxes.push(box("lockstep", "bad1"));
+    boxes.push(box("lockstep", "bad1", "est"));
     const items = await until(
       "two launches",
       () => api.views.launches.getChildren(),
@@ -378,8 +379,8 @@ suite("fw sim in VS Code", () => {
         "est = no hello yet",
       ),
     );
-    const bad = items.find((i: vscode.TreeItem) => i.label === "bad1/ctl");
-    assert.ok(bad && bad.description === "refused", l.join(" | "));
+    const bad = items.find((i: vscode.TreeItem) => i.label === "bad1/est");
+    assert.ok(bad?.description === "refused", l.join(" | "));
     assert.ok(
       labels(api.views.launches.getChildren(bad)).some((p) =>
         /mode 'lockstep', the world runs realtime for launch good1/.test(p),

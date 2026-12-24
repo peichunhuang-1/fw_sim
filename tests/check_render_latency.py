@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Are a camera's image and a lidar's scan the scene at their stamp? (plan S4 to-dos "render 的延遲", lidar on the
-GPU), from outside (rclpy).
+"""Are a camera's image and a lidar's scan the scene at their stamp? From outside (rclpy).
 
     python3 tests/check_render_latency.py [--ns r1] [--wall-x 2.9] [--cam-x 0.20] [--lidar-x 0.05] [--speed 0.3]
 

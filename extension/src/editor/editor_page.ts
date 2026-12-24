@@ -2,7 +2,8 @@
 // Browser script is compiled from src/webview/editor/main.ts and injected via `webview:editor`.
 
 import editorScript from "webview:editor";
-import { escapeHtml, safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "../shared/webview_html";
+import { escapeHtml } from "../shared/format";
+import { safeInlineScript, WEBVIEW_BASE_CSS, webviewCsp } from "../shared/webview_html";
 
 export function worldEditorPage(nonce: string, cspSource: string, title = "fw sim World Editor"): string {
   return `<!doctype html>
@@ -85,6 +86,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     background: var(--panel); overflow-y: auto; padding: 12px;
     display: flex; flex-direction: column; gap: 12px;
   }
+  .pane > * { flex-shrink: 0; } /* a long list scrolls; it does not squeeze what is beside it */
   .pane.left { border-right: 1px solid var(--border); }
   .pane.right { border-left: 1px solid var(--border); }
   .pane h3 {
@@ -188,10 +190,10 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     <div class="pane left">
       <h3>Primitives</h3>
       <div class="palette-grid" id="primPalette">
-        <div class="palette-item" draggable="true" tabindex="0" data-kind="box"><strong>Box</strong><span class="sub num">1 × 1 × 1 m</span></div>
-        <div class="palette-item" draggable="true" tabindex="0" data-kind="cylinder"><strong>Cylinder</strong><span class="sub num">r 0.3 · h 1 m</span></div>
-        <div class="palette-item" draggable="true" tabindex="0" data-kind="sphere"><strong>Sphere</strong><span class="sub num">r 0.35 m</span></div>
-        <div class="palette-item" draggable="true" tabindex="0" data-kind="plane"><strong>Plane</strong><span class="sub num">2 × 2 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="box"><strong>Box</strong><span class="sub num">1 × 1 × 1 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="cylinder"><strong>Cylinder</strong><span class="sub num">r 0.3 · h 1 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="sphere"><strong>Sphere</strong><span class="sub num">r 0.35 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="plane"><strong>Plane</strong><span class="sub num">2 × 2 m</span></div>
       </div>
 
       <div class="section-divider"></div>

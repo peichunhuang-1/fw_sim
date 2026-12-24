@@ -1,117 +1,41 @@
-"""Unified CLI entrypoint for fw_world supporting pluggable simulator backends.
+"""Runs a world:
 
-Usage:
-    FW_SIM_WORLD='<WorldIR JSON>' python3 -m fw_world --backend mock|genesis|mujoco [--no-ros] --port 47811
-    FW_SIM_WORLD='<WorldIR JSON>' /isaac-sim/python.sh -m fw_world --backend isaac --port 47811
+    FW_SIM_WORLD='<the world, JSON>' python3 -m fw_world --backend mock|mujoco|genesis [--no-ros]
+    FW_SIM_WORLD='<the world, JSON>' /isaac-sim/python.sh -m fw_world --backend isaac
+
+FW_SIM_WORLD is what the extension makes of world.yaml (world_schema.world_spec). The extension drives the world over the
+control channel (spec/control-protocol-v2.md), fw over ROS 2 (sim-protocol.md).
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import os
-import sys
+import faulthandler
+import importlib
+import signal
 
-from . import protocol
-from .core.interfaces import SimBackend
-from .main import WORLD_ENV, add_common_server_args
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="fw_sim world server (pluggable backend)")
-    p.add_argument(
-        "--backend",
-        choices=["isaac", "mock", "genesis", "mujoco"],
-        default="isaac",
-        help="Simulator backend to run (default: isaac)",
-    )
-    p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda", "metal"], help="Genesis device")
-    p.add_argument("--renderer", default="rasterizer", choices=["rasterizer", "raytracer"], help="Genesis renderer")
-    add_common_server_args(p)
-    p.add_argument(
-        "--no-ros",
-        action="store_true",
-        help="Run without rclpy (useful for headless local testing or non-ROS machines)",
-    )
-    return p.parse_known_args(argv)[0]
-
-
-def make_backend(args: argparse.Namespace) -> SimBackend:
-    if args.backend == "mock":
-        from .backends.mock import MockBackend
-
-        return MockBackend()
-    if args.backend == "genesis":
-        from .backends.genesis import GenesisBackend
-
-        return GenesisBackend(device=args.device, renderer=args.renderer)
-    if args.backend == "mujoco":
-        from .backends.mujoco import MuJoCoBackend
-
-        return MuJoCoBackend()
-    raise ValueError(f"unsupported backend for GenericWorldServer: {args.backend!r}")
+from .backends import BACKENDS
+from .core.server import ServerConfig, world_from_env
 
 
 def main(argv: list[str] | None = None) -> None:
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    args = parse_args(raw_argv)
+    pick = argparse.ArgumentParser(add_help=False)
+    pick.add_argument("--backend", choices=BACKENDS, required=True, help="the simulator that runs the world")
+    backend = importlib.import_module(f".backends.{pick.parse_known_args(argv)[0].backend}", __package__)
 
-    if args.backend == "isaac":
-        # Strip pluggable-CLI flags before forwarding to Isaac's main.py
-        forwarded: list[str] = []
-        skip = False
-        for tok in raw_argv:
-            if skip:
-                skip = False
-                continue
-            if tok in ("--backend", "--device", "--renderer"):
-                skip = True
-                continue
-            if tok.startswith(("--backend=", "--device=", "--renderer=")) or tok == "--no-ros":
-                continue
-            forwarded.append(tok)
-        from .main import main as isaac_main
-
-        isaac_main(forwarded)
-        return
-
+    p = argparse.ArgumentParser(prog="python3 -m fw_world", description="fw_sim world server", parents=[pick])
+    ServerConfig.add_arguments(p)
+    backend.add_arguments(p)
+    args = p.parse_args(argv)
     try:
-        world_ir = protocol.world_spec(json.loads(os.environ.get(WORLD_ENV, "")))
+        world = world_from_env()
+        config = ServerConfig.from_args(args, world["physics_dt"])
     except ValueError as e:
-        sys.exit(f"{WORLD_ENV} (the world, as JSON): {e}")
+        p.error(str(e))
 
-    from .core.server import GenericWorldServer
-
-    # Auto-fallback to --no-ros if rclpy is not importable
-    use_ros = not args.no_ros
-    if use_ros:
-        try:
-            import rclpy  # noqa: F401  # pyright: ignore[reportMissingImports]
-        except ImportError:
-            print(f"[fw_sim] rclpy not found; starting {args.backend} backend without ROS 2", flush=True)
-            use_ros = False
-
-    backend = make_backend(args)
-    server = GenericWorldServer(
-        backend,
-        world_ir,
-        host=args.host,
-        port=args.port,
-        view_port=args.view_port,
-        render_dt=args.render_dt,
-        rtf=args.rtf,
-        paused=args.paused,
-        mode=args.mode,
-        step_timeout=args.step_timeout,
-        reset_timeout=args.reset_timeout,
-        use_ros=use_ros,
-    )
-    try:
-        server.run()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.close()
+    if hasattr(signal, "SIGUSR1"):  # kill -USR1: where every thread is, for a world that hangs
+        faulthandler.register(signal.SIGUSR1, all_threads=True)
+    backend.run(world, config, args)
 
 
 if __name__ == "__main__":

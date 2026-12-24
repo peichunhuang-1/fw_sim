@@ -12,8 +12,8 @@ import {
   backendContainerRunArgs,
   bootCrash,
   CACHE_VOLUMES,
-  PullTracker,
   prepareArgs,
+  PullTracker,
   rootMount,
   rosEnv,
   runArgs,
@@ -25,9 +25,10 @@ import {
   requiredLivoxPatterns,
   scanModeFilePath,
 } from "../src/omniperception";
-import { configProblems, DEFAULTS, expandHome, WorldConfig } from "../src/settings";
+import { configProblems, DEFAULTS, type WorldConfig } from "../src/settings";
+import { expandHome } from "../src/shared/paths";
 import { createLineSplitter, stripAnsi } from "../src/shared/streams";
-import { Robot } from "../src/shared/types";
+import { type Robot } from "../src/shared/types";
 
 const config: WorldConfig = {
   ...DEFAULTS,
@@ -55,7 +56,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.match(s, /-v \/ext\/dist\/world:\/fw_sim\/world:ro/);
   const img = a.indexOf(config.image);
   assert.equal(a[img - 1], "/isaac-sim/python.sh");
-  assert.deepEqual(a.slice(img + 1, img + 3), ["-m", "fw_world.main"]);
+  assert.deepEqual(a.slice(img + 1, img + 5), ["-m", "fw_world", "--backend", "isaac"]);
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
   assert.equal(envOf(a).OMNICLIENT_HUB_MODE, "disabled"); // no Omniverse Hub: no assets come from it

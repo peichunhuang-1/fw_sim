@@ -23,6 +23,16 @@ fi
 echo "==> TypeScript: typecheck, lint, format, unit tests (the mock end-to-end test runs the world with \$PYTHON)"
 (cd "$ROOT/extension" && FW_SIM_TEST_PYTHON="$(command -v "$PYTHON")" npm run check)
 
+if (cd "$ROOT/extension" && node -e 'require("@playwright/test").chromium.launch().then((b) => b.close(), () => process.exit(1))'); then
+  echo "==> TypeScript: the extension's pages in a browser"
+  (cd "$ROOT/extension" && FW_SIM_TEST_PYTHON="$(command -v "$PYTHON")" npx playwright test)
+elif [ -n "${CI:-}" ]; then
+  echo "==> no browser: CI tests the pages in one (cd extension && npx playwright install --with-deps --only-shell chromium)" >&2
+  exit 1
+else
+  echo "==> no browser: the pages are not tested (cd extension && npx playwright install --only-shell chromium, 300 MB)"
+fi
+
 echo "==> Python: unit tests"
 (cd "$ROOT" && "$PYTHON" -m unittest discover -s tests -p 'test_*.py')
 

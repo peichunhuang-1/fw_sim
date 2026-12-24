@@ -3,23 +3,20 @@
 // read-only at /robots. Importing a robot writes it into world.yaml; the world places every robot of world.yaml when
 // it starts. Mutating a running world automatically pauses it with a warning notification first.
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "./config";
-import { checkRobotFolder, checkRoot } from "./robot_root";
+import { checkRobotFolder, checkRoot, readableRobots } from "./robot_root";
 import { loadRobotFolder, nextNs } from "./robot_yaml";
 import { NAME, ROBOT_NAME_RULE } from "./shared/constants";
-import { PauseProblem, RootProblem } from "./shared/errors";
-import { errorMessage } from "./shared/format";
+import { RootProblem } from "./shared/errors";
 import { realPath } from "./shared/paths";
-import { Robot, World, WorldRobot } from "./shared/types";
-import { ensurePausedForEdit, WarnHandler } from "./world/auto_pause";
-import { syncWorldToRunning } from "./world/world_sync";
+import { type World, type WorldRobot } from "./shared/types";
 import type { WorldController } from "./world_controller";
-import { freeSpot, loadWorld, setEntry } from "./world_file";
-
-export { PauseProblem };
+import { ensurePausedForEdit, type WarnHandler } from "./world/auto_pause";
+import { loadWorld, setEntry } from "./world/io";
+import { freeSpot } from "./world/wire";
+import { syncWorldToRunning } from "./world/world_sync";
 
 export interface SavedRobot {
   ns: string;
@@ -27,12 +24,9 @@ export interface SavedRobot {
   folder: string; // on this machine: <robots root>/<robot>
 }
 
-const LEGACY_KEY = "fwSim.robots"; // the list the extension kept before world.yaml (0.1.6 and earlier): {folder, ns}[]
-
 export class Robots {
   constructor(
     private readonly ctl: WorldController,
-    private readonly memento: vscode.Memento,
     private readonly warn: WarnHandler = (msg) => vscode.window.showWarningMessage(msg),
   ) {}
 
@@ -195,23 +189,7 @@ export class Robots {
   private async applyNow(): Promise<string[]> {
     const cfg = readConfig();
     const w = this.world();
-    if (cfg.robotsRoot) {
-      const seen = new Set<string>();
-      const loaded: Robot[] = [];
-      for (const r of Object.values(w.robots)) {
-        if (seen.has(r.robot)) continue;
-        seen.add(r.robot);
-        const folder = path.join(cfg.robotsRoot, r.robot);
-        if (fs.existsSync(path.join(folder, "robot.yaml"))) {
-          try {
-            loaded.push(loadRobotFolder(folder));
-          } catch {
-            // let syncWorldToRunning / server report any malformed robot.yaml
-          }
-        }
-      }
-      if (loaded.length) await this.ctl.ensureSensorData(loaded);
-    }
+    await this.ctl.ensureSensorData(readableRobots(w, cfg.robotsRoot));
     return syncWorldToRunning(
       this.ctl,
       w,
@@ -224,34 +202,5 @@ export class Robots {
   missing(): string[] {
     const live = new Set(this.ctl.state.instances.map((i) => i.ns));
     return this.saved.filter((s) => !live.has(s.ns)).map((s) => `${s.ns} (${s.robot} from ${s.folder})`);
-  }
-
-  /** The robots the extension remembered before world.yaml (0.1.6 and earlier): those not in world.yaml yet. */
-  legacy(): { folder: string; ns: string }[] {
-    const old = this.memento.get<{ folder: string; ns: string }[]>(LEGACY_KEY, []);
-    let robots: Record<string, WorldRobot> = {};
-    try {
-      robots = this.world().robots;
-    } catch {
-      return [];
-    }
-    return old.filter((s) => !robots[s.ns]);
-  }
-
-  /** Writes the remembered robots into world.yaml and forgets the old list. */
-  async adoptLegacy(): Promise<string[]> {
-    const out: string[] = [];
-    for (const s of this.legacy()) {
-      try {
-        const robot = loadRobotFolder(s.folder);
-        checkRobotFolder(robot, s.folder, await this.root());
-        this.write(s.ns, { robot: robot.name, position: freeSpot(this.world()), yaw: 0 });
-        out.push(`${s.ns} (${robot.name})`);
-      } catch (e) {
-        out.push(`${s.ns} (${s.folder}): not added: ${errorMessage(e)}`);
-      }
-    }
-    await this.memento.update(LEGACY_KEY, undefined);
-    return out;
   }
 }

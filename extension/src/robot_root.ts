@@ -1,14 +1,14 @@
 // The robots root (the assets folder's robots/, assets_dir.ts) and a robot's folder in it: what must hold before the
 // world places a robot. The root is mounted read-only at /robots, so a robot is at /robots/<its robot.yaml's name>
-// in the world, the same path fw mounts the root at (plan D10). Nothing here imports vscode.
+// in the world, the same path fw mounts the root at. Nothing here imports vscode.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { loadRobotFolder } from "./robot_yaml";
 import { RootProblem } from "./shared/errors";
+import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
-import { Robot } from "./shared/types";
-
-export { realPath as real };
+import { type Robot, type World } from "./shared/types";
 
 /** The robots root is there and others may enter it: the world mounts it at /robots, fw mounts the same folder,
  *  and robots are placed only from it. A root that is not there is made (empty), as fw's dev container makes it. */
@@ -19,7 +19,7 @@ export function checkRoot(root: string): void {
     const mode = fs.statSync(root).mode;
     if ((mode & 0o005) !== 0o005) fs.chmodSync(root, (mode & 0o7777) | 0o005);
   } catch (e) {
-    throw new RootProblem(`the robots root ${root} cannot be made or opened to others: ${(e as Error).message}`);
+    throw new RootProblem(`the robots root ${root} cannot be made or opened to others: ${errorMessage(e)}`);
   }
 }
 
@@ -54,4 +54,31 @@ export function checkReadable(robot: Robot, folder: string, root: string): void 
         `folder and files must be readable by others (chmod -R o+rX ${folder})`,
     );
   }
+}
+
+/** Every robot of `world` is in the robots root, and the world can read it; throws what is wrong with the first that
+ *  is not. */
+export function checkWorldRobots(world: World, root: string): void {
+  checkRoot(root);
+  for (const [ns, { robot }] of Object.entries(world.robots)) {
+    const folder = path.join(root, robot);
+    if (!fs.existsSync(path.join(folder, "robot.yaml"))) {
+      throw new Error(`${world.file}: ${ns} is a ${robot}, but the robots root ${root} has no ${robot}/robot.yaml`);
+    }
+    checkRobotFolder(loadRobotFolder(folder), folder, root);
+  }
+}
+
+/** The kinds of robots in `world`, those the robots root has in order: what is wrong with another is for the world to
+ *  say, which may have it from elsewhere. */
+export function readableRobots(world: World, root: string): Robot[] {
+  const out: Robot[] = [];
+  for (const kind of new Set(Object.values(world.robots).map((r) => r.robot))) {
+    try {
+      out.push(loadRobotFolder(path.join(root, kind)));
+    } catch {
+      // not there, or not a robot
+    }
+  }
+  return out;
 }

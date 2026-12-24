@@ -2,13 +2,13 @@
 
 import * as vscode from "vscode";
 import { loadRobotFolder, nextNs } from "../robot_yaml";
-import { Robots } from "../robots";
+import { type Robots } from "../robots";
 import { NAME, ROBOT_NAME_RULE } from "../shared/constants";
-import { CommandRunner, ui } from "../ui/dialogs";
-import { InstanceItem } from "../views/instances_view";
+import { type CommandRunner, ui } from "../ui/dialogs";
+import { type InstanceItem } from "../views/instances_view";
 import { RepoItem } from "../views/repos_view";
-import { WorldController } from "../world_controller";
-import { loadWorld } from "../world_file";
+import { type WorldController } from "../world_controller";
+import { loadWorld } from "../world/io";
 import { makeCommandRegistrar } from "./common";
 
 export function registerRobotCommands(

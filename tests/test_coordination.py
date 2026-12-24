@@ -5,7 +5,8 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "world"))
-from fw_world.coordination import LockstepGate, ResetWait  # noqa: E402
+from fw_world.coordination import LockstepGate, ResetWait
+from fw_world.participants import Launch
 
 BOXES = {("L", "sense"), ("L", "ctl")}
 
@@ -70,7 +71,7 @@ class Reset(unittest.TestCase):
         self.assertEqual(r.check(set(), {}, now=0), (True, []))
 
 
-L1 = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense", "ctl"}}}
+L1 = {"L": Launch("r1", boxes={"sense", "ctl"}, joined={"sense", "ctl"})}
 
 
 def done(box, k, **kw):
@@ -81,7 +82,7 @@ class Lockstep(unittest.TestCase):
     def test_waits_for_hello_and_dones(self):
         g = LockstepGate()
         self.assertEqual(g.blockers({}, 0, {}), ["no fw box has said hello"])
-        half = {"L": {"boxes": {"sense", "ctl"}, "joined": {"sense"}}}
+        half = {"L": Launch("r1", boxes={"sense", "ctl"}, joined={"sense"})}
         self.assertTrue(any("no hello yet from ctl" in b for b in g.blockers(half, 0, {})))
         g.stepped(0)
         g.on_done(done("sense", 0), 0)
@@ -109,8 +110,9 @@ class Lockstep(unittest.TestCase):
         g.stepped(0)
         g.on_done(done("sense", 1, links={"x>ctl": [5, None]}), 0)
         g.on_done(done("ctl", 1, links={"x>ctl": [None, 4]}, cmds={"/c": 3}), 0)
-        self.assertEqual(g.may_step(L1, 1, {"/c": 1}, now=1), (False, None))
-        ok, line = g.may_step(L1, 1, {"/c": 1}, now=3)
+        self.assertEqual(g.may_step(L1, 1, {"/c": 1}, now=1), (False, None))  # every done is in: 2 s from here
+        self.assertEqual(g.may_step(L1, 1, {"/c": 1}, now=2.9), (False, None))
+        ok, line = g.may_step(L1, 1, {"/c": 1}, now=3.1)
         self.assertTrue(ok)
         self.assertIn("lost", line)
         g.stepped(3)  # the next step: the same counts are now enough
@@ -126,6 +128,38 @@ class Lockstep(unittest.TestCase):
         g.stepped(0)
         g.on_done(done("sense", 1), 0)
         self.assertEqual(g.may_step(L1, 1, {}, now=100), (False, None))
+
+    def test_the_timeout_runs_from_the_last_done(self):
+        """A step whose boxes took longer than the timeout to handle it: what they sent is on its way, not lost."""
+        g = LockstepGate(timeout=2)
+        g.stepped(0)
+        g.on_done(done("sense", 1), 0)
+        self.assertEqual(g.may_step(L1, 1, {}, now=60), (False, None))
+        g.on_done(done("ctl", 1, cmds={"/c": 1}), 0)
+        self.assertEqual(g.may_step(L1, 1, {}, now=60), (False, None))
+        self.assertEqual(g.may_step(L1, 1, {"/c": 1}, now=60.1), (True, None))
+
+    def test_only_step_1_waits_for_the_publishers_to_be_matched(self):
+        g = LockstepGate(timeout=2)
+        asked = []
+
+        def unmatched(subscribed):
+            asked.append(subscribed)
+            return ["/r1/imu: 0 of 2 subscription(s) matched"]
+
+        def answer(k):
+            g.stepped(0)
+            for box in ("sense", "ctl"):
+                g.on_done(done(box, k, ins=["/r1/imu"]), 0)
+
+        answer(0)
+        self.assertEqual(g.may_step(L1, 0, {}, now=0, unmatched=unmatched), (False, None))
+        self.assertEqual(asked, [{"/r1/imu": 2}])
+        ok, line = g.may_step(L1, 0, {}, now=2.1, unmatched=unmatched)
+        self.assertTrue(ok)
+        self.assertIn("0 of 2", line)
+        answer(1)
+        self.assertEqual(g.may_step(L1, 1, {}, now=0, unmatched=unmatched), (True, None))
 
     def test_lost_reported_once(self):
         g = LockstepGate()

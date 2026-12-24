@@ -9,14 +9,14 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { AuthoringError, authoringArgs, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
-import { ImportChoice, importArgs, sizeAfter } from "../src/authoring/import_args";
+import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
+import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import { WorldController, bootError } from "../src/world_controller";
 import { missingText, waitingText } from "../src/world_client";
-import { loadWorld } from "../src/world_file";
+import { bootError, WorldController } from "../src/world_controller";
+import { loadWorld, setEntry } from "../src/world/io";
 import { settings } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");
@@ -198,20 +198,26 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
   );
 });
 
-test("World Editor: Repeat in a row, then Undo, gives the object back and takes the layout entry away", async () => {
-  const d = tmp();
-  const file = path.join(d, "world.yaml");
-  fs.writeFileSync(file, "fw_world: 1\nname: row\nobjects:\n  crate: { box: [0.5, 0.5, 0.5], position: [1, 2] }\n");
+/** The World Editor on a world that does not run: `send` does what its page asks for, `lines` is what went wrong. */
+function stoppedEditor(world: { file: string }) {
   const ctl = {
     running: false,
     capabilities: { hot_edit_pose: false, hot_edit_topology: "rebuild_on_pause" },
-    state: { worldFile: file, status: undefined, backend: "mock" },
-    worldFile: () => file,
+    state: { status: undefined, backend: "mock" },
+    worldFile: () => world.file,
     on: () => undefined,
   };
   const lines: string[] = [];
   const editor = new WorldEditor(ctl as never, {} as never, { appendLine: (s: string) => lines.push(s) } as never);
   const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  return { send, lines };
+}
+
+test("World Editor: Repeat in a row, then Undo, gives the object back and takes the layout entry away", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\nname: row\nobjects:\n  crate: { box: [0.5, 0.5, 0.5], position: [1, 2] }\n");
+  const { send, lines } = stoppedEditor({ file });
   try {
     await send({ type: "arrayObject", name: "crate", count: 3, step: [1, 0] });
     let w = loadWorld(file);
@@ -221,7 +227,7 @@ test("World Editor: Repeat in a row, then Undo, gives the object back and takes 
     w = loadWorld(file);
     assert.deepEqual(Object.keys(w.objects), ["crate"]);
     assert.deepEqual(Object.keys(w.layout ?? {}), []);
-    assert.match(fs.readFileSync(file, "utf8"), /crate: \{[^}]*position: \[ 1, 2 \]/); // [x, y] as written
+    assert.match(fs.readFileSync(file, "utf8"), /crate: \{[^}]*position: \[1, 2\]/); // [x, y] as written
     await send({ type: "redo" });
     assert.deepEqual(Object.keys(loadWorld(file).layout ?? {}), ["crate"]);
     // align / space evenly through the same path
@@ -232,6 +238,154 @@ test("World Editor: Repeat in a row, then Undo, gives the object back and takes 
     await send({ type: "arrange", op: "alignY", names: ["a", "b"] });
     assert.deepEqual(loadWorld(file).objects.b.position, [3, 0, 0.5]);
     assert.deepEqual(lines, []); // no handler failed
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("World Editor: Undo gives world.yaml back to the letter, and takes back no more than its own edit", async () => {
+  const d = tmp();
+  const world = { file: path.join(d, "world.yaml") };
+  const text = `fw_world: 1
+name: w
+objects:
+  # by the door
+  a: { box: [1, 1, 1], position: [0, 0, 0.5] } # heavy
+  b: { sphere: { radius: 0.5 }, position: [3, 0, 0.5] }
+`;
+  fs.writeFileSync(world.file, text);
+  const { send, lines } = stoppedEditor(world);
+  const now = () => fs.readFileSync(world.file, "utf8");
+  try {
+    await send({ type: "deleteSelection", kind: "object", name: "a" });
+    assert.doesNotMatch(now(), /heavy/);
+    await send({ type: "undo" });
+    assert.equal(now(), text);
+
+    // what the sidebar and a text editor wrote meanwhile stays
+    await send({ type: "commitPose", name: "a", position: [1, 1, 0.5], yaw: 0 });
+    await send({ type: "addObject", kind: "box", x: 5, y: 5 });
+    setEntry(world.file, "robots", "r1", { robot: "rover", position: [0, 1, 0], yaw: 0 });
+    fs.writeFileSync(world.file, now().replace("radius: 0.5", "radius: 0.7").replace("name: w", "name: mine"));
+    await send({ type: "undo" });
+    await send({ type: "undo" });
+    let w = loadWorld(world.file);
+    assert.deepEqual([w.name, Object.keys(w.objects), Object.keys(w.robots)], ["mine", ["a", "b"], ["r1"]]);
+    assert.deepEqual([w.objects.a.position, w.objects.b.sphere], [[0, 0, 0.5], { radius: 0.7 }]);
+    assert.match(now(), /# by the door\n {2}a: .* # heavy\n/);
+    await send({ type: "redo" });
+    await send({ type: "redo" });
+    w = loadWorld(world.file);
+    assert.deepEqual(
+      [w.objects.a.position, Object.keys(w.objects)],
+      [
+        [1, 1, 0.5],
+        ["a", "b", "box"],
+      ],
+    );
+
+    // another folder's world.yaml has edits of its own
+    const first = now();
+    const other = { file: path.join(d, "other.yaml") };
+    fs.writeFileSync(other.file, text);
+    const back = world.file;
+    world.file = other.file;
+    await send({ type: "undo" });
+    assert.equal(now(), text);
+    world.file = back;
+    assert.equal(now(), first);
+    await send({ type: "undo" });
+    assert.deepEqual(Object.keys(loadWorld(world.file).objects), ["a", "b"]);
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("World Editor: what world.yaml refuses, and what changes nothing, is no step for Undo; a new name is free in the layout too", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  // as a hand writes it: an edit that changes nothing does not put the spaces right either
+  fs.writeFileSync(file, "fw_world: 1\nobjects:\n  box: {box: [1,1,1], position: [0, 0]}\n");
+  const { send, lines } = stoppedEditor({ file });
+  const now = () => fs.readFileSync(file, "utf8");
+  const text = now();
+  try {
+    // Apply, nothing touched: the page has the height that was worked out, and world.yaml leaves it to be
+    await send({
+      type: "updateObject",
+      name: "box",
+      object: { ...loadWorld(file).objects.box, position: [0, 0, 0.5] },
+    });
+    await send({ type: "undo" });
+    assert.equal(now(), text);
+
+    await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] });
+    await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] }); // a second click on Make row
+    await send({ type: "addObject", kind: "box", x: 0, y: 5 }); // not box: the row has that name
+    await send({ type: "duplicateObject", name: "box_1" });
+    let w = loadWorld(file);
+    assert.deepEqual([Object.keys(w.layout ?? {}), Object.keys(w.objects)], [["box"], ["box_1", "box_1_1"]]);
+    assert.deepEqual(lines, []);
+
+    const good = now();
+    const box = w.objects.box_1;
+    await send({ type: "updateObject", name: "box_1", object: { ...box, box: [0, 1, 1] } });
+    assert.match(lines.splice(0).join(), /objects\.box_1\.box/);
+    await send({ type: "updateObject", name: "box_1", object: box }); // Apply, nothing touched
+    await send({ type: "updateObject", name: "gone", object: box }); // Apply on what Delete took away
+    await send({ type: "snapToWall", name: "gone" });
+    assert.equal(now(), good);
+    await send({ type: "undo" });
+    w = loadWorld(file);
+    assert.deepEqual([Object.keys(w.layout ?? {}), Object.keys(w.objects)], [["box"], ["box_1"]]);
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("World Editor: edits made while the world is being paused for the first one are all kept, and undone one by one", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\nname: w\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n");
+  const asked: string[] = [];
+  const state = { worldFile: file, status: { paused: false }, backend: "mock" };
+  const ctl = {
+    running: true,
+    capabilities: { hot_edit_pose: false, hot_edit_topology: "in_place" },
+    state,
+    worldFile: () => file,
+    on: () => undefined,
+    log: () => undefined,
+    noteApplied: () => undefined,
+    request: async (cmd: string) => {
+      await new Promise((r) => setTimeout(r, 5));
+      asked.push(cmd);
+      state.status.paused = true;
+    },
+  };
+  const lines: string[] = [];
+  const robots = { apply: async () => [] };
+  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
+  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  try {
+    await Promise.all([
+      send({ type: "commitPose", name: "a", position: [2, 0, 0.5], yaw: 0 }),
+      send({ type: "addObject", kind: "sphere", x: 1, y: 1 }),
+      send({ type: "duplicateObject", name: "a" }),
+    ]);
+    const objects = loadWorld(file).objects;
+    assert.deepEqual(Object.keys(objects), ["a", "sphere", "a_1"]);
+    assert.deepEqual(objects.a.position, [2, 0, 0.5]);
+    assert.deepEqual(objects.a_1.position, [2.5, 0.5, 0.5]);
+    for (const left of [["a", "sphere"], ["a"], ["a"]]) {
+      await send({ type: "undo" });
+      assert.deepEqual(Object.keys(loadWorld(file).objects), left);
+    }
+    assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
+    assert.deepEqual([...new Set(asked)], ["pause"]);
+    assert.deepEqual(lines, []);
   } finally {
     fs.rmSync(d, { recursive: true, force: true });
   }
@@ -343,6 +497,7 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
     state: { instances: [], config: settings },
     capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
     worldFile: () => file,
+    ensureSensorData: async () => undefined,
     compileWorldIR: (w: { objects: unknown }) => ({ objects: w.objects }),
     async request(cmd: string, f: Record<string, unknown> = {}) {
       await new Promise((r) => setTimeout(r, 5));
@@ -356,7 +511,7 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
       return {};
     },
   };
-  const robots = new Robots(ctl as never, { get: () => undefined, update: async () => undefined } as never);
+  const robots = new Robots(ctl as never);
   const [a, b] = await Promise.all([robots.apply(), robots.apply()]);
   assert.deepEqual(calls, ["upsert_object plant"]);
   assert.equal(a.length + b.length, 1);

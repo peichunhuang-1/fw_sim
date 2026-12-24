@@ -1,9 +1,10 @@
 // Asset Library management commands: install (Git / local / archive), install missing, copy/promote, update, uninstall.
 
 import * as path from "node:path";
-import * as vscode from "vscode";
+import type * as vscode from "vscode";
 import {
   copyToProject,
+  installDeclared,
   installFromArchive,
   installFromGit,
   linkLocalLibrary,
@@ -13,12 +14,12 @@ import {
 } from "../assets/installer";
 import { findMissingLibraries } from "../assets/store";
 import { readConfig } from "../config";
-import { AssetScope } from "../shared/types";
+import { type AssetScope } from "../shared/types";
 import { ui } from "../ui/dialogs";
-import { AssetTreeItem } from "../views/assets_view";
-import { WorldController } from "../world_controller";
-import { loadWorld, setEntry } from "../world_file";
-import { CommandRegistrar, pickLibraryScope } from "./common";
+import { type AssetTreeItem } from "../views/assets_view";
+import { type WorldController } from "../world_controller";
+import { loadWorld, setEntry } from "../world/io";
+import { type CommandRegistrar, pickLibraryScope } from "./common";
 
 export interface LibraryCommandContext {
   ctl: WorldController;
@@ -151,18 +152,7 @@ export function registerLibraryCommands(cmd: CommandRegistrar, ctx: LibraryComma
           undeclared.push(m.name);
           continue;
         }
-        const src = m.decl.source;
-        if (/^(https?:|git@|ssh:|file:)|\.git$/i.test(src)) {
-          await installFromGit(src, {
-            scope: m.decl.scope,
-            worldFolder: world.folder,
-            globalRoot,
-            name: m.name,
-            ref: m.decl.ref,
-          });
-        } else {
-          linkLocalLibrary(src, { scope: m.decl.scope, worldFolder: world.folder, globalRoot, name: m.name });
-        }
+        await installDeclared(m.name, m.decl, world.folder, globalRoot);
         installed.push(m.name);
       }
     });
@@ -179,7 +169,7 @@ export function registerLibraryCommands(cmd: CommandRegistrar, ctx: LibraryComma
 
   cmd("fwSim.copyLibraryToProject", "copy library to project", async (arg?: unknown) => {
     const lib = libraryFromArg(arg);
-    if (!lib || lib.scope !== "global") return;
+    if (lib?.scope !== "global") return;
     const worldFolder = path.dirname(ctx.ctl.worldFile());
     const dst = copyToProject(lib.name, worldFolder, readConfig().assetsRoot);
     ctx.out.appendLine(`copied global library '${lib.name}' to project: ${dst}`);
@@ -189,7 +179,7 @@ export function registerLibraryCommands(cmd: CommandRegistrar, ctx: LibraryComma
 
   cmd("fwSim.promoteLibraryToGlobal", "promote library to global", async (arg?: unknown) => {
     const lib = libraryFromArg(arg);
-    if (!lib || lib.scope !== "project") return;
+    if (lib?.scope !== "project") return;
     const worldFolder = path.dirname(ctx.ctl.worldFile());
     const dst = promoteToGlobal(lib.name, worldFolder, readConfig().assetsRoot);
     ctx.out.appendLine(`promoted project library '${lib.name}' to global: ${dst}`);

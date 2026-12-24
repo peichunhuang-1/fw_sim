@@ -2,20 +2,20 @@
 // (an image built here from the extension's Dockerfile). Every world container carries ROS 2 Humble, so the
 // world is on the same DDS graph as the fw launches without ROS on the host.
 
-import { ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { defaultAssetsRoot, effectiveAssetsRoot } from "../assets/store";
 import { defaultOmniPerceptionDir } from "../omniperception";
 import { backendContainerRunArgs, bootCrash, BuildTracker, COLD_START_THREADS, Docker, rosEnv } from "../docker";
-import { WorldConfig } from "../settings";
+import { type WorldConfig } from "../settings";
 import { GENESIS_BOOT_TIMEOUT_MS, IN_CONTAINER } from "../shared/constants";
 import { errorMessage } from "../shared/format";
 import { mapContainerAssetPath, mapContainerRobotYaml, mapContainerSceneFile, realPath } from "../shared/paths";
-import { AssetScope, PullProgress, WorldRun } from "../shared/types";
-import { LocalBackendKind } from "./env_manager";
-import { RuntimeEndpoint, RuntimeInspection, RuntimeStartInfo, SimulatorRuntime } from "./types";
+import { type AssetScope, type PullProgress, type WorldRun } from "../shared/types";
+import { type LocalBackendKind } from "./env_manager";
+import { type RuntimeEndpoint, type RuntimeInspection, type RuntimeStartInfo, type SimulatorRuntime } from "./types";
 
 const ISAAC_BOOT_TIMEOUT_MS = 10 * 60 * 1000; // first start compiles RTX shaders: minutes
 const MUJOCO_BOOT_TIMEOUT_MS = 60_000;

@@ -27,17 +27,15 @@ WORLD_CODE = HERE.parents[1]  # the folder holding fw_world
 
 def _backend(kind: str) -> Any:
     if kind == "mujoco":
-        from ..backends.mujoco.backend import MuJoCoBackend, configure_headless_gl
+        from ..backends.mujoco import MuJoCoBackend
 
-        configure_headless_gl()
         return MuJoCoBackend()
     if kind == "genesis":
-        from ..backends.genesis.backend import GenesisBackend, configure_headless_gl
+        from ..backends.genesis import GenesisBackend
 
-        configure_headless_gl()
         return GenesisBackend()
     if kind == "mock":
-        from ..backends.mock.backend import MockBackend
+        from ..backends.mock import MockBackend
 
         return MockBackend()
     raise ValueError(f"backend {kind!r}: mujoco, genesis or mock")
@@ -60,9 +58,9 @@ def overview_view(ir: dict[str, Any]) -> dict[str, Any]:
 
 def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) -> dict[str, Any]:
     """Loads a WorldIR (paths readable here) into the backend, steps it, reports."""
-    from .. import protocol
+    from .. import world_schema
 
-    spec = protocol.world_spec(ir)
+    spec = world_schema.world_spec(ir)
     b = _backend(backend)
     try:
         try:
@@ -117,7 +115,7 @@ def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) 
         }
         if render:
             try:
-                view = protocol.view_spec("test", overview_view(spec))
+                view = world_schema.view_spec("test", overview_view(spec))
                 frame = b.render_view(view, 1280, 720, 0)
                 if frame is not None:
                     from PIL import Image  # pyright: ignore[reportMissingImports]
@@ -253,12 +251,10 @@ def format_result(res: dict[str, Any]) -> str:
         f"{res['backend']}: loaded {res['objects']} objects, {res['steps']} steps ({res['seconds']} s): "
         f"{'OK' if res['ok'] else 'PROBLEMS'}"
     ]
-    for m in res["moved"]:
-        lines.append(f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}")
+    lines += [f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}" for m in res["moved"]]
     for ns, r in res.get("robots", {}).items():
         lines.append(f"  robot {ns}: at {r['position']}{' FELL' if r['fell'] else ''}")
-    for n in res.get("notes", []):
-        lines.append(f"  note: {n}")
+    lines += [f"  note: {n}" for n in res.get("notes", [])]
     if res.get("image"):
         lines.append(f"  picture: {res['image']}")
     if res.get("render_error"):

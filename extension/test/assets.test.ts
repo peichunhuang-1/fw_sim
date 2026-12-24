@@ -9,6 +9,7 @@ import { test } from "node:test";
 import {
   copyToProject,
   importSingleAsset,
+  installDeclared,
   installFromArchive,
   installFromGit,
   linkLocalLibrary,
@@ -18,9 +19,11 @@ import {
 import { collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } from "../src/assets/store";
 import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
-import { World } from "../src/shared/types";
-import { syncWorldToRunning, SyncableWorld } from "../src/world/world_sync";
-import { checkWorld, defaultWorldText, loadWorld, setEntry, wire } from "../src/world_file";
+import { type World } from "../src/shared/types";
+import { defaultWorldText, loadWorld, setEntry } from "../src/world/io";
+import { checkWorld } from "../src/world/schema";
+import { wire } from "../src/world/wire";
+import { type SyncableWorld, syncWorldToRunning } from "../src/world/world_sync";
 
 function mkTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -84,6 +87,35 @@ test("checkWorld rejects malformed v2 object shapes and multiple geometry keys",
     () => checkWorld({ fw_world: 2, objects: { bad: { sphere: -1, position: [0, 0, 0] } } }, "world.yaml"),
     /sphere/,
   );
+});
+
+test("a model is imported with the files it names, or not at all when one is missing", () => {
+  const root = mkTempDir("fw-sim-import-");
+  try {
+    const write = (name: string, text: string): string => {
+      fs.mkdirSync(path.dirname(path.join(root, "from", name)), { recursive: true });
+      fs.writeFileSync(path.join(root, "from", name), text);
+      return path.join(root, "from", name);
+    };
+    const into = { scope: "global" as const, globalRoot: path.join(root, "libs"), libraryName: "props" };
+    write("part.bin", "geometry");
+    write("skins/dark red.png", "texture");
+    const images = [{ uri: "skins/dark%20red.png" }, { uri: "data:image/png;base64,AAAA" }];
+    const gltf = write("part.gltf", JSON.stringify({ buffers: [{ uri: "part.bin" }], images }));
+    const { assetDir } = importSingleAsset(gltf, into);
+    assert.equal(fs.readFileSync(path.join(assetDir, "part.bin"), "utf8"), "geometry");
+    assert.equal(fs.readFileSync(path.join(assetDir, "skins", "dark red.png"), "utf8"), "texture");
+
+    write("crate.mtl", "newmtl red");
+    const crate = importSingleAsset(write("crate.obj", "mtllib crate.mtl"), into);
+    assert.deepEqual(fs.readdirSync(crate.assetDir).sort(), ["asset.yaml", "crate.mtl", "model.obj"]);
+
+    const bad = write("bad.gltf", JSON.stringify({ buffers: [{ uri: "gone.bin" }, { uri: "../../secret.bin" }] }));
+    assert.throws(() => importSingleAsset(bad, into), /bad\.gltf needs gone\.bin, .*secret\.bin beside it/);
+    assert.ok(!fs.existsSync(path.join(root, "libs", "props", "assets", "bad")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("dual-scope Asset Library: project overrides global, importSingleAsset, copyToProject, promoteToGlobal", () => {
@@ -209,6 +241,37 @@ test("linkLocalLibrary, installFromArchive, installFromGit, and findMissingLibra
     );
     assert.equal(missing[0].decl?.source, "https://example.com/m.git");
     assert.equal(missing[1].decl, undefined);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a declared library is installed as world.yaml says: a folder from the world's folder, a Git source never as options", async () => {
+  const root = mkTempDir("fw-sim-declared-");
+  try {
+    const worldDir = path.join(root, "worlds", "lab");
+    const globalRoot = path.join(root, "global");
+    fs.mkdirSync(worldDir, { recursive: true });
+    const beside = path.join(root, "worlds", "props");
+    fs.mkdirSync(path.join(beside, "assets", "cone"), { recursive: true });
+    fs.writeFileSync(path.join(beside, "assets", "cone", "cone.obj"), "v 0 0 0\n");
+
+    const linked = await installDeclared("props", { source: "../props", scope: "project" }, worldDir, globalRoot);
+    assert.equal(fs.realpathSync(linked.dir), fs.realpathSync(beside));
+    assert.equal(resolveAsset("props/cone", worldDir, globalRoot).scope, "project");
+    await assert.rejects(
+      installDeclared("gone", { source: "../gone", scope: "project" }, worldDir, globalRoot),
+      new RegExp(`not found: ${path.join(root, "worlds", "gone")}`),
+    );
+
+    // someone else's world.yaml cannot give git an option: --upload-pack would run a command
+    const ran = path.join(root, "ran");
+    const source = `--upload-pack=touch ${ran}; false.git`;
+    await assert.rejects(installDeclared("evil", { source, scope: "project" }, worldDir, globalRoot), /git clone/);
+    const ref = `--upload-pack=touch ${ran}; false`;
+    const from = { source: `file://${beside}`, ref, scope: "project" as const };
+    await assert.rejects(installDeclared("evil", from, worldDir, globalRoot), /git clone/);
+    assert.ok(!fs.existsSync(ran));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

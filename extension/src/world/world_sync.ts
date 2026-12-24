@@ -2,32 +2,20 @@
 // Respects BackendCapabilities.hot_edit_topology ("in_place" vs "rebuild_on_pause").
 // Nothing here imports vscode so it can be unit-tested independently.
 
-import { BackendCapabilities, DEFAULT_CAPABILITIES, World, WorldIR, WorldObject, WorldRobot } from "../shared/types";
-import { InstanceSummary } from "../world_client";
+import {
+  type BackendCapabilities,
+  DEFAULT_CAPABILITIES,
+  type World,
+  type WorldIR,
+  type WorldObject,
+  type WorldRobot,
+} from "../shared/types";
+import { type InstanceSummary } from "../world_client";
 
 export interface SyncableWorld {
   readonly state: { readonly instances: InstanceSummary[] };
   readonly capabilities?: BackendCapabilities;
   request(cmd: string, fields?: Record<string, unknown>, timeoutMs?: number): Promise<unknown>;
-}
-
-function isPlainBox(o: WorldObject): o is WorldObject & { box: [number, number, number] } {
-  return (
-    Array.isArray(o.box) &&
-    o.cylinder === undefined &&
-    o.sphere === undefined &&
-    o.plane === undefined &&
-    o.asset === undefined &&
-    o.file === undefined &&
-    o.group === undefined &&
-    o.yaw === undefined &&
-    o.rotation === undefined &&
-    o.scale === undefined &&
-    o.color === undefined &&
-    o.static === undefined &&
-    o.mass === undefined &&
-    o.collision === undefined
-  );
 }
 
 function describeObject(name: string, o: WorldObject): string {
@@ -45,7 +33,7 @@ function describeObject(name: string, o: WorldObject): string {
 const SHAPES = ["box", "cylinder", "sphere", "plane", "file", "group"] as const;
 const EXTRAS = ["yaw", "rotation", "scale", "color", "static", "mass", "collision"] as const;
 
-/** An object as the world server keeps it (protocol.object_spec): its shape in one form, only the keys it reads,
+/** An object as the world server keeps it (world_schema.object_spec): its shape in one form, only the keys it reads,
  *  keys in order. Two objects are the same object in the world when these are equal. */
 export function objectKey(o: unknown): string {
   return JSON.stringify(canonicalObject(o));
@@ -106,20 +94,14 @@ export async function syncWorldToRunning(
   const currentObjects = status.objects ?? {};
   const desiredObjects = buildWorldIR ? buildWorldIR(world).objects : world.objects;
 
-  for (const [name, now] of Object.entries(currentObjects)) {
-    const want = desiredObjects[name];
-    if (!want || objectKey(want) !== objectKey(now)) {
-      await ctl.request(isPlainBox(now) ? "remove_box" : "remove_object", { name });
-      if (!want) out.push(`${isPlainBox(now) ? "box" : "object"} ${name} removed`);
-    }
+  for (const name of Object.keys(currentObjects)) {
+    if (desiredObjects[name]) continue;
+    await ctl.request("remove_object", { name });
+    out.push(`object ${name} removed`);
   }
   for (const [name, o] of Object.entries(desiredObjects)) {
     if (currentObjects[name] && objectKey(currentObjects[name]) === objectKey(o)) continue;
-    if (isPlainBox(o)) {
-      await ctl.request("add_box", { name, size: o.box, position: o.position });
-    } else {
-      await ctl.request("upsert_object", { name, spec: o });
-    }
+    await ctl.request("upsert_object", { name, spec: o });
     out.push(describeObject(name, world.objects[name] ?? o));
   }
 

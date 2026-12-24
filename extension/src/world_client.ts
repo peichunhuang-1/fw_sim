@@ -2,10 +2,10 @@
 // Requests carry an id and get one reply; the world also pushes events (log, world, tick).
 
 import { EventEmitter } from "node:events";
-import * as net from "node:net";
+import type * as net from "node:net";
 import { errorMessage } from "./shared/format";
 import { connectTcp } from "./shared/net";
-import { BackendCapabilities, StreamTransportKind, Vec3, WorldObject } from "./shared/types";
+import { type BackendCapabilities, type StreamTransportKind, type Vec3, type WorldObject } from "./shared/types";
 
 export interface InstanceSummary {
   ns: string;
@@ -52,7 +52,7 @@ export interface WorldStatus extends Participants {
   render_backend?: string;
   protocol_version?: number;
   capabilities?: BackendCapabilities;
-  objects?: Record<string, WorldObject>; // world.yaml's boxes
+  objects?: Record<string, WorldObject>; // world.yaml's objects as the world has them
   paused: boolean;
   waiting?: string[]; // what lockstep stands still for
   k: number;
@@ -84,8 +84,8 @@ export interface WorldStatus extends Participants {
 }
 
 /** Where an open view's frames go in the world over the last second: frames made per second, the ms rendering one,
- *  and (the generic server: Genesis, MuJoCo, mock) encoding it as PNG and its size; Isaac encodes on the GPU (NVENC,
- *  null) and says how many frames its encoder dropped. */
+ *  and, for a view over HTTP, encoding it and its size; a view over RTSP is encoded on the GPU (NVENC: null), and it says
+ *  how many frames its encoder dropped. */
 export interface ViewFrameStats {
   fps: number;
   /** Its frames per simulated second, measured from their stamps (null: too few to tell, e.g. paused). */
@@ -110,7 +110,7 @@ export function missingText(l: LaunchInfo): string {
     .join("\n");
 }
 
-/** "waiting for drive (it has ended)": lockstep stands still, or steps only at each timeout. "" while it runs. */
+/** "waiting for drive (it has ended)": what lockstep stands still for. "" while it runs. */
 export function waitingText(status: Pick<WorldStatus, "waiting" | "paused"> | undefined): string {
   return status && !status.paused && status.waiting?.length ? `waiting for ${status.waiting.join(", ")}` : "";
 }

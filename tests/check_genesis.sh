@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# The Genesis backend end to end (extension/test/backend_e2e.test.ts with FW_SIM_E2E_BACKEND=genesis), on this
-# machine: its image is 18 GB and wants a GPU, more than CI's runners have (CONTRIBUTING.md). The world runs in the
-# image the extension uses (fw-sim-genesis:humble-<hash of its Dockerfile and requirements>, docker_runtime.ts
-# backendImage), built here when it is missing; the repo and /tmp at their own paths, the host network.
+# The Genesis backend, on this machine: its image is 18 GB and wants a GPU, more than CI's runners have
+# (CONTRIBUTING.md). First what every backend does alike (tests/backend_contract.py), then a world end to end
+# (extension/test/backend_e2e.ts with FW_SIM_E2E_BACKEND=genesis). Both run in the image the extension uses
+# (fw-sim-genesis:humble-<hash of its Dockerfile and requirements>, docker_runtime.ts backendImage), built here when it
+# is missing; the repo and /tmp at their own paths, the host network.
 #
 #   tests/check_genesis.sh            (FW_SIM_GPUS=none: no --gpus, Genesis on its CPU backend)
 set -euo pipefail
@@ -26,4 +27,11 @@ exec docker run --rm --init ${GPUS[*]} --network host --ipc host -u "$(id -u):$(
 PY
 chmod +x "$WORK/python"
 cd "$REPO/extension"
-FW_SIM_TEST_PYTHON="$WORK/python" npm run test:genesis-e2e
+echo "== the contract and a world end to end, side by side"
+"$WORK/python" "$REPO/tests/backend_contract.py" genesis > "$WORK/contract.log" 2>&1 &
+CONTRACT=$!
+STATUS=0
+FW_SIM_TEST_PYTHON="$WORK/python" npm run test:genesis-e2e || STATUS=1
+wait $CONTRACT || STATUS=1
+cat "$WORK/contract.log"
+exit $STATUS

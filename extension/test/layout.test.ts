@@ -6,12 +6,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { listLibraries, modelFor, resolveAsset } from "../src/assets/store";
-import { Vec3, WorldObject } from "../src/shared/types";
+import { type Vec3, type WorldObject } from "../src/shared/types";
 import { checkWorldFile, lineOf, problemLine } from "../src/world/check";
-import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout";
-import { AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
+import { setEntry } from "../src/world/io";
+import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
+import { type AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
+import { checkWorld } from "../src/world/schema";
 import { copyTemplate, templateDescription, worldTemplates } from "../src/world/templates";
-import { checkWorld, setEntry, wire } from "../src/world_file";
+import { wire } from "../src/world/wire";
 
 const FIXTURES = path.resolve(__dirname, "../../../tests/fixtures/assets");
 
@@ -288,7 +290,7 @@ test("wire sends expanded, resolved objects; setEntry writes [x, y] back as two 
   assert.equal(w.objects.desk.autoZ, true);
   setEntry(file, "objects", "desk", { ...w.objects.desk, yaw: 90 });
   const text = fs.readFileSync(file, "utf8");
-  assert.match(text, /position: \[ 1, 2 \]/);
+  assert.match(text, /position: \[1, 2\]/);
   assert.doesNotMatch(text, /autoZ/);
   const ir = wire(expandWorld(w, assets), () => "");
   near(ir.objects.desk.position, [1, 2, 0.5]);

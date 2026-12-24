@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { stringify } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
 import { execProcess } from "../shared/process";
-import { AssetScope } from "../shared/types";
+import { type AssetScope, type WorldLibraryDecl } from "../shared/types";
 import { effectiveAssetsRoot, projectLibrariesDir, scopeRootDir } from "./store";
 
 export interface InstallOptions {
@@ -16,7 +16,6 @@ export interface InstallOptions {
   globalRoot: string;
   name?: string;
   ref?: string;
-  sparsePaths?: string[];
 }
 
 async function runCmd(bin: string, args: string[], cwd?: string): Promise<string> {
@@ -57,25 +56,23 @@ function ensureLibraryYaml(libDir: string, name: string, extra: Record<string, u
   }
 }
 
-/** Clones a Git repository into the chosen scope (shallow clone by default; optional ref & sparse checkout). */
-export async function installFromGit(sourceUrl: string, opts: InstallOptions): Promise<{ name: string; dir: string }> {
-  const name = sanitizeId(opts.name || inferRepoName(sourceUrl));
+/** Where a new library goes: its scope's folder (made when it is not there), under a name no library has yet. */
+function newLibrary(rawName: string, opts: InstallOptions): { name: string; dir: string } {
+  const name = sanitizeId(opts.name || rawName);
   const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
   fs.mkdirSync(root, { recursive: true });
-  const target = path.join(root, name);
-  if (fs.existsSync(target)) {
-    throw new Error(`library '${name}' already exists at ${target}`);
-  }
-  const args = ["clone", "--depth", "1"];
-  if (opts.sparsePaths?.length) args.push("--filter=blob:none", "--sparse");
-  if (opts.ref) args.push("--branch", opts.ref);
-  args.push(sourceUrl, target);
-  await runCmd("git", args);
-  if (opts.sparsePaths?.length) {
-    await runCmd("git", ["sparse-checkout", "set", ...opts.sparsePaths], target);
-  }
-  ensureLibraryYaml(target, name, { source: sourceUrl });
-  return { name, dir: target };
+  const dir = path.join(root, name);
+  if (fs.existsSync(dir)) throw new Error(`library '${name}' already exists at ${dir}`);
+  return { name, dir };
+}
+
+/** Clones a Git repository into the chosen scope: shallow, at `ref` (a branch or tag) or its default branch. */
+export async function installFromGit(sourceUrl: string, opts: InstallOptions): Promise<{ name: string; dir: string }> {
+  const { name, dir } = newLibrary(inferRepoName(sourceUrl), opts);
+  // the URL and the ref can come from someone else's world.yaml: neither is read as an option of git's
+  await runCmd("git", ["clone", "--depth", "1", ...(opts.ref ? [`--branch=${opts.ref}`] : []), "--", sourceUrl, dir]);
+  ensureLibraryYaml(dir, name, { source: sourceUrl });
+  return { name, dir };
 }
 
 /** Links an existing local library directory via symlink (ideal for local asset authoring). */
@@ -84,15 +81,23 @@ export function linkLocalLibrary(sourceDir: string, opts: InstallOptions): { nam
   if (!fs.existsSync(absSrc) || !fs.statSync(absSrc).isDirectory()) {
     throw new Error(`local library folder not found: ${absSrc}`);
   }
-  const name = sanitizeId(opts.name || path.basename(absSrc));
-  const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
-  fs.mkdirSync(root, { recursive: true });
-  const target = path.join(root, name);
-  if (fs.existsSync(target)) {
-    throw new Error(`library '${name}' already exists at ${target}`);
-  }
-  fs.symlinkSync(absSrc, target, "dir");
-  return { name, dir: target };
+  const { name, dir } = newLibrary(path.basename(absSrc), opts);
+  fs.symlinkSync(absSrc, dir, "dir");
+  return { name, dir };
+}
+
+/** Installs a library as world.yaml's `libraries:` declares it: a Git source is cloned, a folder linked (a relative
+ *  one from the world's folder, as every path in world.yaml). */
+export async function installDeclared(
+  name: string,
+  decl: WorldLibraryDecl,
+  worldFolder: string,
+  globalRoot: string,
+): Promise<{ name: string; dir: string }> {
+  const opts = { scope: decl.scope, worldFolder, globalRoot, name, ref: decl.ref };
+  return /^(https?:|git@|ssh:|file:)|\.git$/i.test(decl.source)
+    ? installFromGit(decl.source, opts)
+    : linkLocalLibrary(path.resolve(worldFolder, decl.source), opts);
 }
 
 /** Extracts a .zip / .tar.gz / .tgz / .tar archive into the chosen scope. */
@@ -102,13 +107,7 @@ export async function installFromArchive(
 ): Promise<{ name: string; dir: string }> {
   const abs = path.resolve(archivePath);
   if (!fs.existsSync(abs)) throw new Error(`archive not found: ${abs}`);
-  const baseName = path.basename(abs).replace(/\.(tar\.gz|tgz|tar|zip)$/i, "");
-  const name = sanitizeId(opts.name || baseName);
-  const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
-  fs.mkdirSync(root, { recursive: true });
-  const target = path.join(root, name);
-  if (fs.existsSync(target)) throw new Error(`library '${name}' already exists at ${target}`);
-
+  const { name, dir } = newLibrary(path.basename(abs).replace(/\.(tar\.gz|tgz|tar|zip)$/i, ""), opts);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-extract-"));
   try {
     if (abs.toLowerCase().endsWith(".zip")) {
@@ -119,9 +118,9 @@ export async function installFromArchive(
     const entries = fs.readdirSync(tmp).filter((e) => !e.startsWith(".") && e !== "__MACOSX");
     const src =
       entries.length === 1 && fs.statSync(path.join(tmp, entries[0])).isDirectory() ? path.join(tmp, entries[0]) : tmp;
-    fs.cpSync(src, target, { recursive: true });
-    ensureLibraryYaml(target, name);
-    return { name, dir: target };
+    fs.cpSync(src, dir, { recursive: true });
+    ensureLibraryYaml(dir, name);
+    return { name, dir };
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -134,6 +133,22 @@ export interface ImportSingleAssetOptions {
   libraryName?: string;
   assetId?: string;
   category?: string;
+}
+
+/** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials. */
+function companionsOf(model: string): string[] {
+  const folder = path.dirname(model);
+  const there = (f: string): boolean => fs.existsSync(path.join(folder, f));
+  const ext = path.extname(model).toLowerCase();
+  if (ext === ".obj") return [`${path.basename(model, path.extname(model))}.mtl`].filter(there);
+  if (ext !== ".gltf") return [];
+  const gltf = JSON.parse(fs.readFileSync(model, "utf8")) as Partial<Record<"buffers" | "images", { uri?: string }[]>>;
+  const files = [...(gltf.buffers ?? []), ...(gltf.images ?? [])]
+    .flatMap((x) => (x.uri && !x.uri.startsWith("data:") ? [decodeURIComponent(x.uri)] : []))
+    .map((f) => path.relative(folder, path.resolve(folder, f)));
+  const missing = files.filter((f) => f.startsWith("..") || !there(f));
+  if (missing.length) throw new Error(`${path.basename(model)} needs ${missing.join(", ")} beside it`);
+  return files;
 }
 
 /** Imports a single 3D file (.glb/.obj/.stl/.usd/.urdf/.xml) into a managed library folder with asset.yaml. */
@@ -149,6 +164,7 @@ export function importSingleAsset(
   if (!(ASSET_MODEL_SUFFIXES as readonly string[]).includes(ext)) {
     throw new Error(`unsupported model format '${ext}' (supported: ${ASSET_MODEL_SUFFIXES.join(", ")})`);
   }
+  const companions = companionsOf(abs);
   const libName = sanitizeId(opts.libraryName || "local_assets");
   const assetId = sanitizeId(opts.assetId || path.basename(abs, ext));
   const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
@@ -160,10 +176,9 @@ export function importSingleAsset(
   const modelFileName = `model${ext}`;
   const destModel = path.join(assetDir, modelFileName);
   fs.copyFileSync(abs, destModel);
-  // Copy companion .mtl next to .obj if present
-  if (ext === ".obj") {
-    const mtl = abs.slice(0, -4) + ".mtl";
-    if (fs.existsSync(mtl)) fs.copyFileSync(mtl, path.join(assetDir, path.basename(mtl)));
+  for (const f of companions) {
+    fs.mkdirSync(path.dirname(path.join(assetDir, f)), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(abs), f), path.join(assetDir, f));
   }
 
   fs.writeFileSync(

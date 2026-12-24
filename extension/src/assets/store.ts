@@ -6,19 +6,26 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { parse } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
-import { AssetScope, CollisionMode, Vec3, World, WorldLibraryDecl, WorldObject } from "../shared/types";
+import {
+  type AssetScope,
+  type CollisionMode,
+  type Vec3,
+  type World,
+  type WorldLibraryDecl,
+  type WorldObject,
+} from "../shared/types";
 import { isFiniteNumber, isPlainObject } from "../shared/validation";
 import {
   ASSET_MODEL_KEYS,
   ASSET_PLACEMENTS,
-  AssetFront,
-  AssetManifest,
-  AssetModelKey,
-  AssetPlacement,
-  InstalledAsset,
-  InstalledLibrary,
-  LibraryManifest,
-  ResolvedAsset,
+  type AssetFront,
+  type AssetManifest,
+  type AssetModelKey,
+  type AssetPlacement,
+  type InstalledAsset,
+  type InstalledLibrary,
+  type LibraryManifest,
+  type ResolvedAsset,
 } from "./types";
 
 export function defaultAssetsRoot(home = os.homedir()): string {

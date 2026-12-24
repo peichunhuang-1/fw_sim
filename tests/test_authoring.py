@@ -5,14 +5,21 @@ Needs the authoring extra (trimesh, usd-core, pillow, matplotlib): skipped witho
 
 from __future__ import annotations
 
+import contextlib
+import functools
+import http.server
 import importlib.util
+import io
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -26,11 +33,15 @@ WORLDC = ROOT / "world" / "fw_world" / "authoring" / "worldc.cjs"
 HAS_WORLDC = WORLDC.exists() and shutil.which("node") is not None
 FIXTURES = ROOT / "tests" / "fixtures" / "assets"
 
+if HAS_MUJOCO:
+    from fw_world.backends.base import configure_headless_gl
+
+    configure_headless_gl("MUJOCO_GL")  # mujoco takes its OpenGL from it when it is first imported, here or elsewhere
 if HAS_AUTHORING:
     import numpy as np
     import trimesh
 
-    from fw_world.authoring import export, importer, manifest, packs, polyhaven, templates
+    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, templates
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
@@ -50,6 +61,41 @@ def door_glb(path: Path) -> None:
     knob.apply_translation([0.35, 0, 0.1])
     knob.visual.face_colors = [220, 20, 20, 255]
     trimesh.Scene([door, knob]).export(str(path))
+
+
+@contextlib.contextmanager
+def serve(folder: Path):
+    """The folder over HTTP; gives its URL."""
+    folder.mkdir()
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_: Any) -> None:
+            pass
+
+    handler = functools.partial(Quiet, directory=str(folder))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{server.server_address[1]}"
+        finally:
+            server.shutdown()
+
+
+def polyhaven_chair(api: Path, url: str) -> dict[str, Any]:
+    """What api.polyhaven.com answers about one chair, 0.5 x 0.25 x 1 as it stands, into the folder served at `url`.
+    Returns its files' answer."""
+    box = trimesh.creation.box(extents=[0.5, 1.0, 0.25])
+    for name, data in trimesh.Scene([box]).export(file_type="gltf").items():
+        (api / ("chair.gltf" if name.endswith(".gltf") else name)).write_bytes(data)
+    parts = {f.name: {"url": f"{url}/{f.name}"} for f in api.iterdir() if f.suffix == ".bin"}
+    assert parts
+    info = {"name": "Old Chair", "categories": ["seating"], "tags": ["wood"], "authors": {"Jo": "All"}}
+    files = {"gltf": {"1k": {"gltf": {"url": f"{url}/chair.gltf", "include": parts}}}}
+    for path, doc in (("info", info), ("files", files)):
+        (api / path).mkdir()
+        (api / path / "chair").write_text(json.dumps(doc))
+    (api / "assets").write_text(json.dumps({"chair": info}))
+    return files
 
 
 def knob_dir(mesh: Mesh) -> np.ndarray:
@@ -131,7 +177,9 @@ class ImportTest(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_import_writes_every_backend(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib, scale_to="height=2.1", category="structure")
+        r = importer.import_asset(
+            self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=2.1", category="structure")
+        )
         self.assertEqual(r["ref"], "props/door")
         self.assertEqual(r["bbox"], [1.05, 0.21, 2.1])
         d = Path(r["dir"])
@@ -158,7 +206,7 @@ class ImportTest(unittest.TestCase):
         subsets = UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(st.GetPrimAtPath("/Asset/mesh")))
         self.assertEqual(len(subsets), 2)
         # reading it back gives the same size and colours
-        m, info = load(d / "model.usdc")
+        m, _ = load(d / "model.usdc")
         np.testing.assert_allclose(m.size, [1.05, 0.21, 2.1], atol=1e-4)
         self.assertLess(knob_dir(m)[1], -0.05)
         # the glTF is standard: Y up again
@@ -167,29 +215,58 @@ class ImportTest(unittest.TestCase):
         np.testing.assert_allclose(g.size, [1.05, 2.1, 0.21], atol=1e-4)
 
     def test_reimport_changes_front_from_the_source(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib)
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         r2 = importer.reimport(r["dir"], front="+X")
         self.assertEqual(r2["bbox"], [0.2, 1.0, 2.0])
         self.assertEqual(manifest.read_yaml(Path(r["dir"]) / "asset.yaml")["import"]["front"], "+X")
         self.assertTrue((Path(r["dir"]) / "src" / "door.glb").exists())
 
+    def test_reimport_keeps_what_was_said_of_the_asset(self):
+        said = {
+            "name": "Barn Door",
+            "category": "structure",
+            "tags": ["old", "red"],
+            "placement": "wall",
+            "collision": "convex_hull",
+            "static": False,
+            "mass": 12.5,
+            "surface_height": 1.25,
+            "layer": 2,
+            "license": "CC0-1.0",
+            "source": {"url": "https://x/door", "author": "A"},
+        }
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=1", **said))
+        yaml = Path(r["dir"]) / "asset.yaml"
+        before = manifest.read_yaml(yaml)
+        self.assertEqual({k: before[k] for k in said}, said)
+        importer.reimport(r["dir"])
+        self.assertEqual(manifest.read_yaml(yaml), before)
+        # a factor takes the place of the size it was brought to, and the size the factor's
+        self.assertEqual(importer.reimport(r["dir"], scale=0.25)["bbox"][2], 0.5)
+        self.assertEqual(importer.reimport(r["dir"], scale_to={"height": 3.0})["bbox"][2], 3.0)
+        after = manifest.read_yaml(yaml)
+        self.assertEqual({k: after[k] for k in said}, said)
+        self.assertNotIn("scale", after["import"])
+
     def test_ground_placement_records_its_surface(self):
-        r = importer.import_asset(self.glb, library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
+        r = importer.import_asset(
+            self.glb, importer.ImportOptions(library_dir=self.lib, asset_id="mat", placement="ground", scale_to="max=1")
+        )
         raw = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
         self.assertEqual(raw["collision"], "none")
         self.assertEqual(raw["layer"], 1)
         self.assertIn("surface_height", raw)
 
     def test_refuses_to_overwrite(self):
-        importer.import_asset(self.glb, library_dir=self.lib)
+        importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         with self.assertRaises(FileExistsError):
-            importer.import_asset(self.glb, library_dir=self.lib)
+            importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
 
     @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
     def test_mjcf_compiles_with_a_geom_per_colour(self):
         import mujoco
 
-        r = importer.import_asset(self.glb, library_dir=self.lib)
+        r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         m = mujoco.MjModel.from_xml_path(str(Path(r["dir"]) / "mujoco" / "model.xml"))
         visual = [i for i in range(m.ngeom) if m.geom_contype[i] == 0]
         self.assertEqual(len(visual), 2)
@@ -215,6 +292,21 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")["fw_asset"], 2)
         self.assertEqual({s["asset"] for s in res["skipped"]}, {"desk", "road"})  # v2 already
 
+    def test_upgrade_with_a_presets_rules(self):
+        """They say what an asset is for; where its front is, and what it says of itself, is the asset's own."""
+        lib = self.tmp / "old"
+        shutil.copytree(FIXTURES / "libraries" / "fixlib", lib)
+        rules = {
+            "license": "CC0-1.0",
+            "defaults": {"category": "props"},
+            "rules": [{"match": "crate", "placement": "on_top", "layer": 3, "front": "+X"}],
+        }
+        before = manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")
+        self.assertEqual([r["ref"] for r in importer.upgrade(lib, rules=rules)["upgraded"]], ["old/crate"])
+        after = manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")
+        self.assertEqual((after["placement"], after["layer"], after["license"]), ("on_top", 3, "CC0-1.0"))
+        self.assertEqual(after["import"]["front"], before.get("front", "-Y"))
+
 
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
 class ManifestTest(unittest.TestCase):
@@ -239,12 +331,12 @@ class ManifestTest(unittest.TestCase):
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
 class SourcesTest(unittest.TestCase):
     def test_preset_rules(self):
-        p = packs.preset("kenney-furniture")
+        p = packs.get_preset("kenney-furniture")
         self.assertEqual(packs.settings_for(p, "rugRounded")["placement"], "ground")
         self.assertEqual(packs.settings_for(p, "desk").get("surface_height"), "auto")
         self.assertIsNone(packs.settings_for(p, "desk_chair").get("surface_height"))
         self.assertEqual(packs.settings_for(p, "floor_lamp")["category"], "furniture")
-        roads = packs.preset("kenney-city-roads")
+        roads = packs.get_preset("kenney-city-roads")
         self.assertEqual(packs.settings_for(roads, "road-straight")["layer"], 2)
 
     def test_import_pack_from_a_folder(self):
@@ -262,6 +354,53 @@ class SourcesTest(unittest.TestCase):
             self.assertTrue((tmp / "libs" / "kf" / "LICENSE.txt").exists())
         finally:
             shutil.rmtree(tmp)
+
+    def test_a_file_that_is_no_model_does_not_stop_the_kit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            kit = Path(tmp) / "kit"
+            kit.mkdir()
+            door_glb(kit / "door.glb")
+            (kit / "broken.glb").write_bytes(b"no model")
+            lib = Path(tmp) / "kf"
+            res = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib)
+            self.assertEqual([r["ref"] for r in res["imported"]], ["kf/door"])
+            self.assertEqual([s["file"] for s in res["skipped"]], ["broken.glb"])
+            again = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="door*")
+            self.assertEqual((again["imported"], again["skipped"][0]["why"]), ([], "exists (--overwrite)"))
+            again = packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="door*", overwrite=True)
+            self.assertEqual(len(again["imported"]), 1)
+            with self.assertRaisesRegex(ValueError, "no files match .* and sofa"):
+                packs.import_pack(kit, preset="kenney-furniture", library_dir=lib, only="sofa*")
+
+    def test_a_kit_as_a_zip_and_one_that_writes_elsewhere(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            door_glb(Path(tmp) / "door.glb")
+            good, bad = Path(tmp) / "kit.zip", Path(tmp) / "bad.zip"
+            for archive, name in ((good, "Models/door.glb"), (bad, "../door.glb")):
+                with zipfile.ZipFile(archive, "w") as z:
+                    z.write(Path(tmp) / "door.glb", name)
+            lib = Path(tmp) / "libs" / "kf"
+            res = packs.import_pack(good, preset="kenney-furniture", library_dir=lib)
+            self.assertEqual([r["ref"] for r in res["imported"]], ["kf/door"])
+            with self.assertRaisesRegex(ValueError, "unsafe archive entry"):
+                packs.import_pack(bad, preset="kenney-furniture", library_dir=lib)
+
+    def test_polyhaven_fetch(self):
+        """From a server here that answers as api.polyhaven.com does."""
+        with tempfile.TemporaryDirectory() as tmp, serve(Path(tmp) / "api") as url:
+            api = Path(tmp) / "api"
+            files = polyhaven_chair(api, url)
+            options = importer.ImportOptions(library_dir=Path(tmp) / "ph", unit=2.0, front="+X")
+            with unittest.mock.patch.object(polyhaven, "API", url):
+                r = polyhaven.fetch("polyhaven:chair", options)
+                self.assertEqual((r["ref"], r["bbox"]), ("ph/chair", [0.5, 1.0, 2.0]), "in its unit, its front turned")
+                says = manifest.read_yaml(Path(r["dir"]) / "asset.yaml")
+                self.assertEqual((says["name"], says["category"], says["license"]), ("Old Chair", "seating", "CC0-1.0"))
+                self.assertEqual(says["source"], {"url": "https://polyhaven.com/a/chair", "author": "Jo"})
+                files["gltf"]["1k"]["gltf"]["include"] = {"../../evil.bin": {"url": f"{url}/info/chair"}}
+                (api / "files" / "chair").write_text(json.dumps(files))
+                with self.assertRaisesRegex(ValueError, "unsafe relative path"):
+                    polyhaven.fetch("chair", options)
 
     def test_polyhaven_parsing(self):
         index = {
@@ -471,6 +610,38 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(r["ok"])
 
+    def test_what_a_person_reads(self):
+        """Without --json: a table, a line per thing, and what went wrong on stderr."""
+
+        def says(*args: str, code: int = 0) -> str:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                self.assertEqual(cli.main(["--assets-root", str(self.tmp / "global"), *args]), code, err.getvalue())
+            return err.getvalue() if code else out.getvalue()
+
+        self.assertIn("no assets installed", says("asset", "list"))
+        with serve(self.tmp / "api") as url, unittest.mock.patch.object(polyhaven, "API", url):
+            polyhaven_chair(self.tmp / "api", url)
+            self.assertRegex(says("asset", "search", "chair"), r"polyhaven:chair +Old Chair +seating")
+            self.assertEqual(says("asset", "search", "sofa"), "nothing found\n")
+            # a file that lies about its axes and unit, put right by hand
+            fetched = says("asset", "fetch", "polyhaven:chair", "--up", "Z", "--unit", "2", "--front", "+X")
+            self.assertIn("ref: polyhaven/chair", fetched)
+            self.assertIn("bbox: [2.0, 1.0, 0.5]", fetched)
+        self.assertRegex(says("asset", "list"), r"polyhaven/chair +2\.00 1\.00 0\.50 +floor")
+        self.assertIn(
+            "polyhaven/chair", says("asset", "upgrade", str(self.tmp / "global" / "polyhaven"), "--overwrite")
+        )
+        self.assertIn("views.png", says("asset", "views", "polyhaven/chair"))
+        kit = self.tmp / "kit"
+        kit.mkdir()
+        door_glb(kit / "doorway.glb")
+        self.assertIn("local_assets/doorway", says("asset", "import-pack", str(kit), "--preset", "kenney-furniture"))
+        self.assertIn("kenney-furniture", says("asset", "presets"))
+        self.assertRegex(says("sensor", "list", "--dir", str(self.tmp)), r"mid360 .* not cached")
+        self.assertIn("fw-sim: fetch takes polyhaven:<id>", says("asset", "fetch", "chair", code=2))
+        self.assertIn("fw-sim: ", says("asset", "views", "polyhaven/sofa", code=2))
+
     def test_world_test_on_the_mock_backend(self):
         w = self.tmp / "w"
         templates.new_world(w, template="warehouse")
@@ -501,7 +672,7 @@ class McpTest(unittest.TestCase):
         info, pic = m.asset_inspect(str(self.glb))
         self.assertEqual(json.loads(info)["up"], "Y")
         self.assertTrue(Path(pic.path).exists())
-        res, views = m.asset_import(
+        res, _ = m.asset_import(
             str(self.glb),
             str(w),
             front="+X",

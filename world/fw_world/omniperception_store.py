@@ -41,12 +41,8 @@ class LivoxSpec:
     name: str
     filename: str
     samples: int
-    range_min: float
-    range_max: float
     size_bytes: int
     sha256: str
-    hfov_deg: float
-    vfov_deg: float
 
 
 # Pinned to aCodeDog/OmniPerception @ a1059ae3ffb91ebea2854f8633a28027a0477d1c
@@ -55,78 +51,50 @@ LIVOX_SPECS: dict[str, LivoxSpec] = {
         name="mid360",
         filename="mid360.npy",
         samples=20000,
-        range_min=0.1,
-        range_max=70.0,
         size_bytes=6400128,
         sha256="9fa0165576f0060488254f04bd647a891004d4f4faa6e9b03b69d830c117c9a3",
-        hfov_deg=360.0,
-        vfov_deg=59.0,
     ),
     "avia": LivoxSpec(
         name="avia",
         filename="avia.npy",
         samples=24000,
-        range_min=0.1,
-        range_max=200.0,
         size_bytes=7680128,
         sha256="2054fc915ad5e141d366b62d039eaa3ae936c437f65f5d1b926046d06b239f31",
-        hfov_deg=70.4,
-        vfov_deg=77.2,
     ),
     "horizon": LivoxSpec(
         name="horizon",
         filename="horizon.npy",
         samples=24000,
-        range_min=0.1,
-        range_max=200.0,
         size_bytes=7680128,
         sha256="bf7706c899b0c253e75054c799f2cf94161e9d1c9e8fed9aad0f46f20d839399",
-        hfov_deg=81.7,
-        vfov_deg=25.1,
     ),
     "hap": LivoxSpec(
         name="hap",
         filename="HAP.npy",
         samples=45300,
-        range_min=0.1,
-        range_max=200.0,
         size_bytes=8388728,
         sha256="0a1552624f3f377aa6daeff0e69797d00cd6089a4cc646a16f19868048623825",
-        hfov_deg=120.0,
-        vfov_deg=25.0,
     ),
     "mid40": LivoxSpec(
         name="mid40",
         filename="mid40.npy",
         samples=24000,
-        range_min=0.1,
-        range_max=200.0,
         size_bytes=3200128,
         sha256="87e0b43474689af940943d4daa8e026175349f7149ee85d56795b54c1a2c1973",
-        hfov_deg=38.4,
-        vfov_deg=38.4,
     ),
     "mid70": LivoxSpec(
         name="mid70",
         filename="mid70.npy",
         samples=10000,
-        range_min=0.1,
-        range_max=90.0,
         size_bytes=3200128,
         sha256="fed2a4eda89bd74173b7ba4c3eb8f001bb55394cdc3945e02b3880b436f4150e",
-        hfov_deg=70.4,
-        vfov_deg=70.4,
     ),
     "tele": LivoxSpec(
         name="tele",
         filename="tele.npy",
         samples=24000,
-        range_min=0.1,
-        range_max=200.0,
         size_bytes=7680128,
         sha256="3a5d0240fdafd95d7ebe34caee421dcbd9cb5c86f72b3ea87f59ea1065b8bd35",
-        hfov_deg=14.5,
-        vfov_deg=16.1,
     ),
 }
 

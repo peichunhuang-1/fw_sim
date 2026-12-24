@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""P3 check: a world (opened in either mode: it takes lockstep from this box's hello), with this script as a fw box
-(rclpy, from outside).
+"""Lockstep on a running world (opened in either mode: it takes lockstep from this box's hello), with this script as
+a fw box (rclpy, from outside).
 
     python3 tests/check_lockstep.py [--port 47812] [--ns r1] [--steps 300]
 
-The box says hello (mode lockstep), waits for the world to run lockstep, then answers each /fw_sim/step with done once the step's `sent`
-of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10 steps
-and reporting it in `cmds`. It expects:
-  - step 0 with nothing sent (rule 1), then steps 1, 2, ... one at a time, never ahead of its done
+The box says hello (mode lockstep), waits for the world to run lockstep, then answers each /fw_sim/step with done
+once the step's `sent` of /<ns>/imu and /<ns>/truth/base_link have all arrived, sending a wheel command every 10
+steps and reporting it in `cmds`. It expects:
+  - step 0 with nothing sent, then steps 1, 2, ... one at a time, never ahead of its done
   - every message `sent` counts arrives (reliable), stamped with the step's time
   - the world waits while the box holds back its done
   - a reset with ready.cmds starts a new epoch at step 0
@@ -24,7 +24,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(__file__))
-from world_ctl import request  # noqa: E402
+from world_ctl import request
 
 
 def main():
@@ -48,6 +48,7 @@ def main():
     imu_t, truth_t = f"/{a.ns}/imu", f"/{a.ns}/truth/base_link"
     got = {imu_t: 0, truth_t: 0}
     st = {"world": None, "step": None, "steps": [], "control": [], "bad_stamp": 0}
+    st["ready_as"] = None  # the launch that answers a reset at once
 
     def on_data(topic):
         def cb(m):
@@ -78,7 +79,15 @@ def main():
         st["steps"].append(s)
 
     node.create_subscription(String, "/fw_sim/step", on_step, latched1)
-    node.create_subscription(String, "/fw_sim/control", lambda m: st["control"].append(json.loads(m.data)), rel)
+
+    def on_control(m):  # as an fw box: a reset is answered with ready
+        c = json.loads(m.data)
+        st["control"].append(c)
+        if c.get("op") == "reset" and st["ready_as"]:
+            ready = {"proto": 1, "op": "ready", "launch": st["ready_as"], "box": "ctl", "epoch": c["epoch"], "cmds": {}}
+            status_pub.publish(String(data=json.dumps(ready)))
+
+    node.create_subscription(String, "/fw_sim/control", on_control, rel)
     hello_pub = node.create_publisher(String, "/fw_sim/hello", latched)
     done_pub = node.create_publisher(
         String, "/fw_sim/done", QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
@@ -239,6 +248,7 @@ def main():
         answer(launch, 50)
         was = st["step"]
         say("bye", launch)  # run again with no pause between: from step 0 all the same
+        st["ready_as"] = launch + "b"
         say("hello", launch + "b")
         if not spin(lambda: st["step"]["epoch"] > was["epoch"] and st["world"]["epoch"] == st["step"]["epoch"], 5):
             problems.append(f"run again right after the bye: the world went on from step {was['k']}, no new epoch")
@@ -248,13 +258,9 @@ def main():
             print(f"run again right after the bye: from step {was['k']} to epoch {st['step']['epoch']}, step 0")
         answer(launch + "b", 50)
         was = st["step"]
-        st["control"].clear()
+        st["ready_as"] = launch + "c"
         say("hello", launch + "c")  # no bye before it: the launch before was killed
-        if spin(lambda: any(c.get("op") == "reset" for c in st["control"]), 5):
-            ep = next(c["epoch"] for c in st["control"] if c.get("op") == "reset")
-            ready = {"proto": 1, "op": "ready", "launch": launch + "c", "box": "ctl", "epoch": ep, "cmds": {}}
-            status_pub.publish(String(data=json.dumps(ready)))
-            spin(lambda: st["step"]["epoch"] == ep, 15)
+        spin(lambda: st["step"]["epoch"] > was["epoch"], 15)
         if st["step"]["epoch"] <= was["epoch"] or st["step"]["k"] != 0:
             problems.append(
                 f"run again after a kill: at epoch {st['step']['epoch']}, step {st['step']['k']}, want step 0"

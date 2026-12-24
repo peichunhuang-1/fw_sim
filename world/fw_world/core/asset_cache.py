@@ -1,26 +1,21 @@
-"""On-demand asset conversion and content-hash cache for simulator backends.
+"""An asset's model as a backend can load it: its own file, or one converted when it is first asked for.
 
-Design philosophy (minimal, zero-bloat pipeline):
-- Asset Libraries store raw source 3D models (`.glb`, `.obj`, `.stl`, `.usd`, `.urdf`, `.xml`).
-- Each backend uses its native importer first:
-  * Genesis: natively loads `.glb`, `.obj`, `.stl`, `.urdf`, `.xml` with built-in CoACD (`convexify=True`).
-  * Isaac Sim: natively loads `.usd`/`.usda`/`.usdc` and converts `.glb`/`.obj`/`.stl` via built-in
-    `omni.kit.asset_converter` + PhysX `convexDecomposition`.
-  * MuJoCo: natively loads `.xml`/`.mjcf` and `.obj`/`.stl` meshes via `MjSpec.add_mesh()`.
-- Only when an explicit CLI converter (`obj2mjcf`, `usd2mjcf`) or `trimesh` is available AND needed
-  for a format mismatch (e.g. `.glb` -> `.obj` for MuJoCo, `.obj` -> decomposed MJCF via `obj2mjcf`,
-  `.usd` -> `.xml` via `usd2mjcf`), we convert on-demand into a SHA-256 content-addressed cache.
+A backend loads what it can itself: Genesis .glb, .obj, .stl, .urdf, .xml; Isaac .usd (its asset converter does the
+others); MuJoCo .xml, .obj, .stl. What is left (a .glb for MuJoCo, an .obj to decompose with `obj2mjcf`, a .usd with
+`usd2mjcf`) is converted into a folder named by the file's contents, so an edited model is converted anew.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 
 def default_cache_root() -> Path:
@@ -31,15 +26,25 @@ def default_cache_root() -> Path:
 
 
 def content_hash(file_path: str | Path, extra_key: str = "") -> str:
-    """Compute a short deterministic SHA-256 hash of a file's contents (plus optional variant key)."""
+    """Of what is in the file, and in those a .gltf keeps its geometry and textures in."""
     h = hashlib.sha256()
     p = Path(file_path)
-    with p.open("rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            h.update(chunk)
-    if extra_key:
-        h.update(extra_key.encode("utf-8"))
+    for part in (p, *(_gltf_parts(p) if p.suffix.lower() == ".gltf" else ())):
+        with part.open("rb") as f:
+            for chunk in iter(lambda f=f: f.read(65536), b""):
+                h.update(chunk)
+    h.update(extra_key.encode("utf-8"))
     return h.hexdigest()[:16]
+
+
+def _gltf_parts(gltf: Path) -> list[Path]:
+    try:
+        doc = json.loads(gltf.read_text(encoding="utf-8"))
+        uris = [x.get("uri") for x in (*doc.get("buffers", ()), *doc.get("images", ()))]
+    except (ValueError, AttributeError):
+        return []  # not a glTF: its conversion says so
+    parts = [gltf.parent / unquote(uri) for uri in uris if uri and not uri.startswith("data:")]
+    return [part for part in parts if part.is_file()]
 
 
 def _find_first(directory: Path, suffixes: tuple[str, ...]) -> Path | None:
@@ -138,7 +143,7 @@ def prepare_mujoco_asset(
                     if xml is not None:
                         return {"kind": "mjcf", "path": str(xml), "cached": False, "converted": True}
             except (OSError, subprocess.SubprocessError):
-                pass  # graceful fallback to native mesh
+                pass  # the mesh as it is, then
         return {"kind": "mesh", "path": str(src.resolve()), "cached": False, "converted": False}
 
     # GLB / GLTF -> cached MJCF (Z up, a visual geom per colour, collision geoms) via the authoring tools and trimesh

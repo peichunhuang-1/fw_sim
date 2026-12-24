@@ -1,9 +1,6 @@
 // Shared HTML, CSP, nonce, and theme-native base CSS tokens for all extension webviews.
 
 import * as crypto from "node:crypto";
-import { escapeHtml } from "./format";
-
-export { escapeHtml };
 
 export function createNonce(): string {
   return crypto.randomBytes(16).toString("base64");

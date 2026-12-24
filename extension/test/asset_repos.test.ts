@@ -41,7 +41,7 @@ try {
   lfs = false;
   console.log("# git-lfs is not installed: the assets engine's tests are skipped");
 }
-const it = (name: string, f: () => Promise<void>) => test(name, { skip: !lfs }, f);
+const it = (name: string, f: () => Promise<void>) => void test(name, { skip: !lfs }, f);
 
 const MESH = Buffer.from("solid mesh\n" + "x".repeat(4096) + "\nendsolid\n");
 
@@ -158,6 +158,13 @@ it("import a worktree (.git a file): cloned into a repository of its own; what i
     assert.ok(fs.lstatSync(path.join(dir, ".git")).isDirectory(), "self-contained");
     assert.ok(!fs.existsSync(path.join(dir, "notes.txt")));
     assert.match(r.note ?? "", /not committed/);
+
+    // moved: the worktree is the other repository's to remove, and its changes are nowhere else
+    deleteAsset("robot", dir, s.env);
+    const m = await importAsset("robot", wt, { move: true }, s.env);
+    assert.equal(fs.readFileSync(path.join(wt, "notes.txt"), "utf8"), "not committed");
+    assert.match(m.note ?? "", /copied, not moved.*git worktree remove/);
+    assert.match(s.g(main, "worktree", "list"), /wt\/rover/);
   } finally {
     s.done();
   }

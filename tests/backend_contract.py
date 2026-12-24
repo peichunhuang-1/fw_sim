@@ -1,0 +1,520 @@
+"""What every backend does alike (world/fw_world/core/interfaces.py), checked on the real engine:
+
+    python3 tests/backend_contract.py mujoco|genesis|mock|isaac [-v] [Class.test ...]
+
+test_backends.py runs it for the backends that are installed, check_genesis.sh and check_isaac.sh each in its image, and
+test_hybrid_backend.py for two put together. A new backend is done when this passes.
+"""
+
+from __future__ import annotations
+
+import functools
+import importlib
+import math
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "world"))
+from fw_world import kinematics as km
+from fw_world import world_schema
+from fw_world.lidar import Lidar
+
+ROVER = os.path.join(HERE, "..", "examples", "rover", "robot.yaml")
+DT = 0.002
+WALL_X = 2.9  # the near face of the wall
+
+# A cube of 0.5 m that stands on its origin, as an imported asset has it: a picture and a collision shape
+CUBE_OBJ = """
+v -0.25 -0.25 0
+v -0.25 -0.25 0.5
+v -0.25 0.25 0
+v -0.25 0.25 0.5
+v 0.25 -0.25 0
+v 0.25 -0.25 0.5
+v 0.25 0.25 0
+v 0.25 0.25 0.5
+f 1 2 4 3
+f 5 7 8 6
+f 1 5 6 2
+f 3 4 8 7
+f 1 3 7 5
+f 2 6 8 4
+"""
+CUBE_MJCF = """<mujoco model="cube">
+  <compiler meshdir="."/>
+  <asset><mesh name="visual" file="cube.obj" inertia="shell"/></asset>
+  <worldbody>
+    <geom name="visual" type="mesh" mesh="visual" rgba="0 1 0 1" contype="0" conaffinity="0" group="1" density="0"/>
+    <geom name="collision" type="box" size="0.25 0.25 0.25" pos="0 0 0.25" rgba="1 0 0 0" group="3"/>
+  </worldbody>
+</mujoco>
+"""
+CUBE_USD = """#usda 1.0
+(
+    defaultPrim = "cube"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "cube"
+{
+    def Mesh "mesh"
+    {
+        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+        int[] faceVertexIndices = [0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3]
+        point3f[] points = [
+            (-0.25, -0.25, 0), (-0.25, -0.25, 0.5), (-0.25, 0.25, 0), (-0.25, 0.25, 0.5),
+            (0.25, -0.25, 0), (0.25, -0.25, 0.5), (0.25, 0.25, 0), (0.25, 0.25, 0.5)
+        ]
+    }
+}
+"""
+
+
+def write_cube(folder: str) -> dict[str, str]:
+    """The cube as a file for each kind of simulator: by asset.yaml's names for them."""
+    for name, text in (("cube.obj", CUBE_OBJ), ("cube.xml", CUBE_MJCF), ("cube.usda", CUBE_USD)):
+        with open(os.path.join(folder, name), "w") as f:
+            f.write(text)
+    mjcf, usd = os.path.join(folder, "cube.xml"), os.path.join(folder, "cube.usda")
+    return {"mujoco": mjcf, "genesis": mjcf, "mock": mjcf, "isaac": usd}
+
+
+@functools.lru_cache(maxsize=1)
+def isaac_app():
+    from isaacsim import SimulationApp
+
+    from fw_world.backends.isaac import KIT_APP
+
+    return SimulationApp({"headless": True, "limit_cpu_threads": 1}, experience=str(KIT_APP))
+
+
+def make_backend(name: str):
+    if name == "isaac":
+        isaac_app()
+        from fw_world.backends.isaac.physics import IsaacPhysics
+
+        return IsaacPhysics()
+    package = importlib.import_module(f"fw_world.backends.{name}")
+    return getattr(package, {"mock": "MockBackend", "mujoco": "MuJoCoBackend", "genesis": "GenesisBackend"}[name])()
+
+
+MASS = {  # the mass an object has in the engine
+    "mujoco": lambda b, name: float(b._model.body_mass[b._objects[name]]),
+    "genesis": lambda b, name: float(b._objects[name].get_mass()),
+    "isaac": lambda b, name: float(b._bodies.get_masses()[b._body_paths.index(b._object_path(name))]),
+}
+
+
+def world(**spec):
+    return world_schema.world_spec({"fw_world": 1, "physics_dt": DT, **spec})
+
+
+def turned(q, v):
+    return km.rotate(np.asarray(q, dtype=float), v)
+
+
+class BackendContract(unittest.TestCase):
+    """One scene for all the tests, as building one takes some engines seconds; each test starts from a reset."""
+
+    name = ""  # the backend
+    dynamics = True  # it computes forces and contacts, and has the robot's links (the mock does not)
+    renders = True  # it is a RenderEngine, too (Isaac's pictures are made by its own server)
+    photographs = True  # its pictures show what stands before the camera (the mock draws a map)
+
+    @classmethod
+    def make(cls):
+        return make_backend(cls.name)
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.name:
+            raise unittest.SkipTest("run for a backend")
+        cls.b = cls.make()
+        models = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(models.cleanup)
+        cube = write_cube(models.name)[cls.b.capabilities().asset_model_key]
+        cls.b.startup(
+            world(
+                name="contract",
+                objects={
+                    "wall": {"box": [0.2, 4.0, 2.0], "position": [3.0, 0.0, 1.0], "color": [1.0, 0.0, 0.0]},
+                    "ball": {"sphere": 0.1, "position": [0.0, 3.0, 1.0], "static": False},
+                    "shelf": {
+                        "position": [0.0, -5.0, 0.0],
+                        "yaw": 90,
+                        "group": {"board": {"box": [1.0, 0.2, 0.2], "position": [1.0, 0.0, 0.5]}},
+                    },
+                    "block": {"file": cube, "position": [-5.0, 0.0, 0.0], "scale": [2.0, 1.0, 1.0]},
+                    "ghost": {"file": cube, "position": [0.0, 1.5, 0.0], "collision": "none"},
+                    "crate": {
+                        "file": cube,
+                        "position": [0.0, 6.0, 0.5],
+                        "static": False,
+                        "mass": 3.0,
+                        "scale": [2] * 3,
+                    },
+                    "pair": {
+                        "position": [0.0, -9.0, 0.0],
+                        "scale": [2.0, 2.0, 2.0],
+                        "group": {"top": {"sphere": 0.1, "position": [0.0, 0.0, 0.5], "static": False}},
+                    },
+                },
+                robots={
+                    "r1": {"robot_yaml": ROVER, "position": [0.0, 0.0, 0.001]},
+                    "r2": {"robot_yaml": ROVER, "position": [-3.0, 0.0, 2.0], "yaw": 90},
+                },
+            )
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.b.shutdown()
+
+    def setUp(self):
+        self.b.reset()
+
+    def mass(self, name: str) -> float:
+        return MASS[self.name](self.b, name)
+
+    def run_for(self, seconds: float) -> None:
+        for _ in range(round(seconds / DT)):
+            self.b.step(DT)
+
+    def needs_dynamics(self):
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+
+    def needs_rendering(self):
+        if not self.renders:
+            self.skipTest("this backend's pictures are not made one by one")
+
+    # -- the robots' state -------------------------------------------------------------------------
+    def test_everything_of_the_rover_is_built(self):
+        inst = self.b.instance("r1")
+        self.assertEqual(sorted(inst.sensors), ["front", "gps", "imu", "joints", "lidar", "odom"])
+        self.assertEqual((sorted(inst.actuators), inst.truth), (["base", "wheels"], ["base_link"]))
+
+    def test_a_reset_puts_a_robot_where_the_world_placed_it(self):
+        self.b.set_command("r2", "base", ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)))
+        self.run_for(0.2)
+        self.b.reset()
+        s = self.b.frame_state("r2", None)
+        np.testing.assert_allclose(s.p, [-3.0, 0.0, 2.0], atol=1e-4)
+        np.testing.assert_allclose(np.abs(s.q), [0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)], atol=1e-5)
+        np.testing.assert_allclose([*s.v, *s.w], 0.0, atol=1e-6)
+        self.b.step(DT)
+        self.assertLess(np.abs(self.b.frame_state("r2", None).w).max(), 1e-3, "the command is no longer held")
+
+    def test_a_robot_at_rest_stays_and_does_not_accelerate(self):
+        self.needs_dynamics()
+        self.run_for(1.0)
+        before = self.b.frame_state("r1", None).p.copy()
+        self.run_for(0.5)
+        s = self.b.frame_state("r1", "imu_link", acceleration=True)
+        self.assertLess(np.abs(self.b.frame_state("r1", None).p - before).max(), 2e-3)
+        self.assertLess(np.abs(s.v).max(), 0.02)
+        np.testing.assert_allclose(s.a, 0.0, atol=0.3)
+        _, _, specific = km.imu_reading(s, self.b.gravity)
+        np.testing.assert_allclose(specific, [0.0, 0.0, 9.81], atol=0.3)  # an IMU at rest reads +g
+
+    def test_a_falling_robot_accelerates_with_gravity(self):
+        self.needs_dynamics()
+        self.run_for(0.1)
+        s = self.b.frame_state("r2", "imu_link", acceleration=True)
+        np.testing.assert_allclose(s.a, self.b.gravity, atol=0.1)
+        np.testing.assert_allclose(s.v, [0.0, 0.0, -0.981], atol=0.03)
+
+    def test_a_link_is_where_the_model_puts_it(self):
+        self.needs_dynamics()
+        base, lidar = self.b.link_pose("r2"), self.b.link_pose("r2", "lidar_link")
+        np.testing.assert_allclose(lidar[0], base[0] + turned(base[1], [0.05, 0.0, 0.20]), atol=1e-4)
+        self.assertIsNone(self.b.link_pose("r2", "no_such_link"))
+        self.assertIsNone(self.b.link_pose("nobody"))
+
+    # -- commands ----------------------------------------------------------------------------------
+    def test_a_base_drives_along_its_own_axes(self):
+        self.b.set_command("r2", "base", ((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)))  # r2 looks along +y
+        self.run_for(0.4)
+        moved = self.b.frame_state("r2", None).p - [-3.0, 0.0, 2.0]
+        self.assertAlmostEqual(float(moved[1]), 0.2, delta=0.01)
+        self.assertAlmostEqual(float(moved[0]), 0.0, delta=0.01)
+
+    def test_a_tilted_base_turns_about_its_own_axes(self):
+        self.needs_dynamics()
+        self.b.set_command("r2", "base", ((0.0, 0.0, 0.0), (2.0, 0.0, 0.0)))
+        self.run_for(0.4)
+        self.b.set_command("r2", "base", ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)))
+        self.run_for(0.02)
+        s = self.b.frame_state("r2", None)
+        self.assertGreater(math.acos(np.clip(turned(s.q, [0, 0, 1])[2], -1, 1)), 0.6, "it leans over by now")
+        np.testing.assert_allclose(km.body_twist(s)[1], [0.0, 0.0, 1.0], atol=0.03)
+
+    def test_a_base_told_to_stop_is_free_again(self):
+        self.needs_dynamics()
+        self.b.set_command("r2", "base", ((0.0, 0.0, 1.0), (0.0, 0.0, 0.0)))
+        self.run_for(0.1)
+        self.b.set_command("r2", "base", ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        self.run_for(0.2)
+        self.assertLess(float(self.b.frame_state("r2", None).v[2]), -1.5, "it falls")
+
+    def test_wheels_reach_the_speed_they_are_told_and_keep_it(self):
+        self.b.set_command("r1", "wheels", {"fl": 5.0, "fr": 5.0, "rl": 5.0, "rr": 5.0})
+        self.run_for(1.0)
+        np.testing.assert_allclose(self.b.joint_state("r1", ["fl", "fr", "rl", "rr"])[1], 5.0, atol=0.3)
+        self.b.set_command("r1", "wheels", {"fl": 4.0})  # the others hold what they were told
+        self.run_for(0.5)
+        np.testing.assert_allclose(self.b.joint_state("r1", ["rr", "fl"])[1], [5.0, 4.0], atol=0.3)
+        if self.dynamics:
+            self.assertGreater(float(self.b.frame_state("r1", None).p[0]), 0.2, "and it drives")
+
+    # -- objects -----------------------------------------------------------------------------------
+    def around(self) -> list[float]:
+        """How far r1's lidar sees along -x, -y, +x and +y."""
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 4}, "r1")
+        return self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0)).tolist()
+
+    def ahead(self) -> float:
+        return self.around()[2]
+
+    def test_a_moved_object_is_there_for_the_lidar_and_after_a_reset(self):
+        self.needs_dynamics()
+        x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+        self.assertAlmostEqual(self.ahead(), WALL_X - x, delta=0.01)
+        self.b.update_object_pose("wall", [2.0, 0.0, 1.0])
+        self.assertAlmostEqual(self.ahead(), 1.9 - x, delta=0.01)
+        self.b.reset()
+        self.assertAlmostEqual(self.ahead(), 1.9 - x, delta=0.01)
+        self.b.update_object_pose("wall", [3.0, 0.0, 1.0])
+        self.assertAlmostEqual(self.ahead(), WALL_X - x, delta=0.01)
+
+    def test_a_group_moves_with_what_is_in_it(self):
+        self.needs_dynamics()
+        self.b.update_object_pose("shelf", [1.0, -1.0, 0.0], yaw=90)  # its board: 1 m along +y, across the x axis
+        self.b.update_object_pose("shelf", [1.0, -1.0, -0.3], yaw=90)
+        x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+        self.assertAlmostEqual(self.ahead(), 0.9 - x, delta=0.02)
+        self.b.update_object_pose("shelf", [0.0, -5.0, 0.0], yaw=90)
+        self.assertAlmostEqual(self.ahead(), WALL_X - x, delta=0.02)
+
+    def test_a_ball_falls_and_a_reset_lifts_it_again(self):
+        self.needs_dynamics()
+        self.run_for(1.0)
+        self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 0.1, delta=0.03)
+        self.b.update_object_pose("ball", [0.0, 3.0, 2.0])
+        self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 2.0, delta=1e-3)
+        self.run_for(0.1)
+        self.b.reset()
+        self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 2.0, delta=1e-3)
+        self.b.update_object_pose("ball", [0.0, 3.0, 1.0])
+
+    def test_a_model_file_has_the_objects_scale_and_collision(self):
+        self.needs_dynamics()
+        x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+        self.assertAlmostEqual(self.around()[0], 4.5 + x, delta=0.01)  # the block is 1 m long, its middle 5 m away
+        self.assertEqual(self.around()[3], math.inf, "nothing collides with the ghost")
+
+    def test_a_model_file_that_is_not_static_falls_and_has_its_mass(self):
+        self.needs_dynamics()
+        self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.5, delta=1e-3)
+        self.run_for(0.8)
+        self.assertAlmostEqual(self.b.export_state(0).objects["crate"].position[2], 0.0, delta=0.02)
+        self.assertAlmostEqual(self.mass("crate"), 3.0, delta=0.01)
+
+    def test_the_lidar_sees_a_fallen_object_where_it_lies(self):
+        self.needs_dynamics()
+        self.assertEqual(self.around()[3], math.inf, "its beam passes under the crate")
+        self.run_for(0.8)
+        y = float(self.b.link_pose("r1", "lidar_link")[0][1])
+        self.assertAlmostEqual(self.around()[3], 5.5 - y, delta=0.02)
+        self.b.reset()
+        self.assertEqual(self.around()[3], math.inf, "it is up again")
+
+    def test_a_group_scales_what_is_in_it_and_lets_it_fall(self):
+        self.needs_dynamics()
+        self.assertAlmostEqual(self.b.export_state(0).objects["pair/top"].position[2], 1.0, delta=1e-3)
+        self.run_for(1.0)
+        self.assertAlmostEqual(self.b.export_state(0).objects["pair/top"].position[2], 0.2, delta=0.03)
+
+    # -- sensors -----------------------------------------------------------------------------------
+    def test_the_lidar_sees_through_its_own_robot(self):
+        self.needs_dynamics()
+        down = {"kind": "lidar", "samples": 4, "vertical_fov_min": -89.0, "vertical_fov_max": -88.0, "range_min": 0.0}
+        z = float(self.b.link_pose("r1", "lidar_link")[0][2])
+        for occluded, expected in ((False, z), (True, 0.07)):  # the ground, or the rover's own back
+            lidar = Lidar("lidar", {**down, "self_occlusion": occluded}, "r1")
+            ranges = self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))
+            np.testing.assert_allclose(ranges, expected, atol=0.01)
+
+    def test_a_height_scanner_reads_the_ground(self):
+        self.needs_dynamics()
+        entry = {"kind": "lidar", "pattern": "height_scanner", "size": [1.0, 1.0], "resolution": 0.5, "height": 1.5}
+        lidar = Lidar("lidar", entry, "r1")
+        ranges = self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))
+        z = float(self.b.link_pose("r1", "lidar_link")[0][2])
+        np.testing.assert_allclose(ranges, z + 1.5, atol=0.01)
+        points = lidar.points(ranges)
+        self.assertEqual(points.shape, (9, 3))
+        np.testing.assert_allclose(points[:, 2], -z, atol=0.01)
+
+    def test_a_camera_sees_the_wall(self):
+        self.needs_rendering()
+        entry = self.b.instance("r1").sensor("front")
+        frame = self.b.render_sensor("r1", "front", entry, 7)
+        self.assertEqual((frame.kind, frame.t_ns), ("camera", 7))
+        self.assertEqual((frame.data.shape, frame.data.dtype), ((48, 64, 3), np.uint8))
+        if self.photographs:
+            r, g, b = (int(c) for c in frame.data[20, 32])
+            self.assertGreater(r, 2 * max(g, b), f"the red wall ahead, not {(r, g, b)}")
+
+    def test_a_view_from_anywhere(self):
+        self.needs_rendering()
+        spec = {"position": [0.0, -3.0, 1.0], "look_at": [3.0, 0.0, 1.0], "up": [0.0, 0.0, 1.0], "fov": 60.0}
+        frame = self.b.render_view(spec, 640, 360, 5)
+        self.assertEqual((frame.rgb.shape, frame.rgb.dtype, frame.t_ns), ((360, 640, 3), np.uint8, 5))
+        self.assertGreater(int(frame.rgb.max()) - int(frame.rgb.min()), 20, "not one colour")
+        self.assertIsNone(
+            self.b.render_view(
+                {"follow": "nobody", "mode": "yaw", "offset": [-1, 0, 1], "look_at": [0, 0, 0], "fov": 60.0},
+                640,
+                360,
+                5,
+            )
+        )
+
+
+class EditContract(unittest.TestCase):
+    """Edits that build the scene again: a scene of its own, small."""
+
+    name = ""
+    dynamics = True
+
+    @classmethod
+    def make(cls):
+        return make_backend(cls.name)
+
+    def setUp(self):
+        if not self.name:
+            self.skipTest("run for a backend")
+        self.start(r1={"robot_yaml": ROVER})
+
+    def start(self, **robots):
+        self.b = self.make()
+        self.said: list = []
+        self.b.log = lambda text, level="info": self.said.append((level, text))
+        self.b.startup(world(name="edit", robots=robots))
+        self.addCleanup(self.b.shutdown)
+
+    def test_add_and_remove(self):
+        self.b.set_command("r1", "wheels", {"fl": 1.0})
+        self.b.upsert_object("box", {"box": [1, 1, 1], "position": [5, 0, 0.5]})
+        self.b.add_instance(ROVER, position=[0.0, 2.0, 0.0])
+        self.assertEqual((set(self.b.objects), self.b.namespaces()), ({"box"}, {"r1", "r2"}))
+        np.testing.assert_allclose(self.b.link_pose("r2")[0], [0.0, 2.0, 0.0], atol=1e-4)
+        self.b.remove_instance("r1")
+        self.b.remove_object("box")
+        self.b.step(DT)
+        self.assertEqual((set(self.b.objects), self.b.namespaces()), (set(), {"r2"}))
+        self.assertIsNone(self.b.link_pose("r1"))
+
+    def test_an_object_placed_again_is_what_it_is_now(self):
+        """As from the World Editor, where a box gets another place, or is to stand still no longer."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 4}, "r1")
+
+        def seen() -> tuple[dict[str, float], float]:
+            for _ in range(round(0.8 / DT)):
+                self.b.step(DT)
+            ahead = float(self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))[2])
+            x = float(self.b.link_pose("r1", "lidar_link")[0][0])
+            return {n: round(o.position[2], 1) for n, o in self.b.export_state(0).objects.items()}, round(x + ahead, 1)
+
+        box = {"box": [0.4, 0.4, 0.4], "position": [2.2, 0.0, 1.0]}
+        self.b.upsert_object("a", box)
+        self.assertEqual(seen(), ({"a": 1.0}, math.inf), "it stands still, above the beam")
+        self.b.upsert_object("a", {**box, "static": False})
+        self.b.upsert_object("b", {**box, "static": False, "position": [3.2, 0.0, 1.0]})
+        self.assertEqual(seen(), ({"a": 0.2, "b": 0.2}, 2.0), "both fell")
+        self.b.upsert_object("a", {**box, "static": False, "position": [2.2, 2.0, 1.0]})
+        self.assertEqual(seen(), ({"a": 0.2, "b": 0.2}, 3.0), "a is out of the way")
+        self.b.upsert_object("b", box)
+        self.assertEqual(seen(), ({"a": 0.2, "b": 1.0}, math.inf), "b stands still, above the beam")
+
+    def test_a_sensor_without_a_frame_is_on_the_link_of_its_name_or_on_the_base(self):
+        if not self.dynamics:
+            self.skipTest("this backend has no links")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shutil.copytree(os.path.dirname(ROVER), folder.name, dirs_exist_ok=True)
+        robot_yaml = os.path.join(folder.name, "robot.yaml")
+        with open(robot_yaml, "w") as f:
+            f.write("fw_robot: 1\nname: rover\nmodel: urdf/rover.urdf\nsensors:\n")
+            f.write("  lidar_link: { kind: lidar, rate: 10 }\n  scanner: { kind: lidar, rate: 10 }\n")
+        self.b.add_instance(robot_yaml, ns="r2", position=[0.0, 2.0, 0.0])
+        self.b.step(DT)
+        self.assertEqual(self.b.instance("r2").sensors, ["lidar_link", "scanner"])
+        entry = {"kind": "lidar", "pattern": "height_scanner", "size": [1.0, 1.0], "resolution": 0.5, "height": 1.5}
+        for name, height in (("lidar_link", 0.2), ("scanner", 0.0)):
+            ranges = self.b.lidar_ranges("r2", name, Lidar(name, entry, "r2"), np.random.default_rng(0))
+            np.testing.assert_allclose(ranges, height + 1.5, atol=0.01, err_msg=name)
+
+    def test_what_is_refused_changes_nothing(self):
+        for edit in (
+            lambda: self.b.upsert_object("bad", {"file": "/no/such/model.glb"}),
+            lambda: self.b.upsert_object("bad name!", {"box": [1, 1, 1]}),
+            lambda: self.b.upsert_object("flat", {"box": [1, 1, 0]}),
+            lambda: self.b.add_instance("/no/such/robot.yaml"),
+            lambda: self.b.add_instance(ROVER, ns="r1"),
+            lambda: self.b.remove_object("nothing"),
+            lambda: self.b.remove_instance("nobody"),
+            lambda: self.b.update_object_pose("nothing", [0.0, 0.0, 0.0]),
+            lambda: self.b.set_command("r1", "no_such_actuator", {"fl": 1.0}),
+        ):
+            with self.assertRaises((ValueError, OSError)):
+                edit()
+        self.assertEqual((set(self.b.objects), self.b.namespaces()), (set(), {"r1"}))
+        self.b.step(DT)
+        self.assertIsNotNone(self.b.link_pose("r1"))
+
+    def test_a_robot_that_cannot_be_placed_is_left_out_and_the_world_starts(self):
+        self.doCleanups()
+        self.start(r1={"robot_yaml": ROVER}, r2={"robot_yaml": "/no/such/robot.yaml"})
+        self.b.step(DT)
+        self.assertEqual(self.b.namespaces(), {"r1"})
+        errors = [text for level, text in self.said if level == "error"]
+        self.assertTrue(len(errors) == 1 and "r2" in errors[0] and "/no/such/robot.yaml" in errors[0], self.said)
+
+    def test_a_reload_keeps_the_robots_that_stay(self):
+        if self.b.capabilities().hot_edit_topology == "in_place":
+            self.skipTest("this backend takes each edit in place")
+        inst = self.b.instance("r1")
+        robots = {
+            "r1": {"robot_yaml": ROVER, "position": [1, 0, 0]},
+            "r3": {"robot_yaml": ROVER, "position": [0, 3, 0]},
+        }
+        self.b.reload_world(world(name="edit", robots=robots))
+        self.assertIs(self.b.instance("r1"), inst, "its topics go on")
+        self.assertEqual(inst.position, [1.0, 0.0, 0.0])
+        np.testing.assert_allclose(self.b.link_pose("r1")[0], [1.0, 0.0, 0.0], atol=1e-4)
+        self.assertEqual(self.b.namespaces(), {"r1", "r3"})
+
+
+def cases(name: str) -> tuple[type, ...]:
+    """The contract's test cases for backend `name`."""
+    about = {"name": name, "dynamics": name != "mock", "renders": name != "isaac", "photographs": name != "mock"}
+    return tuple(type(f"{base.__name__}_{name}", (base,), about) for base in (BackendContract, EditContract))
+
+
+if __name__ == "__main__":
+    globals().update({case.__name__: case for case in cases(sys.argv.pop(1))})
+    del BackendContract, EditContract  # those of no backend
+    ok = unittest.main(exit=False).result.wasSuccessful()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0 if ok else 1)  # Isaac's app ends the process with a status of its own

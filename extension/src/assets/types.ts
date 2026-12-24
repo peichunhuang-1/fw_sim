@@ -1,7 +1,7 @@
 // Types for the fw_sim Asset Library system (spec/asset-library.md).
 // Zero vscode dependencies so all library operations are unit-testable in plain Node.
 
-import { AssetScope, CollisionMode, Vec3 } from "../shared/types";
+import { type AssetScope, type CollisionMode, type Vec3 } from "../shared/types";
 
 export interface LibraryManifest {
   fw_asset_lib: number;

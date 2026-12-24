@@ -44,13 +44,22 @@ class CommonHelpers(unittest.TestCase):
         self.assertEqual(d.messages, [("warn", "first"), ("warn", "second")])
 
     def test_step_metrics(self):
-        m = common.StepMetrics(apply=0.01, step=0.02, publish=0.03, steps=10, render=0.04, renders=2)
-        self.assertAlmostEqual(m.per_step_ms(m.step), 2.0)
-        self.assertAlmostEqual(m.render_ms(), 20.0)
+        m = common.StepMetrics(
+            steps=10, apply=0.01, step=0.02, publish=0.03, renders=2, render=0.04, scans=4, lidar=0.002
+        )
+        self.assertEqual(
+            m.means(0.5),
+            {
+                "step_ms": 2.0,
+                "apply_ms": 1.0,
+                "publish_ms": 3.0,
+                "lidar_ms": 0.5,
+                "render_ms": 20.0,
+                "renders_per_s": 4.0,
+            },
+        )
         m.reset()
-        self.assertEqual(m.steps, 0)
-        self.assertEqual(m.per_step_ms(m.step), 0.0)
-        self.assertEqual(m.render_ms(), 0.0)
+        self.assertEqual((m.steps, set(m.means(1.0).values())), (0, {0.0}))
 
     def test_yaw_roundtrip_in_kinematics(self):
         for deg in (-135.0, -45.0, 0.0, 30.0, 90.0):
