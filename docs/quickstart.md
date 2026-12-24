@@ -66,6 +66,8 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
 - **world.yaml 的寫法**：
   - `position: [x, y]` 只寫兩個數字時，高度會自動算出來。
   - `on: desk` 讓物件放在桌面上。
+  - `static: false` 加上 `mass` 的物件可以被機器人推動；整個 `group` 寫 `static: false` 就當成一整塊移動。
+  - 門、窗、抽屜用 `joint:`，例如 `joint: { type: hinge, at: [-0.45, 0, 0], range: [0, 110] }`（`hinge` 是鉸鏈，用角度；`slide` 是滑軌，用公尺）。寫法和範例見 [spec/conventions.md](../spec/conventions.md) 的 What moves。模型檔（URDF、USD、MJCF）自帶的關節也會動。
   - `layout:` 用一行描述一整條路、一排樹、一個有門的房間或一片貨架，詳見 [spec/layout.md](../spec/layout.md)。
 - **檢查**：
   - 每次存檔都會在 Problems 面板列出問題：物件重疊、卡進牆裡、機器人出生點被擋住、浮在空中，或素材不存在。

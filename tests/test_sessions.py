@@ -47,6 +47,8 @@ POSITIONS = st.sampled_from([[1.0, 2.0, 0.5], [-3.0, 0.0, 2.0]])
 EDITS: list[tuple[str, dict[str, Any]]] = [
     ("upsert_object", {"name": "box", "spec": {"box": [1, 1, 1], "position": [2, 0, 0.5]}}),
     ("update_object_pose", {"name": "box", "position": [3, 0, 0.5]}),
+    ("upsert_object", {"name": "door", "spec": {"box": [1, 0.1, 2], "joint": {"type": "hinge", "range": [0, 90]}}}),
+    ("set_object_joint", {"name": "door", "position": 45}),
     ("remove_object", {"name": "box"}),
     ("add_instance", {"ns": "r2", "robot_yaml": EYES, "position": [0, 2, 0]}),
     ("add_instance", {"ns": "r3", "robot_yaml": os.path.join(FOLDER.name, "gone", "robot.yaml")}),

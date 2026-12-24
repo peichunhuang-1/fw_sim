@@ -60,6 +60,7 @@ function canonicalObject(o: unknown): Record<string, unknown> {
     out[shape] = src[shape];
   }
   for (const k of EXTRAS) if (src[k] !== undefined && src[k] !== null) out[k] = src[k];
+  if (src.joint) out.joint = Object.fromEntries(Object.entries(src.joint).sort(([a], [b]) => (a < b ? -1 : 1)));
   return Object.fromEntries(
     Object.keys(out)
       .sort()

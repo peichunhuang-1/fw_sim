@@ -175,7 +175,17 @@ const placed = {
   mass: mostly(1, 2.5),
   collision: mostly("box", "none", "coacd", false),
 };
-const options = fc.record(placed, { requiredKeys: [] });
+const joint = some(
+  {
+    ...{ type: mostly("hinge", "slide"), axis: mostly([0, 0, 1], [0, 1, 0]), at: mostly([-0.5, 0, 0]) },
+    ...{ range: mostly([0, 90], [-0.4, 0]), start: mostly(0, 45), damping: mostly(0, 2.5) },
+  },
+  ["type"],
+);
+const options = fc.oneof(
+  { weight: 3, arbitrary: fc.record(placed, { requiredKeys: [] }) },
+  { weight: 1, arbitrary: fc.record({ joint, position: at, mass: placed.mass }, { requiredKeys: ["joint"] }) },
+);
 const solid = fc.tuple(shape, options).map(([s, o]) => ({ ...s, ...o }));
 const group = fc.tuple(map(["a", "b"], solid), options).map(([g, o]) => ({ group: g, ...o }));
 const view = fc.oneof(

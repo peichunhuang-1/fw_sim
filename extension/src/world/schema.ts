@@ -23,6 +23,7 @@ import {
   type Vec3,
   type ViewMode,
   type World,
+  type WorldJoint,
   type WorldLibraryDecl,
   type WorldObject,
   type WorldRobot,
@@ -56,8 +57,10 @@ const OBJECT_KEYS = [
   "static",
   "mass",
   "collision",
+  "joint",
   "on",
 ];
+const JOINT_KEYS = ["type", "axis", "at", "range", "start", "damping"];
 
 const worldErr = (msg: string) => new WorldError(msg);
 const vec = (v: unknown, where: string, positive = false): Vec3 => parseVec3(v, where, worldErr, positive);
@@ -127,6 +130,43 @@ function checkObjectShape(o: Record<string, unknown>, out: WorldObject, where: s
   }
 }
 
+function checkJoint(j: unknown, where: string): WorldJoint {
+  if (!isPlainObject(j) || (j.type !== "hinge" && j.type !== "slide")) {
+    throw new WorldError(`${where} must be a map with type: hinge or slide, got ${formatValue(j)}`);
+  }
+  for (const k of Object.keys(j)) {
+    if (!JOINT_KEYS.includes(k)) throw new WorldError(`${where}: unknown key ${k} (known: ${JOINT_KEYS.join(", ")})`);
+  }
+  const out: WorldJoint = { type: j.type };
+  if (j.axis !== undefined) out.axis = vec(j.axis, `${where}.axis`);
+  if (out.axis?.every((x) => x === 0)) throw new WorldError(`${where}.axis must not be [0, 0, 0]`);
+  if (j.at !== undefined) out.at = vec(j.at, `${where}.at`);
+  let [lowest, highest] = j.type === "hinge" ? [-180, 180] : [-Infinity, Infinity];
+  if (j.range !== undefined) {
+    const r = j.range;
+    if (!Array.isArray(r) || r.length !== 2 || !r.every(isFiniteNumber) || r[0] >= r[1]) {
+      throw new WorldError(`${where}.range must be [lowest, highest], got ${formatValue(r)}`);
+    }
+    if (r[0] < lowest || r[1] > highest) {
+      throw new WorldError(`${where}.range of a hinge must be within -180 and 180 degrees, got ${formatValue(r)}`);
+    }
+    [lowest, highest] = out.range = [r[0], r[1]];
+  }
+  if (j.start !== undefined) {
+    if (!isFiniteNumber(j.start) || j.start < lowest || j.start > highest) {
+      throw new WorldError(`${where}.start must be a number within its range, got ${formatValue(j.start)}`);
+    }
+    out.start = j.start;
+  }
+  if (j.damping !== undefined) {
+    if (!isFiniteNumber(j.damping) || j.damping < 0) {
+      throw new WorldError(`${where}.damping must be at least 0, got ${formatValue(j.damping)}`);
+    }
+    out.damping = j.damping;
+  }
+  return out;
+}
+
 function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
   if (o.yaw !== undefined) {
     if (!isFiniteNumber(o.yaw)) throw new WorldError(`${where}.yaw must be degrees, got ${formatValue(o.yaw)}`);
@@ -157,6 +197,12 @@ function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where:
       );
     }
     out.collision = o.collision as CollisionMode;
+  }
+  if (o.joint !== undefined) {
+    out.joint = checkJoint(o.joint, `${where}.joint`);
+    if (out.static !== undefined) {
+      throw new WorldError(`${where}: static is not for an object with a joint, which moves by it`);
+    }
   }
 }
 

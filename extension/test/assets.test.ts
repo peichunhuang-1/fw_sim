@@ -73,6 +73,31 @@ test("checkWorld accepts fw_world: 2 with primitives, assets, files, groups, and
   assert.deepEqual(collectAssetRefs(w.objects), ["industrial/rack_a"]);
 });
 
+test("checkWorld reads joints, and says what is no joint", () => {
+  const door = (joint: unknown, rest = {}) =>
+    checkWorld({ fw_world: 2, objects: { door: { box: [1, 0.04, 2], joint, ...rest } } }, "world.yaml").objects.door;
+  const hinge = { type: "hinge", at: [-0.5, 0, 0], range: [0, 110], start: 20, damping: 2 };
+  assert.deepEqual(door(hinge).joint, hinge);
+  for (const [joint, why] of [
+    ["hinge", /type: hinge or slide/],
+    [{ type: "hinge", limits: [0, 1] }, /unknown key limits/],
+    [{ type: "hinge", range: [0, 270] }, /within -180 and 180/],
+    [{ type: "slide", range: [0, 0.4], start: 0.5 }, /within its range/],
+  ] as const) {
+    assert.throws(() => door(joint), why);
+  }
+  assert.throws(() => door(hinge, { static: false }), /static is not for/);
+});
+
+test("an asset on a joint moves, whatever its asset.yaml says of static", () => {
+  const asset = () => ({ file: "/a/door.usd", static: true, mass: 12 });
+  const world = (joint: object) =>
+    checkWorld({ fw_world: 2, objects: { door: { asset: "lab/door", ...joint } } }, "world.yaml");
+  assert.equal(wire(world({}), String, asset).objects.door.static, true);
+  const sent = wire(world({ joint: { type: "hinge" } }), String, asset).objects.door;
+  assert.deepEqual([sent.static, sent.mass], [undefined, 12]);
+});
+
 test("checkWorld rejects malformed v2 object shapes and multiple geometry keys", () => {
   assert.throws(
     () =>

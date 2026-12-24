@@ -122,7 +122,7 @@ export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<str
         h: [size[0] / 2, size[1] / 2, size[2] / 2],
         yaw,
         collides: collides(o, a),
-        wall: !!o.box && thin < WALL_THIN && size[2] >= WALL_TALL && Math.max(size[0], size[1]) > 3 * thin,
+        wall: !!o.box && !o.joint && thin < WALL_THIN && size[2] >= WALL_TALL && Math.max(size[0], size[1]) > 3 * thin,
         floorAsset: !!o.asset && (a?.placement ?? "floor") === "floor",
         approx: guessed,
       });

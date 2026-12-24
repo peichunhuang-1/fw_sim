@@ -75,6 +75,103 @@ def Xform "cube"
 }
 """
 
+# A lid hinged on a post, which falls from level to hanging: a model with a joint of its own, in each format
+FLAP_MJCF = """<mujoco model="flap">
+  <worldbody>
+    <geom name="post" type="box" size="0.2 0.2 0.5" pos="0 0 0.5"/>
+    <body name="lid" pos="0.2 0 0.9">
+      <joint name="lid_hinge" type="hinge" axis="0 1 0" range="0 90" limited="true" damping="0.05"/>
+      <geom name="lid" type="box" size="0.2 0.2 0.01" pos="0.25 0 0" mass="1"/>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+FLAP_URDF = """<robot name="flap">
+  <link name="post">
+    <inertial><origin xyz="0 0 0.5"/><mass value="10"/><inertia ixx="1" iyy="1" izz="0.2" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><origin xyz="0 0 0.5"/><geometry><box size="0.4 0.4 1"/></geometry></visual>
+    <collision><origin xyz="0 0 0.5"/><geometry><box size="0.4 0.4 1"/></geometry></collision>
+  </link>
+  <link name="lid">
+    <inertial><origin xyz="0.25 0 0"/><mass value="1"/><inertia ixx="0.0134" iyy="0.0134" izz="0.0267" ixy="0" ixz="0" iyz="0"/></inertial>
+    <visual><origin xyz="0.25 0 0"/><geometry><box size="0.4 0.4 0.02"/></geometry></visual>
+    <collision><origin xyz="0.25 0 0"/><geometry><box size="0.4 0.4 0.02"/></geometry></collision>
+  </link>
+  <joint name="lid_hinge" type="revolute">
+    <parent link="post"/>
+    <child link="lid"/>
+    <origin xyz="0.2 0 0.9"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="0" upper="1.5707963" effort="100" velocity="100"/>
+    <dynamics damping="0.05"/>
+  </joint>
+</robot>
+"""
+FLAP_USD = """#usda 1.0
+(
+    defaultPrim = "flap"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "flap"
+{
+    def Xform "post" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsArticulationRootAPI"]
+    )
+    {
+        def Cube "shape" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            double size = 1
+            double3 xformOp:translate = (0, 0, 0.5)
+            float3 xformOp:scale = (0.4, 0.4, 1)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+    def Xform "lid" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+    )
+    {
+        double3 xformOp:translate = (0.2, 0, 0.9)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+        def Cube "shape" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {
+            double size = 1
+            double3 xformOp:translate = (0.25, 0, 0)
+            float3 xformOp:scale = (0.4, 0.4, 0.02)
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }
+    }
+    def PhysicsFixedJoint "to_world"
+    {
+        rel physics:body1 = </flap/post>
+    }
+    def PhysicsRevoluteJoint "lid_hinge"
+    {
+        rel physics:body0 = </flap/post>
+        rel physics:body1 = </flap/lid>
+        uniform token physics:axis = "Y"
+        point3f physics:localPos0 = (0.2, 0, 0.9)
+        point3f physics:localPos1 = (0, 0, 0)
+        float physics:lowerLimit = 0
+        float physics:upperLimit = 90
+    }
+}
+"""
+
+
+def write_flap(folder: str) -> dict[str, list[str]]:
+    """The flap in the formats each kind of simulator reads."""
+    paths = [os.path.join(folder, name) for name in ("flap.xml", "flap.urdf", "flap.usda")]
+    for path, text in zip(paths, (FLAP_MJCF, FLAP_URDF, FLAP_USD)):
+        with open(path, "w") as f:
+            f.write(text)
+    mjcf, urdf, usd = paths
+    return {"mujoco": [mjcf, urdf], "genesis": [mjcf, urdf], "mock": [], "isaac": [usd, urdf]}
+
 
 def write_cube(folder: str) -> dict[str, str]:
     """The cube as a file for each kind of simulator: by asset.yaml's names for them."""
@@ -105,8 +202,8 @@ def make_backend(name: str):
 
 
 MASS = {  # the mass an object has in the engine
-    "mujoco": lambda b, name: float(b._model.body_mass[b._objects[name]]),
-    "genesis": lambda b, name: float(b._objects[name].get_mass()),
+    "mujoco": lambda b, name: float(b._model.body_mass[b._parts[name][0]]),
+    "genesis": lambda b, name: float(b._parts[name][0].entity.get_mass()),
     "isaac": lambda b, name: float(b._bodies.get_masses()[b._body_paths.index(b._object_path(name))]),
 }
 
@@ -388,6 +485,238 @@ class BackendContract(unittest.TestCase):
         )
 
 
+OAK = {"color": [0.6, 0.4, 0.2]}
+MOVING = {
+    # a door across r1's way, 1 m wide, on its hinge at y = -0.5
+    "door": {
+        "position": [2.0, -0.5, 0.0],
+        "yaw": 90,
+        "group": {
+            "frame": {"box": [0.1, 0.1, 2.0], "position": [-0.05, 0.0, 1.0]},
+            "leaf": {
+                "box": [1.0, 0.04, 1.9],
+                "position": [0.5, 0.0, 1.0],
+                "mass": 8.0,
+                "joint": {"type": "hinge", "at": [-0.5, 0.0, 0.0], "range": [-100, 100], "damping": 2.0},
+                **OAK,
+            },
+        },
+    },
+    # one object alone on a hinge, which falls until its range ends
+    "hatch": {
+        "box": [0.5, 0.5, 0.02],
+        "position": [0.0, 5.0, 2.0],
+        "mass": 1.0,
+        "joint": {"type": "hinge", "axis": [0, 1, 0], "at": [-0.25, 0, 0], "range": [0, 60], "damping": 0.05},
+    },
+    # a slide that starts at its top
+    "lift": {
+        "cylinder": [0.2, 0.1],
+        "position": [0.0, 7.0, 1.0],
+        "joint": {"type": "slide", "axis": [0, 0, 2], "range": [0, 0.5], "start": 0.4},
+    },
+    # what is on wheels and has a drawer: it falls as one, and the drawer opens on it
+    "cart": {
+        "position": [0.0, -5.0, 1.0],
+        "static": False,
+        "mass": 12.0,
+        "group": {
+            "body": {"box": [0.6, 0.6, 0.4], "position": [0.0, 0.0, 0.2]},
+            "top": {"box": [0.8, 0.8, 0.02], "position": [0.0, 0.0, 0.41]},
+            "drawer": {
+                "position": [0.0, 0.0, 0.2],
+                "joint": {"type": "slide", "axis": [1, 0, 0], "range": [0, 0.4]},
+                "group": {
+                    "box": {"box": [0.5, 0.5, 0.1], "mass": 1.0},
+                    "knob": {"sphere": 0.02, "position": [0.32, 0.0, 0.0], "mass": 0.1},
+                },
+            },
+        },
+    },
+    "crate": {"box": [0.3, 0.3, 0.3], "position": [-3.0, 0.8, 0.15], "static": False, "mass": 1.0},
+}
+
+
+class MovingContract(unittest.TestCase):
+    """World.yaml's objects that move: pushed, as a group in one piece, on hinges and on slides."""
+
+    name = ""
+    dynamics = True
+
+    @classmethod
+    def make(cls):
+        return make_backend(cls.name)
+
+    @classmethod
+    def setUpClass(cls):
+        if not cls.name:
+            raise unittest.SkipTest("run for a backend")
+        cls.b = cls.make()
+        models = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(models.cleanup)
+        cls.flaps = {}
+        for i, path in enumerate(write_flap(models.name)[cls.b.capabilities().asset_model_key]):
+            kind = path.rsplit(".", 1)[-1]
+            cls.flaps[f"fixed_{kind}"] = {"file": path, "position": [-6.0, 3.0 * i, 0.5], "yaw": 90}
+            cls.flaps[f"loose_{kind}"] = {"file": path, "position": [-9.0, 3.0 * i, 0.5], "static": False}
+        robots = {
+            "r1": {"robot_yaml": ROVER, "position": [0.0, 0.0, 0.001]},
+            "r2": {"robot_yaml": ROVER, "position": [-3.0, 0.0, 0.001], "yaw": 90},
+        }
+        cls.b.startup(world(name="moving", objects={**MOVING, **cls.flaps}, robots=robots))
+        cls.addClassCleanup(cls.b.shutdown)
+
+    def setUp(self):
+        self.b.reset()
+
+    def needs_dynamics(self):
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+
+    def run_for(self, seconds: float) -> None:
+        for _ in range(round(seconds / DT)):
+            self.b.step(DT)
+
+    def joint(self, name: str) -> float:
+        """Degrees or metres."""
+        return self.b.object_joints()[name].describe()["position"]
+
+    def where(self, name: str) -> list[float]:
+        return self.b.export_state(0).objects[name].position
+
+    def ahead(self) -> float:
+        """The x of what r1's lidar sees along +x."""
+        lidar = Lidar("lidar", {"kind": "lidar", "samples": 4}, "r1")
+        ranges = self.b.lidar_ranges("r1", "lidar", lidar, np.random.default_rng(0))
+        return float(self.b.link_pose("r1", "lidar_link")[0][0] + ranges[2])
+
+    def test_every_joint_is_known_with_its_range_and_start(self):
+        said = {name: joint.describe() for name, joint in self.b.object_joints().items()}
+        own = {name: said[name] for name in said if name.split("/")[0] in MOVING}
+        self.assertEqual(
+            {name: (j["type"], [round(x, 3) for x in j["range"]]) for name, j in own.items()},
+            {
+                "door/leaf": ("hinge", [-100, 100]),
+                "hatch": ("hinge", [0, 60]),
+                "lift": ("slide", [0, 0.5]),
+                "cart/drawer": ("slide", [0, 0.4]),
+            },
+        )
+        starts = [own[name]["position"] for name in ("door/leaf", "hatch", "lift", "cart/drawer")]
+        np.testing.assert_allclose(starts, [0.0, 0.0, 0.4, 0.0], atol=1e-2)
+        np.testing.assert_allclose(self.where("lift"), [0.0, 7.0, 1.4], atol=1e-3)
+        for name in self.flaps:
+            hinge = said[f"{name}/lid_hinge"]
+            self.assertEqual((hinge["type"], [round(x) for x in hinge["range"]]), ("hinge", [0, 90]))
+
+    def test_a_door_opens_as_told_and_a_reset_shuts_it(self):
+        np.testing.assert_allclose(self.where("door/leaf"), [2.0, 0.0, 1.0], atol=1e-3)
+        if self.dynamics:
+            self.assertAlmostEqual(self.ahead(), 1.98, delta=0.01)
+        said = self.b.set_object_joint("door/leaf", -90)
+        self.assertAlmostEqual(said["position"], -90, delta=0.1)
+        s = self.b.export_state(0)
+        np.testing.assert_allclose(s.objects["door/leaf"].position, [2.5, -0.5, 1.0], atol=1e-3)
+        np.testing.assert_allclose(s.objects["door/frame"].position, [2.0, -0.55, 1.0], atol=1e-3)
+        self.assertAlmostEqual(s.joints["door/leaf"], -math.pi / 2, delta=2e-3)
+        self.b.step(DT)
+        if self.dynamics:
+            self.assertEqual(self.ahead(), math.inf, "the way is free")
+            self.run_for(0.5)
+            self.assertAlmostEqual(self.joint("door/leaf"), -90, delta=0.5, msg="it stays where it is")
+        self.b.reset()
+        np.testing.assert_allclose(self.where("door/leaf"), [2.0, 0.0, 1.0], atol=1e-3)
+        self.assertAlmostEqual(self.joint("door/leaf"), 0.0, delta=0.05)
+
+    def test_a_joint_goes_nowhere_it_cannot(self):
+        for name, position, why in (
+            ("door/leaf", 101, "outside its range"),
+            ("door/leaf", "open", "must be a number"),
+            ("door/frame", 0, "no joint 'door/frame'"),
+        ):
+            with self.assertRaisesRegex(ValueError, why):
+                self.b.set_object_joint(name, position)
+        self.assertAlmostEqual(self.joint("door/leaf"), 0.0, delta=0.05)
+
+    def test_a_robot_pushes_a_door_open(self):
+        self.needs_dynamics()
+        self.b.set_command("r1", "base", ((0.8, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        self.run_for(3.2)
+        self.assertGreater(self.b.frame_state("r1", None).p[0], 2.1, "it is through")
+        self.assertLess(self.joint("door/leaf"), -25)
+        np.testing.assert_allclose(self.where("door/frame"), [2.0, -0.55, 1.0], atol=1e-3)
+        leaf = self.b.export_state(0).objects["door/leaf"]
+        hinge = np.array(leaf.position) + turned(leaf.orientation, [-0.5, 0.0, 0.0])
+        np.testing.assert_allclose(hinge, [2.0, -0.5, 1.0], atol=0.01, err_msg="the hinge holds")
+
+    def test_a_robot_pushes_a_crate(self):
+        self.needs_dynamics()
+        self.b.set_command("r2", "base", ((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        self.run_for(2.5)
+        self.assertGreater(self.where("crate")[1], 1.2)
+        self.b.reset()
+        np.testing.assert_allclose(self.where("crate"), [-3.0, 0.8, 0.15], atol=1e-3)
+
+    def test_what_hangs_on_a_joint_falls_as_far_as_its_range(self):
+        self.needs_dynamics()
+        self.run_for(2.5)
+        self.assertAlmostEqual(self.joint("hatch"), 60, delta=1.5)
+        c, s = math.cos(math.radians(60)), math.sin(math.radians(60))
+        np.testing.assert_allclose(self.where("hatch"), [-0.25 + 0.25 * c, 5.0, 2.0 - 0.25 * s], atol=0.02)
+        self.assertAlmostEqual(self.joint("lift"), 0.0, delta=0.01)
+
+    def test_a_group_that_is_not_static_moves_in_one_piece(self):
+        self.needs_dynamics()
+        self.run_for(1.5)
+        at = {name: self.where(f"cart/{name}") for name in ("body", "top", "drawer/box", "drawer/knob")}
+        z = at["body"][2]
+        self.assertAlmostEqual(z, 0.2, delta=0.03, msg="it fell on the ground")
+        self.assertAlmostEqual(at["top"][2] - z, 0.21, delta=0.005)
+        self.assertAlmostEqual(at["drawer/box"][2] - z, 0.0, delta=0.01)
+        self.assertAlmostEqual(at["drawer/knob"][0] - at["drawer/box"][0], 0.32, delta=0.005)
+
+    def test_a_drawer_opens_on_its_cart_wherever_that_is(self):
+        self.b.set_object_joint("cart/drawer", 0.3)
+        np.testing.assert_allclose(self.where("cart/drawer/knob"), [0.62, -5.0, 1.2], atol=2e-3)
+        np.testing.assert_allclose(self.where("cart/body"), [0.0, -5.0, 1.2], atol=2e-3)
+        self.b.update_object_pose("cart", [0.0, -7.0, 0.5], yaw=90)
+        np.testing.assert_allclose(self.where("cart/drawer/knob"), [0.0, -6.68, 0.7], atol=2e-3)
+        self.assertAlmostEqual(self.joint("cart/drawer"), 0.0, delta=2e-3, msg="placed anew, it is shut")
+        self.b.reset()
+        np.testing.assert_allclose(self.where("cart/body"), [0.0, -7.0, 0.7], atol=2e-3)
+        self.b.update_object_pose("cart", [0.0, -5.0, 1.0], yaw=0)
+
+    def test_a_door_is_moved_with_its_hinge(self):
+        self.b.update_object_pose("door", [3.0, -0.5, 0.0], yaw=90)
+        self.addCleanup(self.b.update_object_pose, "door", [2.0, -0.5, 0.0], yaw=90)
+        self.b.set_object_joint("door/leaf", 45)
+        half = 0.5 * math.sqrt(0.5)
+        np.testing.assert_allclose(self.where("door/leaf"), [3.0 - half, -0.5 + half, 1.0], atol=2e-3)
+        self.run_for(0.3)
+        np.testing.assert_allclose(self.where("door/leaf"), [3.0 - half, -0.5 + half, 1.0], atol=0.02)
+        self.assertAlmostEqual(self.joint("door/leaf"), 45, delta=1)
+        self.b.reset()
+        np.testing.assert_allclose(self.where("door/leaf"), [3.0, 0.0, 1.0], atol=2e-3)
+
+    def test_a_model_file_keeps_its_own_joints(self):
+        self.needs_dynamics()
+        for name, spec in self.flaps.items():
+            with self.subTest(name):
+                self.b.reset()
+                x, y, z = spec["position"]
+                hinge = [0.0, 0.2] if "yaw" in spec else [0.2, 0.0]
+                np.testing.assert_allclose(self.where(name), [x, y, z], atol=2e-3)
+                np.testing.assert_allclose(self.where(f"{name}/lid"), [x + hinge[0], y + hinge[1], z + 0.9], atol=2e-3)
+                self.assertAlmostEqual(self.joint(f"{name}/lid_hinge"), 0.0, delta=0.05)
+                self.run_for(2.0)
+                self.assertGreater(self.joint(f"{name}/lid_hinge"), 80, "the lid hangs")
+                stands = self.where(name)
+                np.testing.assert_allclose(stands[:2], [x, y], atol=0.05)
+                self.assertAlmostEqual(stands[2], z if "yaw" in spec else 0.0, delta=0.01)
+                self.b.set_object_joint(f"{name}/lid_hinge", 30)
+                self.assertAlmostEqual(self.joint(f"{name}/lid_hinge"), 30, delta=0.1)
+
+
 class EditContract(unittest.TestCase):
     """Edits that build the scene again: a scene of its own, small."""
 
@@ -508,12 +837,14 @@ class EditContract(unittest.TestCase):
 def cases(name: str) -> tuple[type, ...]:
     """The contract's test cases for backend `name`."""
     about = {"name": name, "dynamics": name != "mock", "renders": name != "isaac", "photographs": name != "mock"}
-    return tuple(type(f"{base.__name__}_{name}", (base,), about) for base in (BackendContract, EditContract))
+    return tuple(
+        type(f"{base.__name__}_{name}", (base,), about) for base in (BackendContract, EditContract, MovingContract)
+    )
 
 
 if __name__ == "__main__":
     globals().update({case.__name__: case for case in cases(sys.argv.pop(1))})
-    del BackendContract, EditContract  # those of no backend
+    del BackendContract, EditContract, MovingContract  # those of no backend
     ok = unittest.main(exit=False).result.wasSuccessful()
     sys.stdout.flush()
     sys.stderr.flush()

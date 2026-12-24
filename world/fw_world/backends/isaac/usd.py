@@ -5,14 +5,19 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from pxr import Gf, Usd, UsdGeom, UsdPhysics
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 
+from ... import kinematics as km
 from ... import rayscene as rs
 from ...core.asset_cache import content_hash, default_cache_root
+from ...core.bodies import HERE, Body, Joint, Pose, poses
+from ...core.mjcf import PLANE_THICKNESS
 
 APPROXIMATION = {  # an object's `collision` -> PhysX's approximation of its meshes
     True: "convexDecomposition",
@@ -22,7 +27,7 @@ APPROXIMATION = {  # an object's `collision` -> PhysX's approximation of its mes
     "trimesh": "none",
     "box": "boundingCube",
 }
-PLANE_THICKNESS = 0.01  # m: a `plane` object is a box this thin
+AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
 
 
 # -- objects -----------------------------------------------------------------------------------------------------------
@@ -85,7 +90,8 @@ def _shape(stage: Usd.Stage, path: str, spec: dict[str, Any]) -> tuple[Usd.Prim,
 
 def _model(stage: Usd.Stage, path: str, file: Path) -> Usd.Prim:
     """A model file under a prim of its own, turned and scaled when the file is not Z-up or not in metres."""
-    usd = file if file.suffix.lower() in (".usd", ".usda", ".usdc") else _to_usd(file)
+    kind = file.suffix.lower()
+    usd = file if kind in (".usd", ".usda", ".usdc") else urdf_to_usd(file) if kind == ".urdf" else _to_usd(file)
     if not usd.is_file():
         raise ValueError(f"no model file {usd}")
     layer = Usd.Stage.Open(str(usd))
@@ -97,7 +103,27 @@ def _model(stage: Usd.Stage, path: str, file: Path) -> Usd.Prim:
     unit = UsdGeom.GetStageMetersPerUnit(layer)
     if unit and abs(unit - 1.0) > 1e-9:
         model.AddScaleOp().Set(Gf.Vec3f(unit, unit, unit))
+    select_physx(model.GetPrim())
     return prim
+
+
+def select_physx(prim: Usd.Prim) -> None:
+    """Of a model imported from a URDF, which has a variant for each physics engine."""
+    variants = prim.GetVariantSets()
+    if "Physics" in variants.GetNames() and "physx" in variants.GetVariantSet("Physics").GetVariantNames():
+        variants.GetVariantSet("Physics").SetVariantSelection("physx")
+
+
+def urdf_to_usd(file: Path, out: Path | None = None) -> Path:
+    """A URDF imported by Isaac, each time anew: the meshes it names may have changed. Its base is free."""
+    from isaacsim.asset.importer.urdf import (  # pyright: ignore[reportMissingImports]  not in every Kit app
+        URDFImporter,
+        URDFImporterConfig,
+    )
+
+    out = out or default_cache_root() / "isaac" / content_hash(file, "isaac_urdf")
+    out.mkdir(parents=True, exist_ok=True)
+    return Path(URDFImporter(URDFImporterConfig(urdf_path=str(file), usd_path=str(out), fix_base=False)).import_urdf())
 
 
 def _to_usd(file: Path) -> Path:
@@ -127,10 +153,273 @@ def _add_physics(prim: Usd.Prim, spec: dict[str, Any]) -> None:
                     UsdPhysics.MeshCollisionAPI.Apply(part).CreateApproximationAttr(approximation)
         else:
             UsdPhysics.CollisionAPI.Apply(prim)
-    if not spec.get("static", True):
+    if not spec.get("static", True) and not with_api(prim, UsdPhysics.RigidBodyAPI):  # else the model has its own
         UsdPhysics.RigidBodyAPI.Apply(prim)
         if spec.get("mass") is not None:
             UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(spec["mass"])
+
+
+# -- objects that move on joints ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class JointFrames:
+    """A joint of PhysX's between two rigid bodies, or one and the world: body `child` moves along or about `axis` of a
+    frame fixed on `parent` ("": the world), at pose `on_parent` there and `on_child` on the child."""
+
+    kind: str
+    parent: str
+    child: str
+    on_parent: Pose
+    on_child: Pose
+    axis: np.ndarray
+    range: tuple[float, float] | None
+
+    def _motion(self) -> Joint:
+        return Joint(self.kind, self.axis, np.zeros(3), self.range, 0.0, 0.0)
+
+    def position(self, parent: Pose, child: Pose) -> float:
+        """Where the joint is (rad or m) with the bodies there."""
+        p, q = km.relative(*km.compose(*parent, *self.on_parent), *km.compose(*child, *self.on_child))
+        if self.kind == "slide":
+            return float(np.dot(p, self.axis))
+        angle = 2.0 * math.atan2(float(np.dot(q[:3], self.axis)), float(q[3]))
+        return math.remainder(angle, 2.0 * math.pi)
+
+    def child_at(self, parent: Pose, position: float) -> Pose:
+        """Where that puts the child."""
+        frame = km.compose(*km.compose(*parent, *self.on_parent), *self._motion().motion(position))
+        return km.compose(*frame, *km.relative(*self.on_child, *HERE))
+
+
+@dataclass
+class Moving:
+    """What of one object of world.yaml moves in PhysX, by prim: `parts` has the prim each object that is no group and
+    each link of a model file is on, and where on it."""
+
+    parts: dict[str, tuple[str, Pose]]
+    joints: dict[str, JointFrames]
+    files: dict[str, tuple[str, dict[str, Any]]]  # the objects that are model files: their prims and specs
+
+
+def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
+    """An object with joints of world.yaml's in it, or a group that moves as one: a prim for each body, side by side
+    under `path`, as PhysX wants no rigid body inside another."""
+    UsdGeom.Xform.Define(stage, path)
+    moving, where = Moving({}, {}, {}), poses(roots)
+    prims: dict[str, Usd.Prim] = {}
+    for i, body in enumerate(b for root in roots for b in root.tree()):
+        prim = UsdGeom.Xform.Define(stage, f"{path}/{_last(body.name)}_{i}").GetPrim()
+        prims[body.name] = prim
+        _pose(prim, where[body.name])
+        for k, part in enumerate(body.parts):
+            shape, size = _shape(stage, f"{prim.GetPath()}/{_last(part.name)}_{k}", part.spec)
+            if "file" in part.spec:
+                moving.files[part.name] = str(shape.GetPath()), part.spec
+            if part.spec.get("color"):
+                UsdGeom.Gprim(shape).CreateDisplayColorAttr([Gf.Vec3f(*part.spec["color"][:3])])
+            _add_physics(shape, {**part.spec, "static": True})
+            _pose(shape, (part.p, part.q), size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
+            moving.parts[part.name] = (str(prim.GetPath()), (part.p, part.q))
+            if body.moves and part.spec.get("mass") is not None:
+                _set_mass(shape, part.spec["mass"])
+        if body.moves:
+            UsdPhysics.RigidBodyAPI.Apply(prim)
+            if body.mass is not None:
+                UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(body.mass)
+    for root in roots:
+        _add_joints(stage, path, root, prims, moving)
+        _collide_not(stage, (prims[body.name] for body in (root.tree() if root.children else ())))
+    return moving
+
+
+def _last(name: str) -> str:
+    return name.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _pose(prim: Usd.Prim, pose: Pose, scale: Any = None) -> None:
+    xf = UsdGeom.Xformable(prim)
+    xf.ClearXformOpOrder()
+    xf.AddTranslateOp().Set(Gf.Vec3d(*pose[0].tolist()))
+    xf.AddOrientOp().Set(_quatf(pose[1]))
+    if scale is not None:
+        xf.AddScaleOp().Set(Gf.Vec3f(*(float(x) for x in scale)))
+
+
+def move_prim(prim: Usd.Prim, pose: Pose) -> None:
+    """A prim to a pose in the world, its size as it is, whatever way its file writes where it is."""
+    cache, xf = UsdGeom.XformCache(), UsdGeom.Xformable(prim)
+    now = cache.GetLocalToWorldTransform(prim)
+    there = Gf.Matrix4d(Gf.Rotation(Gf.Quatd(_quatf(pose[1]))), Gf.Vec3d(*pose[0].tolist()))
+    in_world = now * now.RemoveScaleShear().GetInverse() * there
+    alone = xf.GetResetXformStack()
+    parent = Gf.Matrix4d(1) if alone else cache.GetParentToWorldTransform(prim)
+    xf.MakeMatrixXform().Set(in_world * parent.GetInverse())
+    xf.SetResetXformStack(alone)
+
+
+def _quatf(q: np.ndarray) -> Gf.Quatf:
+    x, y, z, w = (float(v) for v in q)
+    return Gf.Quatf(w, x, y, z)
+
+
+def _set_mass(prim: Usd.Prim, mass: float) -> None:
+    """PhysX adds up what the colliders of a body weigh: those of a model file share its mass."""
+    shapes = with_api(prim, UsdPhysics.CollisionAPI)
+    for path in shapes:
+        UsdPhysics.MassAPI.Apply(prim.GetStage().GetPrimAtPath(path)).CreateMassAttr(mass / len(shapes))
+
+
+def _add_joints(stage: Usd.Stage, path: str, root: Body, prims: dict[str, Usd.Prim], moving: Moving) -> None:
+    for body in root.tree():
+        joint, parent = body.joint, body.parent
+        if joint is None or parent is None:
+            continue
+        # the joint's X axis is the one it turns about or slides along
+        turn = Gf.Rotation(Gf.Vec3d(1, 0, 0), Gf.Vec3d(*joint.axis.tolist())).GetQuat()
+        on_child = joint.at, np.array([*turn.GetImaginary(), turn.GetReal()])
+        on_parent = km.compose(*body.on_parent(), *on_child)
+        if not parent.moves:
+            on_parent = km.compose(*parent.home, *on_parent)
+        hinge = joint.kind == "hinge"
+        schema = UsdPhysics.RevoluteJoint if hinge else UsdPhysics.PrismaticJoint
+        prim = schema.Define(stage, f"{path}/joint_{len(moving.joints)}")
+        if parent.moves:
+            prim.CreateBody0Rel().SetTargets([prims[parent.name].GetPath()])
+        prim.CreateBody1Rel().SetTargets([prims[body.name].GetPath()])
+        prim.CreateAxisAttr("X")
+        prim.CreateLocalPos0Attr(Gf.Vec3f(*on_parent[0].tolist()))
+        prim.CreateLocalRot0Attr(_quatf(on_parent[1]))
+        prim.CreateLocalPos1Attr(Gf.Vec3f(*on_child[0].tolist()))
+        prim.CreateLocalRot1Attr(_quatf(on_child[1]))
+        degree = math.radians(1.0) if hinge else 1.0  # USD's hinges are in degrees, their damping per degree
+        if joint.range is not None:
+            prim.CreateLowerLimitAttr(joint.range[0] / degree)
+            prim.CreateUpperLimitAttr(joint.range[1] / degree)
+        drive = UsdPhysics.DriveAPI.Apply(prim.GetPrim(), "angular" if hinge else "linear")
+        drive.CreateTypeAttr("force")
+        drive.CreateStiffnessAttr(0.0)
+        drive.CreateDampingAttr(joint.damping * degree)
+        found = joint_frames(stage, prim.GetPrim())
+        assert found is not None
+        moving.joints[body.name] = found
+
+
+def _collide_not(stage: Usd.Stage, prims: Iterable[Usd.Prim]) -> None:
+    """Not with one another. PhysX takes a rigid body as a whole, and of what stands still each collider."""
+    moving, still = [], []
+    for prim in prims:
+        if has_api(prim, UsdPhysics.RigidBodyAPI):
+            moving.append(str(prim.GetPath()))
+        else:
+            still += with_api(prim, UsdPhysics.CollisionAPI)
+    for i, path in enumerate(moving):
+        if others := moving[i + 1 :] + still:
+            pairs = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(path))
+            pairs.CreateFilteredPairsRel().SetTargets([Sdf.Path(other) for other in others])
+
+
+def adopt_models(stage: Usd.Stage, moving: Moving) -> None:
+    """Add to `moving` what the model files in an object bring along, once it stands where it is to be."""
+    for name, (path, spec) in moving.files.items():
+        _adopt_model(stage, name, stage.GetPrimAtPath(path), spec, moving)
+
+
+def _adopt_model(stage: Usd.Stage, name: str, prim: Usd.Prim, spec: dict[str, Any], moving: Moving) -> None:
+    """What the file joints to the world would be where the file has the world. And they are single bodies here, no
+    articulation: those are put back one by one."""
+    own = with_api(prim, UsdPhysics.RigidBodyAPI)
+    if not own or own == [str(prim.GetPath())]:
+        return
+    if has_api(prim.GetParent(), UsdPhysics.RigidBodyAPI):
+        raise ValueError(f"{name}: {spec['file']} has bodies of its own: Isaac cannot make it a part of what moves")
+    for path in with_api(prim, UsdPhysics.ArticulationRootAPI):
+        stage.GetPrimAtPath(path).RemoveAPI(UsdPhysics.ArticulationRootAPI)  # pyright: ignore  types-usd: as above
+    file_world = _file_to_world(prim, spec)
+    hung, anchored = set(), False
+    for part in Usd.PrimRange(prim):
+        if not part.IsA(UsdPhysics.Joint):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: as above
+            continue
+        joint = UsdPhysics.Joint(part)
+        sides = (
+            (joint.GetBody0Rel(), joint.GetLocalPos0Attr(), joint.GetLocalRot0Attr()),
+            (joint.GetBody1Rel(), joint.GetLocalPos1Attr(), joint.GetLocalRot1Attr()),
+        )
+        to_world = [side for side in sides if not side[0].GetTargets()]
+        for _, position, rotation in to_world:
+            if part.GetTypeName() == "PhysicsFixedJoint" and not spec.get("static", True):
+                part.SetActive(False)
+                break
+            p, q = _pose_in(file_world, position.Get() or Gf.Vec3f(0), rotation.Get() or Gf.Quatf(1))
+            position.Set(Gf.Vec3f(*p.tolist()))
+            rotation.Set(_quatf(q))
+            anchored = True
+        if not to_world:
+            hung.update(str(t) for t in sides[1][0].GetTargets())
+    cache = UsdGeom.XformCache()
+    base = next((path for path in own if path not in hung), own[0])
+    if spec.get("static", True) and not anchored:
+        for i, path in enumerate(path for path in own if path not in hung):
+            fixed = UsdPhysics.FixedJoint.Define(stage, f"{prim.GetPath()}/fw_fixed_{i}")
+            fixed.CreateBody1Rel().SetTargets([path])
+            p, q = world_pose(cache, stage.GetPrimAtPath(path))
+            fixed.CreateLocalPos0Attr(Gf.Vec3f(*p.tolist()))
+            fixed.CreateLocalRot0Attr(_quatf(q))
+    on_base = km.relative(*world_pose(cache, stage.GetPrimAtPath(base)), *world_pose(cache, prim))
+    moving.parts[name] = base, on_base
+    moving.parts.update({f"{name}/{_last(path)}": (path, HERE) for path in own if path != base})
+    for part in Usd.PrimRange(prim):
+        if (frames := joint_frames(stage, part)) is not None:
+            moving.joints[f"{name}/{part.GetName()}"] = frames
+
+
+def _file_to_world(prim: Usd.Prim, spec: dict[str, Any]) -> Gf.Matrix4d:
+    """From the world of the model file under object `prim` to ours."""
+    model = prim.GetStage().GetPrimAtPath(prim.GetPath().AppendChild("model"))
+    here = UsdGeom.XformCache().GetLocalToWorldTransform(model)
+    if Path(spec["file"]).suffix.lower() == ".urdf":
+        return here
+    root = Usd.Stage.Open(spec["file"]).GetDefaultPrim()
+    return UsdGeom.XformCache().GetLocalToWorldTransform(root).GetInverse() * here if root else here
+
+
+def _pose_in(m: Gf.Matrix4d, p: Any, q: Any) -> Pose:
+    turn = m.RemoveScaleShear().ExtractRotationQuat()
+    x, y, z = q.GetImaginary()
+    turned = km.quat_mul(np.array([*turn.GetImaginary(), turn.GetReal()]), np.array([x, y, z, q.GetReal()]))
+    return np.array(m.Transform(Gf.Vec3d(p))), turned
+
+
+def joint_frames(stage: Usd.Stage, prim: Usd.Prim) -> JointFrames | None:
+    """A hinge or slide of the stage's; None: `prim` is something else."""
+    kind = {"PhysicsRevoluteJoint": "hinge", "PhysicsPrismaticJoint": "slide"}.get(str(prim.GetTypeName()))
+    if kind is None or not prim.IsActive():
+        return None
+    joint = (UsdPhysics.RevoluteJoint if kind == "hinge" else UsdPhysics.PrismaticJoint)(prim)
+    cache = UsdGeom.XformCache()
+
+    def side(rel: Any, position: Any, rotation: Any) -> tuple[str, Pose]:
+        p, q = np.array(position.Get() or (0, 0, 0), dtype=float), rotation.Get() or Gf.Quatf(1)
+        targets = rel.GetTargets()
+        if targets:  # a body's scale counts for where the joint is on it
+            m = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(targets[0]))
+            p = p * np.array([m.GetRow3(i).GetLength() for i in range(3)])
+        turn = np.array([*q.GetImaginary(), q.GetReal()])
+        return str(targets[0]) if targets else "", (p, turn / np.linalg.norm(turn))
+
+    parent, on_parent = side(joint.GetBody0Rel(), joint.GetLocalPos0Attr(), joint.GetLocalRot0Attr())
+    child, on_child = side(joint.GetBody1Rel(), joint.GetLocalPos1Attr(), joint.GetLocalRot1Attr())
+    axis = np.array(AXES[str(joint.GetAxisAttr().Get() or "X")])
+    unit = math.radians(1.0) if kind == "hinge" else 1.0
+    low, high = joint.GetLowerLimitAttr().Get(), joint.GetUpperLimitAttr().Get()
+    limits = None
+    if low is not None and high is not None and math.isfinite(low) and math.isfinite(high) and low <= high:
+        limits = float(low) * unit, float(high) * unit
+    found = JointFrames(kind, parent, child, on_parent, on_child, axis, limits)
+    if child:
+        return found
+    # jointed to the world the other way round: the body moves, against the axis
+    return replace(found, parent=child, child=parent, on_parent=on_child, on_child=on_parent, axis=-axis)
 
 
 # -- what is on the stage ----------------------------------------------------------------------------------------------

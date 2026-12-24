@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 import carb  # pyright: ignore[reportMissingImports]
@@ -23,9 +24,10 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
-from ...core.interfaces import BodyPose, PhysicsEngine, RobotState, SceneState
+from ...core.bodies import HERE, Pose, assemble
+from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
-from ..base import WarpLidars, flatten_objects
+from ..base import WarpLidars
 from . import CAPABILITIES, usd
 from .articulation import Articulation
 
@@ -50,10 +52,12 @@ class IsaacPhysics(PhysicsEngine):
         self.steps_on: Callable[[], bool] = lambda: False
         self._tries = 0
         self._view: Any = None  # of the whole physics, through the tensor API
+        self._moving: dict[str, usd.Moving] = {}  # by object of world.yaml
         self._bodies: Any = None  # the objects that are not static, in it
         self._body_paths: list[str] = []
         self._late = False  # some of them are not in it yet
-        self._k = 0  # steps made: which one the lidars' scene is of
+        self._starts: dict[str, Pose] = {}  # where a reset puts those that a joint moved on the stage meanwhile
+        self._k = 0  # counts every change of where things are
         self._warned: set[Any] = set()
         self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
@@ -106,15 +110,32 @@ class IsaacPhysics(PhysicsEngine):
         was, stage, path = self.objects.pop(name, None), self.stage, self._object_path(name)
         stage.RemovePrim(path)
         try:
-            usd.build_object(stage, path, spec)
+            self._build_object(name, spec)
         except Exception:
             stage.RemovePrim(path)
             if was is not None:
-                usd.build_object(stage, path, was)
+                self._build_object(name, was)
                 self.objects[name] = was
             raise
         self.objects[name] = spec
         self.log(f"object {name} at {spec['position']}")
+
+    def _build_object(self, name: str, spec: dict[str, Any]) -> None:
+        roots, stage = assemble({name: spec}), self.stage
+        inside = f"{self._object_path(name)}/"
+        self._starts = {path: pose for path, pose in self._starts.items() if not f"{path}/".startswith(inside)}
+        if not all(root.alone for root in roots):
+            moving = usd.build_bodies(stage, self._object_path(name), roots)
+        else:
+            usd.build_object(stage, self._object_path(name), spec)
+            leaves = [(self._object_path(root.name), root.parts[0]) for root in roots]
+            moving = usd.Moving(
+                parts={leaf.name: (path, HERE) for path, leaf in leaves},
+                joints={},
+                files={leaf.name: (path, leaf.spec) for path, leaf in leaves if "file" in leaf.spec},
+            )
+        usd.adopt_models(stage, moving)
+        self._moving[name] = moving
 
     def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
         checked = self.check_object(name, spec)
@@ -126,14 +147,18 @@ class IsaacPhysics(PhysicsEngine):
         self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
-        usd.place(self.stage.GetPrimAtPath(self._object_path(name)), o["position"], usd.object_euler(o))
+        if self._moving[name].joints or not all(root.alone for root in assemble({name: o})):
+            self.stage.RemovePrim(self._object_path(name))  # what is jointed to the world is so at a place of the world
+            self._build_object(name, o)
+        else:
+            usd.place(self.stage.GetPrimAtPath(self._object_path(name)), o["position"], usd.object_euler(o))
         self._changed()
         return {"object": dict(o)}
 
     def remove_object(self, name: str) -> None:
         self.object(name)
         self.stage.RemovePrim(self._object_path(name))
-        del self.objects[name]
+        del self.objects[name], self._moving[name]
         self.log(f"object {name} removed")
         self._changed()
 
@@ -159,9 +184,7 @@ class IsaacPhysics(PhysicsEngine):
         except Exception:
             self.stage.RemovePrim(inst.prim)
             raise
-        variants = prim.GetVariantSets()
-        if "Physics" in variants.GetNames() and "physx" in variants.GetVariantSet("Physics").GetVariantNames():
-            variants.GetVariantSet("Physics").SetVariantSelection("physx")
+        usd.select_physx(prim)
         usd.place(prim, inst.position, [0.0, 0.0, inst.yaw])
         self.instances[inst.ns] = inst
         self.robots[inst.ns] = Articulation(inst, self.stage, self.warn_once)
@@ -172,14 +195,7 @@ class IsaacPhysics(PhysicsEngine):
         model: str = inst.robot["model"]
         if not model.lower().endswith(".urdf"):
             return model
-        from isaacsim.asset.importer.urdf import (  # pyright: ignore[reportMissingImports]  not in every Kit app
-            URDFImporter,
-            URDFImporterConfig,
-        )
-
-        out = os.path.join(IMPORTED, inst.ns)
-        os.makedirs(out, exist_ok=True)
-        path: str = URDFImporter(URDFImporterConfig(urdf_path=model, usd_path=out, fix_base=False)).import_urdf()
+        path = str(usd.urdf_to_usd(Path(model), Path(IMPORTED) / inst.ns))
         self.log(f"{inst.robot['name']}: imported {os.path.basename(model)} to {path}")
         return path
 
@@ -271,6 +287,9 @@ class IsaacPhysics(PhysicsEngine):
                 self._attach_fabric()
 
     def reset(self) -> None:
+        for path, pose in self._starts.items():
+            usd.move_prim(self.stage.GetPrimAtPath(path), pose)
+        self._starts.clear()
         self._load()
         for robot in self.robots.values():
             robot.forget()
@@ -314,16 +333,57 @@ class IsaacPhysics(PhysicsEngine):
         """(bodies, 7) of the objects that are not static."""
         return np.asarray(self._bodies.get_transforms(), dtype=np.float32)
 
+    def object_joints(self) -> dict[str, ObjectJoint]:
+        bodies = self._pose_of
+        return {
+            name: ObjectJoint(j.kind, j.range, j.position(bodies(j.parent), bodies(j.child)))
+            for moving in self._moving.values()
+            for name, j in moving.joints.items()
+        }
+
+    def _pose_of(self, path: str) -> Pose:
+        """Where a body is, or what stands still ("": the world)."""
+        if not path:
+            return HERE
+        if path in self._body_paths:
+            tf = self._body_poses()[self._body_paths.index(path)].astype(float)
+            return tf[:3], tf[3:]
+        return usd.world_pose(UsdGeom.XformCache(), self.stage.GetPrimAtPath(path))
+
+    def _move_joint(self, name: str, position: float) -> None:
+        moving = next(m for m in self._moving.values() if name in m.joints)
+        joint = moving.joints[name]
+        was, now = self._pose_of(joint.child), joint.child_at(self._pose_of(joint.parent), position)
+        carried = [joint.child]  # with all that hangs on it
+        for path in carried:
+            carried += [j.child for j in moving.joints.values() if j.parent == path and j.child not in carried]
+        self._put_bodies({path: km.compose(*now, *km.relative(*was, *self._pose_of(path))) for path in carried})
+        self._k += 1
+        get_physx_fabric_interface().force_update(0.0, 0.0)  # what RTX draws, without a step of the physics
+        RenderingManager.render()  # which it draws one update later
+
+    def _put_bodies(self, where: dict[str, Pose]) -> None:
+        """Bodies brought there, at rest; those PhysX does not have yet, on the stage, where it will find them."""
+        found = {self._body_paths.index(path): pose for path, pose in where.items() if path in self._body_paths}
+        for path in where.keys() - set(self._body_paths):
+            self._starts.setdefault(path, self._pose_of(path))
+            usd.move_prim(self.stage.GetPrimAtPath(path), where[path])
+        if not found:
+            return
+        poses, velocities = self._body_poses(), np.array(self._bodies.get_velocities(), dtype=np.float32)
+        for i, pose in found.items():
+            poses[i], velocities[i] = np.concatenate(pose), 0.0
+        at = np.array(list(found), dtype=np.uint32)
+        self._bodies.set_transforms(poses, at)
+        self._bodies.set_velocities(velocities, at)
+
     def export_state(self, t_ns: int) -> SceneState:
-        state, cache = SceneState(t_ns), UsdGeom.XformCache()
-        for name, _ in flatten_objects(self.objects):
-            path = self._object_path(name)
-            if path in self._body_paths:
-                pose = self._body_poses()[self._body_paths.index(path)].tolist()
-                state.objects[name] = BodyPose(pose[:3], pose[3:])
-            else:
-                p, q = usd.world_pose(cache, self.stage.GetPrimAtPath(path))
+        state = SceneState(t_ns)
+        for moving in self._moving.values():
+            for name, (path, on_body) in moving.parts.items():
+                p, q = km.compose(*self._pose_of(path), *on_body)
                 state.objects[name] = BodyPose(p.tolist(), q.tolist())
+        state.joints = self.joint_positions()
         for ns, robot in self.robots.items():
             if robot.view is None:
                 continue

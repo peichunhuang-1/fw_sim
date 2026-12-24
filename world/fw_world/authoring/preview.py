@@ -267,7 +267,7 @@ def model_mesh(file: str) -> Mesh:
 
 def world_scene(ir: dict[str, Any], *, flagged: set[str] | None = None, labels: bool = True) -> tuple[Scene, list[str]]:
     """The world's objects (WorldIR: files resolved, groups nested) as a Scene; and what could not be drawn."""
-    from ..backends.base import flatten_objects
+    from ..core.bodies import flatten_objects
     from ..core.sensor_math import rotate_many
 
     flagged = flagged or set()

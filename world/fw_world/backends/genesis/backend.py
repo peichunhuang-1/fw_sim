@@ -7,9 +7,9 @@ its entity. Genesis's quaternions are (w, x, y, z), fw_sim's (x, y, z, w).
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -17,8 +17,17 @@ from ... import kinematics as km
 from ... import rayscene as rs
 from ... import robot_schema
 from ...core.asset_cache import default_cache_root, prepare_genesis_asset
-from ...core.interfaces import BackendCapabilities, BodyPose, RobotState, SceneState, SensorFrame, ViewFrame
-from ...core.mjcf import object_model, written
+from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, rgba_from_spec
+from ...core.interfaces import (
+    BackendCapabilities,
+    BodyPose,
+    ObjectJoint,
+    RobotState,
+    SceneState,
+    SensorFrame,
+    ViewFrame,
+)
+from ...core.mjcf import PLANE_THICKNESS, mechanism_model, object_model, written
 from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
@@ -26,12 +35,9 @@ from ..base import (
     SceneBackedSimBackend,
     WarpLidars,
     configure_headless_gl,
-    flatten_objects,
-    object_quat,
     quat_wxyz_to_xyzw,
     quat_xyzw_to_wxyz,
     resolve_view_pose,
-    rgba_from_spec,
 )
 
 CAPABILITIES = BackendCapabilities(
@@ -97,8 +103,8 @@ class _State:
         self._read.clear()
 
 
-class _Robot:
-    """One robot's entity in the built scene."""
+class _Entity:
+    """A robot, an object or a mechanism of objects in the built scene."""
 
     def __init__(self, entity: Any, state: _State) -> None:
         self.entity, self._state = entity, state
@@ -114,6 +120,14 @@ class _Robot:
         return self.read("links_pos")[link], np.array(quat_wxyz_to_xyzw(self.read("links_quat")[link]))
 
 
+class _ObjectJoint(NamedTuple):
+    entity: _Entity
+    dof: int
+    start: float
+    kind: str
+    range: tuple[float, ...] | None
+
+
 class GenesisBackend(SceneBackedSimBackend):
     backend_name = "genesis"
     render_backend_name = "genesis"
@@ -126,9 +140,13 @@ class GenesisBackend(SceneBackedSimBackend):
         self._device, self._renderer_name, self._gs = device, renderer, gs_module
         self._scene: Any = None
         self._ground: Any = None
-        self._objects: dict[str, Any] = {}  # flattened name (flatten_objects) -> its entity
-        self._displaced: set[str] = set()  # objects moved since the scene was built: a reset of the scene undoes that
-        self._robots: dict[str, _Robot] = {}
+        self._bodies: dict[str, _Entity] = {}  # of bodies.assemble's bodies that hang on no other
+        self._parts: dict[
+            str, tuple[_Entity, int, Pose]
+        ] = {}  # an object that is no group -> its link, and where on it
+        self._object_joints: dict[str, _ObjectJoint] = {}
+        self._displaced: set[str] = set()  # bodies moved since the scene was built: a reset of the scene undoes that
+        self._robots: dict[str, _Entity] = {}
         self._state: _State | None = None
         self._view_cams: dict[tuple[int, int], Any] = {}  # by size
         self._sensor_cams: dict[tuple[str, str], Any] = {}  # by (ns, sensor)
@@ -164,23 +182,23 @@ class GenesisBackend(SceneBackedSimBackend):
             show_viewer=False,
         )
         self._ground = scene.add_entity(gs.morphs.Plane()) if self._world["ground"] else None
-        objects = dict(flatten_objects(self.objects))
-        self._objects = {
-            name: scene.add_entity(self._object_morph(gs, o), surface=self._object_surface(gs, o))
-            for name, o in objects.items()
-        }
+        roots = assemble(self.objects)
+        built = {root.name: self._add_object(gs, scene, root) for root in roots}
         entities = {ns: scene.add_entity(self._robot_morph(gs, inst)) for ns, inst in self.instances.items()}
         # Cameras too are there from the start or not at all: one for each size a view can have, one for each sensor
         self._view_cams = {size: scene.add_camera(res=size, GUI=False) for size in SIZES}
         self._sensor_cams = self._add_sensor_cameras(scene)
         scene.build()
 
-        for name, o in objects.items():
-            if o.get("mass") is not None and not o.get("static", True):
-                self._objects[name].set_mass(float(o["mass"]))
         self._displaced.clear()
         state = self._state = _State(scene.sim.rigid_solver)
-        self._robots = {ns: _Robot(entity, state) for ns, entity in entities.items()}
+        self._robots = {ns: _Entity(entity, state) for ns, entity in entities.items()}
+        self._bodies = {name: _Entity(entity, state) for name, entity in built.items()}
+        for root in roots:
+            if root.alone and root.free and root.parts[0].spec.get("mass") is not None:
+                self._bodies[root.name].entity.set_mass(float(root.parts[0].spec["mass"]))
+        self._find_objects(gs, roots)
+        self._joints_to_start()
         for ns, inst in self.instances.items():
             self._set_gains(self._robots[ns], inst)
         for (ns, name), cam in self._sensor_cams.items():
@@ -190,6 +208,51 @@ class GenesisBackend(SceneBackedSimBackend):
                 self._write_controls(ns, actuator)
         self._lidars.changed()
         self._moved()
+
+    def _add_object(self, gs: Any, scene: Any, root: Body) -> Any:
+        if root.alone:
+            o = {**root.parts[0].spec, "position": root.home[0].tolist(), "quat": root.home[1].tolist()}
+            return scene.add_entity(self._object_morph(gs, o), surface=self._object_surface(gs, o))
+        import mujoco  # Genesis reads MJCF with it, so it is there
+
+        model = mechanism_model(mujoco, root, lambda text: self.warn_once(text, text))
+        p, q = root.home
+        file = written(model, default_cache_root() / "genesis" / "objects")
+        return scene.add_entity(
+            gs.morphs.MJCF(file=file, pos=tuple(p), quat=tuple(quat_xyzw_to_wxyz(q)), default_armature=0.0)
+        )
+
+    def _find_objects(self, gs: Any, roots: list[Body]) -> None:
+        """Where world.yaml's objects are in the scene. The links and joints of a model file go by "<object>/<name>"."""
+        self._parts, self._object_joints = {}, {}
+        own = joints(roots)
+        for root in roots:
+            entity = self._bodies[root.name]
+            for body in root.tree():
+                link = 0 if body is root else entity.links[body.name]
+                self._parts.update({part.name: (entity, link, (part.p, part.q)) for part in body.parts})
+            for joint in entity.entity.joints:
+                kind = {gs.JOINT_TYPE.REVOLUTE: "hinge", gs.JOINT_TYPE.PRISMATIC: "slide"}.get(joint.type)
+                if kind is None:
+                    continue
+
+                def named(name: str, root: Body = root) -> str:
+                    whole = f"{root.name}/{name}" if root.alone else name
+                    return whole.replace("/model/", "/")
+
+                name, dof = named(joint.name), int(joint.dofs_idx_local[0])
+                limits = np.array([float(_numpy(x)[dof]) for x in entity.entity.get_dofs_limit()])
+                start = own[name].start if name in own else 0.0
+                bounded = tuple(limits.tolist()) if np.isfinite(limits).all() else None
+                self._object_joints[name] = _ObjectJoint(entity, dof, start, kind, bounded)
+                if name not in own:
+                    self._parts.setdefault(named(joint.link.name), (entity, int(joint.link.idx_local), HERE))
+
+    def _joints_to_start(self, objects: Collection[str] | None = None) -> None:
+        """The joints of these objects of world.yaml (None: of all), at rest."""
+        for name, j in self._object_joints.items():
+            if objects is None or name.split("/")[0] in objects:
+                j.entity.entity.set_dofs_position(np.array([j.start], dtype=np.float32), dofs_idx_local=[j.dof])
 
     def _object_morph(self, gs: Any, o: dict[str, Any]) -> Any:
         pose = {"pos": tuple(o["position"]), "quat": tuple(quat_xyzw_to_wxyz(o["quat"]))}
@@ -201,12 +264,14 @@ class GenesisBackend(SceneBackedSimBackend):
                 import mujoco  # Genesis reads MJCF with it, so it is there
 
                 model = object_model(mujoco, prepared["path"], o, lambda text: self.warn_once(text, text))
-                return gs.morphs.MJCF(file=written(model, default_cache_root() / "genesis" / "objects"), **pose)
+                return gs.morphs.MJCF(
+                    file=written(model, default_cache_root() / "genesis" / "objects"), default_armature=0.0, **pose
+                )
             if prepared["kind"] == "urdf":
                 size = float(np.mean(scale))
                 if any(s != size for s in scale):
                     self.warn_once(o["file"], f"Genesis scales a URDF alike along each axis: {o['file']} by {size:g}")
-                return gs.morphs.URDF(file=prepared["path"], scale=size, **body)
+                return gs.morphs.URDF(file=prepared["path"], scale=size, default_armature=0.0, **body)
             convexify = body["collision"] and collision != "trimesh"
             return gs.morphs.Mesh(file=prepared["path"], scale=tuple(scale), convexify=convexify, decimate=True, **body)
         if "cylinder" in o:
@@ -214,9 +279,10 @@ class GenesisBackend(SceneBackedSimBackend):
             return gs.morphs.Cylinder(radius=radius, height=height, **body)
         if "sphere" in o:
             return gs.morphs.Sphere(radius=o["sphere"]["radius"] * max(scale), **body)
-        if "plane" in o:
+        if "plane" in o and body["fixed"]:
             return gs.morphs.Plane(**pose)
-        return gs.morphs.Box(size=tuple(a * b for a, b in zip(o["box"], scale)), **body)
+        size = o["box"] if "box" in o else [*o["plane"], PLANE_THICKNESS / scale[2]]
+        return gs.morphs.Box(size=tuple(a * b for a, b in zip(size, scale)), **body)
 
     @staticmethod
     def _object_surface(gs: Any, o: dict[str, Any]) -> Any:
@@ -267,7 +333,7 @@ class GenesisBackend(SceneBackedSimBackend):
         node.camera.get_projection_matrix = _pinhole(m, cam.near, cam.far).get_projection_matrix
 
     @staticmethod
-    def _set_gains(r: _Robot, inst: Instance) -> None:
+    def _set_gains(r: _Entity, inst: Instance) -> None:
         for e in inst.robot["actuators"].values():
             dofs = [r.dofs[j] for j in e.get("joints") or () if j in r.dofs]
             if e["kind"] in DEFAULT_GAINS and dofs:
@@ -287,16 +353,29 @@ class GenesisBackend(SceneBackedSimBackend):
     def _has_joint(self, ns: str, name: str) -> bool:
         return name in self._robots[ns].dofs
 
-    def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
-        for name, o in leaves:
-            self._displaced.add(name)
-            self._place(name, o)
+    def _place_bodies(self, roots: list[Body]) -> None:
+        for root in roots:
+            self._displaced.add(root.name)
+            self._place(root)
+        self._joints_to_start({root.name.split("/")[0] for root in roots})
         self._lidars.changed()
         self._moved()
 
-    def _place(self, name: str, o: dict[str, Any]) -> None:
-        self._objects[name].set_pos(np.array(o["position"], dtype=np.float32))
-        self._objects[name].set_quat(np.array(quat_xyzw_to_wxyz(o["quat"]), dtype=np.float32))
+    def _place(self, root: Body) -> None:
+        entity, (p, q) = self._bodies[root.name].entity, root.home
+        entity.set_pos(np.array(p, dtype=np.float32))
+        entity.set_quat(np.array(quat_xyzw_to_wxyz(q), dtype=np.float32))
+
+    def object_joints(self) -> dict[str, ObjectJoint]:
+        return {
+            name: ObjectJoint(j.kind, j.range, float(j.entity.read("dofs_position")[j.dof]))
+            for name, j in self._object_joints.items()
+        }
+
+    def _move_joint(self, name: str, position: float) -> None:
+        j = self._object_joints[name]
+        j.entity.entity.set_dofs_position(np.array([position], dtype=np.float32), dofs_idx_local=[j.dof])
+        self._moved()
 
     # -- stepping ----------------------------------------------------------------------------------
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
@@ -336,14 +415,16 @@ class GenesisBackend(SceneBackedSimBackend):
     def reset(self) -> None:
         self._held.clear()
         self._scene.reset()
-        for name, o in flatten_objects(self.objects) if self._displaced else ():
-            if name in self._displaced:
-                self._place(name, o)
+        for root in assemble(self.objects) if self._displaced else ():
+            if root.name in self._displaced:
+                self._place(root)
+        self._joints_to_start()
         self._moved()
 
     def shutdown(self) -> None:
         self._scene = self._ground = self._state = None
-        self._objects, self._robots, self._view_cams, self._sensor_cams = {}, {}, {}, {}
+        self._bodies, self._parts, self._object_joints, self._robots = {}, {}, {}, {}
+        self._view_cams, self._sensor_cams = {}, {}
 
     # -- what it knows -----------------------------------------------------------------------------
     def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
@@ -378,11 +459,11 @@ class GenesisBackend(SceneBackedSimBackend):
                 joint_velocities=dict(zip(r.dofs, velocities)),
                 link_poses={n: BodyPose(*(x.tolist() for x in r.pose(link))) for n, link in r.links.items()},
             )
-        objects = {
-            name: BodyPose(_numpy(entity.get_pos()).tolist(), quat_wxyz_to_xyzw(_numpy(entity.get_quat())))
-            for name, entity in self._objects.items()
-        }
-        return SceneState(t_ns=t_ns, objects=objects, robots=robots)
+        objects = {}
+        for name, (entity, link, on_link) in self._parts.items():
+            p, q = km.compose(*entity.pose(link), *on_link)
+            objects[name] = BodyPose(p.tolist(), q.tolist())
+        return SceneState(t_ns, objects, robots, joints=self.joint_positions())
 
     # -- rays --------------------------------------------------------------------------------------
     def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: np.random.Generator) -> np.ndarray | None:
@@ -393,9 +474,9 @@ class GenesisBackend(SceneBackedSimBackend):
         """The scene's collision geoms as RayScene.build takes them."""
         static = [rs.plane()] if self._ground is not None else []
         moving: rs.MovingParts = {ns: (_link_meshes(r.entity), r.entity) for ns, r in self._robots.items()}
-        for name, o in flatten_objects(self.objects):
-            entity = self._objects[name]
-            if o.get("static", True):
+        for name, body in self._bodies.items():
+            entity = body.entity
+            if entity.n_dofs == 0:
                 poses = _link_poses(entity)
                 static += [(rotate_many(poses[i, 3:], v) + poses[i, :3], t) for v, t, i in _link_meshes(entity)]
             else:

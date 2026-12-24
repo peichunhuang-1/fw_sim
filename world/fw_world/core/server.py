@@ -42,7 +42,15 @@ STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have
 
 # These change the scene: only while the world is paused
 EDITS = frozenset(
-    {"add_instance", "remove_instance", "upsert_object", "update_object_pose", "remove_object", "reload_world"}
+    {
+        "add_instance",
+        "remove_instance",
+        "upsert_object",
+        "update_object_pose",
+        "remove_object",
+        "set_object_joint",
+        "reload_world",
+    }
 )
 
 
@@ -519,6 +527,15 @@ class WorldServer(ABC):
         reply = self.scene.update_object_pose(
             self.need(req, "name"), self.need(req, "position"), yaw=req.get("yaw"), rotation=req.get("rotation")
         )
+        self.scene_changed()
+        return reply
+
+    def cmd_object_joints(self, _req: dict[str, Any]) -> dict[str, Any]:
+        return {"joints": {name: joint.describe() for name, joint in sorted(self.scene.object_joints().items())}}
+
+    def cmd_set_object_joint(self, req: dict[str, Any]) -> dict[str, Any]:
+        name = self.need(req, "name")
+        reply = {"name": name, "joint": self.scene.set_object_joint(name, self.need(req, "position"))}
         self.scene_changed()
         return reply
 

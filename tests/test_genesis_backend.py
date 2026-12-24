@@ -15,8 +15,8 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import world_schema
-from fw_world.backends.base import flatten_objects
 from fw_world.backends.genesis.backend import GenesisBackend, _rgb
+from fw_world.core.bodies import flatten_objects
 
 
 class Calls:
