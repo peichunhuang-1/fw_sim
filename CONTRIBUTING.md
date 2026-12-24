@@ -21,6 +21,8 @@ is not merged yet. Then it names that branch, and goes back to `main` once fw ha
 
 The tools are pinned in `pyproject.toml` (`.[dev]`): a newer ruff or pyright judges the same code differently.
 
+The runners have no GPU, and some code takes another way there: `CUDA_VISIBLE_DEVICES=-1 scripts/check.sh` takes it too.
+
 ## What only a machine with a GPU runs
 
 GitHub's runners have no GPU, and the Genesis image (18 GB) is bigger than their disk. Run these before a pull request

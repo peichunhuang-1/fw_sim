@@ -51,6 +51,11 @@ DEFAULT_GAINS = {
     "joint_effort": (0.0, 0.0),
 }
 
+# The groups of the compiled geoms: MuJoCo draws 0 to 2, and the lidars see what collides, drawn or not
+DRAWN, HIDDEN = (0, 1), (3, 4)  # each: it collides, it does not
+UNSEEN = 5
+SOLID = np.array([g in (DRAWN[0], HIDDEN[0]) for g in range(6)], dtype=np.uint8)
+
 # A MuJoCo camera looks along its -z with +y up; a robot camera's frame looks along +x with +z up (REP-103):
 # the camera's axes (x right, y up, z back) in its frame are -y, +z, -x
 _CAM_IN_FRAME = np.array([[0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
@@ -74,6 +79,7 @@ class _Robot:
         self.links = named(mj.mjtObj.mjOBJ_BODY, m.nbody)  # the base first: bodies are numbered from the root
         self.base = next(iter(self.links.values()), -1)
         self.bodies = np.array(sorted(self.links.values()), dtype=np.int32)
+        self.geoms = np.flatnonzero(np.isin(m.geom_bodyid, self.bodies))
         joints = named(mj.mjtObj.mjOBJ_JOINT, m.njnt)
         free = [j for j in joints.values() if m.jnt_type[j] == mj.mjtJoint.mjJNT_FREE]
         self.base_dof = int(m.jnt_dofadr[free[0]]) if free else None  # of the base's free joint
@@ -231,6 +237,10 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
         m = self._model = spec.compile()
         self._data = mj.MjData(m)
+        seen = (m.geom_group < 3) & (m.geom_rgba[:, 3] > 0)  # MuJoCo's rays pass through what is not
+        m.geom_rgba[~seen, 3] = 1.0
+        solid = (m.geom_contype != 0) | (m.geom_conaffinity != 0)
+        m.geom_group[:] = np.where(solid, np.where(seen, DRAWN[0], HIDDEN[0]), np.where(seen, DRAWN[1], HIDDEN[1]))
         self._default_fovy = float(m.vis.global_.fovy)
         self._objects = {n: int(mj.mj_name2id(m, mj.mjtObj.mjOBJ_BODY, f"fw_obj/{n}")) for n in objects}
         self._robots = {ns: _Robot(mj, m, inst) for ns, inst in self.instances.items()}
@@ -391,37 +401,19 @@ class MuJoCoBackend(SceneBackedSimBackend):
         return SceneState(t_ns=t_ns, objects={n: pose(b) for n, b in self._objects.items()}, robots=robots)
 
     # -- rays --------------------------------------------------------------------------------------
-    def _multi_ray(
-        self, origin: np.ndarray, directions: np.ndarray, exclude_body: int, cutoff: float
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """(distances, geoms hit) along rays from one origin, in the world; -1: nothing within `cutoff`."""
-        mj = self._ensure_mj()
-        n = len(directions)
-        geoms, dist = np.full(n, -1, dtype=np.int32), np.full(n, -1.0)
-        normals = (None,) if "normal" in (mj.mj_multiRay.__doc__ or "") else ()  # an argument newer MuJoCos have
-        vec = np.ascontiguousarray(directions, dtype=np.float64).reshape(-1)
-        mj.mj_multiRay(
-            self._model, self._data, origin, vec, None, True, exclude_body, geoms, dist, *normals, n, float(cutoff)
-        )
-        return dist, geoms
-
-    def _cast_through_own(
-        self, origin: np.ndarray, direction: np.ndarray, travelled: float, body: int, own: set[int], rmax: float
-    ) -> float:
-        """Where a ray that hit `body`, one of the robot's own, at `travelled` hits the first thing that is not (at most
-        8 of its own on the way); -1: nothing within `rmax`."""
-        mj, m = self._ensure_mj(), self._model
-        geom = np.zeros(1, dtype=np.int32)
-        for _ in range(8):
-            start = origin + direction * (travelled + 1e-4)
-            r = float(mj.mj_ray(m, self._data, start, direction, None, True, body, geom))
-            if r < 0 or travelled + r > rmax:
-                return -1.0
-            travelled += r + 1e-4
-            body = int(m.geom_bodyid[geom[0]])
-            if body not in own:
-                return travelled
-        return -1.0
+    def _cast(self, starts: np.ndarray, dirs: np.ndarray, cutoff: float) -> np.ndarray:
+        """How far the geoms in the groups SOLID are along rays from one point, (3,), or from one each, (n, 3); -1:
+        nothing within `cutoff`."""
+        mj, m, d, n = self._ensure_mj(), self._model, self._data, len(dirs)
+        dist, geoms = np.full(n, -1.0), np.empty(n, dtype=np.int32)
+        if starts.ndim == 1:
+            normals = (None,) if "normal" in (mj.mj_multiRay.__doc__ or "") else ()  # an argument newer MuJoCos have
+            vec = np.ascontiguousarray(dirs, dtype=np.float64).reshape(-1)
+            mj.mj_multiRay(m, d, starts, vec, SOLID, True, -1, geoms, dist, *normals, n, float(cutoff))
+        else:
+            for i, (start, direction) in enumerate(zip(starts, dirs)):
+                dist[i] = mj.mj_ray(m, d, start, direction, SOLID, True, -1, geoms[:1])
+        return dist
 
     def _shapes(self) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
         owners = {body: ns for ns, r in self._robots.items() for body in r.links.values()}
@@ -435,21 +427,13 @@ class MuJoCoBackend(SceneBackedSimBackend):
         if ranges is not None:
             return ranges
         starts, dirs = lidar.world_rays(*pose, rng)
-        own = set() if lidar.self_occlusion else set(self._robots[ns].links.values())
-        exclude = next(iter(own)) if len(own) == 1 else -1
-        body_of = self._model.geom_bodyid
-        if starts.ndim == 1:
-            dist, geoms = self._multi_ray(starts, dirs, exclude, lidar.rmax)
-            starts = np.broadcast_to(starts, dirs.shape)
-        else:
-            mj, geom = self._ensure_mj(), np.zeros(1, dtype=np.int32)
-            dist, geoms = np.empty(len(dirs)), np.empty(len(dirs), dtype=np.int32)
-            for i, (start, d) in enumerate(zip(starts, dirs)):
-                dist[i] = mj.mj_ray(self._model, self._data, start, d, None, True, exclude, geom)
-                geoms[i] = geom[0]
-        if len(own) > 1:
-            for i in np.flatnonzero((dist >= 0) & np.isin(body_of[geoms], list(own))):
-                dist[i] = self._cast_through_own(starts[i], dirs[i], dist[i], int(body_of[geoms[i]]), own, lidar.rmax)
+        own, groups = [] if lidar.self_occlusion else self._robots[ns].geoms, self._model.geom_group
+        were = groups[own]
+        groups[own] = UNSEEN  # by its own rays
+        try:
+            dist = self._cast(starts, dirs, lidar.rmax)
+        finally:
+            groups[own] = were
         return np.where((dist < lidar.rmin) | (dist < 0) | (dist > lidar.rmax), np.inf, dist).astype(np.float32)
 
     # -- pictures ----------------------------------------------------------------------------------

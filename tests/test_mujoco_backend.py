@@ -80,10 +80,10 @@ class Objects(MuJoCo):
                 },
             )
         towards = np.array([[1, 0, 0], [0, 1, 0], [0, -1, 0], [-1, 0, 0]], dtype=float)
-        dist, _ = b._multi_ray(np.array([0.0, 0.0, 0.5]), towards, -1, 100.0)
+        dist = b._cast(np.array([0.0, 0.0, 0.5]), towards, 100.0)
         np.testing.assert_allclose(dist, [2.0, 2.7, 2.8, 3.36], atol=0.01)  # the table's leg, turned round
         b.update_object_pose("table", [-4.0, 0.0, 0.0], yaw=180.0)
-        dist, _ = b._multi_ray(np.array([0.0, 0.0, 0.5]), towards[3:], -1, 100.0)
+        dist = b._cast(np.array([0.0, 0.0, 0.5]), towards[3:], 100.0)
         np.testing.assert_allclose(dist, [4.36], atol=0.01)
 
     def test_moving_an_object_does_not_compile_the_model_again(self):
