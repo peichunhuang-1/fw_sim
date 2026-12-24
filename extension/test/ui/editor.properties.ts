@@ -32,7 +32,8 @@ const canvas = extract((state) => {
 /** world.yaml stays a world, undo and redo bring back what was there, no edit fails without a reason (explore.ts). */
 export const theWorldIsSound = always(() => !host.current?.broken.length);
 
-/** The page comes to show what world.yaml says, and nothing that is no longer there is left in the inspector. */
+/** The page comes to show what world.yaml says, and nothing that is no longer there is left in the inspector. In far
+ * less than this: but Bombadil itself now and then sees nothing of the page for 5 to 10 seconds. */
 export const thePageShowsTheWorld = always(
   eventually(() => {
     const h = host.current;
@@ -43,7 +44,7 @@ export const thePageShowsTheWorld = always(
       counts.current === `${objects} object${objects === 1 ? "" : "s"} · ${robots} robot${robots === 1 ? "" : "s"}` &&
       (!kind || (kind === "Object" ? h.objects : h.robots).includes(name))
     );
-  }).within(3, "seconds"),
+  }).within(20, "seconds"),
 );
 
 /** Places on the floor: the corners of a grid the objects are likely to be on. */
