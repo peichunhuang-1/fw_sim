@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A world that runs, used at random as a person does with the extension: views opened, moved and closed, robots and
-objects placed, changed and removed, pause, resume, reset.
+objects placed, changed and removed, doors opened, pause, resume, reset.
 
     python3 tests/check_session.py [--port 47812] [--seconds 30] [--seed 1]
 
@@ -29,6 +29,30 @@ VIEWS = {
     "lost": {"follow": "nobody"},
 }
 
+LEAF = {"box": [0.04, 0.9, 2], "position": [0, 0.45, 1.02], "mass": 5}
+THINGS: dict[str, dict[str, Any]] = {  # that have a joint, by its name below: a door that stands, a cart with a drawer
+    "door": {
+        "group": {
+            "frame": {"box": [0.1, 0.1, 2], "position": [0, -0.05, 1]},
+            "leaf": {**LEAF, "joint": {"type": "hinge", "at": [0, -0.45, 0], "range": [-110, 110]}},
+        }
+    },
+    "cart": {
+        "static": False,
+        "mass": 20,
+        "group": {
+            "body": {"box": [0.6, 0.4, 0.4]},
+            "drawer": {
+                "box": [0.5, 0.02, 0.2],
+                "position": [0, -0.21, 0],
+                "mass": 1,
+                "joint": {"type": "slide", "axis": [0, -1, 0], "range": [0, 0.3]},
+            },
+        },
+    },
+}
+JOINTS = {"door/leaf": (-110.0, 110.0), "cart/drawer": (0.0, 0.3)}
+
 
 class Session:
     def __init__(self, port: int, seed: int, robot_yaml: str):
@@ -47,8 +71,12 @@ class Session:
         """A command, its fields, and whether the world must do it; None: it may refuse it."""
         pick = self.random.choice
         at = [round(self.random.uniform(-4, 4), 2) for _ in range(2)]
-        name, ns, height = pick(["b1", "b2"]), pick(["r1", "r2"]), round(self.random.uniform(0.3, 2), 2)
-        box = {"box": [0.4, 0.4, 0.4], "position": [*at, height], "static": pick([True, False])}
+        name, ns, height = pick(["b1", "b2", *THINGS]), pick(["r1", "r2"]), round(self.random.uniform(0.3, 2), 2)
+        spec = THINGS.get(name) or {"box": [0.4, 0.4, 0.4], "static": pick([True, False])}
+        spec = {**spec, "position": [*at, height]}
+        joint, (lowest, highest) = pick([*JOINTS.items()])
+        value = round(self.random.uniform(lowest, 1.2 * highest), 3)  # now and then more than it can
+        turns = self.paused and joint.split("/")[0] in self.objects and value <= highest
         view = pick([*VIEWS, "r1/no_such", *self.cameras()])
         known, there = name in self.objects, ns in self.robots
         views = pick([VIEWS, {n: v for n, v in VIEWS.items() if n != "chase"}])
@@ -61,7 +89,8 @@ class Session:
                 *2 * [("pause", {}, True)],
                 *3 * [("resume", {}, True)],
                 ("reset", {}, True),
-                *2 * [("upsert_object", {"name": name, "spec": box}, self.paused)],
+                *2 * [("upsert_object", {"name": name, "spec": spec}, self.paused)],
+                *2 * [("set_object_joint", {"name": joint, "position": value}, turns)],
                 ("update_object_pose", {"name": name, "position": [*at, height], "yaw": 1.0}, self.paused and known),
                 ("remove_object", {"name": name}, self.paused and known),
                 (
@@ -127,6 +156,8 @@ def main() -> int:
         if reply["ok"]:
             session.done(cmd, fields)
         wrong = "" if expected in (None, reply["ok"]) else f"answered {reply.get('error', 'ok')!r}"
+        if cmd == "set_object_joint" and reply["ok"] and abs(reply["joint"]["position"] - fields["position"]) > 0.1:
+            wrong = f"the joint is at {reply['joint']['position']}"
         wrong = wrong or session.differs()
         if wrong:
             print(f"FAIL {cmd} {fields}: {wrong}")
