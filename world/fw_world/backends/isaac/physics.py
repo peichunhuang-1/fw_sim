@@ -19,6 +19,7 @@ import omni.physics.tensors as tensors  # pyright: ignore[reportMissingImports]
 from isaacsim.core.experimental.objects import GroundPlane  # pyright: ignore[reportMissingImports]
 from isaacsim.core.rendering_manager import RenderingManager  # pyright: ignore[reportMissingImports]
 from isaacsim.core.simulation_manager import SimulationManager  # pyright: ignore[reportMissingImports]
+from omni.physics.core import get_physics_simulation_interface  # pyright: ignore[reportMissingImports]
 from omni.physxfabric import get_physx_fabric_interface  # pyright: ignore[reportMissingImports]
 from pxr import UsdGeom, UsdLux, UsdPhysics
 
@@ -200,7 +201,9 @@ class IsaacPhysics(PhysicsEngine):
         return path
 
     def _changed(self) -> None:
-        """The stage was edited."""
+        """The stage was edited. PhysX keeps edits until it steps, and while paused that is many: when a jointed object
+        and others are placed, and it again under the same path, the next step aborts the process. So one by one."""
+        get_physics_simulation_interface().flush_changes()
         RenderingManager.render()  # an update of the app: PhysX and Fabric see the new prims
         self.bind()
 

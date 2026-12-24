@@ -698,6 +698,21 @@ class MovingContract(unittest.TestCase):
         self.b.reset()
         np.testing.assert_allclose(self.where("door/leaf"), [3.0, 0.0, 1.0], atol=2e-3)
 
+    def test_a_paused_world_takes_edits_one_after_another(self):
+        """PhysX keeps them until it steps: these, all at once, made it abort."""
+        door, box = MOVING["door"], {"box": [0.4, 0.4, 0.4], "static": False}
+        self.addCleanup(self.b.upsert_object, "door", door)
+        for name, x in (("early", 6.0), ("late", 8.0)):
+            self.b.upsert_object(name, {**box, "position": [x, 5.0, 1.0]})
+            self.addCleanup(self.b.remove_object, name)
+            self.b.reset()
+            self.b.upsert_object("door", {**door, "position": [x, 0.0, 0.0]})
+        self.b.upsert_object("late", {**box, "position": [9.0, 5.0, 1.0]})
+        self.b.upsert_object("door", {**door, "position": [5.0, -0.5, 0.0]})
+        self.b.step(DT)
+        np.testing.assert_allclose(self.where("door/leaf"), [5.0, 0.0, 1.0], atol=2e-3)
+        np.testing.assert_allclose(self.where("late"), [9.0, 5.0, 1.0], atol=2e-3)
+
     def test_a_model_file_keeps_its_own_joints(self):
         self.needs_dynamics()
         for name, spec in self.flaps.items():
