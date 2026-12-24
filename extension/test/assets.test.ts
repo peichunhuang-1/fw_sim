@@ -89,6 +89,35 @@ test("checkWorld rejects malformed v2 object shapes and multiple geometry keys",
   );
 });
 
+test("a model is imported with the files it names, or not at all when one is missing", () => {
+  const root = mkTempDir("fw-sim-import-");
+  try {
+    const write = (name: string, text: string): string => {
+      fs.mkdirSync(path.dirname(path.join(root, "from", name)), { recursive: true });
+      fs.writeFileSync(path.join(root, "from", name), text);
+      return path.join(root, "from", name);
+    };
+    const into = { scope: "global" as const, globalRoot: path.join(root, "libs"), libraryName: "props" };
+    write("part.bin", "geometry");
+    write("skins/dark red.png", "texture");
+    const images = [{ uri: "skins/dark%20red.png" }, { uri: "data:image/png;base64,AAAA" }];
+    const gltf = write("part.gltf", JSON.stringify({ buffers: [{ uri: "part.bin" }], images }));
+    const { assetDir } = importSingleAsset(gltf, into);
+    assert.equal(fs.readFileSync(path.join(assetDir, "part.bin"), "utf8"), "geometry");
+    assert.equal(fs.readFileSync(path.join(assetDir, "skins", "dark red.png"), "utf8"), "texture");
+
+    write("crate.mtl", "newmtl red");
+    const crate = importSingleAsset(write("crate.obj", "mtllib crate.mtl"), into);
+    assert.deepEqual(fs.readdirSync(crate.assetDir).sort(), ["asset.yaml", "crate.mtl", "model.obj"]);
+
+    const bad = write("bad.gltf", JSON.stringify({ buffers: [{ uri: "gone.bin" }, { uri: "../../secret.bin" }] }));
+    assert.throws(() => importSingleAsset(bad, into), /bad\.gltf needs gone\.bin, .*secret\.bin beside it/);
+    assert.ok(!fs.existsSync(path.join(root, "libs", "props", "assets", "bad")));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("dual-scope Asset Library: project overrides global, importSingleAsset, copyToProject, promoteToGlobal", () => {
   const root = mkTempDir("fw-sim-assets-");
   try {

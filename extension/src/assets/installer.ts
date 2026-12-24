@@ -135,6 +135,22 @@ export interface ImportSingleAssetOptions {
   category?: string;
 }
 
+/** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials. */
+function companionsOf(model: string): string[] {
+  const folder = path.dirname(model);
+  const there = (f: string): boolean => fs.existsSync(path.join(folder, f));
+  const ext = path.extname(model).toLowerCase();
+  if (ext === ".obj") return [`${path.basename(model, path.extname(model))}.mtl`].filter(there);
+  if (ext !== ".gltf") return [];
+  const gltf = JSON.parse(fs.readFileSync(model, "utf8")) as Partial<Record<"buffers" | "images", { uri?: string }[]>>;
+  const files = [...(gltf.buffers ?? []), ...(gltf.images ?? [])]
+    .flatMap((x) => (x.uri && !x.uri.startsWith("data:") ? [decodeURIComponent(x.uri)] : []))
+    .map((f) => path.relative(folder, path.resolve(folder, f)));
+  const missing = files.filter((f) => f.startsWith("..") || !there(f));
+  if (missing.length) throw new Error(`${path.basename(model)} needs ${missing.join(", ")} beside it`);
+  return files;
+}
+
 /** Imports a single 3D file (.glb/.obj/.stl/.usd/.urdf/.xml) into a managed library folder with asset.yaml. */
 export function importSingleAsset(
   modelFilePath: string,
@@ -148,6 +164,7 @@ export function importSingleAsset(
   if (!(ASSET_MODEL_SUFFIXES as readonly string[]).includes(ext)) {
     throw new Error(`unsupported model format '${ext}' (supported: ${ASSET_MODEL_SUFFIXES.join(", ")})`);
   }
+  const companions = companionsOf(abs);
   const libName = sanitizeId(opts.libraryName || "local_assets");
   const assetId = sanitizeId(opts.assetId || path.basename(abs, ext));
   const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
@@ -159,10 +176,9 @@ export function importSingleAsset(
   const modelFileName = `model${ext}`;
   const destModel = path.join(assetDir, modelFileName);
   fs.copyFileSync(abs, destModel);
-  // Copy companion .mtl next to .obj if present
-  if (ext === ".obj") {
-    const mtl = abs.slice(0, -4) + ".mtl";
-    if (fs.existsSync(mtl)) fs.copyFileSync(mtl, path.join(assetDir, path.basename(mtl)));
+  for (const f of companions) {
+    fs.mkdirSync(path.dirname(path.join(assetDir, f)), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(abs), f), path.join(assetDir, f));
   }
 
   fs.writeFileSync(
