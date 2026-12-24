@@ -12,6 +12,7 @@ import functools
 import importlib
 import math
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -444,6 +445,24 @@ class EditContract(unittest.TestCase):
         self.assertEqual(seen(), ({"a": 0.2, "b": 0.2}, 3.0), "a is out of the way")
         self.b.upsert_object("b", box)
         self.assertEqual(seen(), ({"a": 0.2, "b": 1.0}, math.inf), "b stands still, above the beam")
+
+    def test_a_sensor_without_a_frame_is_on_the_link_of_its_name_or_on_the_base(self):
+        if not self.dynamics:
+            self.skipTest("this backend has no links")
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        shutil.copytree(os.path.dirname(ROVER), folder.name, dirs_exist_ok=True)
+        robot_yaml = os.path.join(folder.name, "robot.yaml")
+        with open(robot_yaml, "w") as f:
+            f.write("fw_robot: 1\nname: rover\nmodel: urdf/rover.urdf\nsensors:\n")
+            f.write("  lidar_link: { kind: lidar, rate: 10 }\n  scanner: { kind: lidar, rate: 10 }\n")
+        self.b.add_instance(robot_yaml, ns="r2", position=[0.0, 2.0, 0.0])
+        self.b.step(DT)
+        self.assertEqual(self.b.instance("r2").sensors, ["lidar_link", "scanner"])
+        entry = {"kind": "lidar", "pattern": "height_scanner", "size": [1.0, 1.0], "resolution": 0.5, "height": 1.5}
+        for name, height in (("lidar_link", 0.2), ("scanner", 0.0)):
+            ranges = self.b.lidar_ranges("r2", name, Lidar(name, entry, "r2"), np.random.default_rng(0))
+            np.testing.assert_allclose(ranges, height + 1.5, atol=0.01, err_msg=name)
 
     def test_what_is_refused_changes_nothing(self):
         for edit in (

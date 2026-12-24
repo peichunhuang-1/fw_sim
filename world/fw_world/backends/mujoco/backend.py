@@ -187,7 +187,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
         for name, e in robot["sensors"].items():
             if e["kind"] not in ("camera", "depth"):
                 continue
-            body = r_spec.body(e["frame"]) if e.get("frame") else r_spec.worldbody.first_body()
+            frame = e.get("frame")
+            body = r_spec.body(frame or name) or (None if frame else r_spec.worldbody.first_body())
             if body is None:  # Instance.build says so
                 continue
             m = robot_schema.camera_model(e)

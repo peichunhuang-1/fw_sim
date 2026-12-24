@@ -82,7 +82,7 @@ class Robots(unittest.TestCase):
             inst = b.new_instance(path, ns="r1", position=[0.0, 0.0, 1.0])
         kind, m = b._robot_morph(GS, inst)
         self.assertEqual((kind, m.fixed, m.pos), ("URDF", False, (0.0, 0.0, 1.0)))
-        self.assertEqual(m.links_to_keep, ["base_link", "cam_link", "imu_link"])
+        self.assertEqual(m.links_to_keep, ["base_link", "cam_link", "imu_link", "odom"], "odom: if it is a link")
 
 
 class Pictures(unittest.TestCase):

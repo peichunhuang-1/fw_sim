@@ -217,7 +217,7 @@ class GenesisBackend(SceneBackedSimBackend):
     def _links_asked_for(self, inst: Instance) -> list[str]:
         """Genesis merges a link fixed to its parent into it, and then does not know where it was: not those that the
         robot's sensors and truth, or the world's views, name."""
-        links = {e["frame"] for e in inst.robot["sensors"].values() if e.get("frame")} | set(inst.robot["truth"])
+        links = {e.get("frame") or n for n, e in inst.robot["sensors"].items()} | set(inst.robot["truth"])
         links |= {v["link"] for v in self._world["views"].values() if v.get("follow") == inst.ns and v.get("link")}
         return sorted(links)
 

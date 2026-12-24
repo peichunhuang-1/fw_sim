@@ -85,8 +85,12 @@ class Instance:
         has_joint: Callable[[str], bool],
     ) -> list[str]:
         """Name as built what the simulator can give: the sensor `kinds` it has, each entry whose frame and joints are
-        in the model. Returns why, for each entry left out."""
+        in the model. A sensor without a frame is on the link of its own name, which its messages have as their
+        frame_id, or on the base when there is no such link. Returns why, for each entry left out."""
         problems: list[str] = []
+        for n, e in self.robot["sensors"].items():
+            if not e.get("frame") and has_frame(n):
+                e["frame"] = n
 
         def fits(where: str, e: dict[str, Any], frames: Sequence[str]) -> bool:
             missing = [f"frame {f!r}" for f in frames if not has_frame(f)]

@@ -148,16 +148,18 @@ class Pictures(MuJoCo):
             sensors = (
                 "  range: { kind: depth, frame: cam_link, rate: 10, width: 64, height: 48 }\n"
                 "  shifted: { kind: camera, frame: cam_link, rate: 10, width: 64, height: 48, "
-                "intrinsics: { fx: 40, fy: 40, cx: 10, cy: 24 } }"
+                "intrinsics: { fx: 40, fy: 40, cx: 10, cy: 24 } }\n"
+                "  cam_link: { kind: depth, rate: 10, width: 64, height: 48 }"
             )
             b = self.start(
                 objects={"wall": {"box": [0.2, 40.0, 20.0], "position": [3.0, 0.0, 1.0]}},
                 robots={"r1": {"robot_yaml": harness.robot(folder, sensors)}},
             )
-        depth = b.render_sensor("r1", "range", b.instance("r1").sensor("range"), 7)
-        self.assertEqual((depth.data.shape, depth.data.dtype, depth.t_ns), ((48, 64), np.float32, 7))
         x = float(b.link_pose("r1", "cam_link")[0][0])
-        np.testing.assert_allclose(depth.data[10, [0, 32, 63]], 2.9 - x, atol=0.05)  # not along each ray
+        for name in ("range", "cam_link"):  # which needs no frame, being named as the link
+            depth = b.render_sensor("r1", name, b.instance("r1").sensor(name), 7)
+            self.assertEqual((depth.data.shape, depth.data.dtype, depth.t_ns), ((48, 64), np.float32, 7))
+            np.testing.assert_allclose(depth.data[10, [0, 32, 63]], 2.9 - x, atol=0.05)  # not along each ray
         m = b._model
         i = m.camera("r1/fw_cam__shifted").id
         self.assertEqual(m.cam_resolution[i].tolist(), [64, 48])
