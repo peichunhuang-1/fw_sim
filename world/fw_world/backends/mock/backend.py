@@ -48,7 +48,7 @@ class _Robot:
     def frame(self) -> km.FrameState:
         q = km.yaw_quat(self.yaw)
         v, w = km.rotate(q, self.v), np.array([0.0, 0.0, self.w[2]])
-        return km.FrameState(self.p.copy(), q, v, w, km.cross(w, v), np.zeros(3))
+        return km.FrameState(*(x.tolist() for x in (self.p, q, v, w, km.cross(w, v))))
 
     def step(self, dt: float) -> None:
         self.p += km.rotate(km.yaw_quat(self.yaw), self.v) * dt
@@ -131,9 +131,9 @@ class MockBackend(SceneBackedSimBackend):
             s = r.frame()
             robots[ns] = RobotState(
                 ns=ns,
-                root_pose=BodyPose(s.p.tolist(), s.q.tolist()),
-                linear_vel=s.v.tolist(),
-                angular_vel=s.w.tolist(),
+                root_pose=BodyPose([*s.p], [*s.q]),
+                linear_vel=[*s.v],
+                angular_vel=[*s.w],
                 joint_positions=dict(r.joint_pos),
                 joint_velocities=dict(r.joint_vel),
             )

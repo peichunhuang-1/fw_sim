@@ -51,12 +51,13 @@ class SensorMath(unittest.TestCase):
 
 class Pipeline(unittest.TestCase):
     sensors = EYES
+    backend = harness.MockBackend
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         robots = {"r1": {"robot_yaml": harness.robot(folder.name, self.sensors)}}
-        self.srv, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots))
+        self.srv, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots), backend=self.backend())
         self.addCleanup(self.srv.close)
         self.sampler = self.srv.sampler
 
@@ -66,6 +67,7 @@ class Pipeline(unittest.TestCase):
     def run_for(self, seconds):
         for _ in range(round(seconds / DT)):
             self.srv.step()
+        self.srv.settle()
 
 
 class Eyes(Pipeline):
@@ -195,6 +197,18 @@ class Depths(Pipeline):
         self.run_for(0.15)
         np.testing.assert_array_equal(self.depth("d455", 2), self.depth("d455", 0))
         np.testing.assert_array_equal(self.depth("d455", 3), self.depth("d455", 1))
+
+
+class EyesBeside(Eyes):
+    backend = harness.Beside
+
+
+class LivoxBeside(Livox):
+    backend = harness.Beside
+
+
+class DepthsBeside(Depths):
+    backend = harness.Beside
 
 
 class Optics(unittest.TestCase):

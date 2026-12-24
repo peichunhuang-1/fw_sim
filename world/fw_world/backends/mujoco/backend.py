@@ -7,9 +7,9 @@ object only moves its body. MuJoCo's quaternions are (w, x, y, z), fw_sim's (x, 
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -51,6 +51,10 @@ DEFAULT_GAINS = {
     "joint_effort": (0.0, 0.0),
 }
 
+# A lidar's scan of more rays than this is cast on the GPU, where warp and a CUDA GPU are there. For this many MuJoCo
+# takes 1 to 4 ms of one core; warp takes 0.2 ms, and with CUDA 340 MB of memory.
+GPU_RAYS = 1 << 15
+
 # The groups of the compiled geoms: MuJoCo draws 0 to 2, and the lidars see what collides, drawn or not
 DRAWN, HIDDEN = (0, 1), (3, 4)  # each: it collides, it does not
 UNSEEN = 5
@@ -66,6 +70,11 @@ def sensor_camera_name(ns: str, sensor: str) -> str:
     return f"{ns}/fw_cam__{sensor}"
 
 
+class _Frozen(NamedTuple):
+    data: Any  # MjData: a copy
+    steps: int  # MuJoCoBackend._steps then
+
+
 class _Robot:
     """Where one robot is in the compiled model: indices into MjModel and MjData."""
 
@@ -78,8 +87,7 @@ class _Robot:
 
         self.links = named(mj.mjtObj.mjOBJ_BODY, m.nbody)  # the base first: bodies are numbered from the root
         self.base = next(iter(self.links.values()), -1)
-        self.bodies = np.array(sorted(self.links.values()), dtype=np.int32)
-        self.geoms = np.flatnonzero(np.isin(m.geom_bodyid, self.bodies))
+        self.geoms = np.flatnonzero(np.isin(m.geom_bodyid, list(self.links.values())))
         joints = named(mj.mjtObj.mjOBJ_JOINT, m.njnt)
         free = [j for j in joints.values() if m.jnt_type[j] == mj.mjtJoint.mjJNT_FREE]
         self.base_dof = int(m.jnt_dofadr[free[0]]) if free else None  # of the base's free joint
@@ -92,21 +100,24 @@ class MuJoCoBackend(SceneBackedSimBackend):
     backend_name = "mujoco"
     render_backend_name = "mujoco"
     prim_root = "/MuJoCo"
+    draws_beside = True
 
-    def __init__(self, *, mujoco_module: Any | None = None, use_warp: bool = True) -> None:
-        """use_warp: cast the lidars' rays on the GPU, where warp and a CUDA GPU are there."""
+    def __init__(self, *, mujoco_module: Any | None = None, gpu_rays: float = GPU_RAYS) -> None:
         super().__init__()
         self._mj = mujoco_module
+        self._gpu_rays = gpu_rays
         self._model: Any = None
         self._data: Any = None
+        self._frozen: _Frozen | None = None  # what is drawn and scanned; None: the scene as it is
+        self._spare: list[Any] = []  # copies of the data to freeze the next in
         self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
+        self._rendered: Any = None  # the model they draw
         self._default_fovy = 45.0
         self._objects: dict[str, int] = {}  # flattened name (flatten_objects) -> its body
         self._robots: dict[str, _Robot] = {}
         self._vel6 = np.zeros(6)  # mj_objectVelocity's and mj_objectAcceleration's result
         self._accelerations_at = -1  # the step whose body accelerations are computed
-        self._lidars = WarpLidars(self._shapes, self.warn_once, gpu_only=True)
-        self._lidars.off = not use_warp
+        self._lidars = WarpLidars(self._shapes, self.warn_once, cpu_work=None)
         self._steps = 0  # counts every change of where things are
 
     def capabilities(self) -> BackendCapabilities:
@@ -210,8 +221,6 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _build_scene(self) -> None:
         mj = self._ensure_mj()
-        self._close_renderers()
-
         spec = mj.MjSpec()
         spec.modelname = self._world["name"]
         spec.option.timestep = self._world["physics_dt"]
@@ -236,7 +245,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             self._add_robot_to_spec(mj, spec, inst)
 
         m = self._model = spec.compile()
-        self._data = mj.MjData(m)
+        self._data, self._frozen, self._spare = mj.MjData(m), None, []
         seen = (m.geom_group < 3) & (m.geom_rgba[:, 3] > 0)  # MuJoCo's rays pass through what is not
         m.geom_rgba[~seen, 3] = 1.0
         solid = (m.geom_contype != 0) | (m.geom_conaffinity != 0)
@@ -335,7 +344,8 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def shutdown(self) -> None:
         self._close_renderers()
-        self._model = self._data = None
+        self._model = self._data = self._frozen = None
+        self._spare = []
 
     def _place_objects(self, leaves: list[tuple[str, dict[str, Any]]]) -> None:
         m = self._model
@@ -352,37 +362,39 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._moved(shapes_too=True)
 
     # -- what it knows -----------------------------------------------------------------------------
-    def _pose(self, body: int) -> tuple[np.ndarray, np.ndarray]:
-        w, x, y, z = self._data.xquat[body]
-        return self._data.xpos[body].copy(), np.array([x, y, z, w])
+    @staticmethod
+    def _pose(d: Any, body: int) -> tuple[np.ndarray, np.ndarray]:
+        w, x, y, z = d.xquat[body]
+        return d.xpos[body].copy(), np.array([x, y, z, w])
 
     def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
         mj, m, d, r = self._ensure_mj(), self._model, self._data, self._robots[ns]
         body = r.links[frame] if frame else r.base
-        p, q = self._pose(body)
+        qw, qx, qy, qz = d.xquat[body].tolist()
         mj.mj_objectVelocity(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
-        w, v = self._vel6[:3].copy(), self._vel6[3:].copy()
-        if not acceleration:
-            return km.FrameState(p, q, v, w)
-        if self._accelerations_at != self._steps:
-            mj.mj_rnePostConstraint(m, d)
-            self._accelerations_at = self._steps
-        mj.mj_objectAcceleration(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
-        # MuJoCo's accelerations are those of an accelerometer: standing still, it is accelerated upwards
-        return km.FrameState(p, q, v, w, self._vel6[3:] + self.gravity, self._vel6[:3].copy())
+        velocity = self._vel6.tolist()
+        state = km.FrameState(d.xpos[body].tolist(), (qx, qy, qz, qw), velocity[3:], velocity[:3])
+        if acceleration:
+            if self._accelerations_at != self._steps:
+                mj.mj_rnePostConstraint(m, d)
+                self._accelerations_at = self._steps
+            mj.mj_objectAcceleration(m, d, mj.mjtObj.mjOBJ_XBODY, body, self._vel6, 0)
+            # MuJoCo's accelerations are those of an accelerometer: standing still, it is accelerated upwards
+            state.a = [a + g for a, g in zip(self._vel6[3:].tolist(), self.gravity)]
+        return state
 
     def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
-        r, d = self._robots[ns], self._data
-        return [float(d.qpos[r.qpos[j]]) for j in joints], [float(d.qvel[r.qvel[j]]) for j in joints]
+        r, qpos, qvel = self._robots[ns], self._data.qpos, self._data.qvel
+        return [qpos.item(r.qpos[j]) for j in joints], [qvel.item(r.qvel[j]) for j in joints]
 
     def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
         r = self._robots.get(ns)
         body = -1 if r is None else r.links.get(link, -1) if link else r.base
-        return None if body < 0 else self._pose(body)
+        return None if body < 0 else self._pose(self._data, body)
 
     def export_state(self, t_ns: int) -> SceneState:
         def pose(body: int) -> BodyPose:
-            p, q = self._pose(body)
+            p, q = self._pose(self._data, body)
             return BodyPose(p.tolist(), q.tolist())
 
         robots: dict[str, RobotState] = {}
@@ -392,19 +404,35 @@ class MuJoCoBackend(SceneBackedSimBackend):
             robots[ns] = RobotState(
                 ns=ns,
                 root_pose=pose(r.base),
-                linear_vel=s.v.tolist(),
-                angular_vel=s.w.tolist(),
+                linear_vel=[*s.v],
+                angular_vel=[*s.w],
                 joint_positions=dict(zip(r.qpos, positions)),
                 joint_velocities=dict(zip(r.qpos, velocities)),
                 link_poses={name: pose(body) for name, body in r.links.items()},
             )
         return SceneState(t_ns=t_ns, objects={n: pose(b) for n, b in self._objects.items()}, robots=robots)
 
+    # -- what is drawn and scanned -----------------------------------------------------------------
+    def freeze(self, _t_ns: int) -> _Frozen:
+        mj = self._ensure_mj()
+        data = self._spare.pop() if self._spare else mj.MjData(self._model)
+        mj.mj_copyData(data, self._model, self._data)
+        return _Frozen(data, self._steps)
+
+    def thaw(self, frozen: _Frozen) -> None:
+        if self._frozen is not None:
+            self._spare.append(self._frozen.data)
+        self._frozen = frozen
+
+    @property
+    def _seen(self) -> _Frozen:
+        return self._frozen or _Frozen(self._data, self._steps)
+
     # -- rays --------------------------------------------------------------------------------------
     def _cast(self, starts: np.ndarray, dirs: np.ndarray, cutoff: float) -> np.ndarray:
         """How far the geoms in the groups SOLID are along rays from one point, (3,), or from one each, (n, 3); -1:
         nothing within `cutoff`."""
-        mj, m, d, n = self._ensure_mj(), self._model, self._data, len(dirs)
+        mj, m, d, n = self._ensure_mj(), self._model, self._seen.data, len(dirs)
         dist, geoms = np.full(n, -1.0), np.empty(n, dtype=np.int32)
         if starts.ndim == 1:
             normals = (None,) if "normal" in (mj.mj_multiRay.__doc__ or "") else ()  # an argument newer MuJoCos have
@@ -417,17 +445,18 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _shapes(self) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
         owners = {body: ns for ns, r in self._robots.items() for body in r.links.values()}
-        return _collision_shapes(self._ensure_mj(), self._model, self._data, owners)
+        return _collision_shapes(self._ensure_mj(), self._model, lambda: self._seen.data, owners)
 
     def lidar_ranges(self, ns: str, name: str, lidar: Any, rng: np.random.Generator) -> np.ndarray | None:
-        pose = self.link_pose(ns, self.instance(ns).sensor(name).get("frame"))
-        if pose is None:
-            return None
-        ranges = self._lidars.ranges(lidar, *pose, self._steps, rng)
-        if ranges is not None:
-            return ranges
+        r, (data, steps) = self._robots[ns], self._seen
+        frame = self.instance(ns).sensor(name).get("frame")
+        pose = self._pose(data, r.links[frame] if frame else r.base)
+        if lidar.n > self._gpu_rays:
+            ranges = self._lidars.ranges(lidar, *pose, steps, rng)
+            if ranges is not None:
+                return ranges
         starts, dirs = lidar.world_rays(*pose, rng)
-        own, groups = [] if lidar.self_occlusion else self._robots[ns].geoms, self._model.geom_group
+        own, groups = [] if lidar.self_occlusion else r.geoms, self._model.geom_group
         were = groups[own]
         groups[own] = UNSEEN  # by its own rays
         try:
@@ -438,6 +467,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     # -- pictures ----------------------------------------------------------------------------------
     def _renderer(self, width: int, height: int, depth: bool) -> Any:
+        if self._rendered is not self._model:
+            self._close_renderers()
+            self._rendered = self._model
         key = (width, height, depth)
         renderer = self._renderers.get(key)
         if renderer is None:
@@ -466,7 +498,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         fov = view_spec.get("fov")
         self._model.vis.global_.fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
         renderer = self._renderer(width, height, depth=False)
-        renderer.update_scene(self._data, camera=cam)
+        renderer.update_scene(self._seen.data, camera=cam)
         return ViewFrame(rgb=renderer.render(), t_ns=t_ns)
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:
@@ -476,7 +508,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             return None
         w, h = (int(x) for x in m.cam_resolution[camera])
         renderer = self._renderer(w, h, depth=entry["kind"] == "depth")
-        renderer.update_scene(self._data, camera=camera)
+        renderer.update_scene(self._seen.data, camera=camera)
         img = renderer.render()
         if entry["kind"] == "camera":
             return SensorFrame("camera", img, t_ns)
@@ -511,10 +543,11 @@ def _geom_shape(mj: Any, m: Any, geom: int) -> tuple[np.ndarray, np.ndarray] | N
 
 
 def _collision_shapes(
-    mj: Any, m: Any, d: Any, owners: dict[int, str]
+    mj: Any, m: Any, data: Callable[[], Any], owners: dict[int, str]
 ) -> tuple[list[tuple[np.ndarray, np.ndarray]], rs.MovingParts]:
-    """The model's collision geoms as RayScene.build takes them. `owners`: the robot each body is of, by body; what else
-    moves goes under a name no robot can have."""
+    """The model's collision geoms as RayScene.build takes them. `data`: the MjData scanned now; `owners`: the robot each
+    body is of, by body; what else moves goes under a name no robot can have."""
+    d = data()
     static: list[tuple[np.ndarray, np.ndarray]] = []
     parts: dict[str, list[tuple[np.ndarray, np.ndarray, int]]] = {}
     bodies: dict[str, list[int]] = {}  # those of each owner's links
@@ -535,6 +568,7 @@ def _collision_shapes(
         parts.setdefault(owner, []).append((in_body, t, links.index(body)))
 
     def poses(links: list[int]) -> np.ndarray:
+        d = data()
         return np.concatenate([d.xpos[links], d.xquat[links][:, [1, 2, 3, 0]]], axis=1).astype(np.float32)
 
     return static, {owner: (p, partial(poses, bodies[owner])) for owner, p in parts.items()}

@@ -4,7 +4,7 @@ A simulator only reads its frames and joints (`Reading`)."""
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 import numpy as np
@@ -35,13 +35,16 @@ class Reading(Protocol):
     def joints(self, names: Sequence[str]) -> tuple[Sequence[float], Sequence[float]]: ...
 
 
-class RobotMessages:
-    """The messages of one robot. Each is made once and filled in again at every step after."""
+Make = Callable[[int, Reading], Any]  # (simulated time in ns, the robot now) -> the message, for a publisher
 
-    def __init__(self, inst: Instance, geo_origin: tuple[float, float, float]) -> None:
-        self.inst, self.geo_origin = inst, geo_origin
-        self._messages: dict[str, Any] = {}  # by sensor name, and "truth/<link>"
-        self._odom_origin: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+
+class RobotMessages:
+    """What makes the messages of one robot: `sensor(name)` and `truth(link)` are each called at every step it is due.
+    `serialize`: ros_msgs.Repeated's."""
+
+    def __init__(self, inst: Instance, geo_origin: tuple[float, float, float], serialize: Any = None) -> None:
+        self.inst, self.geo_origin, self.serialize = inst, geo_origin, serialize
+        self._odom_origin: dict[str, tuple[km.Vec, km.Vec]] = {}
         self._rngs: dict[str, np.random.Generator] = {}
 
     def reset(self) -> None:
@@ -55,33 +58,57 @@ class RobotMessages:
             rng = self._rngs[sensor] = sensor_rng(self.inst.ns, sensor)
         return rng
 
-    def sensor(self, name: str, stamp: Any, robot: Reading) -> Any:
+    def sensor(self, name: str) -> Make:
         e = self.inst.sensor(name)
-        frame = e.get("frame") or name
-        m = self._messages.get(name)
-        if e["kind"] == "joint_state":
-            m = ros_msgs.joint_msg(stamp, frame, e["joints"], *robot.joints(e["joints"]), m=m)
-        else:
-            s = robot.frame(e.get("frame"), acceleration=e["kind"] == "imu")
-            m = getattr(self, f"_{e['kind']}")(name, e, stamp, frame, s, robot, m)
-        self._messages[name] = m
-        return m
+        return getattr(self, f"_{e['kind']}")(name, e, e.get("frame") or name)
 
-    def _imu(self, _n: str, _e: Any, stamp: Any, frame: str, s: km.FrameState, robot: Reading, m: Any) -> Any:
-        return ros_msgs.imu_msg(stamp, frame, *km.imu_reading(s, robot.gravity), m=m)
+    def _joint_state(self, _name: str, e: dict[str, Any], frame: str) -> Make:
+        joints, message = e["joints"], ros_msgs.joint_state(frame, e["joints"], self.serialize)
 
-    def _odometry(self, n: str, _e: Any, stamp: Any, frame: str, s: km.FrameState, _robot: Reading, m: Any) -> Any:
-        p, q = km.relative(*self._odom_origin.setdefault(n, (s.p, s.q)), s.p, s.q)
-        return ros_msgs.odom_msg(stamp, "odom", frame, p, q, *km.body_twist(s), m=m)
+        def make(t_ns: int, robot: Reading) -> Any:
+            positions, velocities = robot.joints(joints)
+            return message(t_ns, [*positions, *velocities])
 
-    def _gps(self, n: str, e: Any, stamp: Any, frame: str, s: km.FrameState, _robot: Reading, m: Any) -> Any:
+        return make
+
+    def _imu(self, _name: str, e: dict[str, Any], frame: str) -> Make:
+        link, message = e.get("frame"), ros_msgs.imu(frame, self.serialize)
+
+        def make(t_ns: int, robot: Reading) -> Any:
+            q, w, a = km.imu_reading(robot.frame(link, acceleration=True), robot.gravity)
+            return message(t_ns, [*q, *w, *a])
+
+        return make
+
+    def _odometry(self, name: str, e: dict[str, Any], frame: str) -> Make:
+        link, message = e.get("frame"), ros_msgs.odometry("odom", frame, self.serialize)
+
+        def make(t_ns: int, robot: Reading) -> Any:
+            s = robot.frame(link)
+            p, q = km.relative(*self._odom_origin.setdefault(name, (s.p, s.q)), s.p, s.q)
+            v, w = km.body_twist(s)
+            return message(t_ns, [*p.tolist(), *q.tolist(), *v, *w])
+
+        return make
+
+    def _gps(self, name: str, e: dict[str, Any], frame: str) -> Make:
         h, v = robot_schema.gps_noise(e)
-        p = s.p + self.rng(n).normal(0.0, 1.0, 3) * (h, h, v) if h or v else s.p
-        return ros_msgs.navsat_msg(stamp, frame, *km.navsat(p.tolist(), self.geo_origin), h, v, m=m)
+        link, message = e.get("frame"), ros_msgs.navsat(frame, h, v, self.serialize)
 
-    def truth(self, link: str, stamp: Any, robot: Reading) -> Any:
-        s = robot.frame(link)
-        key = f"truth/{link}"
-        m = ros_msgs.odom_msg(stamp, "world", link, s.p, s.q, *km.body_twist(s), m=self._messages.get(key))
-        self._messages[key] = m
-        return m
+        def make(t_ns: int, robot: Reading) -> Any:
+            p = robot.frame(link).p
+            if h or v:
+                p = [x + n * sigma for x, n, sigma in zip(p, self.rng(name).normal(0.0, 1.0, 3).tolist(), (h, h, v))]
+            return message(t_ns, km.navsat(p, self.geo_origin))
+
+        return make
+
+    def truth(self, link: str) -> Make:
+        message = ros_msgs.odometry("world", link, self.serialize)
+
+        def make(t_ns: int, robot: Reading) -> Any:
+            s = robot.frame(link)
+            v, w = km.body_twist(s)
+            return message(t_ns, [*s.p, *s.q, *v, *w])
+
+        return make

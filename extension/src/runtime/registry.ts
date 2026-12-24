@@ -11,7 +11,7 @@ export const BACKEND_DESCRIPTORS: Record<BackendKind, { label: string; descripti
   isaac: { label: "Isaac Sim (Docker)", description: "NVIDIA Isaac Sim headless in Docker (GPU)" },
   genesis: {
     label: "Genesis (Docker)",
-    description: "Genesis physics & rendering engine in Docker with ROS 2 Humble (GPU)",
+    description: "Genesis physics & rendering engine in Docker with ROS 2 Humble",
   },
   mujoco: { label: "MuJoCo (Docker)", description: "MuJoCo rigid-body physics & renderer in Docker with ROS 2 Humble" },
   mock: { label: "Mock (Local Headless)", description: "Lightweight pure-Python kinematic backend (no GPU/Docker)" },

@@ -12,6 +12,8 @@ import { ensurePausedForEdit } from "./auto_pause";
 import { loadWorld } from "./io";
 import { worldKey } from "./wire";
 
+const SETTLE_MS = 150;
+
 export interface WorldWatcherDeps {
   ctx: vscode.ExtensionContext;
   ctl: WorldController;
@@ -61,15 +63,15 @@ export function setupWorldWatcher(deps: WorldWatcherDeps): void {
   };
 
   const watcher = vscode.workspace.createFileSystemWatcher(`**/${WORLD_FILE}`);
-  const changed = (uri: vscode.Uri) => {
-    if (uri.fsPath !== ctl.state.worldFile) {
-      void ctl.refresh();
-      return;
-    }
-    void run("world.yaml", applyWorld)();
+  let soon: NodeJS.Timeout | undefined;
+  const changed = async (uri: vscode.Uri): Promise<void> => {
+    if (uri.fsPath !== ctl.state.worldFile) await ctl.refresh(); // one that was not there, or was gone for a moment
+    if (uri.fsPath !== ctl.state.worldFile) return;
+    clearTimeout(soon); // VS Code tells of one save two or three times, up to 0.1 s apart
+    soon = setTimeout(() => void run("world.yaml", applyWorld)(), SETTLE_MS);
   };
-  watcher.onDidChange(changed);
-  watcher.onDidCreate(() => void ctl.refresh());
+  watcher.onDidChange((uri) => void changed(uri));
+  watcher.onDidCreate((uri) => void changed(uri)); // a file renamed into its place is a new one
   watcher.onDidDelete(() => void ctl.refresh());
   ctx.subscriptions.push(
     watcher,

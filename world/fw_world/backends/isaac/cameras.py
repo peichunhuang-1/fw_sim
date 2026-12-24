@@ -258,9 +258,9 @@ class Cameras:
         return any(self.sampler.is_due(c.sensor, k, dt) for c in self.by_sensor.values())
 
     def take(self, time_of: Callable[[float | None], int | None], dt: float) -> list[Camera]:
-        """After a render: those with a picture to publish, fetched. It is one when the scene it shows is of a step the
-        sensor is due at: a view may have had the world render in between. `time_of`: the simulated time (ns) the
-        world gave a render, from what the render itself says it shows (s)."""
+        """After a render: those with a picture to publish, on its way from the GPU (`wait`). It is one when the scene it
+        shows is of a step the sensor is due at: a view may have had the world render in between. `time_of`: the
+        simulated time (ns) the world gave a render, from what the render itself says it shows (s)."""
         taken: list[Camera] = []
         for camera in self.by_sensor.values():
             shot = time_of(camera.eye.sees())
@@ -272,6 +272,8 @@ class Cameras:
         # All kernels, then all copies, then one wait: taking turns, each copy waited for a render on the GPU
         for camera in taken:
             camera.fetch()
-        if taken:
-            wp.synchronize_stream(self._stream)  # not the device: that would wait for the render that goes on
         return taken
+
+    def wait(self) -> None:
+        """Until what was taken is here."""
+        wp.synchronize_stream(self._stream)  # not the device: that would wait for the render that goes on

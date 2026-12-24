@@ -170,6 +170,17 @@ class RenderEngine(ABC):
 
 
 class SimBackend(PhysicsEngine, RenderEngine, ABC):
-    """One engine that steps the scene and draws it."""
+    """One engine that steps the scene and draws it. A picture or a scan is taken in two parts: `freeze`, on the thread
+    that steps, and what is drawn and scanned after `thaw`, on the one that draws (core/renderer.py)."""
 
     render_backend_name = "unknown"
+    draws_beside = False  # the second part may be done on another thread, while the physics steps on
+
+    def freeze(self, t_ns: int) -> Any:
+        """The scene as it is now, for `thaw`."""
+        return self.export_state(t_ns) if self.needs_render_state else None
+
+    def thaw(self, frozen: Any) -> None:
+        """What RenderEngine draws and `lidar_ranges` scans from here on is the scene as it was frozen."""
+        if frozen is not None:
+            self.apply_state(frozen)

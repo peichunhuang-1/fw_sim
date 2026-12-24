@@ -12,15 +12,19 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from typing import Any
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import protocol
 from fw_world.control import ControlServer
-from ros_stubs import message
+from fw_world.core import server
+from ros_stubs import message, serializer
 
 WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
 
@@ -350,6 +354,7 @@ class Lockstep(ServerCase):
 
     def test_step_1_waits_until_dds_matched_the_boxes_subscriptions(self):
         s, topic = self.srv, "/r1/truth/base_link"
+        self.ros.publishers[topic].matched = 0
         self.ros.done(0, epoch=1, ins=[topic])
         now = time.monotonic()
         self.tick(now)
@@ -368,6 +373,7 @@ class Lockstep(ServerCase):
 
     def test_unmatched_is_given_up_after_the_timeout_and_said(self):
         s = self.srv
+        self.ros.publishers["/r1/truth/base_link"].matched = 0
         self.ros.done(0, epoch=1, ins=["/r1/truth/base_link"])
         now = time.monotonic()
         self.tick(now)
@@ -384,6 +390,198 @@ class Lockstep(ServerCase):
         self.tick()
         self.assertEqual(s.k, 1)
         self.assertEqual(s.backend.joint_state("r1", ["fl"])[1], [2.0])
+
+
+class Order(ServerCase):
+    """What a step publishes, one after the other: the tenth, at which the rover's camera and lidar are due too."""
+
+    def topics(self, mode: str) -> list[str]:
+        self.srv.switch_mode(mode, "a test")
+        while self.srv.k % 10 != 9:
+            self.srv.step()
+        self.ros.log.clear()
+        self.srv.step()
+        return [t for t, _ in self.ros.log]
+
+    SEEN = ["/r1/front/camera_info", "/r1/front", "/r1/lidar"]
+
+    def test_in_realtime_the_clock_does_not_wait_for_pictures_and_scans(self):
+        topics = self.topics("realtime")
+        self.assertEqual(topics[-4:], ["/clock", *self.SEEN])
+        self.assertIn("/r1/joints", topics[:-4])
+
+    def test_in_lockstep_all_the_data_comes_before_the_clock(self):
+        self.assertEqual(self.topics("lockstep")[-5:], [*self.SEEN, "/clock", "/fw_sim/step"])
+
+
+class QuietSteps(unittest.TestCase):
+    """Lockstep passes the steps at which there is nothing for fw: no data, and no box with something to do. The joints
+    are due at every fifth step of 10 ms."""
+
+    def world(self, truth: str = "[]", rate: int = 20, more: str = "") -> None:
+        """`more`: a sensor beside the joints."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        wheels = "joints: [fl, fr, rl, rr]"
+        path = harness.robot(
+            folder.name,
+            f"  joints: {{ kind: joint_state, {wheels}, rate: {rate} }}\n{more}",
+            f"wheels: {{ kind: joint_velocity, {wheels} }}",
+            truth,
+        )
+        self.srv, self.ros = harness.start(harness.world(robots={"r1": {"robot_yaml": path}}), mode="lockstep")
+        self.addCleanup(self.srv.close)
+        one_a_turn = mock.patch.object(server, "BURST_S", 0.0)
+        one_a_turn.start()
+        self.addCleanup(one_a_turn.stop)
+        self.ros.nodes = {"/fw/ctl"}
+        self.srv.open()
+        self.ros.hello("lockstep")
+
+    def told(self, until: int, answer: Callable[[int], dict[str, Any]]) -> list[int]:
+        """The steps a box is told of until the world is at step `until`: it answers each with `answer(t_ns)`."""
+        steps: list[int] = []
+        while self.srv.k < until:
+            step = self.ros.msgs("/fw_sim/step")[-1]
+            if step["k"] not in steps[-1:]:
+                steps.append(step["k"])
+                self.ros.done(step["k"], step["epoch"], **answer(step["t_ns"]))
+            self.srv.turn()
+        return steps
+
+    def test_a_box_without_anything_to_do_hears_of_those_with_data(self):
+        self.world()
+        self.assertEqual(self.told(16, lambda _t: {"next_ns": None}), [0, 1, 5, 10, 15])
+        self.assertEqual(self.ros.msgs("/clock"), [0, 10_000_000, 50_000_000, 100_000_000, 150_000_000])
+        self.assertEqual(
+            [m["sent"] for m in self.ros.msgs("/fw_sim/step")], [{}, {}] + [{"/r1/joints": n} for n in (1, 2, 3)]
+        )
+
+    def test_and_of_the_first_step_after_0_from_which_its_periods_count(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(7, lambda t: {"next_ns": t + 50_000_000 if t else None}), [0, 1, 6])
+        self.srv.begin_reset()
+        self.srv.reset_wait.on_ready({"op": "ready", "launch": "L", "box": "ctl", "epoch": self.srv.epoch})
+        while self.srv.reset_wait.pending:
+            self.srv.turn()
+        self.assertEqual(self.told(7, lambda t: {"next_ns": t + 50_000_000 if t else None}), [0, 1, 6])
+
+    def test_and_of_those_at_which_it_has_something_to_do(self):
+        self.world()
+        every_30_ms = [k for k in range(16) if k == 1 or k % 3 == 0 or k % 5 == 0]
+        self.assertEqual(self.told(16, lambda t: {"next_ns": (t // 30_000_000 + 1) * 30_000_000}), every_30_ms)
+
+    def test_what_is_due_between_two_steps_is_done_at_the_later_one(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(6, lambda t: {"next_ns": 35_000_000 if t < 35_000_000 else None})[:4], [0, 1, 3, 4])
+
+    def test_in_realtime_every_step_has_its_clock(self):
+        self.world()
+        self.srv.switch_mode("realtime", "a test")
+        self.ros.log.clear()
+        for _ in range(4):
+            self.srv.step()
+        self.assertEqual(self.ros.log, [("/clock", k * 10_000_000) for k in (1, 2, 3, 4)])
+
+    def test_a_box_that_does_not_say_when_hears_of_every_step(self):
+        self.world()
+        self.assertEqual(self.told(6, lambda _t: {}), [0, 1, 2, 3, 4, 5])
+
+    def test_it_hears_of_one_every_tenth_of_a_second_at_least(self):
+        self.world(rate=1)
+        self.assertEqual(self.told(35, lambda _t: {"next_ns": None}), [0, 1, 11, 21, 31])
+
+    def test_it_takes_them_without_looking_up_for_a_while(self):
+        self.world(rate=1)
+        self.told(2, lambda _t: {"next_ns": None})
+        with mock.patch.object(server, "BURST_S", 10.0):
+            self.srv.turn()
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"]), (11, 1))
+        self.assertEqual(self.told(12, lambda _t: {"next_ns": None}), [1, 11])
+
+    def test_the_truth_is_data_while_somebody_listens(self):
+        self.world(truth="[base_link]")
+        self.assertEqual(self.told(3, lambda _t: {"next_ns": None}), [0, 1, 2])
+        self.ros.publishers["/r1/truth/base_link"].matched = 0
+        self.assertEqual(self.told(11, lambda _t: {"next_ns": None}), [3, 5, 10])
+        self.assertEqual(self.ros.msgs("/fw_sim/step")[-1]["sent"], {"/r1/joints": 2, "/r1/truth/base_link": 3})
+
+    def test_it_names_the_sensors_without_a_rate_when_they_alone_keep_it_from_quiet_steps(self):
+        imu, camera = (
+            "imu: { kind: imu, frame: base_link",
+            "front: { kind: camera, frame: cam_link, width: 8, height: 6",
+        )
+        for what, sensor, joints_hz, period_ms, unrated in (
+            ("the box needs one step in five", imu, 20, 50, ["r1/imu"]),
+            ("a picture is two messages", camera, 20, 50, ["r1/front"]),
+            ("the box needs every step itself", imu, 20, 10, []),
+            ("the box needs every other step", imu, 20, 20, ["r1/imu"]),
+            ("the joints leave one step in four: little to gain", imu, 75, 50, []),
+            ("the joints have data at every step too", imu, 100, 50, []),
+            ("it has a rate", f"{imu}, rate: 20", 20, 50, []),
+        ):
+            with self.subTest(what):
+                self.world(rate=joints_hz, more=f"  {sensor} }}")
+                period = period_ms * 1_000_000
+                for until in (20, 40):
+                    self.told(until, lambda t, period=period: {"next_ns": (t // period + 1) * period})
+                    self.a_second_later()
+                    tick = [e for e in self.srv.events if e["event"] == "tick"][-1]
+                    self.assertEqual((tick["unrated"], self.srv.cmd_status({})["unrated"]), (unrated, unrated))
+                said = [line for line in self.srv.logs() if line.startswith("lockstep waits for fw at every step for")]
+                self.assertEqual(
+                    [f"the data of {', '.join(unrated)}: " in line for line in said], [True] * len(unrated)
+                )
+        self.world(more=f"  {imu} }}")
+        self.told(20, lambda _t: {"next_ns": None})
+        self.a_second_later()
+        self.srv.switch_mode("realtime", "a test")
+        self.srv.step()
+        self.a_second_later()
+        self.assertEqual(self.srv.unrated, [], "realtime waits for nobody")
+
+    def a_second_later(self) -> None:
+        now = time.monotonic()
+        self.srv._window = (now - 1.0, self.srv.k)
+        self.srv._measure(now)
+
+    def test_a_box_that_comes_finds_the_world_standing_at_the_last_step_it_told_of(self):
+        self.world()
+        self.told(3, lambda _t: {"next_ns": None})
+        self.srv.gate.waited_since -= 10.0
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"], self.srv.waiting_for()), (3, 1, []))
+        self.ros.hello("lockstep", launch="M", box="other")
+        for _ in range(3):
+            self.srv.turn()
+        self.assertEqual((self.srv.k, self.ros.msgs("/fw_sim/step")[-1]["k"]), (3, 3))
+
+    def test_the_data_is_the_same_as_when_it_hears_of_every_step(self):
+        """The box reads the joints and commands the wheels every 30 ms."""
+
+        def run(quiet: bool) -> tuple[list[int], list[tuple[str, bytes]]]:
+            self.world()
+            sent = 0
+
+            def answer(t_ns: int) -> dict[str, Any]:
+                nonlocal sent
+                if t_ns % 30_000_000 == 0:
+                    read = self.ros.msgs("/r1/joints")
+                    speed = math.sin(t_ns / 1e8) + (read[-1].position[0] if read else 1.0)
+                    self.ros.subscriptions["/r1/wheels/cmd"](
+                        message("sensor_msgs/JointState", name=["fl", "rr"], velocity=[speed, -speed])
+                    )
+                    sent += 1
+                after = (t_ns // 30_000_000 + 1) * 30_000_000 if quiet else t_ns + 10_000_000
+                return {"next_ns": after, "cmds": {"/r1/wheels/cmd": sent}}
+
+            steps = self.told(300, answer)
+            return steps, [(t, serializer()(m)) for t, m in self.ros.log if t == "/r1/joints"]
+
+        (some, data), (every, same) = run(True), run(False)
+        self.assertEqual((len(every), len(data)), (300, 60))
+        self.assertLess(len(some), 150)
+        self.assertEqual(data, same)
+        self.assertGreater(len({m for _, m in data}), 50, "it moved")
 
 
 class CommandsIn(ServerCase):
@@ -498,6 +696,20 @@ class Pace(ServerCase):
         s.control.poll = lambda _h: setattr(s, "quit", time.monotonic() - started > 0.5)  # type: ignore
         s.run()
         self.assertAlmostEqual(s.k, 50, delta=5)
+
+    def test_it_says_how_late_the_latest_step_of_a_second_began(self):
+        s, now = self.srv, time.monotonic()
+        for late in (0.0, 0.02, 0.005):
+            s._next_wall = now - late
+            s._realtime_step(now)
+        s._window = (now, 0)
+        s._measure(now + 1.0)
+        tick = next(e for e in s.events if e.get("event") == "tick")
+        self.assertEqual((tick["late_ms"], s.cmd_status({})["late_ms"]), (20.0, 20.0))
+        s._next_wall = time.monotonic() + 0.01
+        s._realtime_step(time.monotonic())  # it waits for its time
+        s._measure(now + 2.0)
+        self.assertLess(s.cmd_status({})["late_ms"], 5.0)
 
 
 class ControlChannelTest(unittest.TestCase):

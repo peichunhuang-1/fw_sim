@@ -12,6 +12,7 @@ A reset:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -162,6 +163,11 @@ class LockstepGate:
             for topic in m.get("ins") or []:
                 out[topic] = out.get(topic, 0) + 1
         return out
+
+    def next_due(self) -> float:
+        """When (simulated ns) the first of the boxes has something to do, as their dones say (next_ns); inf: none has."""
+        due = [m.get("next_ns", 0) for m in self.dones.values()]
+        return min((math.inf if t is None else float(t) for t in due), default=0.0)
 
     def _absent(self, launches: dict[Any, Launch], k: int) -> list[str]:
         """The boxes that have not answered step k."""

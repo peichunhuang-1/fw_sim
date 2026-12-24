@@ -55,7 +55,7 @@ class IsaacPhysics(PhysicsEngine):
         self._late = False  # some of them are not in it yet
         self._k = 0  # steps made: which one the lidars' scene is of
         self._warned: set[Any] = set()
-        self._lidars = WarpLidars(self._lidar_shapes, self.warn_once)
+        self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
     def capabilities(self) -> BackendCapabilities:
         return CAPABILITIES
@@ -331,9 +331,9 @@ class IsaacPhysics(PhysicsEngine):
             q, qd = robot.joint_state(robot.joints)
             state.robots[ns] = RobotState(
                 ns=ns,
-                root_pose=BodyPose(base.p.tolist(), base.q.tolist()),
-                linear_vel=base.v.tolist(),
-                angular_vel=base.w.tolist(),
+                root_pose=BodyPose([*base.p], [*base.q]),
+                linear_vel=[*base.v],
+                angular_vel=[*base.w],
                 joint_positions=dict(zip(robot.joints, q)),
                 joint_velocities=dict(zip(robot.joints, qd)),
                 link_poses={

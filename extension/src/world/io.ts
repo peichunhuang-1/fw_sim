@@ -125,7 +125,32 @@ function handwritten(doc: Document): string {
   return doc.toString({ lineWidth: 0 });
 }
 
-/** Edits world.yaml in place, keeping its comments and all that the edit leaves alone; one that changes nothing writes
+const DISK_ERRORS = ["ENOSPC", "EDQUOT", "EFBIG", "EIO"]; // full, over a quota or a limit, broken
+
+/** Puts `text` in the place of what world.yaml says, whole or not at all: a full disk or a crash halfway leaves what was
+ * there. Another user's file is written over instead, as a new one would no longer be theirs. */
+export function writeWorldFile(file: string, text: string): void {
+  const real = fs.realpathSync(file); // a link stays one
+  fs.accessSync(real, fs.constants.W_OK); // a file that is only to be read could be replaced all the same
+  const was = fs.statSync(real);
+  if (was.uid === process.getuid?.()) {
+    const beside = `${real}.${process.pid}.tmp`;
+    try {
+      fs.writeFileSync(beside, text, { flush: true });
+      fs.chmodSync(beside, was.mode);
+      fs.chownSync(beside, was.uid, was.gid);
+      fs.renameSync(beside, real);
+      return;
+    } catch (e) {
+      fs.rmSync(beside, { force: true });
+      if (DISK_ERRORS.includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+      // else the folder takes no new file, or none can take this one's place: it is a mount of its own
+    }
+  }
+  fs.writeFileSync(real, text);
+}
+
+/** Edits world.yaml, keeping its comments and all that the edit leaves alone; one that changes nothing writes
  * nothing. */
 export function editWorldFile(file: string, edit: (doc: Document) => void): World {
   const text = fs.readFileSync(file, "utf8");
@@ -135,7 +160,7 @@ export function editWorldFile(file: string, edit: (doc: Document) => void): Worl
   edit(doc);
   const after = doc.toJS() as unknown;
   const world = checkWorld(after, file); // never writes a world it would refuse
-  if (!isDeepStrictEqual(after, before)) fs.writeFileSync(file, handwritten(doc));
+  if (!isDeepStrictEqual(after, before)) writeWorldFile(file, handwritten(doc));
   return world;
 }
 

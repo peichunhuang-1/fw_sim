@@ -214,10 +214,10 @@ class BackendContract(unittest.TestCase):
     def test_a_robot_at_rest_stays_and_does_not_accelerate(self):
         self.needs_dynamics()
         self.run_for(1.0)
-        before = self.b.frame_state("r1", None).p.copy()
+        before = self.b.frame_state("r1", None).p
         self.run_for(0.5)
         s = self.b.frame_state("r1", "imu_link", acceleration=True)
-        self.assertLess(np.abs(self.b.frame_state("r1", None).p - before).max(), 2e-3)
+        np.testing.assert_allclose(self.b.frame_state("r1", None).p, before, rtol=0, atol=2e-3)
         self.assertLess(np.abs(s.v).max(), 0.02)
         np.testing.assert_allclose(s.a, 0.0, atol=0.3)
         _, _, specific = km.imu_reading(s, self.b.gravity)
@@ -241,9 +241,9 @@ class BackendContract(unittest.TestCase):
     def test_a_base_drives_along_its_own_axes(self):
         self.b.set_command("r2", "base", ((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)))  # r2 looks along +y
         self.run_for(0.4)
-        moved = self.b.frame_state("r2", None).p - [-3.0, 0.0, 2.0]
-        self.assertAlmostEqual(float(moved[1]), 0.2, delta=0.01)
-        self.assertAlmostEqual(float(moved[0]), 0.0, delta=0.01)
+        x, y, _ = self.b.frame_state("r2", None).p
+        self.assertAlmostEqual(y, 0.2, delta=0.01)
+        self.assertAlmostEqual(x, -3.0, delta=0.01)
 
     def test_a_tilted_base_turns_about_its_own_axes(self):
         self.needs_dynamics()
@@ -261,7 +261,7 @@ class BackendContract(unittest.TestCase):
         self.run_for(0.1)
         self.b.set_command("r2", "base", ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
         self.run_for(0.2)
-        self.assertLess(float(self.b.frame_state("r2", None).v[2]), -1.5, "it falls")
+        self.assertLess(self.b.frame_state("r2", None).v[2], -1.5, "it falls")
 
     def test_wheels_reach_the_speed_they_are_told_and_keep_it(self):
         self.b.set_command("r1", "wheels", {"fl": 5.0, "fr": 5.0, "rl": 5.0, "rr": 5.0})
@@ -271,7 +271,7 @@ class BackendContract(unittest.TestCase):
         self.run_for(0.5)
         np.testing.assert_allclose(self.b.joint_state("r1", ["rr", "fl"])[1], [5.0, 4.0], atol=0.3)
         if self.dynamics:
-            self.assertGreater(float(self.b.frame_state("r1", None).p[0]), 0.2, "and it drives")
+            self.assertGreater(self.b.frame_state("r1", None).p[0], 0.2, "and it drives")
 
     # -- objects -----------------------------------------------------------------------------------
     def around(self) -> list[float]:

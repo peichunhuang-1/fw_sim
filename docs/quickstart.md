@@ -4,8 +4,8 @@ fw_sim 是一個 VS Code extension：它在 docker 裡跑 Isaac Sim headless，�
 
 ## 需要什麼
 
-- Linux、NVIDIA GPU、docker，以及 NVIDIA Container Toolkit。
-- 第一次使用要下載 Isaac Sim 映像，約 10 GB。
+- Linux 和 docker。Isaac Sim 還要 NVIDIA GPU 與 NVIDIA Container Toolkit；MuJoCo 和 Genesis 沒有 GPU 也能跑，有的話由它畫畫面，快很多。
+- 第一次使用 Isaac Sim 要下載映像，約 10 GB。
 
 ## 安裝
 
@@ -160,7 +160,7 @@ views:                      # 觀眾視角（見「觀眾視角」）：不是�
   - **傳統旋轉式型號**：`hdl64`（Velodyne HDL-64，64 線 -24.9°–2°）、`vlp32`（Velodyne VLP-32 非均勻 32 線）、`os128`（Ouster OS-128）、`bpearl`（RoboSense RS-Bpearl 360°×90° 補盲），皆可用 `samples` 與 `downsample` 覆寫。
   - **Height Scanner（`pattern: height_scanner`）**：平行向下地形掃描網格，參數有 `size: [lx, ly]`、`resolution`、`offset: [x, y]`、`height`、`direction`、`align: yaw | full | world`（預設 `yaw`，隨航向轉動但不受車身俯仰傾斜影響）。
 - **自遮擋（`self_occlusion:`）**：預設 `false`（光線穿透自己這台機器人）；設為 `true` 時，自身連桿碰撞形狀會遮擋 LiDAR（Isaac、Genesis Warp 與 MuJoCo CPU/Warp 一致生效）。
-- **GPU 加速**：Isaac、Genesis 與 MuJoCo（有 CUDA GPU 且裝有 `warp-lang` 時自動啟用）共用 GPU Warp `RayScene`；MuJoCo 在無 GPU／無 Warp 環境會自動退回原生 CPU `mj_multiRay`。
+- **由誰算**：小的掃描都在 CPU 上算，大的才用 GPU；Isaac 與 Genesis 用 Warp，MuJoCo 用自己的光線。界線與實測耗時見 [感測器教學第 5 節](./sensors-guide.md#5-各後端支援矩陣與由誰計算)。
 - **雜訊模型（`noise:`）**：皆為確定性亂數（每次 Reset 從頭開始，可重現）：
   - `range`：固定高斯測距標準差（m）；`range_scale`：隨距離線性增加的標準差係數（$\sigma = \text{range} + \text{range\_scale} \cdot d$）。
   - `angle`：射線角度高斯擾動標準差（度）；`dropout`：隨機掉點機率 $[0, 1)$。
@@ -256,6 +256,7 @@ robots:
 
 世界沒有 mode 的設定：它照連進來的 fw 圖的 mode 跑。fw 的圖除了上面的 `robots:`，寫上 `sim: { mode: lockstep }`，launch 連上時世界就切到 lockstep，從第 0 步重新開始（如同 Reset：機器人回到放的位置，時間從 0 開始）。之後世界每一步都等 fw 的每個框處理完才前進，所以結果和電腦快慢無關。
 
+- **沒事的步不用等**：這一步沒有感測資料，也沒有哪個框到了該做事的時間（`PERIOD`、watchdog 等），世界就直接往下走，到有事的那一步才通知 fw（最久隔 0.1 秒模擬時間）。結果和每一步都等一樣，只是快：物理 500 Hz、感測和控制都是 50 Hz 時，來回只剩五分之一。沒寫 `rate` 的感測每個物理步都要發，就每一步都得等；`truth` 有人訂閱時才算。有三分之一以上的步只是為了這種感測在等時，世界的 log 會說一次是哪個感測、最多能省幾成，滑鼠停在狀態列的 `sim` 上也看得到：不需要每一步都有的話，在 robot.yaml 給它 `rate`。
 - 沒寫 mode 的圖是 realtime。realtime 的圖連上 lockstep 的世界時，世界從目前的狀態切回 realtime。
 - 已經有一個 launch 連在世界上時，另一種 mode 的 launch 會被拒絕（fw launches 顯示 *refused* 與原因），它的框不會啟動。
 - lockstep 的 launch 結束時（它的框都停了），世界馬上從目前的狀態回到 realtime，不會停在那裡；要停在最後的畫面就按 Pause。框是被強制結束的（沒有通知世界），約 3 到 5 秒後才回到 realtime。
@@ -278,6 +279,7 @@ robots:
 | 世界幾乎不動、視角約 1 fps、顯示 *waiting for …*（lockstep） | 世界每一步都等 launch 的每個框。*it has ended*：那個框連上後又結束了（多半是啟動失敗），原因在 fw 的輸出；修好再重新 launch。*no hello yet*：框還沒連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
 | 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
+| realtime 時，控制迴圈覺得 `/clock` 忽快忽慢 | 滑鼠停在狀態列的 `sim` 上，會看到上一秒最慢的一步晚了多少（`… began 0.2 ms late`）。MuJoCo 通常不到 0.5 ms；Isaac 渲染時物理要等，所以大約就是一次 render 的時間，3–7 ms，相機越多越久。電腦的電源模式是「平衡」時，CPU 一閒下來就降頻，這個數字會大一些，可以換成「效能」再比較。要結果完全不受快慢影響，就用 lockstep。 |
 | 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。Isaac 上相機多時視角會降 fps，見「Isaac 的 render 成本」。 |
 
 除錯時可以從外部檢查世界（各感測器的頻率、stamp、frame）。世界用 Cyclone DDS（fw 的預設），檢查的容器也要用它：`ros_client_image.sh` 印出裝了 Cyclone 的 `ros:humble-ros-base`（第一次會建置）：

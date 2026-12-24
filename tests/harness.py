@@ -27,7 +27,7 @@ ROVER = os.path.join(ROVER_DIR, "robot.yaml")
 class Publisher:
     def __init__(self, ros: FakeRos, topic: str) -> None:
         self.ros, self.topic = ros, topic
-        self.matched = 0  # subscriptions DDS has matched it with
+        self.matched = 1  # subscriptions DDS has matched it with
 
     def publish(self, m: Any) -> None:
         self.ros.log.append((self.topic, copy.deepcopy(m)))  # the world fills the same message in again
@@ -88,10 +88,11 @@ class FakeRos(ControlTopics):
     def spin(self, _timeout: float) -> None:
         self.spin_once()
 
-    def spin_once(self) -> None:
+    def spin_once(self) -> int:
         waiting, self.inbox = self.inbox, []
         for call in waiting:
             call()
+        return len(waiting)
 
     def node_names(self) -> set[str]:
         return set(self.nodes)
@@ -133,6 +134,12 @@ def start(ir: dict[str, Any], ros: Any = None, backend: Any = None, **config: An
     backend.startup(ir)
     server = Recorded(backend, ir, ServerConfig(**{"port": 0, "view_port": 0, **config}), ros)  # 0: any free port
     return server, ros
+
+
+class Beside(MockBackend):
+    """The mock drawn by a thread of its own, as MuJoCo is."""
+
+    draws_beside = True
 
 
 class Recorded(BackendServer):

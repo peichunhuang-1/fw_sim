@@ -10,6 +10,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness  # noqa: F401  it installs the ROS message classes
+import ros_stubs
 from fw_world import kinematics as km
 from fw_world import robot_schema
 from fw_world.core import ros_msgs
@@ -32,7 +33,7 @@ class Robot:
     gravity = (0.0, 0.0, -9.81)
 
     def __init__(self, p=(0, 0, 0), q=(0, 0, 0, 1), v=(0, 0, 0), w=(0, 0, 0), a=(0, 0, 0)):
-        self.state = km.FrameState(*(np.array(x, dtype=float) for x in (p, q, v, w, a)))
+        self.state = km.FrameState(*([float(n) for n in x] for x in (p, q, v, w, a)))
         self.asked = []
 
     def frame(self, name, acceleration=False):
@@ -47,14 +48,17 @@ def xyz(v):
     return [v.x, v.y, v.z]
 
 
+def messages(serialize=None):
+    robot = {"name": "r", "model": "r.urdf", "sensors": SENSORS, "actuators": {}, "truth": ["base_link"]}
+    return RobotMessages(Instance("r1", robot, "/World/r1", [0.0, 0.0, 0.0]), ORIGIN, serialize)
+
+
 class Messages(unittest.TestCase):
     def setUp(self):
-        robot = {"name": "r", "model": "r.urdf", "sensors": SENSORS, "actuators": {}, "truth": ["base_link"]}
-        self.m = RobotMessages(Instance("r1", robot, "/World/r1", [0.0, 0.0, 0.0]), ORIGIN)
-        self.stamp = ros_msgs.make_stamp(1_500_000_000)
+        self.m = messages()
 
     def sensor(self, name, robot):
-        return self.m.sensor(name, self.stamp, robot)
+        return self.m.sensor(name)(1_500_000_000, robot)
 
     def test_the_header_names_the_frame_and_the_time(self):
         m = self.sensor("imu", Robot())
@@ -87,7 +91,7 @@ class Messages(unittest.TestCase):
         np.testing.assert_allclose(xyz(m.pose.pose.position), 0.0, atol=1e-9)
 
     def test_truth_is_the_link_in_the_world(self):
-        m = self.m.truth("base_link", self.stamp, Robot(p=(5, 7, 1), q=km.yaw_quat(math.pi / 2), v=(0, 1, 0)))
+        m = self.m.truth("base_link")(0, Robot(p=(5, 7, 1), q=km.yaw_quat(math.pi / 2), v=(0, 1, 0)))
         self.assertEqual((m.header.frame_id, m.child_frame_id), ("world", "base_link"))
         self.assertEqual(xyz(m.pose.pose.position), [5.0, 7.0, 1.0])
         np.testing.assert_allclose(xyz(m.twist.twist.linear), [1, 0, 0], atol=1e-9)
@@ -124,6 +128,29 @@ class Messages(unittest.TestCase):
 
 
 class Bytes(unittest.TestCase):
+    def test_what_goes_out_as_bytes_is_what_rclpy_would_make_of_the_message(self):
+        serialize = ros_stubs.serializer()
+        whole, quick = messages(), messages(serialize)
+        robots = [
+            Robot(),
+            Robot(p=(1, 2, 3), q=km.yaw_quat(1.0), v=(0.1, 0.2, 0.3), w=(-0.1, 0, 7), a=(1e-9, -1e9, 0.0)),
+            Robot(p=(math.nan, math.inf, -0.0)),
+        ]
+        makers = [(m.sensor(name), name) for name in SENSORS for m in (whole, quick)]
+        makers += [(m.truth("base_link"), "truth") for m in (whole, quick)]
+        for (make, name), (make_quick, _) in zip(makers[::2], makers[1::2]):
+            for i, robot in enumerate(robots):
+                t_ns = i * 1_234_567_890_123 + 999_999_999
+                with self.subTest(name, robot=i):
+                    self.assertEqual(make_quick(t_ns, robot), serialize(make(t_ns, robot)))
+
+    def test_a_message_already_sent_stays_as_it_was(self):
+        make = messages(ros_stubs.serializer()).truth("base_link")
+        first = make(0, Robot())
+        before = bytes(first)
+        make(1, Robot(p=(1, 1, 1)))
+        self.assertEqual(first, before)
+
     def test_as_uint8_accepts_array_and_ndarray_without_copying_array(self):
         buf = array.array("B", [1, 2, 3, 4])
         self.assertIs(ros_msgs.as_uint8(buf), buf)

@@ -11,6 +11,7 @@ A whole world: bench_backends.py.
 from __future__ import annotations
 
 import functools
+import math
 import os
 import sys
 import time
@@ -24,6 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pyperf
 
 import harness  # finds world/, and puts the message classes in place
+import ros_stubs
 from fw_world import robot_schema, world_schema
 from fw_world.backends.base import configure_headless_gl
 from fw_world.coordination import LockstepGate
@@ -54,7 +56,7 @@ def rover(lidar_rays: int = 360) -> Any:
     configure_headless_gl("MUJOCO_GL")
     from fw_world.backends.mujoco import MuJoCoBackend
 
-    backend = MuJoCoBackend(use_warp=False)
+    backend = MuJoCoBackend(gpu_rays=math.inf)
     boxes = {f"box{i}": {"box": [0.4, 0.4, 1], "position": [3, i - 4, 0.5]} for i in range(8)}
     backend.startup(harness.world(physics_dt=DT, objects=boxes))
     for _ in range(100):
@@ -93,11 +95,11 @@ def _() -> Callable[[], Any]:
 
 @part("step: messages, all of the rover's due")
 def _() -> Callable[[], Any]:
-    backend, nobody = rover(), SimpleNamespace(publish=lambda _m: None)
-    ros = SimpleNamespace(publisher=lambda *_: nobody, subscription=lambda *_: None)
+    backend, topic = rover(), SimpleNamespace(publish=lambda _m: None, get_subscription_count=lambda: 1)
+    ros = SimpleNamespace(publisher=lambda *_: topic, subscription=lambda *_: None, serialize=ros_stubs.serializer())
     topics = RobotTopics(backend.instance("r1"), ros, (25.0, 121.5, 10.0), print, print)
     reading = _Robot(backend, "r1")
-    return lambda: topics.pubs.publish(0, DT, STAMP, reading)
+    return lambda: topics.pubs.publish(0, DT, 1_234_567_890, reading)
 
 
 @part("step: lockstep, whether two boxes are done")

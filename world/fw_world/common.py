@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import math
+import os
+import platform
+import struct
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any
@@ -18,6 +24,38 @@ class WarnOnceMixin:
         if key not in self.warned:
             self.warned.add(key)
             self.log(text, "warn")
+
+
+PR_SET_TIMERSLACK = 29  # linux/prctl.h
+SCHED_SETATTR = {"x86_64": 314, "aarch64": 274}  # the system call: glibc has a function for it only since 2.41
+SCHED_FLAG_RESET_ON_FORK = 1  # linux/sched.h: the threads it starts are not to have it
+
+
+def punctual() -> None:
+    """Have this thread, and those it starts from now on, go on when they should: a world that steps every 2 ms notices
+    each of these. What is there by now is no garbage: looking through it all again takes several ms. A thread that
+    wants to run Python waits 0.1 ms for the one that does, not 5. And a sleep ends when it was told to, where Linux lets
+    it take 50 us longer."""
+    gc.collect()
+    gc.freeze()
+    sys.setswitchinterval(1e-4)
+    if sys.platform.startswith("linux"):
+        libc = ctypes.CDLL(None)
+        libc.prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
+        _go_first(libc)
+
+
+def _go_first(libc: Any) -> None:
+    """Where threads wait for a processor, Linux goes by the length of the turn each has asked for, the shortest first
+    (since 6.12: docs.kernel.org/scheduler/sched-eevdf.html; before, this changes nothing). This thread sleeps most of the
+    time and does not mind to be interrupted, but on a machine full of others' work it would wait for their turns of
+    3 ms to end. It gets no more of the processor for it, and needs no privilege."""
+    number, policy = SCHED_SETATTR.get(platform.machine()), os.sched_getscheduler(0)
+    if number is None or policy != os.SCHED_OTHER:  # who started it with another policy meant that one
+        return
+    nice, turn_ns = os.getpriority(os.PRIO_PROCESS, 0), 100_000
+    attr = struct.pack("=IIQiIQQQ", 48, policy, SCHED_FLAG_RESET_ON_FORK, nice, 0, turn_ns, 0, 0)  # struct sched_attr
+    libc.syscall(number, 0, attr, 0)
 
 
 def is_finite_number(x: Any) -> bool:
@@ -38,6 +76,8 @@ class StepMetrics:
     """Wall time (s) the world spent, and on how many of what, since the last reset."""
 
     steps: int = 0
+    unrated: int = 0  # those fw was told of for no more than sensors without a `rate`, in lockstep
+    late: float = 0.0  # how long after its time the latest of them began, in realtime
     apply: float = 0.0  # giving the simulator the commands
     step: float = 0.0  # its physics
     publish: float = 0.0  # the sensors and the truth of the step
@@ -53,6 +93,7 @@ class StepMetrics:
             return 1e3 * total / n if n else 0.0
 
         return {
+            "late_ms": round(1e3 * self.late, 3),
             "step_ms": round(ms(self.step, self.steps), 3),
             "apply_ms": round(ms(self.apply, self.steps), 3),
             "publish_ms": round(ms(self.publish, self.steps), 3),

@@ -178,6 +178,36 @@ test("dual-scope Asset Library: project overrides global, importSingleAsset, cop
   }
 });
 
+test("an asset.yaml is read again when it has changed, and only then", () => {
+  const root = mkTempDir("fw-sim-reread-");
+  try {
+    const asset = path.join(root, "lib", "assets", "crate");
+    const manifest = path.join(asset, "asset.yaml");
+    fs.mkdirSync(asset, { recursive: true });
+    fs.writeFileSync(path.join(asset, "crate.obj"), "v 0 0 0\n");
+    const mass = () => listLibraries(undefined, root)[0].assets[0].manifest.mass;
+    assert.equal(mass(), undefined, "no asset.yaml yet");
+    const now = Date.now() / 1000;
+    for (const [text, secondsAgo, expected] of [
+      ["mass: 1\n", 0, 1],
+      ["mass: 2\n", 0, 2], // in the same tick of the clock, and as long as before
+      ["mass: [\n", 40, undefined],
+      ["mass: 3\n", 30, 3],
+      ["mass: 4\n", 20, 4],
+      ["mass: 5\n", 20, 4], // nothing tells that it changed: it was not read
+    ] as const) {
+      fs.writeFileSync(manifest, text);
+      if (secondsAgo) fs.utimesSync(manifest, now, now - secondsAgo);
+      assert.equal(mass(), expected, text);
+      assert.equal(mass(), expected, `${text} again`);
+    }
+    fs.rmSync(manifest);
+    assert.equal(mass(), undefined, "it is gone");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("linkLocalLibrary, installFromArchive, installFromGit, and findMissingLibraries", async () => {
   const root = mkTempDir("fw-sim-install-");
   try {

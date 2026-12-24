@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 import importlib
+import struct
 import time
 from collections.abc import Callable
 from typing import Any
 
 from . import protocol
 
+TIME = struct.Struct("=iI")  # builtin_interfaces/Time as DDS sends it: sec, nanosec
 SPIN_MOST = 64  # callbacks run in one spin_once at most: the physics goes on between
+SERVE_S = 0.1  # how often rclpy's executor has its turn (spin_once)
+SOON_S = 0.001  # an answer is mostly there within this time: `spin` looks for it again and again for so long
 
 
 def msg_class(type_name: str) -> Any:
@@ -52,6 +56,7 @@ class ControlTopics:
     """The /fw_sim/* messages in: who handles each is set by the world server."""
 
     robots = True  # whether the robots have topics of their own here
+    serialize: Callable[[Any], bytes] | None = None  # rclpy's, where publishers take the bytes as they do a message
 
     def __init__(self) -> None:
         self.on_hello: Callable[[str], None] = lambda _text: None
@@ -63,7 +68,7 @@ class RosIO(ControlTopics):
     def __init__(self, node_name: str = "fw_sim_world") -> None:
         super().__init__()
         import rclpy  # pyright: ignore[reportMissingImports]
-        from builtin_interfaces.msg import Time  # pyright: ignore[reportMissingImports]
+        from rclpy.serialization import serialize_message  # pyright: ignore[reportMissingImports]
         from rosgraph_msgs.msg import Clock  # pyright: ignore[reportMissingImports]
         from std_msgs.msg import String  # pyright: ignore[reportMissingImports]
 
@@ -71,8 +76,10 @@ class RosIO(ControlTopics):
         if not rclpy.ok():
             rclpy.init()
         self.node: Any = rclpy.create_node(node_name)
-        self.String, self.Clock, self.Time = String, Clock, Time
-        self._calls = 0  # callbacks run: spin_once stops when a call runs none
+        self.String, self.serialize = String, serialize_message
+        self._clock = serialize_message(Clock())[:4]  # how it is encoded; the rest is its one field, the time
+        self._subs: list[Any] = []
+        self._next_serve = 0.0
 
         def pub(msg: Any, topic: str) -> Any:
             return self.node.create_publisher(msg, topic, topic_qos(topic))
@@ -90,11 +97,9 @@ class RosIO(ControlTopics):
         self._data_qos = data_qos()
 
     def _subscribe(self, msg: Any, topic: str, handler: Callable[[Any], None], qos: Any) -> Any:
-        def call(m: Any) -> None:
-            self._calls += 1
-            handler(m)
-
-        return self.node.create_subscription(msg, topic, call, qos)
+        sub = self.node.create_subscription(msg, topic, handler, qos)
+        self._subs.append(sub)
+        return sub
 
     # -- the robots' topics ----------------------------------------------------------------------
     def publisher(self, type_name: str, topic: str) -> Any:
@@ -111,6 +116,7 @@ class RosIO(ControlTopics):
         self.node.destroy_publisher(pub)
 
     def destroy_subscription(self, sub: Any) -> None:
+        self._subs.remove(sub)
         self.node.destroy_subscription(sub)
 
     # -- the world's own -------------------------------------------------------------------------
@@ -124,19 +130,39 @@ class RosIO(ControlTopics):
         self.step_pub.publish(self.String(data=protocol.encode(msg)))
 
     def publish_clock(self, t_ns: int) -> None:
-        self.clock_pub.publish(self.Clock(clock=self.Time(sec=t_ns // 1_000_000_000, nanosec=t_ns % 1_000_000_000)))
+        self.clock_pub.publish(self._clock + TIME.pack(t_ns // 1_000_000_000, t_ns % 1_000_000_000))
 
     def spin(self, timeout: float) -> None:
         """Wait up to `timeout` seconds for a callback (lockstep: for the boxes' done)."""
-        self.rclpy.spin_once(self.node, timeout_sec=timeout)
+        now = time.monotonic()
+        soon, end = now + min(timeout, SOON_S), now + timeout
+        while not self.spin_once():
+            now = time.monotonic()
+            if now >= soon:
+                if now < end:
+                    self.rclpy.spin_once(self.node, timeout_sec=end - now)
+                return
+            time.sleep(10e-6)
 
-    def spin_once(self) -> None:
-        """Run the callbacks waiting now: rclpy's spin_once runs at most one."""
-        for _ in range(SPIN_MOST):
-            before = self._calls
+    def spin_once(self) -> int:
+        """Run the callbacks waiting now, and say how many. Each subscription is asked for its messages directly, as
+        rclpy's executor does once its wait set says that there are some: it builds that set anew for every call, which
+        takes longer than a step of the physics. What else it does has a turn now and then: the warnings of a QoS that
+        does not match, the node's parameter services, and that the process was told to stop."""
+        ran = 0
+        for sub in list(self._subs):
+            while ran < SPIN_MOST and sub in self._subs:  # a callback may have taken it away
+                with sub.handle:
+                    taken = sub.handle.take_message(sub.msg_type, sub.raw)
+                if taken is None:
+                    break
+                sub.callback(taken[0])
+                ran += 1
+        now = time.monotonic()
+        if now >= self._next_serve:
+            self._next_serve = now + SERVE_S
             self.rclpy.spin_once(self.node, timeout_sec=0)
-            if self._calls == before:
-                break
+        return ran
 
     def node_names(self) -> set[str]:
         """Full names of the nodes now in the ROS graph."""
@@ -163,7 +189,8 @@ class NullRosIO(ControlTopics):
     def spin(self, timeout: float) -> None:
         time.sleep(timeout)
 
-    def spin_once(self) -> None: ...
+    def spin_once(self) -> int:
+        return 0
 
     def node_names(self) -> set[str]:
         return set()

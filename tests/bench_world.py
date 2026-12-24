@@ -99,7 +99,9 @@ def main():
     print(
         f"RTF {mean('rtf'):.3f} (min {slow['rtf']:.3f}, at sim {slow.get('t_ns', 0) / 1e9:.1f} s, tick "
         f"{ts.index(slow) + 1} of {len(ts)})  step {mean('step_ms'):.3f} ms  "
-        f"render {sum(renders) / len(renders) if renders else 0:.2f} ms  ({len(ts)} s sampled)"
+        f"render {sum(renders) / len(renders) if renders else 0:.2f} ms  "
+        f"latest step of a second {mean('late_ms'):.2f} ms late (most {max(t['late_ms'] for t in ts):.2f})  "
+        f"({len(ts)} s sampled)"
     )
 
 

@@ -340,13 +340,13 @@ class Paused(Opened):
     def test_only_what_changed_is_rendered(self):
         _, view = self.open("overview", 64, 48)
         for i in range(5):
-            self.views.tick(view.shown + 10 + i)
+            self.views.tick(view.asked + 10 + i)
         self.assertEqual(self.renders, [])
         self.srv.handle({"cmd": "status"})
         self.assertFalse(view.dirty)
         self.srv.handle({"cmd": "update_object_pose", "name": "wall", "position": [3, 0, 0.5]})
         for i in range(5):
-            self.views.tick(view.shown + 1 + i)
+            self.views.tick(view.asked + 1 + i)
         self.assertEqual(len(self.renders), 1)
 
     def test_a_free_view_follows_the_mouse(self):
@@ -432,10 +432,10 @@ class WaitingInLockstep(Opened):
         self.ros.hello("lockstep")
         _, view = self.open("overview", 64, 48)
         for i in range(20):
-            self.views.tick(view.shown + 1 + i / 10)
+            self.views.tick(view.asked + 1 + i / 10)
         self.assertEqual(self.renders, [])
         self.srv.step()
-        self.views.tick(view.shown + 1)
+        self.views.tick(view.asked + 1)
         self.assertEqual(len(self.renders), 1)
 
 

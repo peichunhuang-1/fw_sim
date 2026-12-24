@@ -1,6 +1,6 @@
 # 感測器教學：LiDAR 掃描模式、Height Scanner 與深度相機預設
 
-本教學說明如何在 `robot.yaml` 設定 `fw_sim` 支援的所有進階 LiDAR 掃描模式（整合自 [OmniPerception](https://github.com/aCodeDog/OmniPerception)）、自遮擋、確定性雜訊與深度相機硬體預設，並涵蓋 Livox 掃描表快取管理與各後端 GPU 加速。
+本教學說明如何在 `robot.yaml` 設定 `fw_sim` 支援的所有進階 LiDAR 掃描模式（整合自 [OmniPerception](https://github.com/aCodeDog/OmniPerception)）、自遮擋、確定性雜訊與深度相機硬體預設，並涵蓋 Livox 掃描表快取管理與各後端由誰計算。
 
 整體世界操作與啟動流程請先參閱 [使用指南（quickstart.md）](./quickstart.md)。
 
@@ -288,23 +288,32 @@ Livox 7 款掃描表合計約 43 MB，**不會**放進 git 或 `.vsix`，而是�
 
 ---
 
-## 5. 各後端支援矩陣與 GPU 加速
+## 5. 各後端支援矩陣與由誰計算
 
 | 功能 | Isaac Sim | Genesis | MuJoCo | Mock |
 |---|---|---|---|---|
-| `grid`（含非對稱 FOV / `scan: true`） | GPU Warp | GPU Warp | GPU Warp（無 GPU/Warp 時退回 CPU `mj_multiRay`） | 支援（全 `inf`） |
-| 7 款 Livox 滾動掃描（零拷貝） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援（推進游標） |
-| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
-| `height_scanner`（`yaw`/`full`/`world`） | GPU Warp | GPU Warp | GPU Warp / CPU | 支援 |
-| `self_occlusion: true / false` | 支援 | GPU Warp 支援 | GPU Warp / CPU 皆支援 | N/A |
+| `grid`（含非對稱 FOV / `scan: true`） | Warp（CPU／GPU） | Warp（CPU／GPU） | CPU `mj_multiRay`；超過 32768 條射線用 GPU Warp | 支援（全 `inf`） |
+| 7 款 Livox 滾動掃描（零拷貝） | Warp（CPU／GPU） | Warp（CPU／GPU） | 同上 | 支援（推進游標） |
+| 旋轉式預設（`hdl64`/`vlp32`/`os128`/`bpearl`） | Warp（CPU／GPU） | Warp（CPU／GPU） | 同上 | 支援 |
+| `height_scanner`（`yaw`/`full`/`world`） | Warp（CPU／GPU） | Warp（CPU／GPU） | 同上 | 支援 |
+| `self_occlusion: true / false` | 支援 | 支援 | 支援 | N/A |
 | LiDAR / Depth 確定性雜訊 | 支援 | 支援 | 支援 | 支援 |
 | Depth `preset: d455 / oak_d` 與測距裁切 | 支援 | 支援 | 支援 | 支援 |
 
-### GPU 加速與實測耗時參考（RTX 5070 Ti，真實 `mid360` 20,000 射線／幀）
+### 由誰算，一次掃描多久
 
-- **MuJoCo CPU (`mj_multiRay`)**：約 `1.80 ms/scan`
-- **MuJoCo GPU Warp (`RayScene`)**：約 `0.084 ms/scan`（**~21× 加速**）
-- **Genesis GPU Warp (`RayScene`)**：約 `0.158 ms/scan`
+- **Isaac、Genesis**：都由 Warp 算。射線數加上會動的三角形數（機器人與能動的物件）少時用 CPU，多時用 CUDA GPU，沒有 GPU 就一律用 CPU。界線在 Genesis 是 16384：不開 CUDA 就省下約 300 MB 顯存和 200 MB 記憶體。Isaac 反正已經在用 CUDA，界線是 1024，只看哪邊快。
+- **MuJoCo**：32768 條以內用它自己的 CPU 光線，在另一條執行緒上算，不佔物理步的時間；超過才交給 GPU 上的 Warp（要有 CUDA GPU 和 `warp-lang`，一載入就多佔約 340 MB 記憶體）。
+
+下表是一台 rover 加 8 個箱子的實測（毫秒／次，桌機 CPU 與 RTX 5070 Ti）。粗體是 MuJoCo 和 Genesis 會用的那一種：
+
+| 掃描 | 射線數 | MuJoCo 自己的光線（CPU） | Warp（CPU） | Warp（GPU） |
+|---|---|---|---|---|
+| `samples: 360` | 360 | **0.015** | **0.056** | 0.084 |
+| `height_scanner`，41 × 41 | 1681 | **1.2**（平行光線要一條一條問） | **0.090** | 0.084 |
+| 16 × 360 | 5760 | **0.089** | **0.26** | 0.087 |
+| `mid360` | 20000 | **0.30** | 0.68 | **0.099** |
+| `hdl64` | 65536 | 0.77 | 2.5 | **0.11** |
 
 > **升級既有的本機 venv 或 Docker 映像以啟用 Warp**：`world/requirements/genesis.txt` 與 `world/requirements/mujoco.txt` 已加入 `warp-lang>=1.4`。若你使用的是舊版已建好的環境，重新執行 **fw sim: Prepare / Pull simulator environment**（或在對應 venv 執行 `pip install "warp-lang>=1.4"`）即可。沒有 `warp-lang` 時，MuJoCo 用自己的 CPU 光線（`mj_multiRay`），Genesis 沒有 LiDAR 資料，log 會說明原因。
 

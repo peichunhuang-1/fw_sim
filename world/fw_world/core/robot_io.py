@@ -9,7 +9,7 @@ from typing import Any
 from .. import protocol, robot_schema
 from ..common import WarnOnceMixin
 from . import ros_msgs
-from .robot_messages import Reading, RobotMessages
+from .robot_messages import Make, Reading, RobotMessages
 from .scene import Instance
 
 
@@ -75,46 +75,53 @@ class Publishers:
 
     def __init__(self, inst: Instance, ros: Any, geo_origin: tuple[float, float, float]) -> None:
         self.inst, self.ros = inst, ros
-        self.messages = RobotMessages(inst, geo_origin)
-        self.sent: dict[str, int] = {}
+        self.messages = RobotMessages(inst, geo_origin, ros.serialize)
+        self.sent: dict[str, int] = {}  # this epoch
+        self.published = 0  # all of them, ever
+        self.unrated: dict[str, int] = {}  # the sensors without a `rate`: how many messages each has at every step
         self._pubs: dict[str, Any] = {}  # by topic
-        self._due: list[tuple[str, str, float | None]] = []  # proprioceptive sensors: (name, topic, rate)
-        self._truth: list[tuple[str, str]] = []  # (link, topic)
+        self._due: list[tuple[float | None, str, Make]] = []  # the proprioceptive sensors, with their rates
+        self._truth: list[tuple[str, Make]] = []
         self.sync()
 
     def sync(self) -> None:
         """Publish what the instance has built now: the same topics keep their publishers."""
         ns, wanted = self.inst.ns, {}
-        self._due, self._truth = [], []
+        self._due, self._truth, self.unrated = [], [], {}
         for name in self.inst.sensors:
             e = self.inst.sensor(name)
             topic = protocol.sensor_topic(ns, name)
             wanted[topic] = robot_schema.sensor_type(e)
-            if e["kind"] in ("camera", "depth"):
+            pictures = e["kind"] in ("camera", "depth")
+            if e.get("rate") is None:
+                self.unrated[name] = 2 if pictures else 1
+            if pictures:
                 wanted[f"{topic}/camera_info"] = "sensor_msgs/msg/CameraInfo"
             elif e["kind"] != "lidar":
-                self._due.append((name, topic, e.get("rate")))
+                self._due.append((e.get("rate"), topic, self.messages.sensor(name)))
         for link in self.inst.truth:
             topic = protocol.truth_topic(ns, link)
             wanted[topic] = "nav_msgs/msg/Odometry"
-            self._truth.append((link, topic))
+            self._truth.append((topic, self.messages.truth(link)))
         for topic in [t for t in self._pubs if t not in wanted]:
             self.ros.destroy_publisher(self._pubs.pop(topic))
         for topic, type_name in wanted.items():
             if topic not in self._pubs:
                 self._pubs[topic] = self.ros.publisher(type_name, topic)
 
-    def publish(self, k: int, dt: float, stamp: Any, robot: Reading) -> None:
-        """The proprioceptive sensors due at step k, and the truth, which is due at every step."""
-        for name, topic, rate in self._due:
-            if protocol.due(rate, k, dt):
-                self.send(topic, self.messages.sensor(name, stamp, robot))
-        for link, topic in self._truth:
-            self.send(topic, self.messages.truth(link, stamp, robot))
+    def publish(self, k: int, dt: float, t_ns: int, robot: Reading) -> None:
+        """The proprioceptive sensors due at step k, and the truth, which is due at every step while somebody listens."""
+        for rate, topic, make in self._due:
+            if rate is None or protocol.due(rate, k, dt):
+                self.send(topic, make(t_ns, robot))
+        for topic, make in self._truth:
+            if self._pubs[topic].get_subscription_count():
+                self.send(topic, make(t_ns, robot))
 
     def send(self, topic: str, m: Any) -> None:
         self._pubs[topic].publish(m)
         self.sent[topic] = self.sent.get(topic, 0) + 1
+        self.published += 1
 
     def send_image(self, name: str, info: Any, image: Any) -> None:
         """A camera's or depth's CameraInfo and Image: a topic each, so each is counted."""

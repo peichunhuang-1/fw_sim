@@ -6,7 +6,8 @@ its entity. Genesis's quaternions are (w, x, y, z), fw_sim's (x, y, z, w).
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any
 
@@ -70,24 +71,44 @@ def _rgb(image: Any) -> np.ndarray:
     return img[:, :, :3].astype(np.uint8)
 
 
-class _Robot:
-    """One robot's entity in the built scene."""
+class _State:
+    """Where all links and dofs of a built scene are at one step. To ask Genesis takes about as long for one robot as
+    for all of them, so each thing is asked for once."""
 
-    def __init__(self, entity: Any) -> None:
-        self.entity = entity
-        self.links = {link.name: int(link.idx_local) for link in entity.links}  # the base first
-        self.dofs = {j.name: int(j.dofs_idx_local[0]) for j in entity.joints if len(j.dofs_idx_local) == 1}
+    def __init__(self, solver: Any) -> None:
+        self._solver = solver
+        self._ask: dict[str, Callable[[], Any]] = {}
         self._read: dict[str, np.ndarray] = {}
 
+    def _asked(self, what: str) -> Callable[[], Any]:
+        """The solver's get_<what>, which answers as its entities' own get_<what> do."""
+        ask = getattr(self._solver, f"get_{what}")
+        return partial(ask, relative=True) if "relative" in inspect.signature(ask).parameters else ask
+
     def read(self, what: str) -> np.ndarray:
-        """The entity's get_<what>() at this step. Each waits for the GPU, so it is read once, for all links or dofs."""
         value = self._read.get(what)
         if value is None:
-            value = self._read[what] = _numpy(getattr(self.entity, f"get_{what}")()).astype(float)
+            if what not in self._ask:
+                self._ask[what] = self._asked(what)
+            value = self._read[what] = _numpy(self._ask[what]()).astype(float)
         return value
 
     def moved(self) -> None:
         self._read.clear()
+
+
+class _Robot:
+    """One robot's entity in the built scene."""
+
+    def __init__(self, entity: Any, state: _State) -> None:
+        self.entity, self._state = entity, state
+        self._first_link, self._first_dof = int(entity.link_start), int(entity.dof_start)
+        self.links = {link.name: int(link.idx_local) for link in entity.links}  # the base first
+        self.dofs = {j.name: int(j.dofs_idx_local[0]) for j in entity.joints if len(j.dofs_idx_local) == 1}
+
+    def read(self, what: str) -> np.ndarray:
+        """What `_State.read` has of this robot: a row for each of its links, or a number for each of its dofs."""
+        return self._state.read(what)[self._first_dof if what.startswith("dofs") else self._first_link :]
 
     def pose(self, link: int) -> tuple[np.ndarray, np.ndarray]:
         return self.read("links_pos")[link], np.array(quat_wxyz_to_xyzw(self.read("links_quat")[link]))
@@ -99,7 +120,8 @@ class GenesisBackend(SceneBackedSimBackend):
     prim_root = "/Genesis"
 
     def __init__(self, *, device: str = "auto", renderer: str = "rasterizer", gs_module: Any | None = None) -> None:
-        """device: auto (a GPU when there is one), cpu, cuda or metal. renderer: rasterizer or raytracer."""
+        """device: cpu, cuda, metal or auto, which is the CPU: it steps one scene two to three times as fast as a GPU,
+        which pays when it steps hundreds of them at once, or particles. renderer: rasterizer or raytracer."""
         super().__init__()
         self._device, self._renderer_name, self._gs = device, renderer, gs_module
         self._scene: Any = None
@@ -107,6 +129,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._objects: dict[str, Any] = {}  # flattened name (flatten_objects) -> its entity
         self._displaced: set[str] = set()  # objects moved since the scene was built: a reset of the scene undoes that
         self._robots: dict[str, _Robot] = {}
+        self._state: _State | None = None
         self._view_cams: dict[tuple[int, int], Any] = {}  # by size
         self._sensor_cams: dict[tuple[str, str], Any] = {}  # by (ns, sensor)
         self._lidars = WarpLidars(self._collision_shapes, self.warn_once)
@@ -127,7 +150,7 @@ class GenesisBackend(SceneBackedSimBackend):
             self._gs = genesis
         gs = self._gs
         if not gs._initialized:
-            gs.init(backend=getattr(gs, "gpu" if self._device == "auto" else self._device), theme="raw")
+            gs.init(backend=getattr(gs, "cpu" if self._device == "auto" else self._device), theme="raw")
         return gs
 
     # -- the scene ---------------------------------------------------------------------------------
@@ -156,7 +179,8 @@ class GenesisBackend(SceneBackedSimBackend):
             if o.get("mass") is not None and not o.get("static", True):
                 self._objects[name].set_mass(float(o["mass"]))
         self._displaced.clear()
-        self._robots = {ns: _Robot(entity) for ns, entity in entities.items()}
+        state = self._state = _State(scene.sim.rigid_solver)
+        self._robots = {ns: _Robot(entity, state) for ns, entity in entities.items()}
         for ns, inst in self.instances.items():
             self._set_gains(self._robots[ns], inst)
         for (ns, name), cam in self._sensor_cams.items():
@@ -254,8 +278,8 @@ class GenesisBackend(SceneBackedSimBackend):
 
     def _moved(self) -> None:
         self._steps += 1
-        for r in self._robots.values():
-            r.moved()
+        if self._state is not None:
+            self._state.moved()
 
     def _has_link(self, ns: str, name: str) -> bool:
         return name in self._robots[ns].links
@@ -318,17 +342,17 @@ class GenesisBackend(SceneBackedSimBackend):
         self._moved()
 
     def shutdown(self) -> None:
-        self._scene = self._ground = None
+        self._scene = self._ground = self._state = None
         self._objects, self._robots, self._view_cams, self._sensor_cams = {}, {}, {}, {}
 
     # -- what it knows -----------------------------------------------------------------------------
     def frame_state(self, ns: str, frame: str | None, acceleration: bool = False) -> km.FrameState:
         r = self._robots[ns]
         link = r.links[frame] if frame else 0
-        state = km.FrameState(*r.pose(link), r.read("links_vel")[link], r.read("links_ang")[link])
+        read = [*r.pose(link), r.read("links_vel")[link], r.read("links_ang")[link]]
         if acceleration:
-            state.a, state.alpha = r.read("links_acc")[link], r.read("links_acc_ang")[link]
-        return state
+            read.append(r.read("links_acc")[link])
+        return km.FrameState(*(x.tolist() for x in read))
 
     def joint_state(self, ns: str, joints: Sequence[str]) -> tuple[list[float], list[float]]:
         r = self._robots[ns]
@@ -347,9 +371,9 @@ class GenesisBackend(SceneBackedSimBackend):
             positions, velocities = self.joint_state(ns, list(r.dofs))
             robots[ns] = RobotState(
                 ns=ns,
-                root_pose=BodyPose(s.p.tolist(), s.q.tolist()),
-                linear_vel=s.v.tolist(),
-                angular_vel=s.w.tolist(),
+                root_pose=BodyPose([*s.p], [*s.q]),
+                linear_vel=[*s.v],
+                angular_vel=[*s.w],
                 joint_positions=dict(zip(r.dofs, positions)),
                 joint_velocities=dict(zip(r.dofs, velocities)),
                 link_poses={n: BodyPose(*(x.tolist() for x in r.pose(link))) for n, link in r.links.items()},

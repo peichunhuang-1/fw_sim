@@ -32,7 +32,7 @@ that touches what they cover:
 |---|---|---|
 | `tests/check_genesis.sh` | the Genesis backend, in the image the extension builds: what every backend does alike (`tests/backend_contract.py`; the unit tests run it for MuJoCo and the mock), and a world end to end (the same test as MuJoCo's) | a change to `world/fw_world/backends/genesis/` or `backends/base.py`, the views, `docker/Dockerfile.genesis` |
 | `tests/check_isaac.sh` | the same contract on Isaac Sim's physics (under a minute) | a change to `world/fw_world/backends/isaac/` or `backends/base.py` |
-| `tests/check_fw_sim.sh <fw checkout> s1…s7` | Isaac Sim with fw's own stage checks (connection, clock, the closed loop, reset, lockstep) | a change to the Isaac world, the protocol, the sensors or the actuators |
+| `tests/check_fw_sim.sh <fw checkout> s1…s7` | Isaac Sim with fw's own stage checks (connection, clock, the closed loop, reset, lockstep); `quiet`: fw reads and commands the same whether or not it is told of the steps without anything for it | a change to the Isaac world, the protocol, the sensors or the actuators |
 | `tests/test_vscode.sh` (`--vsix`: the packaged extension) | the extension in a real VS Code against an Isaac world of its own (fw's `fw-dev-editor` image). On a runner without Isaac, 7 of its 18 tests pass and the world's 11 fail (`no-image`) | a change to the extension |
 | `tests/test_world.sh start` and the `tests/check_*.py` | an Isaac test world and the ROS checks against it (world, actuators, reset, lockstep, add_robot, views, render latency), and `check_session.py`, which uses it at random ([below](#at-random-and-as-a-model)) | the same |
 
@@ -46,7 +46,7 @@ unit tests now.
 | | the World Editor used at random | the launches as a model |
 |---|---|---|
 | with | [Bombadil](https://github.com/antithesishq/bombadil): `npm run test:explore [seconds]` in `extension/` | [TLA+](https://github.com/tlaplus/tlaplus) and its checker TLC: `tests/check_model.sh`, with Java or Docker |
-| looks at | the page itself in a browser, clicked, typed in and dragged some 30 times a second. What must hold whatever is done: `test/ui/editor.properties.ts` for the page, `test/ui/explore.ts` for world.yaml | `tests/model/Launches.tla`, not the code: `core/server.py`, `participants.py` and fw's client as rules, and every order their messages can take (2.7 million states) |
+| looks at | the page itself in a browser, clicked, typed in and dragged some 30 times a second. What must hold whatever is done: `test/ui/editor.properties.ts` for the page, `test/ui/explore.ts` for world.yaml | `tests/model/Launches.tla`, not the code: `core/server.py`, `participants.py` and fw's client as rules, and every order their messages can take (4 million states) |
 | found | undo that took a robot added meanwhile with it; refused edits that were undo steps; an edit of an object just deleted | a box that waits forever: it started as the launch before ended, or during a reset, or was refused for the mode of a launch that had been killed; a launch that began in the middle of an epoch |
 | costs | 50 MB of `node_modules`, and care: half of what it reported at first were faults of the properties | a model to keep in step with the code. It has no time in it: what a timeout does is not looked at |
 | when | the page can do something new: say in the properties what must hold then | first of all, when a rule changes about who takes part, the mode, resets or epochs. The script also leaves each rule out once and expects TLC to find what it is for, so a rule that nothing needs shows |

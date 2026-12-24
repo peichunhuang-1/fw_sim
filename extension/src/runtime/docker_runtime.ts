@@ -100,7 +100,9 @@ abstract class DockerWorldRuntime implements SimulatorRuntime {
     return { available: true, needsPrepare: !imagePresent, running: false, containerState };
   }
 
-  abstract checkPrerequisites(config: WorldConfig): Promise<void>;
+  async checkPrerequisites(_config: WorldConfig): Promise<void> {
+    await this.docker.version();
+  }
 
   abstract start(
     config: WorldConfig,
@@ -214,8 +216,8 @@ export function backendImage(kind: DockerBackendKind, worldDir: string): string 
   return `fw-sim-${kind}:humble-${h.digest("hex").slice(0, 12)}`;
 }
 
-/** MuJoCo (CPU, software rendering) or Genesis (CUDA) in an image built from the extension's Dockerfile, with
- *  ROS 2 Humble in it. The world server's code is mounted from the extension, as for Isaac. */
+/** MuJoCo or Genesis in an image built from the extension's Dockerfile, with ROS 2 Humble in it. The world server's
+ *  code is mounted from the extension, as for Isaac. */
 export class DockerBackendRuntime extends DockerWorldRuntime {
   readonly prepareVerb = "build" as const;
 
@@ -232,13 +234,6 @@ export class DockerBackendRuntime extends DockerWorldRuntime {
 
   image(_config: WorldConfig, worldDir = ""): string {
     return backendImage(this.kind, worldDir);
-  }
-
-  async checkPrerequisites(_config: WorldConfig): Promise<void> {
-    await this.docker.version();
-    if (this.kind === "genesis" && !(await this.docker.hasGpuRuntime())) {
-      throw new Error("docker has no nvidia runtime (Genesis needs CUDA): install the NVIDIA Container Toolkit");
-    }
   }
 
   async prepare(
@@ -267,30 +262,28 @@ export class DockerBackendRuntime extends DockerWorldRuntime {
   ): Promise<RuntimeStartInfo> {
     const image = this.image(config, worldDir);
     const env = rosEnv(config);
-    // MuJoCo works on CPU (OSMesa), but renders ~16x faster with GPU EGL when the host has nvidia-container-toolkit
-    const useGpu = this.kind === "genesis" || (await this.docker.hasGpuRuntime());
-    const extraEnv =
-      this.kind === "mujoco" && useGpu ? { NVIDIA_DRIVER_CAPABILITIES: "all", MUJOCO_GL: "egl" } : undefined;
-    const glNote = this.kind === "mujoco" ? `, ${useGpu ? "GPU EGL" : "CPU OSMesa"}` : "";
+    // both work without a GPU; one draws their pictures about 16 times as fast
+    const gpu = await this.docker.hasGpuRuntime();
     onLog(
-      `starting ${config.containerName} from ${image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ${env.RMW_IMPLEMENTATION}${glNote})`,
+      `starting ${config.containerName} from ${image} (ROS_DOMAIN_ID=${env.ROS_DOMAIN_ID}, ` +
+        `${env.RMW_IMPLEMENTATION}, pictures drawn on the ${gpu ? "GPU" : "CPU"})`,
     );
     const since = new Date().toISOString();
     await this.docker.runWorld(
       config.containerName,
       backendContainerRunArgs(withAssetsRoot(config), image, worldDir, {
-        gpu: useGpu,
+        gpu,
         root: robotsRoot,
         world,
         omniPerceptionDir: ensureHostOmniPerceptionDir(),
-        extraEnv,
+        extraEnv: gpu ? { NVIDIA_DRIVER_CAPABILITIES: "all", ...(this.kind === "mujoco" && { MUJOCO_GL: "egl" }) } : {},
         volumes: this.kind === "genesis" ? { fw_sim_cache_genesis: "/root/.cache" } : {},
       }),
     );
     return {
       detail:
         this.kind === "genesis"
-          ? `${this.label} is starting (first launch compiles GPU kernels: ~1-2 min)…`
+          ? `${this.label} is starting (the first launch compiles its kernels: ~1 min)…`
           : `${this.label} is starting…`,
       bootTimeoutMs: this.kind === "genesis" ? GENESIS_BOOT_TIMEOUT_MS : MUJOCO_BOOT_TIMEOUT_MS,
       logProcess: this.followLogs(config, onLog, since),

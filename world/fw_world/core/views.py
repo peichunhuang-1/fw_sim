@@ -202,9 +202,10 @@ class Views(ABC):
         return {**reply, "camera": self.camera(v.name)} if v.kind == "view" else reply
 
     def close_view(self, name: str, why: str = "closed") -> None:
-        v = self.open.pop(name, None)
-        if v is None:
+        if name not in self.open:
             return
+        self.world.settle()  # a picture may be on its way to it
+        v = self.open.pop(name)
         try:
             v.close()
         except Exception as e:

@@ -18,7 +18,7 @@ import {
 import { notifyAutoPaused, ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
-import { loadWorld, parseWorld } from "../world/io";
+import { loadWorld, parseWorld, writeWorldFile } from "../world/io";
 import {
   arrangeObjects,
   arrayObject,
@@ -235,7 +235,7 @@ export class WorldEditor {
     const step = history.last(way);
     if (!step) return; // another one took it meanwhile
     const [from, to] = way === "undo" ? [step.after, step.before] : [step.before, step.after];
-    if (fs.readFileSync(worldFile, "utf8") === from) fs.writeFileSync(worldFile, to);
+    if (fs.readFileSync(worldFile, "utf8") === from) writeWorldFile(worldFile, to);
     // edited since by hand or from the sidebar: that stays, and only what this step changed is changed back
     else applySceneStateToWorldFile(worldFile, parseWorld(to, worldFile), parseWorld(from, worldFile));
     history.gone(way);

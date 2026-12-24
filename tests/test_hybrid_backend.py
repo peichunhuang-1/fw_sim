@@ -158,7 +158,7 @@ class Contract(backend_contract.BackendContract):
         before = orange()
         self.b.set_command("r1", "wheels", dict.fromkeys(("fl", "fr", "rl", "rr"), 8.0))
         self.run_for(2.0)
-        x = float(self.b.frame_state("r1", None).p[0])
+        x = self.b.frame_state("r1", None).p[0]
         self.assertGreater(x, 0.5)
         np.testing.assert_allclose(orange() - before, [x * 40, 0.0], atol=2.0)  # 40 pixels to a metre
 
