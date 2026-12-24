@@ -1,6 +1,6 @@
 // The extension's pages in a plain browser. A page is its real panel (src/) with the "vscode" stand-in under it, and
 // this server is VS Code's webview channel: what the panel posts goes to the page, what the page says to the panel.
-// Playwright's tests (*.spec.ts) and Bombadil's runs (explore.sh) open the pages here; serve.ts does so by hand.
+// Playwright's tests (*.spec.ts) and Bombadil's runs (explore.ts) open the pages here.
 
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -143,7 +143,8 @@ export class PageServer {
   }
 }
 
-/** A world.yaml in a folder of its own, and the extension's controller on it. `live`: it runs, on the mock backend. */
+/** A world.yaml in a folder of its own, and the extension's controller on it, for the mock backend: the default is Isaac
+ * Sim, and closing that would stop the container of a world the developer has running. `assets`: with tests/fixtures'. */
 export class TestWorld {
   readonly folder = fs.mkdtempSync(path.join(os.tmpdir(), "fw-ui-"));
   readonly file = path.join(this.folder, "world.yaml");
@@ -155,7 +156,8 @@ export class TestWorld {
 
   constructor(yaml: string, assets = false) {
     fs.writeFileSync(this.file, yaml);
-    settings.assetsRoot = path.join(this.folder, "no-global-libraries");
+    const assetsRoot = path.join(this.folder, "no-global-libraries");
+    Object.assign(settings, { backend: "mock", pythonPath: PYTHON, assetsRoot });
     process.env.FW_ASSETS_DIR = path.join(this.folder, "assets");
     fs.cpSync(path.join(REPO, "examples", "rover"), path.join(this.folder, "assets", "robots", "rover"), {
       recursive: true,
@@ -200,15 +202,9 @@ export class TestWorld {
     return fs.readFileSync(this.file, "utf8");
   }
 
-  /** Starts it on the mock backend, with the first of the control and view ports it may use. */
+  /** Starts it, with the first of the control and view ports it may use. */
   async start(port: number): Promise<void> {
-    Object.assign(settings, {
-      backend: "mock",
-      pythonPath: PYTHON,
-      controlPort: port,
-      viewPort: port + 1,
-      startPaused: true,
-    });
+    Object.assign(settings, { controlPort: port, viewPort: port + 1, startPaused: true });
     await this.ctl.start();
   }
 
