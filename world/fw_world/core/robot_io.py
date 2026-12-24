@@ -78,6 +78,7 @@ class Publishers:
         self.messages = RobotMessages(inst, geo_origin, ros.serialize)
         self.sent: dict[str, int] = {}  # this epoch
         self.published = 0  # all of them, ever
+        self.unrated: dict[str, int] = {}  # the sensors without a `rate`: how many messages each has at every step
         self._pubs: dict[str, Any] = {}  # by topic
         self._due: list[tuple[float | None, str, Make]] = []  # the proprioceptive sensors, with their rates
         self._truth: list[tuple[str, Make]] = []
@@ -86,12 +87,15 @@ class Publishers:
     def sync(self) -> None:
         """Publish what the instance has built now: the same topics keep their publishers."""
         ns, wanted = self.inst.ns, {}
-        self._due, self._truth = [], []
+        self._due, self._truth, self.unrated = [], [], {}
         for name in self.inst.sensors:
             e = self.inst.sensor(name)
             topic = protocol.sensor_topic(ns, name)
             wanted[topic] = robot_schema.sensor_type(e)
-            if e["kind"] in ("camera", "depth"):
+            pictures = e["kind"] in ("camera", "depth")
+            if e.get("rate") is None:
+                self.unrated[name] = 2 if pictures else 1
+            if pictures:
                 wanted[f"{topic}/camera_info"] = "sensor_msgs/msg/CameraInfo"
             elif e["kind"] != "lidar":
                 self._due.append((e.get("rate"), topic, self.messages.sensor(name)))

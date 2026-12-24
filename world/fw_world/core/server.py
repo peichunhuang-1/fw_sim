@@ -36,6 +36,7 @@ IDLE_S = 0.002  # between two looks at ROS 2 and the control channel while the w
 WAIT_S = 0.005  # and between two at the control channel while lockstep waits for a message of ROS 2's
 LATE_S = 0.5  # realtime: further behind than this, the world gives the lost time up instead of catching up
 QUIET_NS = 100_000_000  # lockstep: the longest simulated time in which fw hears of no step
+UNRATED_SHARE = 0.33  # lockstep names the sensors without a `rate` that alone cost it this much of the steps
 BURST_S = 0.001  # and the longest in which nothing that comes in is looked at while such steps are taken
 STALE_S = 0.5  # a box whose hello comes this soon after an epoch's end may have read of that one, not of the next
 
@@ -148,6 +149,8 @@ class WorldServer(ABC):
         self.t_ns = 0
         self.quiet = False  # lockstep: fw has not been told of step k, at which there is nothing for it
         self._fw_until = 0.0  # lockstep: until when (simulated ns) it need not be
+        self.unrated: list[str] = []  # lockstep: the sensors without a `rate` for which alone it was told of many steps
+        self._said_unrated: list[str] = []  # the last ones the log named
 
         self.control = ControlServer()
         self.topics: dict[str, RobotTopics] = {}  # by instance
@@ -453,6 +456,7 @@ class WorldServer(ABC):
             "epoch": self.epoch,
             "resetting": self.reset_wait.pending,
             "waiting": self.waiting_for(),
+            "unrated": self.unrated,
             "physics_dt": self.dt,
             "render_dt": self.cfg.render_dt,
             "rtf_target": self.cfg.rtf,
@@ -563,9 +567,14 @@ class WorldServer(ABC):
         if self.mode == "lockstep":
             self.look()
             self.settle()
+            sent = self._published() - before
             # Step 1 never is: ROS 2 has no time at 0, so the periods of fw's boxes count from the first step after it
-            self.quiet = self.k > 1 and self._published() == before
+            self.quiet = self.k > 1 and not sent
             if not self.quiet:
+                if self.t_ns < self._fw_until and sent == sum(
+                    sum(t.pubs.unrated.values()) for t in self.topics.values()
+                ):
+                    self.cost.unrated += 1
                 self.tell()
         else:
             self.tell()
@@ -605,6 +614,19 @@ class WorldServer(ABC):
         while self.quiet and self.t_ns + self.dt_ns <= self._fw_until and time.monotonic() - now < BURST_S:
             self.step()
 
+    def _note_unrated(self) -> None:
+        """Whether lockstep could take many more steps on its own but for sensors without a `rate`, which have data at each.
+        Not so where a box of fw has something to do that often itself: then it has a use for them."""
+        share = self.cost.unrated / max(self.cost.steps, 1)
+        many = share >= UNRATED_SHARE
+        self.unrated = [f"{ns}/{n}" for ns, t in self.topics.items() for n in t.pubs.unrated] if many else []
+        if self.unrated and self.unrated != self._said_unrated:
+            self._said_unrated = self.unrated
+            self.log(
+                f"lockstep waits for fw at every step for the data of {', '.join(self.unrated)}: with a `rate` in "
+                f"robot.yaml the world could take up to {share:.0%} of the steps on its own"
+            )
+
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""
         start, k0 = self._window
@@ -613,6 +635,7 @@ class WorldServer(ABC):
             return
         self._window = (now, self.k)
         self.rtf = round((self.k - k0) * self.dt / window_s, 3)
+        self._note_unrated()
         self.timings = self.cost.means(window_s)
         self.cost.reset()
         if self.mode == "realtime" and not self.paused:
@@ -625,6 +648,7 @@ class WorldServer(ABC):
                 "rtf": self.rtf,
                 "paused": self.paused,
                 "waiting": self.waiting_for(),
+                "unrated": self.unrated,
                 "late_ms": self.timings["late_ms"],
                 "step_ms": self.timings["step_ms"],
                 "render_ms": self.timings["render_ms"],

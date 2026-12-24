@@ -418,13 +418,14 @@ class QuietSteps(unittest.TestCase):
     """Lockstep passes the steps at which there is nothing for fw: no data, and no box with something to do. The joints
     are due at every fifth step of 10 ms."""
 
-    def world(self, truth: str = "[]", rate: int = 20) -> None:
+    def world(self, truth: str = "[]", rate: int = 20, more: str = "") -> None:
+        """`more`: a sensor beside the joints."""
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         wheels = "joints: [fl, fr, rl, rr]"
         path = harness.robot(
             folder.name,
-            f"  joints: {{ kind: joint_state, {wheels}, rate: {rate} }}",
+            f"  joints: {{ kind: joint_state, {wheels}, rate: {rate} }}\n{more}",
             f"wheels: {{ kind: joint_velocity, {wheels} }}",
             truth,
         )
@@ -504,6 +505,45 @@ class QuietSteps(unittest.TestCase):
         self.ros.publishers["/r1/truth/base_link"].matched = 0
         self.assertEqual(self.told(11, lambda _t: {"next_ns": None}), [3, 5, 10])
         self.assertEqual(self.ros.msgs("/fw_sim/step")[-1]["sent"], {"/r1/joints": 2, "/r1/truth/base_link": 3})
+
+    def test_it_names_the_sensors_without_a_rate_when_they_alone_keep_it_from_quiet_steps(self):
+        imu, camera = (
+            "imu: { kind: imu, frame: base_link",
+            "front: { kind: camera, frame: cam_link, width: 8, height: 6",
+        )
+        for what, sensor, joints_hz, period_ms, unrated in (
+            ("the box needs one step in five", imu, 20, 50, ["r1/imu"]),
+            ("a picture is two messages", camera, 20, 50, ["r1/front"]),
+            ("the box needs every step itself", imu, 20, 10, []),
+            ("the box needs every other step", imu, 20, 20, ["r1/imu"]),
+            ("the joints leave one step in four: little to gain", imu, 75, 50, []),
+            ("the joints have data at every step too", imu, 100, 50, []),
+            ("it has a rate", f"{imu}, rate: 20", 20, 50, []),
+        ):
+            with self.subTest(what):
+                self.world(rate=joints_hz, more=f"  {sensor} }}")
+                period = period_ms * 1_000_000
+                for until in (20, 40):
+                    self.told(until, lambda t, period=period: {"next_ns": (t // period + 1) * period})
+                    self.a_second_later()
+                    tick = [e for e in self.srv.events if e["event"] == "tick"][-1]
+                    self.assertEqual((tick["unrated"], self.srv.cmd_status({})["unrated"]), (unrated, unrated))
+                said = [line for line in self.srv.logs() if line.startswith("lockstep waits for fw at every step for")]
+                self.assertEqual(
+                    [f"the data of {', '.join(unrated)}: " in line for line in said], [True] * len(unrated)
+                )
+        self.world(more=f"  {imu} }}")
+        self.told(20, lambda _t: {"next_ns": None})
+        self.a_second_later()
+        self.srv.switch_mode("realtime", "a test")
+        self.srv.step()
+        self.a_second_later()
+        self.assertEqual(self.srv.unrated, [], "realtime waits for nobody")
+
+    def a_second_later(self) -> None:
+        now = time.monotonic()
+        self.srv._window = (now - 1.0, self.srv.k)
+        self.srv._measure(now)
 
     def test_a_box_that_comes_finds_the_world_standing_at_the_last_step_it_told_of(self):
         self.world()

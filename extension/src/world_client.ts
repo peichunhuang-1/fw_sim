@@ -64,6 +64,7 @@ export interface WorldStatus extends Participants {
   rtf_target: number;
   rtf: number;
   late_ms?: number; // realtime: how long after its time the latest step of the last second began
+  unrated?: string[]; // lockstep: the sensors without a rate (r1/encoders) that alone made it wait for fw at many steps
   step_ms?: number;
   render_ms?: number;
   renders_per_s?: number;
@@ -123,6 +124,12 @@ export function lateText(status: WorldStatus | undefined): string {
   return `the latest step of the last second began ${status.late_ms.toFixed(1)} ms late`;
 }
 
+/** What keeps lockstep from taking the steps on its own at which fw has nothing to do. "" when nothing does. */
+export function unratedText(status: WorldStatus | undefined): string {
+  if (!status?.unrated?.length) return "";
+  return `lockstep waits for fw at every step for ${status.unrated.join(", ")}: no rate in robot.yaml`;
+}
+
 export type WorldEvent =
   | { event: "log"; level: string; text: string }
   | { event: "world"; world: Record<string, unknown>; instances: InstanceSummary[] }
@@ -135,6 +142,7 @@ export type WorldEvent =
       paused: boolean;
       waiting?: string[];
       late_ms?: number;
+      unrated?: string[];
       views?: Record<string, ViewFrameStats>;
     }
   | { event: "mode"; mode: string }

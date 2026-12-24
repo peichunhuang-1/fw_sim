@@ -574,11 +574,12 @@ export class WorldController extends EventEmitter {
           paused: e.paused,
           waiting: e.waiting,
           late_ms: e.late_ms,
+          unrated: e.unrated,
         },
       });
     }
     if (e.event === "mode" && this.state.status) {
-      this.set({ status: { ...this.state.status, mode: e.mode, waiting: undefined } });
+      this.set({ status: { ...this.state.status, mode: e.mode, waiting: undefined, unrated: undefined } });
     }
   }
 

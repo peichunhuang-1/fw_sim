@@ -16,7 +16,7 @@ import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
 import { type World } from "../src/shared/types";
-import { lateText, missingText, waitingText } from "../src/world_client";
+import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
 import { worldKey } from "../src/world/wire";
@@ -614,13 +614,19 @@ test("lockstep that stands still says what it waits for, and a box that ended is
     assert.equal(waitingText(ctl.state.status), "waiting for drive (it has ended), io (no hello yet)");
     await got({ ...tick, paused: true, waiting: [] });
     assert.equal(waitingText(ctl.state.status), "");
-    await got({ ...tick, waiting: ["an fw launch"] });
+    await got({ ...tick, waiting: ["an fw launch"], unrated: ["r1/encoders", "r2/imu"] });
+    assert.equal(
+      unratedText(ctl.state.status),
+      "lockstep waits for fw at every step for r1/encoders, r2/imu: no rate in robot.yaml",
+    );
     await got({ event: "mode", mode: "realtime" });
     assert.equal(ctl.state.status?.mode, "realtime");
-    assert.equal(waitingText(ctl.state.status), "");
+    assert.deepEqual([waitingText(ctl.state.status), unratedText(ctl.state.status)], ["", ""]);
     await got(tick); // a world from before: it does not say
-    assert.equal(waitingText(ctl.state.status), "");
-    assert.equal(lateText(ctl.state.status), "");
+    assert.deepEqual(
+      [waitingText, unratedText, lateText].map((text) => text(ctl.state.status)),
+      ["", "", ""],
+    );
     await got({ ...tick, late_ms: 0.43 });
     assert.equal(lateText(ctl.state.status), "the latest step of the last second began 0.4 ms late");
     await got({ ...tick, late_ms: 0.43, paused: true });

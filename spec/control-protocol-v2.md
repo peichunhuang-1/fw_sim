@@ -51,6 +51,7 @@ A view that nobody has been connected to for 20 s is closed.
 |---|---|
 | `mode`, `name`, `paused`, `k`, `t_ns`, `epoch`, `resetting` | the mode it runs in now; the step, simulated time and epoch it is at |
 | `waiting` | what lockstep stands still for, in words; empty while it runs |
+| `unrated` | the sensors without a `rate` (`r1/encoders`) for whose data alone lockstep waited for fw at a third of the last second's steps or more; empty when fw had something else to do at them |
 | `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
 | `late_ms` | realtime: how long after its time the latest step of the last second began, which a controller hears as jitter |
 | `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render. On MuJoCo the scans and renders of a realtime world run on a thread of their own, beside the steps |
@@ -68,5 +69,5 @@ A view that nobody has been connected to for 20 s is closed.
 | `participants` | `launches`, `refused` | a fw box comes, goes or is refused |
 | `mode` | `mode` | it takes the mode of a launch, or goes back to its own |
 | `reset`, `start` | `epoch` | a reset begins; the new epoch starts |
-| `tick` | `k`, `t_ns`, `rtf`, `paused`, `waiting`, `late_ms`, `step_ms`, `render_ms`, `views` | once a second. `views`: for each open view `fps`, `sim_hz`, `render_ms`, `encode_ms`, `kib`, `dropped` |
+| `tick` | `k`, `t_ns`, `rtf`, `paused`, `waiting`, `unrated`, `late_ms`, `step_ms`, `render_ms`, `views` | once a second. `views`: for each open view `fps`, `sim_hz`, `render_ms`, `encode_ms`, `kib`, `dropped` |
 | `view` | `name`, `open: false`, `why` | a view closed |

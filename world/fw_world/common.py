@@ -76,6 +76,7 @@ class StepMetrics:
     """Wall time (s) the world spent, and on how many of what, since the last reset."""
 
     steps: int = 0
+    unrated: int = 0  # those fw was told of for no more than sensors without a `rate`, in lockstep
     late: float = 0.0  # how long after its time the latest of them began, in realtime
     apply: float = 0.0  # giving the simulator the commands
     step: float = 0.0  # its physics
