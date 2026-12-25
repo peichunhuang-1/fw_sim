@@ -95,3 +95,4 @@ Isaac、MuJoCo、Mock 各一個世界跑 180 分鐘，輪流穩定行駛（訂�
   - **NVIDIA 驅動 620.73.04**：`vkQueueSubmit` 每次多記一筆 GPU 忙碌時間，從不清掉。不含 Isaac 的 Vulkan 程式也能重現，每次提交約 20 bytes；純 Isaac 每張圖約 0.4 KiB。設 `__GL_4718a5=0` 後為 0。這個變數沒有官方文件，出自[論壇 371770](https://forums.developer.nvidia.com/t/371770)。
   - **`omni.physx` 110.3.2**：預設把每一步的計時記進一份清單，沒有人清，每步 48 bytes，每秒 500 步就是每分鐘 1.4 MiB。用 `get_physx_benchmarks_interface().enable_profile(False)` 關掉；模擬不需要這份紀錄，Isaac Sim 的維護者對它造成的當機也建議這樣關（[IsaacSim#954](https://github.com/isaac-sim/IsaacSim/issues/954)）。
   - 有視角、訂閱所有感測器的世界：原本每分鐘 3.7 MiB，關掉驅動的紀錄後 2.4 MiB。兩個都關，開好 5 分鐘之後的 48 分鐘總共多 2 MiB。
+  - 顯示記憶體不漏：第一輪隨機編輯時從 2.8 GB 升到 3.3 GB，之後一個多小時在 3.2～3.5 GB 之間。
