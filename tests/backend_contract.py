@@ -260,7 +260,7 @@ def make_backend(name: str):
         isaac_app()
         from fw_world.backends.isaac.physics import IsaacPhysics
 
-        return IsaacPhysics()
+        return IsaacPhysics(os.environ.get("FW_SIM_PHYSICS_DEVICE", "cpu"))
     package = importlib.import_module(f"fw_world.backends.{name}")
     return getattr(package, {"mock": "MockBackend", "mujoco": "MuJoCoBackend", "genesis": "GenesisBackend"}[name])()
 

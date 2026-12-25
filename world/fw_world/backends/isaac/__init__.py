@@ -37,8 +37,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--physics-device",
         choices=["cpu", "gpu"],
         default="cpu",
-        help="cpu (default): the whole PhysX scene on the CPU (a robot or two step ~6x faster); gpu: GPU dynamics and "
-        "broadphase, for many robots (tests/bench_physics.sh)",
+        help="cpu (default): the whole PhysX scene on the CPU (one robot steps ~12x faster, 16 ~2x); gpu: GPU dynamics "
+        "and broadphase, for many robots (tests/bench_physics.sh). There, adding a robot puts all back where it was placed",
     )
     p.add_argument(
         "--cpu-threads",

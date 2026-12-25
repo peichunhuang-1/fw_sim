@@ -174,6 +174,10 @@ class IsaacPhysics(PhysicsEngine):
         inst = self.new_instance(robot_yaml, ns, position, yaw)
         self._place(inst)
         self._changed()
+        if self.device == "gpu":  # else PhysX fails at the next step, for good
+            self.incomplete = [f"{inst.ns}: on the GPU PhysX takes a robot only as it loads"]
+            self._load_again()
+            self._attach_fabric()
         return inst.summary()
 
     def remove_instance(self, ns: str) -> None:

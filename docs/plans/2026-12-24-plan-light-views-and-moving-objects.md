@@ -81,6 +81,7 @@
 - [x] Isaac 的物理每步漏 48 bytes：`omni.physx` 預設把每一步的計時記下來，一直不清。用 `enable_profile(False)` 關掉（見下）。升級 Isaac 時再量一次。
 - [x] Isaac：世界暫停時放東西或拿掉東西，畫面裡動過的東西會跳回放置的位置，直到下一步。
 - [x] Isaac：`physics_dt` 不是整數分之一秒時，每一步走得比它長（0.016667 秒走成 0.016949 秒），模擬比 `/clock` 快 1.7 %。
+- [x] Isaac 用 GPU 算物理（`--physics-device gpu`）時，加一台機器人，從下一步起所有機器人的位置都是亂數。PhysX 在 GPU 上只有載入時能收機器人，所以改成重新載入，所有東西回到放置的位置。契約測試可以用 GPU 跑了：`FW_SIM_PHYSICS_DEVICE=gpu tests/check_isaac.sh`。
 - [ ] 本機每分鐘有上千條短連線時，開視角偶爾回答 `no free port`：系統把視角的 port 配給了那些連線，要等 60 秒。extension 只用一條連線，不會自己造成；改用 32768 以下的 port 就能避開。
 
 沒測過：macOS、Remote-SSH。
