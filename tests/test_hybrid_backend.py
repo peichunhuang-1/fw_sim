@@ -180,6 +180,9 @@ class Moving(backend_contract.MovingContract):
     name = "mujoco+mock"
     make = staticmethod(make)
 
+    def whole_mass(self, name):
+        return backend_contract.WHOLE_MASS["mujoco"](self.b.physics, name)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { checkRobot } from "../src/robot_yaml";
+import { assemble } from "../src/shared/assembly";
 import { RobotError, WorldError } from "../src/shared/errors";
 import { type WorldIR } from "../src/shared/types";
 import { checkWorld } from "../src/world/schema";
@@ -179,6 +180,7 @@ const joint = some(
   {
     ...{ type: mostly("hinge", "slide"), axis: mostly([0, 0, 1], [0, 1, 0]), at: mostly([-0.5, 0, 0]) },
     ...{ range: mostly([0, 90], [-0.4, 0]), start: mostly(0, 45), damping: mostly(0, 2.5) },
+    ...{ friction: mostly(0, 1.5), stiffness: mostly(0, 20), rest: mostly(-10, 0.1) },
   },
   ["type"],
 );
@@ -248,4 +250,58 @@ def judge(doc):
     ];
   };
   sameVerdict(sent, sent.map(settings), kept.map(settings), "the world");
+});
+
+const real = (min: number, max: number) => fc.integer({ min: min * 100, max: max * 100 }).map((v) => v / 100);
+const vec3 = (min: number, max: number) => fc.tuple(real(min, max), real(min, max), real(min, max));
+const pose = {
+  yaw: real(-180, 180),
+  rotation: vec3(-180, 180),
+  scale: vec3(0.5, 2),
+  joint: fc
+    .record({
+      type: fc.constantFrom("hinge", "slide"),
+      axis: vec3(0.1, 1),
+      at: vec3(-1, 1),
+      range: fc.constantFrom([-90, 90], [10, 90], [-0.4, -0.1]),
+    })
+    .chain((j) => fc.option(fc.double({ min: 0, max: 1, noNaN: true })).map((k) => started(j, k))),
+};
+const started = <T extends { range: readonly number[] }>(j: T, k: number | null) =>
+  k === null ? j : { ...j, start: j.range[0] + k * (j.range[1] - j.range[0]) };
+const { tree } = fc.letrec<{ tree: unknown }>((tie) => ({
+  tree: fc
+    .tuple(
+      fc.oneof(
+        { depthSize: "small", withCrossShrink: true },
+        fc.record({ box: vec3(0.1, 2) }),
+        fc.record({ cylinder: fc.record({ radius: real(0.1, 1), height: real(0.1, 1) }) }),
+        fc.record({ group: fc.dictionary(fc.constantFrom("a", "b", "c"), tie("tree"), { minKeys: 1, maxKeys: 3 }) }),
+      ),
+      fc.record({ position: vec3(-3, 3), ...pose }, { requiredKeys: ["position"] }),
+    )
+    .map(([what, where]) => ({ ...what, ...where })),
+}));
+
+test("random groups: the World Editor draws each part where the world puts it, its joints at their start", async () => {
+  const docs = (await documents(tree)).slice(0, 1000);
+  const checked = docs.map((o) => checkWorld({ fw_world: 2, objects: { o } }, "w").objects.o);
+  assert.ok(checked.filter((o) => assemble("o", o, () => [1, 1, 1]).joints.length > 1).length > 100);
+  const there = inPython<Record<string, { position: number[]; quat: number[] }>>(
+    `from fw_world.core.bodies import flatten_objects
+from fw_world.world_schema import object_spec
+def judge(o):
+    return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects({"o": object_spec("o", o)})}`,
+    checked,
+  );
+  checked.forEach((o, i) => {
+    const { parts } = assemble("o", o, () => [1, 1, 1]);
+    assert.deepEqual(parts.map((p) => p.name).sort(), Object.keys(there[i]).sort());
+    for (const { name, pose: here } of parts) {
+      const { position, quat } = there[i][name];
+      const off = Math.hypot(...here.p.map((v, k) => v - position[k]));
+      const turned = 1 - Math.abs(here.q.reduce((sum, v, k) => sum + v * quat[k], 0));
+      assert.ok(off < 1e-6 && turned < 1e-9, `${name} of ${JSON.stringify(docs[i])}: ${off} m, ${turned}`);
+    }
+  });
 });

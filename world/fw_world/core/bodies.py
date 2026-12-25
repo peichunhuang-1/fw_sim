@@ -54,7 +54,10 @@ class Joint:
     at: np.ndarray
     range: tuple[float, float] | None
     start: float
-    damping: float
+    damping: float = DAMPING
+    friction: float = 0.0  # N m or N
+    stiffness: float = 0.0  # N m/rad or N/m: a spring, which pulls it to `rest`
+    rest: float = 0.0
 
     @classmethod
     def read(cls, spec: dict[str, Any], scale: np.ndarray) -> Joint:
@@ -70,6 +73,9 @@ class Joint:
             range=limits,
             start=spec["start"] * unit if "start" in spec else nearest,
             damping=spec.get("damping", DAMPING),
+            friction=spec.get("friction", 0.0),
+            stiffness=spec.get("stiffness", 0.0),
+            rest=spec["rest"] * unit if "rest" in spec else nearest,
         )
 
     def motion(self, value: float) -> Pose:

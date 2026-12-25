@@ -104,13 +104,17 @@ objects:
 | `range` | `[lowest, highest]`; a hinge's within -180 and 180 | no end |
 | `start` | where it is at the start and after a reset | 0, or the end of the range next to it |
 | `damping` | N m s/rad or N s/m: how soon it comes to rest | 1 |
+| `friction` | N m or N: it takes more than this to move it, and it stays where it is left | 0 |
+| `stiffness` | N m/rad or N/m: a spring that pulls it to `rest` | 0 |
+| `rest` | where the spring pulls it (degrees or m). Beyond the range, it presses against its end | 0, or the end of the range next to it |
 
 - In a group that moves, what has a joint hangs on the group; anywhere else it hangs on the world.
 - The parts of a group with a joint in it do not collide with one another: only `range` stops a door.
   With anything else they do: a door in a wall of another object needs a gap, half its thickness and more on the
   hinge's side, or it is pushed back as it turns. Or put the wall into the door's group.
 - A model file keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on MuJoCo
-  and Genesis. With `static: true` its base is fixed. On Isaac Sim such a model cannot be a part of a group that moves.
+  and Genesis. With `static: true` its base is fixed.
+  Such a model may also be a part of a group that moves: its base is then fixed on the group.
 - A paused world opens a door on `set_object_joint` (control-protocol-v2.md).
 - The mock computes no forces: there things move only when told to (`update_object_pose`, `set_object_joint`).
 

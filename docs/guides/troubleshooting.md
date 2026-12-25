@@ -38,7 +38,8 @@
 |---|---|
 | 門轉一點就被彈回來 | 門擦到群組外的牆。留一道比門厚一半還寬的縫，或把牆也放進門的群組。 |
 | `static is not for an object with a joint` | 有 `joint` 的物件本來就會動，把 `static` 拿掉。 |
-| Isaac：`… has bodies of its own` | 自帶關節的模型不能放進會動的群組：把它移出來，或拿掉群組的 `static: false`。 |
+| `rest … needs stiffness` | `rest` 是彈簧拉回去的位置，要和 `stiffness` 一起寫。 |
+| Isaac：有 `friction` 的蓋子或掀窗慢慢往下滑 | 被自己的重量拉著時，PhysX 每秒會滑約 1 度。直立門軸的門不受影響。要停住就把 `range` 縮到那裡，或加 `stiffness`。 |
 
 ## 從外部檢查世界
 

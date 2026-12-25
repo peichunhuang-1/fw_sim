@@ -14,6 +14,8 @@ from .asset_cache import prepare_mujoco_asset
 from .bodies import HERE, Body, rgba_from_spec
 
 PLANE_THICKNESS = 0.01  # m: a `plane` that moves is a box this thin
+# How hard a joint's friction holds what it can hold: with MuJoCo's own 0.9 a door on a slope creeps by degrees a second
+FRICTION_IMPEDANCE = (0.999, 0.999, 0.001, 0.5, 2.0)
 UNCOLORED = (0.5, 0.5, 0.5, 1.0)  # MJCF's colour of a geom whose file gives it none
 
 
@@ -98,7 +100,10 @@ def mechanism_model(mj: Any, root: Body, warn: Callable[[str], None]) -> Any:
             j = b.joint
             kind = mj.mjtJoint.mjJNT_HINGE if j.kind == "hinge" else mj.mjtJoint.mjJNT_SLIDE
             joint = body.add_joint(name=b.name, type=kind, axis=j.axis, pos=j.at)
-            joint.damping = np.eye(1, np.size(joint.damping))[0] * j.damping  # newer MuJoCos take a polynomial
+            for key in ("damping", "stiffness"):  # newer MuJoCos take a polynomial
+                setattr(joint, key, np.eye(1, np.size(getattr(joint, key)))[0] * getattr(j, key))
+            joint.frictionloss, joint.solimp_friction = j.friction, FRICTION_IMPEDANCE
+            joint.springref = j.rest
             joint.limited = mj.mjtLimited.mjLIMITED_FALSE
             if j.range is not None:
                 joint.limited, joint.range = mj.mjtLimited.mjLIMITED_TRUE, j.range

@@ -55,12 +55,13 @@ _SHAPES = {
 }
 
 
-JOINT_KEYS = ("type", "axis", "at", "range", "start", "damping")
+JOINT_KEYS = ("type", "axis", "at", "range", "start", "damping", "friction", "stiffness", "rest")
 
 
 def joint_spec(where: str, j: Any) -> dict[str, Any]:
     """How an object moves (core/bodies.py): a hinge (degrees) or a slide (m) along `axis` through `at`, in the object's
-    own frame; its `range`, where it `start`s and its `damping` (N m s/rad or N s/m)."""
+    own frame; its `range`, where it `start`s, its `damping` (N m s/rad or N s/m) and `friction` (N m or N), and a spring of
+    `stiffness` (N m/rad or N/m) that pulls it to `rest`."""
     if not isinstance(j, dict) or j.get("type") not in ("hinge", "slide"):
         raise ValueError(f"{where} must be a map with type: hinge or slide")
     for k in j:
@@ -85,10 +86,17 @@ def joint_spec(where: str, j: Any) -> dict[str, Any]:
         if not _number(j["start"]) or not lowest <= j["start"] <= highest:
             raise ValueError(f"{where}.start must be a number within its range, got {j['start']!r}")
         out["start"] = float(j["start"])
-    if "damping" in j:
-        if not _number(j["damping"]) or j["damping"] < 0:
-            raise ValueError(f"{where}.damping must be at least 0, got {j['damping']!r}")
-        out["damping"] = float(j["damping"])
+    for k in ("damping", "friction", "stiffness"):
+        if k in j:
+            if not _number(j[k]) or j[k] < 0:
+                raise ValueError(f"{where}.{k} must be at least 0, got {j[k]!r}")
+            out[k] = float(j[k])
+    if "rest" in j:
+        if not _number(j["rest"]):
+            raise ValueError(f"{where}.rest must be a number, got {j['rest']!r}")
+        if not out.get("stiffness"):
+            raise ValueError(f"{where}.rest is where a spring pulls it: it needs stiffness")
+        out["rest"] = float(j["rest"])
     return out
 
 

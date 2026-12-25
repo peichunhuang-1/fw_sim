@@ -60,7 +60,7 @@ const OBJECT_KEYS = [
   "joint",
   "on",
 ];
-const JOINT_KEYS = ["type", "axis", "at", "range", "start", "damping"];
+const JOINT_KEYS = ["type", "axis", "at", "range", "start", "damping", "friction", "stiffness", "rest"];
 
 const worldErr = (msg: string) => new WorldError(msg);
 const vec = (v: unknown, where: string, positive = false): Vec3 => parseVec3(v, where, worldErr, positive);
@@ -158,11 +158,16 @@ function checkJoint(j: unknown, where: string): WorldJoint {
     }
     out.start = j.start;
   }
-  if (j.damping !== undefined) {
-    if (!isFiniteNumber(j.damping) || j.damping < 0) {
-      throw new WorldError(`${where}.damping must be at least 0, got ${formatValue(j.damping)}`);
-    }
-    out.damping = j.damping;
+  for (const k of ["damping", "friction", "stiffness"] as const) {
+    const v = j[k];
+    if (v === undefined) continue;
+    if (!isFiniteNumber(v) || v < 0) throw new WorldError(`${where}.${k} must be at least 0, got ${formatValue(v)}`);
+    out[k] = v;
+  }
+  if (j.rest !== undefined) {
+    if (!isFiniteNumber(j.rest)) throw new WorldError(`${where}.rest must be a number, got ${formatValue(j.rest)}`);
+    if (!out.stiffness) throw new WorldError(`${where}.rest is where a spring pulls it: it needs stiffness`);
+    out.rest = j.rest;
   }
   return out;
 }

@@ -130,9 +130,10 @@ def Xform "flap"
         }
     }
     def Xform "lid" (
-        prepend apiSchemas = ["PhysicsRigidBodyAPI"]
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsMassAPI"]
     )
     {
+        float physics:mass = 1
         double3 xformOp:translate = (0.2, 0, 0.9)
         uniform token[] xformOpOrder = ["xformOp:translate"]
         def Cube "shape" (
@@ -269,6 +270,17 @@ MASS = {  # the mass an object has in the engine
     "mujoco": lambda b, name: float(b._model.body_mass[b._parts[name][0]]),
     "genesis": lambda b, name: float(b._parts[name][0].entity.get_mass()),
     "isaac": lambda b, name: float(b._bodies.get_masses()[b._body_paths.index(b._object_path(name))]),
+}
+WHOLE_MASS = {  # that of an object with all that hangs on it, by the name of a part of its own body
+    "mujoco": lambda b, name: float(b._model.body_subtreemass[b._parts[name][0]]),
+    "genesis": MASS["genesis"],
+    "isaac": lambda b, name: float(
+        sum(
+            mass
+            for path, mass in zip(b._body_paths, b._bodies.get_masses())
+            if path.startswith(b._object_path(name.split("/")[0]) + "/")
+        )
+    ),
 }
 
 
@@ -639,16 +651,29 @@ class MovingContract(unittest.TestCase):
         cls.b = cls.make()
         models = tempfile.TemporaryDirectory()
         cls.addClassCleanup(models.cleanup)
-        cls.flaps = {}
+        cls.flaps, cls.carts = {}, {}  # the model with a joint of its own: alone, and as a part of what moves
         for i, path in enumerate(write_flap(models.name)[cls.b.capabilities().asset_model_key]):
             kind = path.rsplit(".", 1)[-1]
             cls.flaps[f"fixed_{kind}"] = {"file": path, "position": [-6.0, 3.0 * i, 0.5], "yaw": 90}
-            cls.flaps[f"loose_{kind}"] = {"file": path, "position": [-9.0, 3.0 * i, 0.5], "static": False}
+            cls.flaps[f"loose_{kind}"] = {**cls.flaps[f"fixed_{kind}"], "position": [-9.0, 3.0 * i, 0.5], "yaw": 0}
+            cls.flaps[f"loose_{kind}"].update(static=False, mass=5.0)
+            flap, bed = {"file": path, "position": [0.0, 0.0, 0.1]}, {"box": [1.0, 1.0, 0.2], "mass": 20.0}
+            cls.carts[f"trolley_{kind}"] = {
+                "position": [-12.0, 3.0 * i, 0.5],
+                "static": False,
+                "mass": 30.0,
+                "group": {"bed": bed, "flap": flap},
+            }
+            cls.carts[f"turntable_{kind}"] = {
+                "position": [-15.0, 3.0 * i, 0.5],
+                "joint": {"type": "hinge", "range": [-180, 180]},
+                "group": {"bed": bed, "flap": flap},
+            }
         robots = {
             "r1": {"robot_yaml": ROVER, "position": [0.0, 0.0, 0.001]},
             "r2": {"robot_yaml": ROVER, "position": [-3.0, 0.0, 0.001], "yaw": 90},
         }
-        cls.b.startup(world(name="moving", objects={**MOVING, **cls.flaps}, robots=robots))
+        cls.b.startup(world(name="moving", objects={**MOVING, **cls.flaps, **cls.carts}, robots=robots))
         cls.addClassCleanup(cls.b.shutdown)
 
     def setUp(self):
@@ -665,6 +690,9 @@ class MovingContract(unittest.TestCase):
     def joint(self, name: str) -> float:
         """Degrees or metres."""
         return self.b.object_joints()[name].describe()["position"]
+
+    def whole_mass(self, name: str) -> float:
+        return WHOLE_MASS[self.name](self.b, name)
 
     def where(self, name: str) -> list[float]:
         return self.b.export_state(0).objects[name].position
@@ -690,7 +718,7 @@ class MovingContract(unittest.TestCase):
         starts = [own[name]["position"] for name in ("door/leaf", "hatch", "lift", "cart/drawer")]
         np.testing.assert_allclose(starts, [0.0, 0.0, 0.4, 0.0], atol=1e-2)
         np.testing.assert_allclose(self.where("lift"), [0.0, 7.0, 1.4], atol=1e-3)
-        for name in self.flaps:
+        for name in (*self.flaps, *(f"{cart}/flap" for cart in self.carts)):
             hinge = said[f"{name}/lid_hinge"]
             self.assertEqual((hinge["type"], [round(x) for x in hinge["range"]]), ("hinge", [0, 90]))
 
@@ -804,7 +832,7 @@ class MovingContract(unittest.TestCase):
             with self.subTest(name):
                 self.b.reset()
                 x, y, z = spec["position"]
-                hinge = [0.0, 0.2] if "yaw" in spec else [0.2, 0.0]
+                hinge = [0.0, 0.2] if spec["yaw"] else [0.2, 0.0]
                 np.testing.assert_allclose(self.where(name), [x, y, z], atol=2e-3)
                 np.testing.assert_allclose(self.where(f"{name}/lid"), [x + hinge[0], y + hinge[1], z + 0.9], atol=2e-3)
                 self.assertAlmostEqual(self.joint(f"{name}/lid_hinge"), 0.0, delta=0.05)
@@ -812,9 +840,45 @@ class MovingContract(unittest.TestCase):
                 self.assertGreater(self.joint(f"{name}/lid_hinge"), 80, "the lid hangs")
                 stands = self.where(name)
                 np.testing.assert_allclose(stands[:2], [x, y], atol=0.05)
-                self.assertAlmostEqual(stands[2], z if "yaw" in spec else 0.0, delta=0.01)
+                self.assertAlmostEqual(stands[2], z if spec["yaw"] else 0.0, delta=0.01)
                 self.b.set_object_joint(f"{name}/lid_hinge", 30)
                 self.assertAlmostEqual(self.joint(f"{name}/lid_hinge"), 30, delta=0.1)
+
+    def test_a_model_with_joints_weighs_what_its_object_says(self):
+        """Without what hangs on it: the lid is 1 kg more."""
+        self.needs_dynamics()
+        for name in self.flaps:
+            if name.startswith("loose"):
+                self.assertAlmostEqual(self.whole_mass(name), 6.0, delta=0.01, msg=name)
+        for name in self.carts:
+            if name.startswith("trolley"):
+                self.assertAlmostEqual(self.whole_mass(f"{name}/bed"), 31.0, delta=0.01, msg=name)
+
+    def test_a_model_with_joints_of_its_own_is_part_of_what_moves(self):
+        self.needs_dynamics()
+        for name, spec in self.carts.items():
+            with self.subTest(name):
+                self.b.reset()
+                x, y, z = spec["position"]
+                flap, lid, hinge = f"{name}/flap", f"{name}/flap/lid", f"{name}/flap/lid_hinge"
+                np.testing.assert_allclose(self.where(flap), [x, y, z + 0.1], atol=2e-3)
+                np.testing.assert_allclose(self.where(lid), [x + 0.2, y, z + 1.0], atol=2e-3)
+                self.run_for(2.0)
+                self.assertGreater(self.joint(hinge), 80, "the lid hangs")
+                z = z if "joint" in spec else 0.1
+                np.testing.assert_allclose(self.where(f"{name}/bed"), [x, y, z], atol=0.02)
+                np.testing.assert_allclose(self.where(flap), [x, y, z + 0.1], atol=0.02)
+                np.testing.assert_allclose(self.where(lid), [x + 0.2, y, z + 1.0], atol=0.02)
+                if "joint" in spec:
+                    self.b.set_object_joint(name, 90)
+                    np.testing.assert_allclose(self.where(lid), [x, y + 0.2, z + 1.0], atol=0.02)
+                    self.assertGreater(self.joint(hinge), 80, "it is carried along")
+                self.b.set_object_joint(hinge, 30)
+                self.assertAlmostEqual(self.joint(hinge), 30, delta=0.1)
+                np.testing.assert_allclose(self.where(f"{name}/bed"), [x, y, z], atol=0.02)
+                self.run_for(0.1)
+                self.assertGreater(self.joint(hinge), 30, "it falls on")
+                np.testing.assert_allclose(self.where(flap), [x, y, z + 0.1], atol=0.02)
 
 
 class EditContract(unittest.TestCase):
@@ -946,6 +1010,67 @@ class EditContract(unittest.TestCase):
         self.assertGreater(int((moved > 0.1).sum()), 9, "the heap is driven apart")
         for _ in range(2):
             np.testing.assert_array_equal(run(), first)
+
+    def test_a_joint_has_the_friction_and_the_spring_it_says(self):
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        self.doCleanups()
+
+        def arm(y: float, axis: list[float], **joint) -> dict:
+            """1 kg, 0.25 m from the hinge: its weight turns it by 2.45 N m where it is level."""
+            hinge = {"type": "hinge", "axis": axis, "at": [-0.25, 0, 0], **joint}
+            return {"box": [0.5, 0.1, 0.1], "mass": 1.0, "position": [0.0, y, 2.0], "joint": hinge}
+
+        def lift(y: float, **joint) -> dict:
+            slide = {"type": "slide", "damping": 0, **joint}
+            return {"box": [0.2, 0.2, 0.2], "mass": 1.0, "position": [3.0, y, 9.0], "joint": slide}
+
+        level, upright = [0, 1, 0], [0, 0, 1]
+        objects = {
+            "held": arm(0, level, friction=3.0),
+            "door": arm(6, upright, friction=0.5),
+            "falls": arm(1, level, friction=2.0),
+            "closer": arm(2, upright, stiffness=5.0, damping=1.5, range=[0, 90]),
+            "opener": arm(3, upright, stiffness=5.0, damping=1.5, start=60, rest=-20),
+            "shut": arm(4, level, stiffness=20.0, rest=-30, range=[0, 90]),
+            "scale": arm(5, level, stiffness=5.0, damping=0.5),
+            "lift_held": lift(0, friction=12.0),
+            "lift_falls": lift(1, friction=8.0),
+            "lift_spring": lift(2, stiffness=98.1, damping=15.0),
+        }
+        self.start(objects=objects)
+        self.b.reset()
+
+        def joint(name: str) -> float:
+            return self.b.object_joints()[name].describe()["position"]
+
+        def run_for(seconds: float) -> None:
+            for _ in range(round(seconds / DT)):
+                self.b.step(DT)
+
+        self.b.set_object_joint("closer", 70)
+        run_for(0.5)
+        self.assertAlmostEqual(joint("lift_falls"), -0.5 * (9.81 - 8.0) * 0.5**2, delta=0.01)
+        run_for(3.5)
+        creep = 1.0 if self.name == "isaac" else 0.05  # degrees/s, of what its weight turns (usd.py _add_friction)
+        self.assertAlmostEqual(joint("held"), 0, delta=4 * creep)
+        held_at = math.degrees(math.acos(2.0 / (9.81 * 0.25)))
+        self.assertAlmostEqual(joint("falls"), held_at, delta=1.5, msg="until its friction holds it")
+        self.assertAlmostEqual(joint("closer"), 0, delta=1, msg="it shuts by itself")
+        self.assertAlmostEqual(joint("opener"), -20, delta=1)
+        self.assertAlmostEqual(joint("shut"), 0, delta=1, msg="the spring holds more than the weight")
+        angle = math.radians(joint("scale"))
+        self.assertAlmostEqual(5.0 * angle, 9.81 * 0.25 * math.cos(angle), delta=0.05, msg="weighed by the spring")
+        self.assertAlmostEqual(joint("lift_held"), 0, delta=0.005)
+        self.assertAlmostEqual(joint("lift_spring"), -0.1, delta=0.005)
+        for name in ("door", "held"):
+            self.b.set_object_joint(name, 45)
+        run_for(1.0)
+        self.assertAlmostEqual(joint("door"), 45, delta=0.05, msg="it stays where it is left")
+        self.assertAlmostEqual(joint("held"), 45, delta=creep)
+        self.b.reset()
+        run_for(4.0)
+        self.assertAlmostEqual(joint("opener"), -20, delta=1, msg="after a reset, too")
 
     def test_what_is_refused_changes_nothing(self):
         for edit in (

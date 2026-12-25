@@ -41,7 +41,10 @@
               "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
               "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
               "start": { "type": "number" },
-              "damping": { "type": "number", "minimum": 0 }
+              "damping": { "type": "number", "minimum": 0 },
+              "friction": { "type": "number", "minimum": 0 },
+              "stiffness": { "type": "number", "minimum": 0 },
+              "rest": { "type": "number" }
             }
           },
           "color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 4 }

@@ -79,11 +79,15 @@ test("checkWorld reads joints, and says what is no joint", () => {
     checkWorld({ fw_world: 2, objects: { door: { box: [1, 0.04, 2], joint, ...rest } } }, "world.yaml").objects.door;
   const hinge = { type: "hinge", at: [-0.5, 0, 0], range: [0, 110], start: 20, damping: 2 };
   assert.deepEqual(door(hinge).joint, hinge);
+  const closer = { ...hinge, friction: 0.5, stiffness: 20, rest: -10 };
+  assert.deepEqual(door(closer).joint, closer);
   for (const [joint, why] of [
     ["hinge", /type: hinge or slide/],
     [{ type: "hinge", limits: [0, 1] }, /unknown key limits/],
     [{ type: "hinge", range: [0, 270] }, /within -180 and 180/],
     [{ type: "slide", range: [0, 0.4], start: 0.5 }, /within its range/],
+    [{ type: "slide", friction: -1 }, /friction must be at least 0/],
+    [{ type: "slide", rest: 0.1 }, /it needs stiffness/],
   ] as const) {
     assert.throws(() => door(joint), why);
   }

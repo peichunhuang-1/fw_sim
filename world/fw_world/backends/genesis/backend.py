@@ -26,7 +26,7 @@ from ...core.interfaces import (
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import PLANE_THICKNESS, mechanism_model, object_model, written
+from ...core.mjcf import FRICTION_IMPEDANCE, PLANE_THICKNESS, mechanism_model, object_model, written
 from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
@@ -135,6 +135,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._bodies: dict[str, _Entity] = {}  # of bodies.assemble's bodies that hang on no other
         # an object that is no group -> its link, and where on it
         self._parts: dict[str, tuple[_Entity, int, Pose]] = {}
+        self._springs: list[tuple[tuple[_Entity, int], float]] = []  # a joint, and what force its spring needs more
         self._displaced: set[str] = set()  # bodies moved since the scene was built: a reset of the scene undoes that
         self._robots: dict[str, _Entity] = {}
         self._state: _State | None = None
@@ -186,9 +187,10 @@ class GenesisBackend(SceneBackedSimBackend):
         self._bodies = {name: _Entity(entity, state) for name, entity in built.items()}
         for root in roots:
             if root.alone and root.free and root.parts[0].spec.get("mass") is not None:
-                self._bodies[root.name].entity.set_mass(float(root.parts[0].spec["mass"]))
+                self._weigh(gs, self._bodies[root.name].entity, float(root.parts[0].spec["mass"]))
         self._find_objects(gs, roots)
         self._joints_to_start()
+        self._pull_springs()
         for ns, inst in self.instances.items():
             self._set_gains(self._robots[ns], inst)
         for (ns, name), cam in self._sensor_cams.items():
@@ -212,9 +214,14 @@ class GenesisBackend(SceneBackedSimBackend):
             gs.morphs.MJCF(file=file, pos=tuple(p), quat=tuple(quat_xyzw_to_wxyz(q)), default_armature=0.0)
         )
 
+    def _weigh(self, gs: Any, entity: Any, mass: float) -> None:
+        """Give a free object its mass: without what hangs on its joints. Of an MJCF, object_model has done it."""
+        if not isinstance(entity.morph, gs.morphs.MJCF):
+            self._scene.sim.rigid_solver.set_links_mass(mass, [entity.links[0].idx], scale_inertia=True)
+
     def _find_objects(self, gs: Any, roots: list[Body]) -> None:
         """Where world.yaml's objects are in the scene. The links and joints of a model file go by "<object>/<name>"."""
-        self._parts, self._object_joints = {}, {}
+        self._parts, self._object_joints, self._springs = {}, {}, []
         own = joints(roots)
         for root in roots:
             entity = self._bodies[root.name]
@@ -235,8 +242,19 @@ class GenesisBackend(SceneBackedSimBackend):
                 start = own[name].start if name in own else 0.0
                 bounded = tuple(limits.tolist()) if np.isfinite(limits).all() else None
                 self._object_joints[name] = BuiltJoint((entity, dof), kind, bounded, start)
-                if name not in own:
+                if (spec := own.get(name)) is not None:
+                    if spec.stiffness and spec.rest:
+                        self._springs.append(((entity, dof), spec.stiffness * spec.rest))
+                    if spec.friction:  # Genesis has one set of parameters for a joint's friction and its range
+                        solref = _numpy(joint.get_sol_params()).reshape(-1)[:2]
+                        joint.set_sol_params(np.array([*solref, *FRICTION_IMPEDANCE], dtype=np.float32))
+                else:
                     self._parts.setdefault(named(joint.link.name), (entity, int(joint.link.idx_local), HERE))
+
+    def _pull_springs(self) -> None:
+        """The springs of a model pull to 0 in Genesis: to rest elsewhere they need a steady force more."""
+        for (entity, dof), force in self._springs:
+            entity.entity.control_dofs_force(np.array([force], dtype=np.float32), dofs_idx_local=[dof])
 
     def _joint_position(self, at: tuple[_Entity, int]) -> float:
         entity, dof = at
@@ -398,6 +416,7 @@ class GenesisBackend(SceneBackedSimBackend):
             if root.name in self._displaced:
                 self._place(root)
         self._joints_to_start()
+        self._pull_springs()
         self._moved()
 
     def shutdown(self) -> None:

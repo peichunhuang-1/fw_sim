@@ -109,6 +109,9 @@ class JointRules(unittest.TestCase):
             ({**HINGE, "range": [0, 270]}, "within -180 and 180"),
             ({**HINGE, "range": [0, 90], "start": 100}, "within its range"),
             ({"type": "slide", "damping": -1}, "damping must be"),
+            ({"type": "slide", "friction": "much"}, "friction must be"),
+            ({"type": "slide", "rest": 0.1}, "it needs stiffness"),
+            ({"type": "slide", "stiffness": 5, "rest": None}, "rest must be"),
         ):
             with self.subTest(joint), self.assertRaisesRegex(ValueError, why):
                 object_spec("o", {**BOX, "joint": joint})
@@ -116,8 +119,18 @@ class JointRules(unittest.TestCase):
             object_spec("o", {**BOX, "static": False, "joint": HINGE})
 
     def test_a_joint_is_kept_as_it_was_sent(self):
-        joint = {"type": "slide", "axis": [1, 0, 0], "range": [0, 0.4], "damping": 3}
-        self.assertEqual(object_spec("o", {**BOX, "joint": joint})["joint"], joint)
+        joint = {"type": "slide", "axis": [1, 0, 0], "range": [0, 0.4], "damping": 3, "friction": 2}
+        for spring in ({}, {"stiffness": 40, "rest": -0.1}):
+            self.assertEqual(object_spec("o", {**BOX, "joint": {**joint, **spring}})["joint"], {**joint, **spring})
+
+    def test_a_spring_pulls_a_joint_shut_unless_told_where(self):
+        def rest(**joint) -> float:
+            ((_, found),) = joints(assemble({"o": object_spec("o", {**BOX, "joint": {**HINGE, **joint}})})).items()
+            return math.degrees(found.rest)
+
+        self.assertAlmostEqual(rest(start=30, stiffness=5), 0, msg="a door that starts open closes")
+        self.assertAlmostEqual(rest(range=[10, 90], stiffness=5), 10)
+        self.assertAlmostEqual(rest(start=30, stiffness=5, rest=-10), -10)
 
 
 if __name__ == "__main__":

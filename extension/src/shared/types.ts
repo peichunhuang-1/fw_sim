@@ -22,6 +22,9 @@ export interface WorldJoint {
   range?: Vec2; // degrees or m; without it, it goes on and on
   start?: number; // 0, or the end of its range next to it
   damping?: number; // N m s/rad or N s/m: 1
+  friction?: number; // N m or N: 0
+  stiffness?: number; // N m/rad or N/m, of a spring: 0
+  rest?: number; // degrees or m, where the spring pulls it: 0, or the end of its range next to it
 }
 
 export interface WorldObject {

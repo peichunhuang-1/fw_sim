@@ -531,6 +531,22 @@
               "minimum": 0,
               "default": 1,
               "description": "N m s/rad or N s/m"
+            },
+            "friction": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "description": "N m or N: less than this does not move it"
+            },
+            "stiffness": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "description": "N m/rad or N/m: a spring that pulls it to rest"
+            },
+            "rest": {
+              "type": "number",
+              "description": "degrees or m: where the spring pulls it, also beyond its range; default 0, or the end of its range next to it"
             }
           },
           "additionalProperties": false

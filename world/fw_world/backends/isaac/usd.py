@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ APPROXIMATION = {  # an object's `collision` -> PhysX's approximation of its mes
     "trimesh": "none",
     "box": "boundingCube",
 }
+CREEP = 1e-3  # degrees/s or m/s: a joint slower than this is held by less than its whole friction
 AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
 
 
@@ -176,7 +177,7 @@ class JointFrames:
     range: tuple[float, float] | None
 
     def _motion(self) -> Joint:
-        return Joint(self.kind, self.axis, np.zeros(3), self.range, 0.0, 0.0)
+        return Joint(self.kind, self.axis, np.zeros(3), self.range, 0.0)
 
     def position(self, parent: Pose, child: Pose) -> float:
         """Where the joint is (rad or m) with the bodies there."""
@@ -192,34 +193,68 @@ class JointFrames:
         return km.compose(*frame, *km.relative(*self.on_child, *HERE))
 
 
+@dataclass(frozen=True)
+class ModelFile:
+    """An object that is a model file: its prim, its spec, and the body it is part of when it stands beside that, for
+    it has bodies of its own."""
+
+    path: str
+    spec: dict[str, Any]
+    holder: str | None = None
+
+
 @dataclass
 class Moving:
     """What of one object of world.yaml moves in PhysX, by prim: `parts` has the prim each object that is no group and
     each link of a model file is on, and where on it."""
 
-    parts: dict[str, tuple[str, Pose]]
-    joints: dict[str, JointFrames]
-    files: dict[str, tuple[str, dict[str, Any]]]  # the objects that are model files: their prims and specs
+    parts: dict[str, tuple[str, Pose]] = field(default_factory=dict)
+    joints: dict[str, JointFrames] = field(default_factory=dict)
+    files: dict[str, ModelFile] = field(default_factory=dict)
+    fixed: list[tuple[str, str]] = field(default_factory=list)  # two bodies that move as one
+    mechanisms: list[list[str]] = field(default_factory=list)  # the prims whose bodies do not collide with one another
+
+    def as_one(self, body: str) -> list[str]:
+        """`body` and those fixed to it."""
+        out = [body]
+        for path in out:
+            out += [b if a == path else a for a, b in self.fixed if path in (a, b) and not (a in out and b in out)]
+        return out
+
+    def carried(self, body: str) -> list[str]:
+        """`body` and all that goes with it when its joint moves."""
+        out = [body]
+        for path in out:
+            hung = [j.child for j in self.joints.values() if j.parent == path]
+            out += [other for other in dict.fromkeys(self.as_one(path) + hung) if other not in out]
+        return out
 
 
 def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
     """An object with joints of world.yaml's in it, or a group that moves as one: a prim for each body, side by side
     under `path`, as PhysX wants no rigid body inside another."""
     UsdGeom.Xform.Define(stage, path)
-    moving, where = Moving({}, {}, {}), poses(roots)
+    moving, where = Moving(), poses(roots)
     prims: dict[str, Usd.Prim] = {}
+    held: dict[str, list[str]] = {}  # by body: the prims of the model files that stand beside it
     for i, body in enumerate(b for root in roots for b in root.tree()):
         prim = UsdGeom.Xform.Define(stage, f"{path}/{_last(body.name)}_{i}").GetPrim()
         prims[body.name] = prim
         _pose(prim, where[body.name])
         for k, part in enumerate(body.parts):
             shape, size = _shape(stage, f"{prim.GetPath()}/{_last(part.name)}_{k}", part.spec)
+            on = part.on
             if "file" in part.spec:
-                moving.files[part.name] = str(shape.GetPath()), part.spec
+                holder = None
+                if body.moves and with_api(shape, UsdPhysics.RigidBodyAPI):
+                    shape, holder = _beside(stage, shape, f"{path}/{_last(part.name)}_{i}_{k}"), str(prim.GetPath())
+                    on = km.compose(*where[body.name], *on)
+                    held.setdefault(body.name, []).append(str(shape.GetPath()))
+                moving.files[part.name] = ModelFile(str(shape.GetPath()), part.spec, holder)
             if part.spec.get("color"):
                 UsdGeom.Gprim(shape).CreateDisplayColorAttr([Gf.Vec3f(*part.spec["color"][:3])])
             _add_physics(shape, {**part.spec, "static": True})
-            _pose(shape, part.on, size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
+            _pose(shape, on, size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
             moving.parts[part.name] = (str(prim.GetPath()), part.on)
             if body.moves and part.spec.get("mass") is not None:
                 _set_mass(shape, part.spec["mass"])
@@ -229,8 +264,19 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
                 UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(body.mass)
     for root in roots:
         _add_joints(stage, path, root, prims, moving)
-        _collide_not(stage, (prims[body.name] for body in (root.tree() if root.children else ())))
+        tree = [body.name for body in root.tree()]
+        beside = [model for name in tree for model in held.get(name, [])]
+        if beside or root.children:
+            moving.mechanisms.append([str(prims[name].GetPath()) for name in tree] + beside)
     return moving
+
+
+def _beside(stage: Usd.Stage, prim: Usd.Prim, path: str) -> Usd.Prim:
+    """`prim` at another path."""
+    layer = stage.GetEditTarget().GetLayer()
+    Sdf.CopySpec(layer, prim.GetPath(), layer, path)
+    stage.RemovePrim(prim.GetPath())
+    return stage.GetPrimAtPath(path)
 
 
 def _last(name: str) -> str:
@@ -298,21 +344,46 @@ def _add_joints(stage: Usd.Stage, path: str, root: Body, prims: dict[str, Usd.Pr
             prim.CreateUpperLimitAttr(joint.range[1] / degree)
         drive = UsdPhysics.DriveAPI.Apply(prim.GetPrim(), "angular" if hinge else "linear")
         drive.CreateTypeAttr("force")
-        drive.CreateStiffnessAttr(0.0)
+        drive.CreateStiffnessAttr(joint.stiffness * degree)
+        drive.CreateTargetPositionAttr(joint.rest / degree)
         drive.CreateDampingAttr(joint.damping * degree)
+        if joint.friction:
+            _add_friction(stage, prim, joint.friction, hinge)
         found = joint_frames(stage, prim.GetPrim())
         assert found is not None
         moving.joints[body.name] = found
 
 
-def _collide_not(stage: Usd.Stage, prims: Iterable[Usd.Prim]) -> None:
+def _add_friction(stage: Usd.Stage, joint: Any, friction: float, hinge: bool) -> None:
+    """PhysX has friction only in the joints of articulations. A second joint there, free along every axis, does the
+    same: a brake that stops the first one with no more than so much force. What its own weight turns still
+    creeps, by a degree a second or so, however strong the brake. PhysX's sleep would hold it, but the tensor API, by
+    which the world reads the bodies, turns that off."""
+    brake = UsdPhysics.Joint.Define(stage, f"{joint.GetPath()}_friction")
+    brake.CreateBody0Rel().SetTargets(joint.GetBody0Rel().GetTargets())
+    brake.CreateBody1Rel().SetTargets(joint.GetBody1Rel().GetTargets())
+    brake.CreateLocalPos0Attr(joint.GetLocalPos0Attr().Get())
+    brake.CreateLocalRot0Attr(joint.GetLocalRot0Attr().Get())
+    brake.CreateLocalPos1Attr(joint.GetLocalPos1Attr().Get())
+    brake.CreateLocalRot1Attr(joint.GetLocalRot1Attr().Get())
+    drive = UsdPhysics.DriveAPI.Apply(brake.GetPrim(), "rotX" if hinge else "transX")
+    drive.CreateTypeAttr("force")
+    drive.CreateMaxForceAttr(friction)
+    drive.CreateDampingAttr(friction / CREEP)
+
+
+def _collide_not(stage: Usd.Stage, roots: Iterable[str]) -> None:
     """Not with one another. PhysX takes a rigid body as a whole, and of what stands still each collider."""
-    moving, still = [], []
-    for prim in prims:
-        if has_api(prim, UsdPhysics.RigidBodyAPI):
-            moving.append(str(prim.GetPath()))
-        else:
-            still += with_api(prim, UsdPhysics.CollisionAPI)
+    moving: list[str] = []
+    still: list[str] = []
+    for root in roots:
+        parts = iter(Usd.PrimRange(stage.GetPrimAtPath(root)))
+        for part in parts:
+            if has_api(part, UsdPhysics.RigidBodyAPI):
+                moving.append(str(part.GetPath()))
+                parts.PruneChildren()
+            elif has_api(part, UsdPhysics.CollisionAPI):
+                still.append(str(part.GetPath()))
     for i, path in enumerate(moving):
         if others := moving[i + 1 :] + still:
             pairs = UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath(path))
@@ -321,21 +392,47 @@ def _collide_not(stage: Usd.Stage, prims: Iterable[Usd.Prim]) -> None:
 
 def adopt_models(stage: Usd.Stage, moving: Moving) -> None:
     """Add to `moving` what the model files in an object bring along, once it stands where it is to be."""
-    for name, (path, spec) in moving.files.items():
-        _adopt_model(stage, name, stage.GetPrimAtPath(path), spec, moving)
+    for name, file in moving.files.items():
+        if _adopt_model(stage, name, file, moving) and file.spec.get("mass") is not None:
+            base = moving.parts[name][0]
+            _weigh(stage, [path for path in moving.as_one(base) if path.startswith(f"{file.path}/")], file.spec["mass"])
+    for holder in {file.holder for file in moving.files.values() if file.holder}:
+        attribute = UsdPhysics.MassAPI(stage.GetPrimAtPath(holder)).GetMassAttr()
+        if attribute and (mass := attribute.Get()):  # a group's: of all its parts together
+            attribute.Clear()
+            _weigh(stage, moving.as_one(holder), mass)
+    for roots in moving.mechanisms:
+        _collide_not(stage, roots)
 
 
-def _adopt_model(stage: Usd.Stage, name: str, prim: Usd.Prim, spec: dict[str, Any], moving: Moving) -> None:
-    """What the file joints to the world would be where the file has the world. And they are single bodies here, no
-    articulation: those are put back one by one."""
+def _weigh(stage: Usd.Stage, bodies: list[str], mass: float) -> None:
+    """Bodies fixed to one another weigh `mass` together: each its part of what the file says they do, or else as much
+    as the others, for what PhysX would make of their shapes is not known here."""
+    said = [UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath(path)) for path in bodies]
+    now = [float(one.GetMassAttr().Get() or 0.0) for one in said]
+    for one, before in zip(said, now):
+        after = mass * before / sum(now) if all(now) else mass / len(said)
+        one.CreateMassAttr(after)
+        inertia = one.GetDiagonalInertiaAttr().Get()
+        if before and inertia:
+            one.CreateDiagonalInertiaAttr(inertia * (after / before))
+
+
+def _adopt_model(stage: Usd.Stage, name: str, file: ModelFile, moving: Moving) -> bool:
+    """Whether the file has bodies of its own. What the file joints to the world would be where the file has the world, or on the body that the model is part
+    of. And they are single bodies here, no articulation: those are put back one by one."""
+    prim, holder = stage.GetPrimAtPath(file.path), file.holder
     own = with_api(prim, UsdPhysics.RigidBodyAPI)
-    if not own or own == [str(prim.GetPath())]:
-        return
-    if has_api(prim.GetParent(), UsdPhysics.RigidBodyAPI):
-        raise ValueError(f"{name}: {spec['file']} has bodies of its own: Isaac cannot make it a part of what moves")
+    if not own or own == [file.path]:
+        return False
     for path in with_api(prim, UsdPhysics.ArticulationRootAPI):
         stage.GetPrimAtPath(path).RemoveAPI(UsdPhysics.ArticulationRootAPI)  # pyright: ignore  types-usd: as above
-    file_world = _file_to_world(prim, spec)
+    cache = UsdGeom.XformCache()
+    held = holder is not None or file.spec.get("static", True)
+    ground = Gf.Matrix4d(1)  # where what stands still in the file is fixed: the world, or the holder
+    if holder is not None:
+        ground = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(holder))
+    file_world = _file_to_world(prim, file.spec) * ground.GetInverse()
     hung, anchored = set(), False
     for part in Usd.PrimRange(prim):
         if not part.IsA(UsdPhysics.Joint):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: as above
@@ -345,32 +442,42 @@ def _adopt_model(stage: Usd.Stage, name: str, prim: Usd.Prim, spec: dict[str, An
             (joint.GetBody0Rel(), joint.GetLocalPos0Attr(), joint.GetLocalRot0Attr()),
             (joint.GetBody1Rel(), joint.GetLocalPos1Attr(), joint.GetLocalRot1Attr()),
         )
+        fixed = part.GetTypeName() == "PhysicsFixedJoint"
         to_world = [side for side in sides if not side[0].GetTargets()]
-        for _, position, rotation in to_world:
-            if part.GetTypeName() == "PhysicsFixedJoint" and not spec.get("static", True):
-                part.SetActive(False)
-                break
+        if to_world and fixed and not held:
+            part.SetActive(False)
+            continue
+        if not to_world:
+            hung.update(str(t) for t in sides[1][0].GetTargets())
+        for body, position, rotation in to_world:
             p, q = _pose_in(file_world, position.Get() or Gf.Vec3f(0), rotation.Get() or Gf.Quatf(1))
             position.Set(Gf.Vec3f(*p.tolist()))
             rotation.Set(_quatf(q))
+            if holder is not None:
+                body.SetTargets([holder])
             anchored = True
-        if not to_world:
-            hung.update(str(t) for t in sides[1][0].GetTargets())
-    cache = UsdGeom.XformCache()
-    base = next((path for path in own if path not in hung), own[0])
-    if spec.get("static", True) and not anchored:
+        on = [str(target) for side in sides for target in side[0].GetTargets()]
+        if fixed and len(on) == 2:
+            moving.fixed.append((on[0], on[1]))
+    if held and not anchored:
         for i, path in enumerate(path for path in own if path not in hung):
-            fixed = UsdPhysics.FixedJoint.Define(stage, f"{prim.GetPath()}/fw_fixed_{i}")
-            fixed.CreateBody1Rel().SetTargets([path])
+            joint = UsdPhysics.FixedJoint.Define(stage, f"{file.path}/fw_fixed_{i}")
+            joint.CreateBody1Rel().SetTargets([path])
             p, q = world_pose(cache, stage.GetPrimAtPath(path))
-            fixed.CreateLocalPos0Attr(Gf.Vec3f(*p.tolist()))
-            fixed.CreateLocalRot0Attr(_quatf(q))
+            if holder is not None:
+                joint.CreateBody0Rel().SetTargets([holder])
+                p, q = km.relative(*world_pose(cache, stage.GetPrimAtPath(holder)), p, q)
+                moving.fixed.append((holder, path))
+            joint.CreateLocalPos0Attr(Gf.Vec3f(*p.tolist()))
+            joint.CreateLocalRot0Attr(_quatf(q))
+    base = next((path for path in own if path not in hung), own[0])
     on_base = km.relative(*world_pose(cache, stage.GetPrimAtPath(base)), *world_pose(cache, prim))
     moving.parts[name] = base, on_base
     moving.parts.update({f"{name}/{_last(path)}": (path, HERE) for path in own if path != base})
     for part in Usd.PrimRange(prim):
-        if (frames := joint_frames(stage, part)) is not None:
+        if (frames := joint_frames(stage, part, holder)) is not None:
             moving.joints[f"{name}/{part.GetName()}"] = frames
+    return True
 
 
 def _file_to_world(prim: Usd.Prim, spec: dict[str, Any]) -> Gf.Matrix4d:
@@ -390,8 +497,8 @@ def _pose_in(m: Gf.Matrix4d, p: Any, q: Any) -> Pose:
     return np.array(m.Transform(Gf.Vec3d(p))), turned
 
 
-def joint_frames(stage: Usd.Stage, prim: Usd.Prim) -> JointFrames | None:
-    """A hinge or slide of the stage's; None: `prim` is something else."""
+def joint_frames(stage: Usd.Stage, prim: Usd.Prim, holder: str | None = None) -> JointFrames | None:
+    """A hinge or slide of the stage's; None: `prim` is something else. `holder`: what the model it is in hangs on."""
     kind = {"PhysicsRevoluteJoint": "hinge", "PhysicsPrismaticJoint": "slide"}.get(str(prim.GetTypeName()))
     if kind is None or not prim.IsActive():
         return None
@@ -416,9 +523,9 @@ def joint_frames(stage: Usd.Stage, prim: Usd.Prim) -> JointFrames | None:
     if low is not None and high is not None and math.isfinite(low) and math.isfinite(high) and low <= high:
         limits = float(low) * unit, float(high) * unit
     found = JointFrames(kind, parent, child, on_parent, on_child, axis, limits)
-    if child:
+    if child and child != holder:
         return found
-    # jointed to the world the other way round: the body moves, against the axis
+    # jointed to the world or the holder the other way round: the body moves, against the axis
     return replace(found, parent=child, child=parent, on_parent=on_child, on_child=on_parent, axis=-axis)
 
 

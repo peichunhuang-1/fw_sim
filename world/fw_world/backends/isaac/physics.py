@@ -137,8 +137,7 @@ class IsaacPhysics(PhysicsEngine):
             leaves = [(self._object_path(root.name), root.parts[0]) for root in roots]
             moving = usd.Moving(
                 parts={leaf.name: (path, HERE) for path, leaf in leaves},
-                joints={},
-                files={leaf.name: (path, leaf.spec) for path, leaf in leaves if "file" in leaf.spec},
+                files={leaf.name: usd.ModelFile(path, leaf.spec) for path, leaf in leaves if "file" in leaf.spec},
             )
         usd.adopt_models(stage, moving)
         self._moving[name] = moving
@@ -381,9 +380,7 @@ class IsaacPhysics(PhysicsEngine):
         moving = next(m for m in self._moving.values() if name in m.joints)
         joint, pose = moving.joints[name], self._poses()
         was, now = pose(joint.child), joint.child_at(pose(joint.parent), position)
-        carried = [joint.child]  # with all that hangs on it
-        for path in carried:
-            carried += [j.child for j in moving.joints.values() if j.parent == path and j.child not in carried]
+        carried = moving.carried(joint.child)
         self._put_bodies({path: km.compose(*now, *km.relative(*was, *pose(path))) for path in carried})
         self._k += 1
         self.render()
