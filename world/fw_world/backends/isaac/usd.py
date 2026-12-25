@@ -434,6 +434,22 @@ def with_api(root: Usd.Prim, api: Any) -> list[str]:
     return [str(p.GetPath()) for p in Usd.PrimRange(root) if has_api(p, api)]
 
 
+def scenes(stage: Usd.Stage) -> list[Usd.Prim]:
+    """PhysX's: the world's, and any that a robot's model brought."""
+    return [prim for prim in stage.Traverse() if prim.GetTypeName() == "PhysicsScene"]
+
+
+def scene_steps(stage: Usd.Stage, dt: float) -> bool:
+    """Whether PhysX, left to go by the scene on the stage, takes one step of just `dt` each time it is told that `dt` is
+    over: a scene has a whole number of steps a second, which are counted in floats."""
+    rates = [scene.GetAttribute("physxScene:timeStepsPerSecond").Get() for scene in scenes(stage)]
+    if len(rates) != 1:
+        return False
+    one, over = np.float32(1.0), np.float32(dt)
+    step = one / np.float32(rates[0])
+    return bool(over == step and over * (one / step) >= one)
+
+
 def world_matrix(cache: UsdGeom.XformCache, prim: Usd.Prim) -> np.ndarray:
     """From `prim`'s frame to the world, as rayscene.transform takes it."""
     return np.array(cache.GetLocalToWorldTransform(prim), dtype=float)

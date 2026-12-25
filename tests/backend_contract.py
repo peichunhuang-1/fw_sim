@@ -162,6 +162,70 @@ def Xform "flap"
 }
 """
 
+# A robot whose model has a step of its own, 1/60 s
+HURRIED_MJCF = """<mujoco model="hurried">
+  <option timestep="0.016666667"/>
+  <worldbody>
+    <body name="base">
+      <freejoint/>
+      <geom type="box" size="0.1 0.1 0.1"/>
+      <body name="lid" pos="0 0 0.3">
+        <joint name="hinge" type="hinge" axis="1 0 0"/>
+        <geom type="box" size="0.05 0.05 0.05"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+HURRIED_USD = """#usda 1.0
+(
+    defaultPrim = "hurried"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "hurried"
+{
+    def PhysicsScene "scene" (
+        prepend apiSchemas = ["PhysxSceneAPI"]
+    )
+    {
+        uint physxScene:timeStepsPerSecond = 60
+    }
+    def Cube "base" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI", "PhysicsArticulationRootAPI"]
+    )
+    {
+        double size = 0.2
+    }
+    def Cube "lid" (
+        prepend apiSchemas = ["PhysicsRigidBodyAPI", "PhysicsCollisionAPI"]
+    )
+    {
+        double size = 0.1
+        double3 xformOp:translate = (0, 0, 0.3)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+    def PhysicsRevoluteJoint "hinge"
+    {
+        rel physics:body0 = </hurried/base>
+        rel physics:body1 = </hurried/lid>
+        uniform token physics:axis = "X"
+        point3f physics:localPos0 = (0, 0, 0.3)
+    }
+}
+"""
+
+
+def write_hurried(folder: str, usd: bool) -> str:
+    """The robot.yaml of the robot with a step of its own."""
+    model = os.path.join(folder, "hurried.usda" if usd else "hurried.xml")
+    with open(model, "w") as f:
+        f.write(HURRIED_USD if usd else HURRIED_MJCF)
+    robot_yaml = os.path.join(folder, "robot.yaml")
+    with open(robot_yaml, "w") as f:
+        f.write(f"fw_robot: 1\nname: hurried\nmodel: {model}\n")
+    return robot_yaml
+
 
 def write_flap(folder: str) -> dict[str, list[str]]:
     """The flap in the formats each kind of simulator reads."""
@@ -206,6 +270,16 @@ MASS = {  # the mass an object has in the engine
     "genesis": lambda b, name: float(b._parts[name][0].entity.get_mass()),
     "isaac": lambda b, name: float(b._bodies.get_masses()[b._body_paths.index(b._object_path(name))]),
 }
+
+
+def off_in_fabric(b) -> float:
+    """How far from where they are RTX draws the links of r1 (m)."""
+    import usdrt
+    from isaacsim.core.experimental.utils.stage import get_stage_id
+
+    robot, fabric = b.robots["r1"], usdrt.Usd.Stage.Attach(get_stage_id(b.stage))
+    drawn = [fabric.GetPrimAtPath(p).GetAttribute("omni:fabric:worldMatrix").Get() for p in robot.links]
+    return float(np.abs(robot.link_transforms()[:, :3] - [m.ExtractTranslation() for m in drawn]).max())
 
 
 def world(**spec):
@@ -359,6 +433,17 @@ class BackendContract(unittest.TestCase):
         self.b.set_command("r2", "base", ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)))
         self.run_for(0.2)
         self.assertLess(self.b.frame_state("r2", None).v[2], -1.5, "it falls")
+
+    def test_isaac_draws_a_robot_where_it_is(self):
+        if self.name != "isaac":
+            self.skipTest("this backend draws the engine's own state")
+        self.b.set_command("r1", "base", ((0.5, 0.0, 0.0), (0.0, 0.0, 0.0)))
+        self.run_for(0.4)
+        self.b.render()
+        self.assertLess(off_in_fabric(self.b), 1e-4)
+        self.b.upsert_object("late", {"box": [0.2, 0.2, 0.2], "position": [5.0, 5.0, 1.0], "static": False})
+        self.addCleanup(self.b.remove_object, "late")
+        self.assertLess(off_in_fabric(self.b), 1e-4, "not where the world placed it, after an edit")
 
     def test_wheels_reach_the_speed_they_are_told_and_keep_it(self):
         self.b.set_command("r1", "wheels", {"fl": 5.0, "fr": 5.0, "rl": 5.0, "rr": 5.0})
@@ -745,13 +830,13 @@ class EditContract(unittest.TestCase):
     def setUp(self):
         if not self.name:
             self.skipTest("run for a backend")
-        self.start(r1={"robot_yaml": ROVER})
+        self.start(robots={"r1": {"robot_yaml": ROVER}})
 
-    def start(self, **robots):
+    def start(self, **spec):
         self.b = self.make()
         self.said: list = []
         self.b.log = lambda text, level="info": self.said.append((level, text))
-        self.b.startup(world(name="edit", robots=robots))
+        self.b.startup(world(name="edit", **spec))
         self.addCleanup(self.b.shutdown)
 
     def test_add_and_remove(self):
@@ -808,6 +893,27 @@ class EditContract(unittest.TestCase):
             ranges = self.b.lidar_ranges("r2", name, Lidar(name, entry, "r2"), np.random.default_rng(0))
             np.testing.assert_allclose(ranges, height + 1.5, atol=0.01, err_msg=name)
 
+    def test_a_step_is_as_long_as_the_world_says(self):
+        """Also of 0.007 s, though PhysX has a whole number of steps a second; of 1/82 s, though it skips the first of
+        those it counts itself; and with a robot whose model has a step of its own."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        folder = tempfile.TemporaryDirectory()
+        self.addClassCleanup(folder.cleanup)
+        hurried = write_hurried(folder.name, usd=".usda" in self.b.capabilities().model_formats)
+        for dt, robot in ((0.007, None), (1 / 82, None), (DT, hurried)):
+            with self.subTest(dt=dt, robot=robot):
+                self.doCleanups()
+                self.start(physics_dt=dt, objects={"ball": {"sphere": 0.1, "position": [0, 0, 9], "static": False}})
+                if robot is not None:
+                    self.b.add_instance(robot, position=[2.0, 0.0, 9.0])
+                    self.b.reset()
+                n = round(0.9 / dt)
+                for _ in range(n):
+                    self.b.step(dt)
+                fell = 9.81 * dt**2 * n * (n + 1) / 2
+                self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 9 - fell, delta=5e-3)
+
     def test_what_is_refused_changes_nothing(self):
         for edit in (
             lambda: self.b.upsert_object("bad", {"file": "/no/such/model.glb"}),
@@ -828,7 +934,7 @@ class EditContract(unittest.TestCase):
 
     def test_a_robot_that_cannot_be_placed_is_left_out_and_the_world_starts(self):
         self.doCleanups()
-        self.start(r1={"robot_yaml": ROVER}, r2={"robot_yaml": "/no/such/robot.yaml"})
+        self.start(robots={"r1": {"robot_yaml": ROVER}, "r2": {"robot_yaml": "/no/such/robot.yaml"}})
         self.b.step(DT)
         self.assertEqual(self.b.namespaces(), {"r1"})
         errors = [text for level, text in self.said if level == "error"]

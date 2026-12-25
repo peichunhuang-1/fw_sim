@@ -1,6 +1,6 @@
 # 計畫：輕量視角，以及會動的東西的後續
 
-> 狀態（2026-12-24）：會動的東西**第一輪完成**（branch `perf/smoother-views`，還沒 push）。輕量視角**已評估、暫緩**，等使用者決定。第 2～5 節都還沒開始。
+> 狀態（2026-12-24）：會動的東西**第一輪完成**（PR #11～#14，已合併到 `main`）。輕量視角**已評估、暫緩**，等使用者決定。第 2、3 節還沒開始，第 5 節修掉了幾項。
 
 ---
 
@@ -78,7 +78,9 @@
 - [ ] log 裡的 `MaxListenersExceededWarning`，無害。
 
 - [x] NVIDIA 驅動每次提交工作就漏一點記憶體：用 `__GL_4718a5=0` 關掉（見下）。
-- [ ] Isaac 的物理每步漏 48 bytes（見下）。`omni.physx` 的 `update_simulation` 不漏，單步也快約 7 倍；換用前要確認感測器、接觸、Fabric 與延遲都不變。升級 Isaac 時再量一次。
+- [x] Isaac 的物理每步漏 48 bytes：`omni.physx` 預設把每一步的計時記下來，一直不清。用 `enable_profile(False)` 關掉（見下）。升級 Isaac 時再量一次。
+- [x] Isaac：世界暫停時放東西或拿掉東西，畫面裡動過的東西會跳回放置的位置，直到下一步。
+- [x] Isaac：`physics_dt` 不是整數分之一秒時，每一步走得比它長（0.016667 秒走成 0.016949 秒），模擬比 `/clock` 快 1.7 %。
 - [ ] 本機每分鐘有上千條短連線時，開視角偶爾回答 `no free port`：系統把視角的 port 配給了那些連線，要等 60 秒。extension 只用一條連線，不會自己造成；改用 32768 以下的 port 就能避開。
 
 沒測過：macOS、Remote-SSH。
@@ -90,13 +92,5 @@ Isaac、MuJoCo、Mock 各一個世界跑 180 分鐘，輪流穩定行駛（訂�
 - **MuJoCo、Mock**：穩定行駛時每分鐘不到 0.1 MiB；隨機編輯時上下浮動，沒有持續上升。
 - **Isaac**：每分鐘約 4 MiB，來源有兩個（2026-12-25 逐筆記錄 `malloc` 查出）：
   - **NVIDIA 驅動 620.73.04**：`vkQueueSubmit` 每次多記一筆 GPU 忙碌時間，從不清掉。不含 Isaac 的 Vulkan 程式也能重現，每次提交約 20 bytes；純 Isaac 每張圖約 0.4 KiB。設 `__GL_4718a5=0` 後為 0。這個變數沒有官方文件，出自[論壇 371770](https://forums.developer.nvidia.com/t/371770)。
-  - **`omni.physx` 110.3.2**：`simulate()` 每步多留 48 bytes，每秒 500 步就是每分鐘 1.4 MiB。`flush_changes()`、停止再播放都不會清掉。
-  - 有視角的世界跑 14 分鐘：關掉統計前每分鐘 3.7 MiB，之後 2.4 MiB。
-
-## 6. 發行
-
-使用者試過沒問題才 push。三個 branch 疊在一起，照順序開 PR：
-
-1. `refactor/health-check`
-2. `perf/leaner-worlds`
-3. `perf/smoother-views`
+  - **`omni.physx` 110.3.2**：預設把每一步的計時記進一份清單，沒有人清，每步 48 bytes，每秒 500 步就是每分鐘 1.4 MiB。用 `get_physx_benchmarks_interface().enable_profile(False)` 關掉；模擬不需要這份紀錄，Isaac Sim 的維護者對它造成的當機也建議這樣關（[IsaacSim#954](https://github.com/isaac-sim/IsaacSim/issues/954)）。
+  - 有視角、訂閱所有感測器的世界：原本每分鐘 3.7 MiB，關掉驅動的紀錄後 2.4 MiB。兩個都關，開好 5 分鐘之後的 48 分鐘總共多 2 MiB。

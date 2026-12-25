@@ -20,6 +20,7 @@ from isaacsim.core.experimental.objects import GroundPlane  # pyright: ignore[re
 from isaacsim.core.rendering_manager import RenderingManager  # pyright: ignore[reportMissingImports]
 from isaacsim.core.simulation_manager import SimulationManager  # pyright: ignore[reportMissingImports]
 from omni.physics.core import get_physics_simulation_interface  # pyright: ignore[reportMissingImports]
+from omni.physx import get_physx_benchmarks_interface, get_physx_interface  # pyright: ignore[reportMissingImports]
 from omni.physxfabric import get_physx_fabric_interface  # pyright: ignore[reportMissingImports]
 from pxr import UsdGeom, UsdLux, UsdPhysics
 
@@ -59,6 +60,8 @@ class IsaacPhysics(PhysicsEngine):
         self._late = False  # some of them are not in it yet
         self._starts: dict[str, Pose] = {}  # where a reset puts those that a joint moved on the stage meanwhile
         self._k = 0  # counts every change of where things are
+        self._dt = 0.0  # the world's physics_dt
+        self._simulate: Callable[[float, float], None]  # one step of so many seconds, at this time of Isaac's
         self._warned: set[Any] = set()
         self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
@@ -83,6 +86,7 @@ class IsaacPhysics(PhysicsEngine):
 
     def startup(self, world_ir: dict[str, Any]) -> None:
         """A robot that cannot be placed is left out, and the log says why."""
+        get_physx_benchmarks_interface().enable_profile(False)  # else it keeps the timings of every step, for good
         stage_utils.create_new_stage()
         if world_ir["ground"]:
             GroundPlane(f"{self.prim_root}/GroundPlane", positions=[0, 0, 0])
@@ -94,7 +98,8 @@ class IsaacPhysics(PhysicsEngine):
                 self._place(self.new_instance(r["robot_yaml"], ns, r["position"], r["yaw"]))
             except Exception as e:
                 self.log(f"world: robot {ns} ({r['robot_yaml']}) not placed: {type(e).__name__}: {e}", "error")
-        SimulationManager.set_physics_dt(world_ir["physics_dt"])
+        self._dt = world_ir["physics_dt"]
+        SimulationManager.set_physics_dt(self._dt)
         if self.device == "cpu":
             SimulationManager.enable_gpu_dynamics(False)
             SimulationManager.set_broadphase_type("MBP")
@@ -210,6 +215,10 @@ class IsaacPhysics(PhysicsEngine):
     # -- finding it all in PhysX -------------------------------------------------------------------
     def bind(self) -> None:
         """Find the robots and the moving objects in PhysX, and what of each robot is built."""
+        if usd.scene_steps(self.stage, self._dt):
+            self._simulate = get_physx_interface().update_simulation  # the faster, but it goes by the scene
+        else:
+            self._simulate = get_physics_simulation_interface().simulate  # steps as long as it is told
         self._tries = 0
         self._find()
         if self.incomplete and self.steps_on():
@@ -269,13 +278,13 @@ class IsaacPhysics(PhysicsEngine):
         fabric = get_physx_fabric_interface()
         fabric.detach_stage()
         fabric.attach_stage(stage_utils.get_stage_id(self.stage))
+        fabric.force_update(0.0, 0.0)  # attached, it has them where they were placed
 
     # -- stepping ----------------------------------------------------------------------------------
     def step(self, dt: float) -> None:
-        """`dt` is the world's physics_dt, which PhysX was told at the start."""
         for robot in self.robots.values():
             robot.apply()
-        SimulationManager.step()
+        self._simulate(dt, SimulationManager.get_simulation_time())
         self._k += 1
         for robot in self.robots.values():
             robot.stepped()
@@ -288,6 +297,11 @@ class IsaacPhysics(PhysicsEngine):
                 self._late = False
             if not (self.incomplete or self._late):
                 self._attach_fabric()
+
+    def render(self) -> None:
+        """RTX draws what Fabric has. A step does not write that: it would take as long as the step itself."""
+        get_physx_fabric_interface().force_update(0.0, 0.0)
+        RenderingManager.render()
 
     def reset(self) -> None:
         for path, pose in self._starts.items():
@@ -368,8 +382,7 @@ class IsaacPhysics(PhysicsEngine):
             carried += [j.child for j in moving.joints.values() if j.parent == path and j.child not in carried]
         self._put_bodies({path: km.compose(*now, *km.relative(*was, *pose(path))) for path in carried})
         self._k += 1
-        get_physx_fabric_interface().force_update(0.0, 0.0)  # what RTX draws, without a step of the physics
-        RenderingManager.render()  # which it draws one update later
+        self.render()
 
     def _put_bodies(self, where: dict[str, Pose]) -> None:
         """Bodies brought there, at rest; those PhysX does not have yet, on the stage, where it will find them."""
@@ -456,7 +469,7 @@ class IsaacPhysics(PhysicsEngine):
         root = self.stage.GetPrimAtPath(robot.inst.prim)
         links = zip(robot.links, robot.link_transforms().tolist()) if robot.view is not None else ()
         return {
-            "scenes": [str(p.GetPath()) for p in self.stage.Traverse() if p.GetTypeName() == "PhysicsScene"],
+            "scenes": [str(scene.GetPath()) for scene in usd.scenes(self.stage)],
             "articulation_roots": usd.with_api(root, UsdPhysics.ArticulationRootAPI),
             "bodies": usd.with_api(root, UsdPhysics.RigidBodyAPI),
             "joints": robot.joints,

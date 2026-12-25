@@ -8,7 +8,6 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
-from isaacsim.core.rendering_manager import RenderingManager  # pyright: ignore[reportMissingImports]
 from isaacsim.core.simulation_manager import SimulationManager  # pyright: ignore[reportMissingImports]
 
 from ...core import ros_msgs
@@ -75,7 +74,7 @@ class IsaacServer(WorldServer):
     def render(self) -> None:
         self.views.before_render()
         t0 = time.perf_counter()
-        RenderingManager.render()
+        self.scene.render()
         self.cost.render += time.perf_counter() - t0
         self.cost.renders += 1
         self._renders.append((SimulationManager.get_simulation_time(), self.t_ns))

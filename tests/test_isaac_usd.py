@@ -25,6 +25,8 @@ try:
 except ImportError:
     Usd = None
 
+RATE = "physxScene:timeStepsPerSecond"
+
 # A lamp as an exporter that thinks in centimetres and Y up writes it: 20 x 100 x 40 cm, the shade in its own colour
 LAMP = """#usda 1.0
 (
@@ -253,6 +255,25 @@ class Physics(Stage):
         np.testing.assert_allclose(np.abs(on_body).max(0), (0.2, 0.3, 0.4), atol=1e-6)
         p, q = stage_of.world_pose(cache, crate)
         np.testing.assert_allclose(p + [km.rotate(q, v) for v in on_body], in_world, atol=1e-6)
+
+    def test_a_step_is_left_to_the_scene_only_if_it_takes_just_that(self):
+        f = np.float32
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "there is none")
+        rate = self.stage.DefinePrim("/scene", "PhysicsScene").CreateAttribute(RATE, Sdf.ValueTypeNames.UInt)
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "it does not say")
+        for dt in [1 / hz for hz in range(1, 2001)] + [0.003, 0.007, 0.0015, 0.016667]:
+            rate.Set(int(1 / dt))  # as Isaac's set_physics_dt does
+            step, left, took = f(1) / f(int(1 / dt)), f(0), []
+            for _ in range(3):  # as PhysXScene::computeSubstepping of omni.physx counts them
+                steps = int((f(dt) + left) * (f(1) / step))
+                left = (f(dt) + left) - step * f(steps)
+                took.append(steps * step)
+            self.assertEqual(stage_of.scene_steps(self.stage, dt), took == [f(dt)] * 3, dt)
+        rate.Set(500)
+        self.assertTrue(stage_of.scene_steps(self.stage, 0.002))
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.001))
+        self.stage.DefinePrim("/robot/scene", "PhysicsScene").CreateAttribute(RATE, Sdf.ValueTypeNames.UInt).Set(60)
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "a robot brought one of its own")
 
     def test_where_a_joint_starts(self):
         for name, attribute, value, want in (
