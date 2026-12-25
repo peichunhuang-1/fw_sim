@@ -202,6 +202,8 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
   );
 });
 
+const object = (name: string) => ({ kind: "object", name });
+
 /** The World Editor on a world that does not run: `send` does what its page asks for, `lines` is what went wrong. */
 function stoppedEditor(world: { file: string }) {
   const ctl = {
@@ -239,7 +241,7 @@ test("World Editor: Repeat in a row, then Undo, gives the object back and takes 
       file,
       "fw_world: 1\nname: row\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n  b: { box: [1, 1, 1], position: [3, 2, 0.5] }\n",
     );
-    await send({ type: "arrange", op: "alignY", names: ["a", "b"] });
+    await send({ type: "arrange", op: "alignY", things: [object("a"), object("b")], alone: false });
     assert.deepEqual(loadWorld(file).objects.b.position, [3, 0, 0.5]);
     assert.deepEqual(lines, []); // no handler failed
   } finally {
@@ -261,13 +263,13 @@ objects:
   const { send, lines } = stoppedEditor(world);
   const now = () => fs.readFileSync(world.file, "utf8");
   try {
-    await send({ type: "deleteSelection", kind: "object", name: "a" });
+    await send({ type: "delete", things: [object("a")] });
     assert.doesNotMatch(now(), /heavy/);
     await send({ type: "undo" });
     assert.equal(now(), text);
 
     // what the sidebar and a text editor wrote meanwhile stays
-    await send({ type: "commitPose", name: "a", position: [1, 1, 0.5], yaw: 0 });
+    await send({ type: "move", places: [{ ...object("a"), position: [1, 1, 0.5], yaw: 0 }], alone: false });
     await send({ type: "addObject", kind: "box", x: 5, y: 5 });
     setEntry(world.file, "robots", "r1", { robot: "rover", position: [0, 1, 0], yaw: 0 });
     fs.writeFileSync(world.file, now().replace("radius: 0.5", "radius: 0.7").replace("name: w", "name: mine"));
@@ -316,29 +318,28 @@ test("World Editor: what world.yaml refuses, and what changes nothing, is no ste
   const text = now();
   try {
     // Apply, nothing touched: the page has the height that was worked out, and world.yaml leaves it to be
-    await send({
-      type: "updateObject",
-      name: "box",
-      object: { ...loadWorld(file).objects.box, position: [0, 0, 0.5] },
-    });
+    const update = (name: string, entry: unknown) => send({ type: "update", ref: object(name), entry, alone: false });
+    await update("box", { ...loadWorld(file).objects.box, position: [0, 0, 0.5] });
     await send({ type: "undo" });
     assert.equal(now(), text);
 
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] });
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] }); // a second click on Make row
     await send({ type: "addObject", kind: "box", x: 0, y: 5 }); // not box: the row has that name
-    await send({ type: "duplicateObject", name: "box_1" });
+    await send({ type: "duplicate", things: [object("box_1")] });
     let w = loadWorld(file);
     assert.deepEqual([Object.keys(w.layout ?? {}), Object.keys(w.objects)], [["box"], ["box_1", "box_1_1"]]);
     assert.deepEqual(lines, []);
 
     const good = now();
     const box = w.objects.box_1;
-    await send({ type: "updateObject", name: "box_1", object: { ...box, box: [0, 1, 1] } });
+    await update("box_1", { ...box, box: [0, 1, 1] });
     assert.match(lines.splice(0).join(), /objects\.box_1\.box/);
-    await send({ type: "updateObject", name: "box_1", object: box }); // Apply, nothing touched
-    await send({ type: "updateObject", name: "gone", object: box }); // Apply on what Delete took away
-    await send({ type: "snapToWall", name: "gone" });
+    await update("box_1", box); // Apply, nothing touched
+    await update("gone", box); // Apply on what Delete took away
+    for (const type of ["duplicate", "delete"]) await send({ type, things: [object("gone")] });
+    await send({ type: "setParent", things: [object("gone")], parent: "box" });
+    await send({ type: "backAgainst", ref: object("gone"), alone: false });
     assert.equal(now(), good);
     await send({ type: "undo" });
     w = loadWorld(file);
@@ -375,9 +376,9 @@ test("World Editor: edits made while the world is being paused for the first one
   const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
   try {
     await Promise.all([
-      send({ type: "commitPose", name: "a", position: [2, 0, 0.5], yaw: 0 }),
+      send({ type: "move", places: [{ ...object("a"), position: [2, 0, 0.5], yaw: 0 }], alone: false }),
       send({ type: "addObject", kind: "sphere", x: 1, y: 1 }),
-      send({ type: "duplicateObject", name: "a" }),
+      send({ type: "duplicate", things: [object("a")] }),
     ]);
     const objects = loadWorld(file).objects;
     assert.deepEqual(Object.keys(objects), ["a", "sphere", "a_1"]);
@@ -508,7 +509,7 @@ test("a world left running when its window closed: the window of its folder take
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("the editor's apply and the watcher's apply of the same world.yaml write: one after the other, one object placed", async () => {
+test("the editor's apply and the watcher's of the same world.yaml: one after the other, one object placed; Resume waits", async () => {
   const dir = tmp();
   const file = path.join(dir, "world.yaml");
   fs.writeFileSync(
@@ -521,29 +522,43 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
     desk: { position: [0, 0, 0.375], box: [1, 0.6, 0.75] },
   };
   const calls: string[] = [];
+  const state = { instances: [], config: settings, status: { paused: true } };
   const ctl = {
     running: true,
-    state: { instances: [], config: settings },
+    state,
     capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
+    turn: Promise.resolve(),
+    inTurn: WorldController.prototype.inTurn,
+    resume: WorldController.prototype.resume,
+    log: () => undefined,
     worldFile: () => file,
     ensureSensorData: async () => undefined,
-    compileWorldIR: (w: { objects: unknown }) => ({ objects: w.objects }),
+    compile: (w: World) => ({ world: w, ir: { objects: w.objects } }),
     async request(cmd: string, f: Record<string, unknown> = {}) {
       await new Promise((r) => setTimeout(r, 5));
-      if (cmd === "status") return { objects: { ...objects } };
-      calls.push(`${cmd} ${String(f.name)}`);
-      const name = String(f.name);
+      const { name, physicsDt, geoOrigin, ground, light } = loadWorld(file);
+      const built = { name, physics_dt: physicsDt, geo_origin: geoOrigin, ground, light, instances: [] };
+      if (cmd === "status") return { ...built, objects: { ...objects } };
+      calls.push([cmd, f.name].join(" ").trim());
+      if (cmd === "pause" || cmd === "resume") return (state.status = { paused: cmd === "pause" });
+      if (!state.status.paused) throw new Error("the world changes only while it is paused");
+      const which = String(f.name);
       if (cmd.startsWith("remove")) {
-        if (!(name in objects)) throw new Error(`no box '${name}'`);
-        delete objects[name];
-      } else objects[name] = { ...(f.spec as object) };
+        if (!(which in objects)) throw new Error(`no box '${which}'`);
+        delete objects[which];
+      } else objects[which] = { ...(f.spec as object) };
       return {};
     },
   };
-  const robots = new Robots(ctl as never);
-  const [a, b] = await Promise.all([robots.apply(), robots.apply()]);
-  assert.deepEqual(calls, ["upsert_object plant"]);
-  assert.equal(a.length + b.length, 1);
+  const warnings: string[] = [];
+  const robots = new Robots(ctl as never, (text) => warnings.push(text));
+  const [a, , b] = await Promise.all([robots.apply(), ctl.resume(), robots.apply()]);
+  assert.deepEqual(calls.splice(0), ["upsert_object plant", "resume"]); // and is not paused again for nothing
+  assert.deepEqual([a.length, b, warnings], [1, [], []]);
+  setEntry(file, "objects", "desk", undefined);
+  await Promise.all([ctl.resume(), robots.apply()]);
+  assert.deepEqual(calls, ["resume", "pause", "remove_object desk"]);
+  assert.match(warnings.join(), /automatically paused to apply world\.yaml/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -558,6 +573,7 @@ test("world.yaml written over, replaced by a new file, or gone for a moment: app
     state,
     refresh: async () => void (state.worldFile = fs.existsSync(file) ? file : undefined),
     request: async () => ({}),
+    expand: (w: unknown) => w,
     noteWorldChanged: () => undefined,
     noteApplied: (w: World) => void (state.applied = worldKey(w)),
   });

@@ -6,7 +6,8 @@ import { type PageServer, TestWorld } from "./host";
 export { expect };
 
 interface Fixtures {
-  /** A world.yaml of this text; `assets`: with the library of tests/fixtures. */
+  /** A world.yaml of this text; `assets`: with the library of tests/fixtures. Whatever a test does with it, its server
+   * is asked nothing that it refuses. */
   makeWorld: (yaml: string, assets?: boolean) => TestWorld;
   /** Opens a panel's page. */
   show: (server: PageServer) => Promise<PageServer>;
@@ -31,6 +32,7 @@ export const test = base.extend<Fixtures>({
       return worlds[worlds.length - 1];
     });
     for (const w of worlds) await w.close();
+    expect(worlds.flatMap((w) => w.refused)).toEqual([]);
   },
   show: async ({ page, makeWorld: _worldsLast }, use) => {
     const servers: PageServer[] = [];

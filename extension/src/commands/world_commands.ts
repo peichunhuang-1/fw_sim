@@ -118,7 +118,7 @@ export function registerWorldCommands(
     await ctl.start();
   });
   cmd("fwSim.pause", "pause", () => ctl.request("pause"));
-  cmd("fwSim.resume", "resume", () => ctl.request("resume"));
+  cmd("fwSim.resume", "resume", () => ctl.resume());
   cmd("fwSim.reset", "reset", () => ctl.request("reset"));
   cmd("fwSim.refresh", "refresh", () => ctl.refresh());
   cmd("fwSim.showLog", "log", async () => out.show());

@@ -436,7 +436,8 @@ test("syncWorldToRunning uses upsert_object / remove_object for v2 objects", asy
     robots: {},
     views: {},
   };
-  const lines = await syncWorldToRunning(ctl, world, async () => {});
+  const ir = wire(world, (r) => r);
+  const lines = await syncWorldToRunning(ctl, { world, ir }, async () => {});
   assert.deepEqual(
     calls.map((c) => c.cmd),
     ["status", "remove_object", "upsert_object"],

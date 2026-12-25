@@ -27,7 +27,16 @@ export interface WorldJoint {
   rest?: number; // degrees or m, where the spring pulls it: 0, or the end of its range next to it
 }
 
-export interface WorldObject {
+/** What everything placed in a world can say, whatever it is. */
+export interface Placed {
+  /** An object or layout entry, or a part of one ("door/leaf"), in whose frame it is given (world/tree.ts); else the
+   * world's. */
+  parent?: string;
+  /** The World Editor does not move it; the simulators are not told. */
+  locked?: boolean;
+}
+
+export interface WorldObject extends Placed {
   box?: Vec3;
   cylinder?: { radius: number; height: number };
   sphere?: { radius: number };
@@ -44,8 +53,8 @@ export interface WorldObject {
   mass?: number;
   collision?: CollisionMode;
   joint?: WorldJoint;
-  on?: string; // world.yaml: stands on this object's top (its surface_height): z is worked out (world/layout.ts)
-  autoZ?: boolean; // world.yaml gave position as [x, y]: z from the asset's placement (world/layout.ts)
+  on?: string; // world.yaml: stands on this object's top (its surface_height): z is worked out (world/tree.ts)
+  autoZ?: boolean; // world.yaml gave position as [x, y]: z is worked out (world/tree.ts)
 }
 
 export type AssetScope = "project" | "global";
@@ -56,7 +65,7 @@ export interface WorldLibraryDecl {
   scope: AssetScope;
 }
 
-export interface WorldRobot {
+export interface WorldRobot extends Placed {
   robot: string;
   position: Vec3;
   yaw: number;
@@ -67,7 +76,7 @@ export type ViewMode = (typeof VIEW_MODES)[number];
 /** A spectator camera of the world's (the Views panel; world/fw_world/views.py). A fixed one with free: the viewer
  *  panel moves it with the mouse while the world runs (move_view), and world.yaml keeps its starting pose. */
 export type WorldView =
-  | { position: Vec3; look_at: Vec3; fov: number; free?: boolean }
+  | ({ position: Vec3; look_at: Vec3; fov: number; free?: boolean } & Placed)
   | { follow: string; link?: string; mode: ViewMode; offset: Vec3; look_at: Vec3; smooth: number; fov: number };
 
 /** What stands at each spot in a layout entry: an asset (with its own yaw), or any object as a template. */
@@ -122,7 +131,10 @@ export interface GridSpec extends LayoutItem {
   yaw?: number;
 }
 
-export type LayoutEntry = { road: RoadSpec } | { along: AlongSpec } | { room: RoomSpec } | { grid: GridSpec };
+/** Where all of a layout entry is: its own numbers are in this frame. */
+export type LayoutPlace = Placed & Pick<WorldObject, "yaw" | "rotation" | "autoZ"> & { position?: Vec3 };
+export type LayoutEntry = ({ road: RoadSpec } | { along: AlongSpec } | { room: RoomSpec } | { grid: GridSpec }) &
+  LayoutPlace;
 
 export type ContainerState = "none" | "running" | "exited" | "created" | "paused" | "restarting" | "dead" | "removing";
 
@@ -151,7 +163,7 @@ export interface World {
   objects: Record<string, WorldObject>; // static/dynamic primitives, assets, files, or groups
   robots: Record<string, WorldRobot>; // instance name (its ROS namespace) -> which robot, where
   views: Record<string, WorldView>; // spectator cameras: no simulation, so they change at once, running or not
-  layout?: Record<string, LayoutEntry>; // roads, rows, rooms, grids standing for many objects (world/layout.ts)
+  layout?: Record<string, LayoutEntry>; // roads, rows, rooms, grids standing for many objects (world/layout_expand.ts)
 }
 
 export interface HardwareEntry {

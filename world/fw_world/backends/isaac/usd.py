@@ -213,6 +213,7 @@ class Moving:
     files: dict[str, ModelFile] = field(default_factory=dict)
     fixed: list[tuple[str, str]] = field(default_factory=list)  # two bodies that move as one
     mechanisms: list[list[str]] = field(default_factory=list)  # the prims whose bodies do not collide with one another
+    groups: list[tuple[str, float, list[str]]] = field(default_factory=list)  # a body, and what those parts of it weigh
 
     def as_one(self, body: str) -> list[str]:
         """`body` and those fixed to it."""
@@ -231,23 +232,26 @@ class Moving:
 
 
 def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
-    """An object with joints of world.yaml's in it, or a group that moves as one: a prim for each body, side by side
-    under `path`, as PhysX wants no rigid body inside another."""
+    """An object with joints of world.yaml's in it, a group that moves as one, or what stands in the frame of another:
+    a prim for each body, side by side under `path`, as PhysX wants no rigid body inside another, and under that of its
+    carrier, as a part of that, for what is fixed on one."""
     UsdGeom.Xform.Define(stage, path)
     moving, where = Moving(), poses(roots)
     prims: dict[str, Usd.Prim] = {}
     held: dict[str, list[str]] = {}  # by body: the prims of the model files that stand beside it
     for i, body in enumerate(b for root in roots for b in root.tree()):
-        prim = UsdGeom.Xform.Define(stage, f"{path}/{_last(body.name)}_{i}").GetPrim()
-        prims[body.name] = prim
-        _pose(prim, where[body.name])
+        whole = body.carrier is body
+        under = path if whole else str(prims[body.carrier.name].GetPath())
+        prim = prims[body.name] = UsdGeom.Xform.Define(stage, f"{under}/{_last(body.name)}_{i}").GetPrim()
+        _pose(prim, where[body.name] if whole else body.on_carrier())
+        carrier, shapes = str(prims[body.carrier.name].GetPath()), []
         for k, part in enumerate(body.parts):
             shape, size = _shape(stage, f"{prim.GetPath()}/{_last(part.name)}_{k}", part.spec)
             on = part.on
             if "file" in part.spec:
                 holder = None
                 if body.moves and with_api(shape, UsdPhysics.RigidBodyAPI):
-                    shape, holder = _beside(stage, shape, f"{path}/{_last(part.name)}_{i}_{k}"), str(prim.GetPath())
+                    shape, holder = _beside(stage, shape, f"{path}/{_last(part.name)}_{i}_{k}"), carrier
                     on = km.compose(*where[body.name], *on)
                     held.setdefault(body.name, []).append(str(shape.GetPath()))
                 moving.files[part.name] = ModelFile(str(shape.GetPath()), part.spec, holder)
@@ -255,19 +259,20 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
                 UsdGeom.Gprim(shape).CreateDisplayColorAttr([Gf.Vec3f(*part.spec["color"][:3])])
             _add_physics(shape, {**part.spec, "static": True})
             _pose(shape, on, size * np.asarray(part.spec.get("scale", (1.0, 1.0, 1.0))))
-            moving.parts[part.name] = (str(prim.GetPath()), part.on)
+            moving.parts[part.name] = (carrier, body.on_carrier(part.on))
             if body.moves and part.spec.get("mass") is not None:
                 _set_mass(shape, part.spec["mass"])
-        if body.moves:
+            shapes.append(str(shape.GetPath()))
+        if body.moves and whole:
             UsdPhysics.RigidBodyAPI.Apply(prim)
-            if body.mass is not None:
-                UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(body.mass)
+        if body.moves and body.mass is not None:
+            moving.groups.append((carrier, body.mass, shapes))
     for root in roots:
         _add_joints(stage, path, root, prims, moving)
-        tree = [body.name for body in root.tree()]
-        beside = [model for name in tree for model in held.get(name, [])]
+        tree = list(root.tree())
+        beside = [model for body in tree for model in held.get(body.name, [])]
         if beside or root.children:
-            moving.mechanisms.append([str(prims[name].GetPath()) for name in tree] + beside)
+            moving.mechanisms.append([str(prims[b.name].GetPath()) for b in tree if b.carrier is b] + beside)
     return moving
 
 
@@ -311,20 +316,19 @@ def _quatf(q: np.ndarray) -> Gf.Quatf:
 
 def _set_mass(prim: Usd.Prim, mass: float) -> None:
     """PhysX adds up what the colliders of a body weigh: those of a model file share its mass."""
-    shapes = with_api(prim, UsdPhysics.CollisionAPI)
-    for path in shapes:
-        UsdPhysics.MassAPI.Apply(prim.GetStage().GetPrimAtPath(path)).CreateMassAttr(mass / len(shapes))
+    _weigh(prim.GetStage(), with_api(prim, UsdPhysics.CollisionAPI), mass)
 
 
 def _add_joints(stage: Usd.Stage, path: str, root: Body, prims: dict[str, Usd.Prim], moving: Moving) -> None:
     for body in root.tree():
-        joint, parent = body.joint, body.parent
-        if joint is None or parent is None:
+        joint = body.joint
+        if joint is None or body.parent is None:
             continue
+        parent = body.parent.carrier
         # the joint's X axis is the one it turns about or slides along
         turn = Gf.Rotation(Gf.Vec3d(1, 0, 0), Gf.Vec3d(*joint.axis.tolist())).GetQuat()
         on_child = joint.at, np.array([*turn.GetImaginary(), turn.GetReal()])
-        on_parent = km.compose(*body.on_parent(), *on_child)
+        on_parent = km.compose(*km.relative(*parent.home, *body.home), *on_child)
         if not parent.moves:
             on_parent = km.compose(*parent.home, *on_parent)
         hinge = joint.kind == "hinge"
@@ -396,26 +400,39 @@ def adopt_models(stage: Usd.Stage, moving: Moving) -> None:
         if _adopt_model(stage, name, file, moving) and file.spec.get("mass") is not None:
             base = moving.parts[name][0]
             _weigh(stage, [path for path in moving.as_one(base) if path.startswith(f"{file.path}/")], file.spec["mass"])
-    for holder in {file.holder for file in moving.files.values() if file.holder}:
-        attribute = UsdPhysics.MassAPI(stage.GetPrimAtPath(holder)).GetMassAttr()
-        if attribute and (mass := attribute.Get()):  # a group's: of all its parts together
-            attribute.Clear()
-            _weigh(stage, moving.as_one(holder), mass)
+    for body, mass, shapes in moving.groups:
+        one, pieces = moving.as_one(body), []
+        for prim in map(stage.GetPrimAtPath, shapes):
+            own = with_api(prim, UsdPhysics.RigidBodyAPI)
+            pieces += [path for path in own if path in one] if own else with_api(prim, UsdPhysics.CollisionAPI)
+        _weigh(stage, pieces or [body], mass)
     for roots in moving.mechanisms:
         _collide_not(stage, roots)
 
 
-def _weigh(stage: Usd.Stage, bodies: list[str], mass: float) -> None:
-    """Bodies fixed to one another weigh `mass` together: each its part of what the file says they do, or else as much
-    as the others, for what PhysX would make of their shapes is not known here."""
-    said = [UsdPhysics.MassAPI.Apply(stage.GetPrimAtPath(path)) for path in bodies]
-    now = [float(one.GetMassAttr().Get() or 0.0) for one in said]
-    for one, before in zip(said, now):
-        after = mass * before / sum(now) if all(now) else mass / len(said)
+def _weigh(stage: Usd.Stage, paths: list[str], mass: float) -> None:
+    """Colliders of a body, or bodies fixed to one another, weigh `mass` together: each its part of what they do now, as
+    their file says, or by their size."""
+    prims = [stage.GetPrimAtPath(path) for path in paths]
+    said = [float(UsdPhysics.MassAPI(prim).GetMassAttr().Get() or 0.0) for prim in prims]
+    now = [before or _by_size(prim) for prim, before in zip(prims, said)]
+    for prim, before, part in zip(prims, said, now):
+        one, after = UsdPhysics.MassAPI.Apply(prim), mass * part / sum(now)
         one.CreateMassAttr(after)
         inertia = one.GetDiagonalInertiaAttr().Get()
         if before and inertia:
             one.CreateDiagonalInertiaAttr(inertia * (after / before))
+
+
+def _by_size(prim: Usd.Prim) -> float:
+    """What a collider weighs, or a body with all of its, by what its shapes hold (kg)."""
+    cache, volume = UsdGeom.XformCache(), 0.0
+    for collider in map(prim.GetStage().GetPrimAtPath, with_api(prim, UsdPhysics.CollisionAPI)):
+        if (shape := triangles(collider)) is not None:
+            corners = rs.transform(shape[0], world_matrix(cache, collider))
+            a, b, c = np.moveaxis((corners - corners.mean(0))[shape[1]], 1, 0)
+            volume += abs(float(np.sum(a * np.cross(b, c)))) / 6.0
+    return max(1000.0 * volume, 1e-6)
 
 
 def _adopt_model(stage: Usd.Stage, name: str, file: ModelFile, moving: Moving) -> bool:

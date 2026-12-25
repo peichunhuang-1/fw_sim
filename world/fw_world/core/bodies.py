@@ -2,8 +2,10 @@
 
 An object is fixed to the world, free (`static: false`) or on a joint (`joint`). A group that is free or on a joint is
 one body with all that is in it; what has a joint in there hangs on that body. What has a joint anywhere else hangs on
-the fixed things of its group. The parts of such a group, a mechanism, do not collide with one another: a door leaf in
-its frame and a drawer in its cupboard touch all the time, and it is the joint's range that stops them.
+the fixed things of its group. An object with a `parent` is given in the frame of that one, or of a part of it
+("door/leaf"). When that moves, it goes with it: fixed on it, or on it by its own joint. All that hangs together so, a
+mechanism, does not collide with itself: a door leaf in its frame and a drawer in its cupboard touch all the time, and
+it is the joint's range that stops them.
 """
 
 from __future__ import annotations
@@ -104,7 +106,7 @@ class Body:
     home: Pose  # in the world, with every joint at 0
     free: bool = False
     joint: Joint | None = None
-    parent: Body | None = None  # what it is jointed to
+    parent: Body | None = None  # what it is jointed to; without a joint, fixed on
     mass: float | None = None  # of a group: all its parts together
     parts: list[Part] = field(default_factory=list)
     children: list[Body] = field(default_factory=list)
@@ -115,12 +117,21 @@ class Body:
         return not self.children and len(self.parts) == 1 and self.parts[0].name == self.name
 
     @property
+    def carrier(self) -> Body:
+        """What it is one piece with: the body it is fixed on, or itself."""
+        return self.parent.carrier if self.parent and self.joint is None else self
+
+    @property
     def moves(self) -> bool:
-        return self.free or self.joint is not None
+        return self.carrier.free or self.carrier.joint is not None
 
     def on_parent(self) -> Pose:
         """Its pose at 0 on its parent; a root's in the world."""
         return km.relative(*self.parent.home, *self.home) if self.parent else self.home
+
+    def on_carrier(self, on: Pose = HERE) -> Pose:
+        """What is `on` it, on its carrier."""
+        return on if self.carrier is self else km.compose(*km.relative(*self.carrier.home, *self.home), *on)
 
     def tree(self) -> Iterator[Body]:
         """It and all that hangs on it, parents first."""
@@ -129,9 +140,55 @@ class Body:
             yield from child.tree()
 
 
-def assemble(objects: dict[str, dict[str, Any]]) -> list[Body]:
+def parents_first(objects: Mapping[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The same objects, each after the one in whose frame it is. A ValueError says which `parent` is not there."""
+    out: dict[str, dict[str, Any]] = {}
+    left = dict(objects)
+    while left:
+        some = {name: o for name, o in left.items() if o.get("parent") is None or holder(o) in out}
+        for name, o in (some or left).items():
+            if (parent := o.get("parent")) is not None and _at(objects, parent) is None:
+                raise ValueError(f"objects.{name}.parent: there is no {parent}")
+        if not some:
+            raise ValueError(f"objects: {', '.join(left)}: each is in the frame of another of them")
+        out.update(some)
+        left = {name: o for name, o in left.items() if name not in some}
+    return out
+
+
+def holder(spec: Mapping[str, Any]) -> str | None:
+    """The object that its `parent` is, or is a part of."""
+    parent = spec.get("parent")
+    return parent.split("/")[0] if parent else None
+
+
+def _at(objects: Mapping[str, dict[str, Any]], path: str) -> dict[str, Any] | None:
+    top, *rest = path.split("/")
+    found = objects.get(top)
+    for name in rest:
+        found = ((found or {}).get("group") or {}).get(name)
+    return found
+
+
+def outermost(objects: Mapping[str, dict[str, Any]], name: str) -> str:
+    """The object without a parent in whose frame `name` is, however deep, or itself."""
+    while up := holder(objects[name]):
+        name = up
+    return name
+
+
+def with_children(objects: Mapping[str, dict[str, Any]], name: str) -> dict[str, dict[str, Any]]:
+    """Object `name` and all that is in its frame, however deep, parents first."""
+    out = {name: objects[name]}
+    while more := {n: o for n, o in objects.items() if n not in out and holder(o) in out}:
+        out.update(more)
+    return out
+
+
+def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
     """The bodies that hang on no other, of checked objects (world_schema.object_spec)."""
     roots: list[Body] = []
+    frames: dict[str, tuple[Pose, Body | None]] = {}  # of each object and all in it: its home, and what it is part of
 
     def fixed(name: str, home: Pose) -> Body:
         roots.append(Body(name, home))
@@ -143,9 +200,10 @@ def assemble(objects: dict[str, dict[str, Any]]) -> list[Body]:
         size = scale * np.asarray(spec.get("scale") or (1.0, 1.0, 1.0), dtype=float)
         group = spec.get("group")
         loose = spec.get("static") is False and not (body and body.moves)
-        if "joint" in spec:
+        if "joint" in spec or (body is not None and "parent" in spec):
             parent = body or fixed(f"{name}/", home)
-            body = Body(name, home, joint=Joint.read(spec["joint"], size), parent=parent)
+            joint = Joint.read(spec["joint"], size) if "joint" in spec else None
+            body = Body(name, home, joint=joint, parent=parent)
             parent.children.append(body)
         elif loose:
             body = Body(name, home, free=True)
@@ -154,6 +212,7 @@ def assemble(objects: dict[str, dict[str, Any]]) -> list[Body]:
             body = fixed(f"{name}/", home)
         elif group is None and body is None:
             body = fixed(name, home)
+        frames[name] = home, body
         if group is not None:
             if body is not None and body.name == name:
                 body.mass = spec.get("mass")
@@ -161,14 +220,15 @@ def assemble(objects: dict[str, dict[str, Any]]) -> list[Body]:
                 walk(f"{name}/{child}", inner, home, size, body)
             return
         assert body is not None
-        leaf = {k: copy.deepcopy(v) for k, v in spec.items() if k not in ("joint", "static")}
+        leaf = {k: copy.deepcopy(v) for k, v in spec.items() if k not in ("joint", "static", "parent")}
         leaf["static"] = not body.moves
         if size.tolist() != [1.0, 1.0, 1.0]:
             leaf["scale"] = size.tolist()
         body.parts.append(Part(name, HERE if home is body.home else km.relative(*body.home, *home), leaf))
 
-    for name, spec in objects.items():
-        walk(name, spec, HERE, np.ones(3), None)
+    for name, spec in parents_first(objects).items():
+        frame, on = frames[spec["parent"]] if "parent" in spec else (HERE, None)
+        walk(name, spec, frame, np.ones(3), on if on and on.moves else None)
     return roots
 
 

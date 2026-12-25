@@ -280,7 +280,7 @@ def cmd_world(args: argparse.Namespace) -> int:
         emit(
             args,
             res,
-            f"wrote {res['image']}" + (f" ({res['problems']} problems outlined in red)" if res["problems"] else ""),
+            f"wrote {res['image']}" + (f" ({len(res['flagged'])} with problems, in red)" if res["flagged"] else ""),
         )
         return 0
     if args.action == "set":

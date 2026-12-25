@@ -1,0 +1,574 @@
+// The one tree of a world (parents, heights) as world.yaml gives it, and what the World Editor does to it: whatever is
+// moved, hung somewhere else or taken away, all that was not asked to move is where it was.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as fc from "fast-check";
+import { type EditorSceneState, SceneTree } from "../src/editor/scene_tree";
+import { assemble, type Assembly, objectAt, sizeOf } from "../src/shared/assembly";
+import { compose, headingOf, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
+import {
+  DEFAULT_CAPABILITIES,
+  type Vec3,
+  type World,
+  type WorldIR,
+  type WorldObject,
+  type WorldView,
+} from "../src/shared/types";
+import { type Placement, type ThingKind, type ThingRef } from "../src/shared/webview_protocol";
+import { forYaml, layoutForYaml } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
+import { type AssetInfo } from "../src/world/lint";
+import { checkWorld } from "../src/world/schema";
+import { movedObjects, objectKey, syncWorldToRunning } from "../src/world/world_sync";
+
+const assets = new Map<string, AssetInfo>([
+  ["lib/desk", { bbox: [1.5, 0.8, 1.1], placement: "floor", surfaceHeight: 0.75, static: true }],
+  ["lib/mug", { bbox: [0.1, 0.1, 0.12], placement: "on_top", static: false }],
+  ["lib/rug", { bbox: [2, 1, 0.02], placement: "ground", layer: 1, static: true }],
+]);
+const world = (d: Record<string, unknown>): World => checkWorld({ fw_world: 1, ...d }, "/tmp/w/world.yaml");
+const expand = (d: Record<string, unknown>) => expandWorld(world(d), assets);
+const near = (is: readonly number[], should: readonly number[], eps = 1e-6) =>
+  assert.ok(
+    is.length === should.length && is.every((v, i) => Math.abs(v - should[i]) < eps),
+    `${JSON.stringify(is)} is not ${JSON.stringify(should)}`,
+  );
+
+test("what has a parent is given in its frame: an object, a part on a joint, a robot, a view, a layout entry", () => {
+  const w = expand({
+    objects: {
+      mug: { box: [0.1, 0.1, 0.1], position: [0.5, 0, 1], yaw: 10, parent: "desk" }, // before what it is in
+      desk: { box: [2, 1, 1], position: [3, 1, 0.5], yaw: 90 },
+      door: {
+        position: [0, 5, 0],
+        group: {
+          leaf: { box: [1, 0.04, 2], position: [0.5, 0, 1], joint: { type: "hinge", at: [-0.5, 0, 0], start: 90 } },
+        },
+      },
+      handle: { sphere: { radius: 0.05 }, position: [0.4, 0, 0], parent: "door/leaf" },
+      ramp: { box: [2, 1, 0.1], position: [0, 0, 1], rotation: [0, 30, 0] },
+    },
+    layout: {
+      row: {
+        along: {
+          object: { box: [1, 1, 1] },
+          path: [
+            [0, 0],
+            [4, 0],
+          ],
+          every: 2,
+        },
+        position: [1, 0, 0],
+        yaw: 90,
+        parent: "desk",
+      },
+    },
+    robots: {
+      r1: { robot: "rover", position: [1, 0, 0.5], yaw: 30, parent: "desk" },
+      r2: { robot: "rover", position: [0, 0, 0], yaw: 0, parent: "ramp" },
+    },
+    views: { over: { position: [0, 0, 5], look_at: [1, 0, 0], parent: "desk" } },
+  });
+  near(w.objects.mug.position, [3, 1.5, 1.5]);
+  assert.equal(w.objects.mug.yaw, 100);
+  assert.equal(w.objects.mug.parent, undefined);
+  assert.deepEqual(w.objects.handle, { sphere: { radius: 0.05 }, position: [0.4, 0, 0], parent: "door/leaf" }); // held
+  near(w.robots.r1.position, [3, 2, 1]);
+  assert.equal(w.robots.r1.yaw, 120);
+  assert.equal(w.robots.r2.yaw, 0); // it starts upright on a ramp too
+  near((w.views.over as { position: Vec3 }).position, [3, 1, 5.5]);
+  near((w.views.over as { look_at: Vec3 }).look_at, [3, 2, 0.5]);
+  near(w.objects.row.position, [3, 2, 0.5]);
+  assert.equal(w.objects.row.yaw, 180);
+});
+
+test("what is held by something that moves stays in its frame, all else has its place in the world", () => {
+  const box = { box: [1, 1, 1], position: [1, 0, 0] };
+  const w = expand({
+    objects: {
+      cart: { ...box, static: false },
+      lamp: { group: { foot: box, arm: { ...box, joint: { type: "hinge" } } }, position: [0, 0], parent: "cart" },
+      bell: { ...box, parent: "lamp/arm" },
+      cup: { ...box, static: false, parent: "cart" }, // free: it starts there
+      mug: { asset: "lib/mug", position: [0.2, 0], parent: "cart" }, // its asset says that it is free
+      desk: { ...box, parent: "cup" },
+      shelf: { group: { board: box, box: { ...box, static: false } } },
+      vase: { ...box, parent: "shelf/board" },
+      tag: { ...box, parent: "shelf/box" },
+      drawer: { ...box, parent: "shelf", joint: { type: "slide" } }, // its joint is on what stands still
+      knob: { ...box, parent: "drawer" },
+    },
+    layout: { room: { room: { size: [2, 2] }, parent: "cart", position: [0, 0, 3] } },
+  });
+  const held = Object.entries(w.objects).flatMap(([name, o]) => (o.parent ? [`${name} by ${o.parent}`] : []));
+  assert.deepEqual(held.sort(), [
+    "bell by lamp/arm",
+    "desk by cup",
+    "knob by drawer",
+    "lamp by cart",
+    "room by cart",
+    "tag by shelf/box",
+  ]);
+  near(w.objects.lamp.position, [0, 0, 0.5]); // the height of the cart, in its frame
+  near(w.objects.cup.position, [2, 0, 0]);
+  near(w.objects.room.position, [0, 0, 3]);
+});
+
+test("a height that is left out is that of what is right below, whatever it is", () => {
+  const z = (objects: Record<string, unknown>, layout = {}) => {
+    const w = expand({ objects, layout });
+    return (name: string) => w.objects[name].position[2];
+  };
+  const desks = z({
+    desk: { asset: "lib/desk", position: [2, 0] },
+    mug: { asset: "lib/mug", position: [0.3, 0], parent: "desk" }, // on its surface, below its shelf
+    crate: { box: [0.2, 0.2, 0.2], position: [0.3, 0.2], parent: "desk" },
+    beside: { box: [0.2, 0.2, 0.2], position: [3, 0], parent: "desk" },
+    rug: { asset: "lib/rug", position: [0, 0] },
+    on: { sphere: { radius: 0.1 }, position: [2, 0], on: "desk" },
+    leaning: { box: [1, 1, 1], position: [9, 0], rotation: [0, 45, 0] },
+  });
+  assert.deepEqual(["mug", "crate", "beside", "rug", "on"].map(desks), [0.75, 0.85, 0.1, -0.016, 0.85]);
+  near([desks("leaning")], [0.707], 1e-3); // on its edge
+  const steps = z(
+    {
+      low: { box: [1, 1, 0.4], position: [0, 0], parent: "stairs" },
+      high: { box: [0.5, 0.5, 0.4], position: [1, 0], parent: "stairs" },
+      higher: { box: [0.1, 0.1, 0.1], position: [0, 0], parent: "high" },
+      top: { box: [0.1, 0.1, 0.1], position: [5, 5], on: "stairs" },
+      deep: { box: [0.1, 0.1, 0.1], position: [-5, 0], parent: "high" },
+      stairs: {
+        position: [0, 0, 1],
+        group: { a: { box: [1, 1, 1], position: [0, 0] }, b: { box: [1, 1, 2], position: [1, 0] } },
+      },
+    },
+    { room: { room: { size: [4, 4], height: 2 }, position: [0, 0], parent: "stairs" } },
+  );
+  assert.deepEqual(["low", "high", "higher", "top"].map(steps), [2.2, 3.2, 3.45, 3.05]);
+  assert.equal(steps("deep"), 3.05); // beside it, at the level it stands on
+  assert.equal(steps("room"), 2);
+});
+
+test("nothing is given by itself or by what is not there, and what says so names it", () => {
+  const box = { box: [1, 1, 1] };
+  const objects = (o: Record<string, unknown>) => () => world({ objects: o });
+  assert.throws(objects({ a: { ...box, parent: "a" } }), /objects\.a\.parent: it would be given by itself: a → a/);
+  assert.throws(
+    objects({ c: { ...box, parent: "a" }, a: { ...box, parent: "b" }, b: { ...box, position: [0, 0], on: "a" } }),
+    /objects\.a\.parent: .*a → b → a/,
+  );
+  assert.throws(objects({ a: { ...box, parent: "b" } }), /objects\.a\.parent: there is no object or layout entry b/);
+  assert.throws(objects({ a: { ...box, on: "b", parent: "c" }, b: box, c: box }), /objects\.a: on or parent, not both/);
+  assert.throws(objects({ a: { group: { b: { ...box, parent: "c" } } }, c: box }), /objects\.a.*b: parent is for/);
+  assert.throws(
+    () => expand({ objects: { a: { ...box, parent: "b/c" }, b: box } }),
+    /objects\.a\.parent: there is no b\/c/,
+  );
+  const robots = { r1: { robot: "rover", position: [0, 0, 0] } };
+  assert.throws(
+    () => world({ objects: { a: { ...box, parent: "r1" } }, robots }),
+    /no object or layout entry r1 .*robot/,
+  );
+  assert.throws(
+    () => world({ views: { v: { follow: "r1", parent: "a" } }, robots, objects: { a: box } }),
+    /views\.v: parent is for/,
+  );
+});
+
+test("on a ramp a thing goes where it is put as seen from above, at the height of the ramp there", () => {
+  const { objects, robots, views } = world({
+    objects: {
+      ramp: { box: [4, 2, 0.2], position: [1, 0, 1], rotation: [0, -20, 40] },
+      crate: { box: [0.5, 0.5, 0.5], position: [0, 0], parent: "ramp" },
+    },
+  });
+  const tree = new SceneTree({ objects, robots, views, layout: {} }, assets);
+  const crate = { kind: "object", name: "crate" } as const;
+  for (const [x, y] of [
+    [1.5, 0.5],
+    [0.2, -0.6],
+    [1, 0],
+  ]) {
+    tree.move([{ ...crate, position: [x, y, 0], rotation: [0, -20, 40] }], false);
+    const { p } = tree.pose(crate)!;
+    near(p.slice(0, 2), [x, y], 1e-3);
+    // 0.35 m from the ramp's middle plane, which rises along its x
+    const along = (x - 1) * Math.cos((40 * Math.PI) / 180) + y * Math.sin((40 * Math.PI) / 180);
+    const slope = (20 * Math.PI) / 180;
+    near([p[2]], [1 + along * Math.tan(slope) + 0.35 / Math.cos(slope)], 1e-3);
+    assert.equal(objects.crate.autoZ, true);
+    assert.equal(objects.crate.yaw ?? 0, 0); // turned as the ramp is
+  }
+});
+
+// ------------------------------------------------------------------------------------------- any world, any edit
+
+const metres = fc.integer({ min: -400, max: 400 }).map((v) => v / 100);
+const at = fc.tuple(metres, metres, metres);
+const small = fc.integer({ min: 1, max: 20 }).map((v) => v / 10);
+const turn: fc.Arbitrary<Turn> = fc.oneof(
+  { weight: 3, arbitrary: fc.record({ yaw: fc.integer({ min: -180, max: 180 }) }) },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      rotation: fc.tuple(...[180, 80, 180].map((n) => fc.integer({ min: -n, max: n }))) as fc.Arbitrary<Vec3>,
+    }),
+  },
+  { weight: 1, arbitrary: fc.constant({}) },
+);
+const shape: fc.Arbitrary<Partial<WorldObject>> = fc.oneof(
+  fc.record({ box: fc.tuple(small, small, small) }),
+  fc.record({ cylinder: fc.record({ radius: small, height: small }) }),
+  fc.record({ sphere: fc.record({ radius: small }) }),
+  fc.record({ asset: fc.constantFrom("lib/desk", "lib/mug", "lib/rug") }),
+  fc.record({
+    group: fc.record({
+      a: fc.record({ box: fc.tuple(small, small, small), position: at }),
+      leaf: fc.record({
+        box: fc.tuple(small, small, small),
+        position: at,
+        joint: fc.record({
+          type: fc.constantFrom("hinge" as const, "slide" as const),
+          start: fc.constantFrom(0, 0.4, 60),
+        }),
+      }),
+    }),
+  }),
+);
+const height = fc.constantFrom<Partial<WorldObject>>({}, {}, { autoZ: true });
+const NAMES = ["a", "b", "c", "d", "e", "f"];
+/** Which of those before it, or none, and whether a part of it. */
+const under = fc.option(fc.record({ up: fc.nat(), part: fc.boolean() }), { nil: undefined });
+
+/** A world with things in one another's frames, of every kind; its objects are not in the order they hang in. */
+const scene: fc.Arbitrary<EditorSceneState> = fc
+  .record({
+    objects: fc.array(fc.tuple(shape, at, turn, height, under), { minLength: 1, maxLength: NAMES.length }),
+    row: fc.option(fc.tuple(at, turn, height, under), { nil: undefined }),
+    room: fc.option(fc.tuple(at, turn, height, under), { nil: undefined }),
+    robot: fc.tuple(at, fc.integer({ min: -180, max: 180 }), under),
+    view: fc.tuple(at, at, under),
+    order: fc.boolean(),
+  })
+  .map((r) => {
+    const state: EditorSceneState = { objects: {}, robots: {}, layout: {}, views: {} };
+    const paths: string[][] = [];
+    const parent = (hangs: { up: number; part: boolean } | undefined) => {
+      const some = hangs && paths[hangs.up % (paths.length + 1)];
+      return some ? { parent: some[hangs.part ? some.length - 1 : 0] } : {};
+    };
+    r.objects.forEach(([o, position, turned, z, hangs], i) => {
+      const entry = { ...o, position, ...turned, ...z, ...parent(hangs) };
+      state.objects[NAMES[i]] = structuredClone(entry);
+      paths.push(o.group ? [NAMES[i], `${NAMES[i]}/leaf`] : [NAMES[i]]);
+    });
+    if (r.row) {
+      const [position, turned, z, hangs] = r.row;
+      const along = {
+        object: { box: [1, 1, 1] as Vec3, position: [0, 0, 0.5] as Vec3 },
+        path: [
+          [1, 1],
+          [4, 1],
+        ] as [number, number][],
+        every: 2,
+      };
+      state.layout.row = { along, position, ...turned, ...z, ...parent(hangs) };
+      paths.push(["row", "row/n1"]);
+    }
+    if (r.room) {
+      const [position, turned, z, hangs] = r.room;
+      const room = {
+        size: [3, 2] as [number, number],
+        height: 2,
+        wall: 0.1,
+        at: [1, 2] as [number, number],
+        yaw: 30,
+        doors: [],
+      };
+      state.layout.room = { room, position, ...turned, ...z, ...parent(hangs) };
+      paths.push(["room"]);
+    }
+    state.robots.r1 = { robot: "rover", position: r.robot[0], yaw: r.robot[1], ...parent(r.robot[2]) };
+    state.views.v = { position: r.view[0], look_at: r.view[1], fov: 60, ...parent(r.view[2]) };
+    if (r.order) state.objects = Object.fromEntries(Object.entries(state.objects).reverse());
+    return state;
+  });
+
+const refsOf = (s: EditorSceneState): ThingRef[] =>
+  (["object", "layout", "robot", "view"] as const).flatMap((kind) =>
+    Object.keys(s[({ object: "objects", layout: "layout", robot: "robots", view: "views" } as const)[kind]]).map(
+      (name) => ({ kind, name }),
+    ),
+  );
+const nameOf = ({ kind, name }: { kind: ThingKind; name: string }) => `${kind} ${name}`;
+
+/** A scene as the simulators have it, by what its world.yaml says. */
+function expanded(s: EditorSceneState): World {
+  const each = <T>(all: Record<string, T>, written: (entry: T) => unknown) =>
+    Object.fromEntries(Object.entries(all).map(([name, entry]) => [name, written(entry)]));
+  const yaml = {
+    fw_world: 1,
+    objects: each(s.objects, forYaml),
+    layout: each(s.layout, layoutForYaml),
+    robots: s.robots,
+    views: s.views,
+  };
+  return expandWorld(checkWorld(JSON.parse(JSON.stringify(yaml)), "/tmp/w/world.yaml"), assets); // it is a world
+}
+
+/** Where all of a world is, by what the simulators are told: the solids by their parts. */
+function placesOf(s: EditorSceneState): Map<string, Pose[]> {
+  const w = expanded(s);
+  const size = (o: WorldObject) => sizeOf(o, (model) => assets.get(model.asset ?? "")?.bbox ?? [0, 0, 0]);
+  const out = new Map<string, Pose[]>();
+  const assembled = (name: string): Assembly => {
+    const { parent } = w.objects[name];
+    return assemble(name, w.objects[name], size, parent ? assembled(parent.split("/")[0]).frames[parent] : undefined);
+  };
+  for (const name of Object.keys(w.objects)) {
+    out.set(
+      nameOf({ kind: name in s.layout ? "layout" : "object", name }),
+      assembled(name).parts.map((p) => p.pose),
+    );
+  }
+  for (const [name, r] of Object.entries(w.robots)) out.set(nameOf({ kind: "robot", name }), [poseOf(r)]);
+  for (const [name, v] of Object.entries(w.views)) {
+    const { position, look_at } = v as Extract<WorldView, { position: Vec3 }>;
+    out.set(
+      nameOf({ kind: "view", name }),
+      [position, look_at].map((p) => ({ p, q: [0, 0, 0, 1] })),
+    );
+  }
+  return out;
+}
+
+/** 2 mm and a hundredth of a degree: what is written has 0.1 mm at best, and parts are some metres from their origins. */
+function samePlace(is: Pose[] | undefined, was: Pose[] | undefined, what: string): void {
+  assert.equal(is?.length, was?.length, what);
+  is?.forEach((pose, i) => {
+    const there = was![i];
+    const off = Math.hypot(...pose.p.map((v, k) => v - there.p[k]));
+    const turned = 1 - Math.abs(pose.q.reduce((sum, v, k) => sum + v * there.q[k], 0));
+    assert.ok(off < 2e-3 && turned < 4e-9, `${what}: ${JSON.stringify(pose)} was ${JSON.stringify(there)}`);
+  });
+}
+
+/** How far up the frame a thing is given in still points: 1 upright, 0 on its side. */
+const upOf = (tree: SceneTree, ref: ThingRef): number =>
+  rotate(tree.frames().parentOf(tree.entry(ref)!, ref.name).q, [0, 0, 1])[2];
+/** A robot in a frame that lies on its side: no yaw there is its heading. */
+const isLost = (tree: SceneTree, ref: ThingRef): boolean => ref.kind === "robot" && Math.abs(upOf(tree, ref)) < 0.05;
+
+/** Those of `some` are where they were; `went`: or where they were brought. */
+function samePlaces(
+  tree: SceneTree,
+  was: Map<string, Pose[]>,
+  some: ThingRef[],
+  went?: (pose: Pose, ref: ThingRef) => Pose,
+): void {
+  const is = placesOf(tree.scene);
+  for (const ref of some) {
+    const flat = (poses?: Pose[]) =>
+      isLost(tree, ref) ? poses?.map(({ p }): Pose => ({ p, q: [0, 0, 0, 1] })) : poses;
+    const name = nameOf(ref);
+    const should = was.get(name)?.map((pose) => went?.(pose, ref) ?? pose);
+    samePlace(flat(is.get(name)), flat(should), name);
+  }
+}
+
+const picks = fc.array(fc.nat(), { minLength: 1, maxLength: 3 });
+const chosen = (s: EditorSceneState, some: number[]) => {
+  const all = refsOf(s);
+  return some
+    .map((n) => all[n % all.length])
+    .filter((ref, i, a) => a.findIndex((r) => nameOf(r) === nameOf(ref)) === i);
+};
+/** With a scene of its own for `holds` to change. */
+const check = async <T extends unknown[]>(
+  more: { [K in keyof T]: fc.Arbitrary<T[K]> },
+  holds: (s: EditorSceneState, ...more: T) => void,
+) =>
+  fc.assert(
+    fc.property(scene, fc.tuple(...more), (s, rest) => holds(structuredClone(s), ...(rest as T))),
+    { numRuns: 1500, seed: 7 },
+  );
+
+test("another parent, or none, leaves everything where it is, and a ring is refused", async () => {
+  await check([picks, fc.option(fc.nat(), { nil: undefined })], (s, some, to) => {
+    const things = chosen(s, some);
+    const solids = refsOf(s).filter(({ kind }) => kind === "object" || kind === "layout");
+    const parent = to === undefined ? undefined : solids[to % solids.length].name;
+    const before = placesOf(s);
+    const tree = new SceneTree(s, assets);
+    try {
+      tree.hang(things, parent);
+    } catch (e) {
+      assert.match(String(e), /it would be given by itself/);
+      return;
+    }
+    samePlaces(tree, before, refsOf(s));
+    const hung = things.filter((ref) => tree.entry(ref)?.parent === parent);
+    assert.ok(hung.length); // of things that are in one another the outermost
+  });
+});
+
+test("what is taken away leaves all the rest where it is, in the frame that was in", async () => {
+  await check([picks], (s, some) => {
+    const things = chosen(s, some);
+    const before = placesOf(s);
+    const all = refsOf(s).map(nameOf);
+    const tree = new SceneTree(s, assets);
+    tree.remove(things);
+    assert.deepEqual(
+      refsOf(s).map(nameOf),
+      all.filter((name) => !things.some((t) => nameOf(t) === name)),
+    );
+    samePlaces(tree, before, refsOf(s));
+  });
+});
+
+test("a move takes along what stands in its frame, or leaves it where it is, and nothing else moves", async () => {
+  await check([fc.nat(), at, turn, fc.boolean()], (s, n, position, turned, alone) => {
+    const [ref] = chosen(s, [n]);
+    if (ref.kind === "view") return;
+    const tree = new SceneTree(s, assets);
+    const from = tree.pose(ref)!;
+    const before = placesOf(s);
+    const parents = new Map(refsOf(s).map((r) => [nameOf(r), tree.children(r)]));
+    const within = (r: ThingRef): ThingRef[] => (parents.get(nameOf(r)) ?? []).flatMap((c) => [c, ...within(c)]);
+    const place: Placement = { ...ref, position, ...(ref.kind === "robot" ? { yaw: headingOf(turned) } : turned) };
+    tree.move([place], alone);
+    const to = tree.pose(ref)!;
+    const auto = !!tree.entry(ref)?.autoZ;
+    const up = upOf(tree, ref);
+    // straight above an edge of what leans there may be no place: on it is beside it, and beside it is under it
+    if (!auto || up > 1 - 1e-9) near(to.p.slice(0, auto ? 2 : 3), position.slice(0, auto ? 2 : 3), 2e-3);
+    if (!isLost(tree, ref)) samePlace([{ ...to, p: position }], [{ ...poseOf(place), p: position }], "its turn");
+    const along = alone ? [] : within(ref);
+    const goes = (r: ThingRef) => along.some((a) => nameOf(a) === nameOf(r));
+    samePlaces(
+      tree,
+      before,
+      refsOf(s).filter((r) => !goes(r) && nameOf(r) !== nameOf(ref)),
+    );
+    // a height that is left out is what it is there, and a robot goes upright whatever way its parent leans
+    if ([ref, ...along].some((r) => tree.entry(r)?.autoZ)) return;
+    samePlaces(
+      tree,
+      before,
+      along.filter(({ kind }) => kind !== "robot"),
+      ({ p, q }, { kind }) => {
+        const there = compose(to, relative(from, { p, q }));
+        return kind === "view" ? { p: there.p, q } : there; // a view's two are points
+      },
+    );
+  });
+});
+
+test("a copy has all that stands in its frame, half a metre further, under names of its own", async () => {
+  await check([fc.nat()], (s, n) => {
+    const [ref] = chosen(s, [n]);
+    const before = placesOf(s);
+    const count = refsOf(s).length;
+    const tree = new SceneTree(s, assets);
+    const within = (r: ThingRef): ThingRef[] => tree.children(r).flatMap((c) => [c, ...within(c)]);
+    const inIt = within(ref).length;
+    const [copy] = tree.duplicate([ref]);
+    assert.deepEqual([copy.kind, within(copy).length, refsOf(s).length], [ref.kind, inIt, count + 1 + inIt]);
+    samePlaces(
+      tree,
+      before,
+      refsOf(s).filter((r) => before.has(nameOf(r))),
+    );
+    if (tree.entry(ref)?.autoZ) return;
+    samePlace(
+      placesOf(s).get(nameOf(copy)),
+      before.get(nameOf(ref))!.map(({ p, q }) => ({ p: [p[0] + 0.5, p[1] + 0.5, p[2]], q })),
+      "the copy",
+    );
+  });
+});
+
+/** Refuses what a world server does: an object whose parent is not there, or is in its own frame. */
+function serverOf(objects: Record<string, WorldObject>) {
+  const has = structuredClone(objects);
+  const calls: string[] = [];
+  const change = (edit: () => void) => {
+    edit();
+    for (const [name, o] of Object.entries(has)) {
+      const up = new Set([name]);
+      for (let { parent } = o; parent; parent = has[parent.split("/")[0]].parent) {
+        assert.ok(
+          objectAt(has, parent),
+          `${calls.join(", ")}: ${name} is in the frame of ${parent}, which is not there`,
+        );
+        const [top] = parent.split("/");
+        assert.ok(!up.has(top), `${calls.join(", ")}: ${name} is in its own frame`);
+        up.add(top);
+      }
+    }
+  };
+  const request = async (cmd: string, { name, spec }: { name?: string; spec?: WorldObject } = {}) => {
+    if (cmd !== "status") calls.push(`${cmd} ${name}`);
+    if (cmd === "remove_object") change(() => assert.ok(delete has[name!]));
+    if (cmd === "upsert_object") change(() => (has[name!] = structuredClone(spec!)));
+    return { objects: has };
+  };
+  const capabilities = { ...DEFAULT_CAPABILITIES, hot_edit_topology: "in_place" as const };
+  return { has, calls, request, state: { instances: [] }, capabilities };
+}
+
+test("any world becomes any other one object after another, and the world server refuses none of the steps", async () => {
+  await fc.assert(
+    fc.asyncProperty(scene, fc.oneof(scene, fc.tuple(fc.nat(), at)), async (one, next) => {
+      let other = structuredClone(one);
+      if (Array.isArray(next)) {
+        const [ref] = chosen(other, [next[0]]);
+        if (ref.kind !== "view") new SceneTree(other, assets).move([{ ...ref, position: next[1] }], false);
+      } else other = next;
+      const [from, to] = [one, other].map((s) => ({ ...expanded(s), robots: {} }));
+      const server = serverOf(from.objects);
+      await syncWorldToRunning(
+        server,
+        { world: to, ir: { objects: to.objects } as unknown as WorldIR },
+        async () => {},
+      );
+      const keys = (all: Record<string, WorldObject>) =>
+        Object.fromEntries(Object.keys(to.objects).map((name) => [name, objectKey(all[name])]));
+      assert.deepEqual(Object.keys(server.has).sort(), Object.keys(to.objects).sort());
+      assert.deepEqual(keys(server.has), keys(to.objects));
+      const same = Object.keys(to.objects).filter(
+        (name) => name in from.objects && objectKey(from.objects[name]) === objectKey(to.objects[name]),
+      );
+      const idle = same.filter((name) => !to.objects[name].parent);
+      assert.ok(!server.calls.some((call) => idle.some((name) => call.endsWith(` ${name}`))), "what is the same stays");
+    }),
+    { numRuns: 1500, seed: 7 },
+  );
+});
+
+test("what only moved is moved, with what it holds; what is elsewhere on that takes more", () => {
+  const box = { box: [1, 1, 1] };
+  const w = (cart: number, lamp: number, more = {}) =>
+    expand({
+      objects: {
+        cart: { ...box, position: [cart, 0, 0], static: false },
+        lamp: { ...box, position: [lamp, 0, 1], parent: "cart" },
+        cup: { ...box, position: [0, 0, 2], static: false, parent: "cart" },
+        ...more,
+      },
+    });
+  const moved = (after: World, strayed?: string[]) => movedObjects(w(0, 0), after, strayed)?.map(({ name }) => name);
+  assert.deepEqual(moved(w(1, 0)), ["cart", "cup"], "the lamp goes along by itself");
+  assert.deepEqual(moved(w(0, 0), ["cart"]), ["cart"]);
+  assert.equal(moved(w(0, 1)), undefined);
+  assert.equal(moved(w(0, 0, { lamp: { ...box, position: [0, 0, 1] } })), undefined);
+});
+
+test("turns: what world.yaml says for one is that one", async () => {
+  await check([turn, turn], (_s, a, b) => {
+    const q = compose(poseOf({ position: [0, 0, 0], ...a }), poseOf({ position: [0, 0, 0], ...b })).q;
+    samePlace([poseOf({ position: [0, 0, 0], ...turnOf(q, 6) })], [{ p: [0, 0, 0], q }], "turn");
+  });
+});

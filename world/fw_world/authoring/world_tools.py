@@ -62,7 +62,8 @@ def render(
     res: dict[str, Any] = {}
     if mark_problems:
         res = worldc.run("check", f, assets_root=assets_root, backend=backend)
-        flagged = flagged_names(res)
+        objects = ir.get("objects") or {}
+        flagged = {name for name in flagged_names(res) if name.split("/")[0] in objects}  # a view is not in the picture
     problems = preview.render_world(
         ir, out, view=view, azimuth=azimuth, elevation=elevation, flagged=flagged, labels=labels, extent=extent
     )

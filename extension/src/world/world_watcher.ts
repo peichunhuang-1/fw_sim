@@ -33,13 +33,15 @@ export function setupWorldWatcher(deps: WorldWatcherDeps): void {
     onWorldChanged?.();
     if (!ctl.running || !ctl.state.worldFile) return;
     let w: World;
+    let views: World["views"];
     try {
       w = loadWorld(ctl.state.worldFile);
+      ({ views } = ctl.expand(w));
     } catch (e) {
       out.appendLine(`world.yaml: ${errorMessage(e)}`);
       return;
     }
-    await ctl.request("set_views", { views: w.views });
+    await ctl.request("set_views", { views });
     if (worldKey(w) === ctl.state.applied) {
       ctl.noteWorldChanged(false);
       return;

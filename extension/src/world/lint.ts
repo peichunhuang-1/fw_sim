@@ -1,11 +1,15 @@
-// What is likely wrong in a world that still passes checkWorld: objects inside each other or a wall, a robot spawning
-// inside something, a floor object floating or sunk, flat ground pieces at the same height (they flicker). The editor
-// marks them, `fw-sim world check` lists them (src/cli/worldc.ts). Nothing here imports vscode.
+// What is likely wrong in a world that still passes checkWorld: things in each other, a robot spawning inside
+// something, a model floating or sunk, flat ground pieces at the same height (they flicker). The editor marks them,
+// `fw-sim world check` lists them (src/cli/worldc.ts). Nothing here guesses what a thing is (a wall, a floor): only
+// what is known of it counts, that it is fixed, that a box is all of its shape. Nothing here imports vscode.
 //
 // Positions: a primitive's is its centre; an asset's is its base: imported assets (fw-sim asset import) are centred
 // in x/y with their base at z = 0, so their box is [-x/2, x/2] x [-y/2, y/2] x [0, z] about it (spec/conventions.md).
 
+import { assemble, sizeOf } from "../shared/assembly";
+import { compose, headingOf, HERE, rotate, turnOf } from "../shared/pose";
 import { type Vec3, type World, type WorldObject } from "../shared/types";
+import { Frames } from "./tree";
 
 export type Severity = "error" | "warning" | "info";
 
@@ -13,12 +17,13 @@ export interface Diagnostic {
   severity: Severity;
   code:
     | "overlap"
-    | "in_wall"
+    | "inside"
     | "spawn_blocked"
     | "floating"
     | "sunk"
     | "z_fighting"
     | "unknown_size"
+    | "left_behind"
     // from the world check (src/world/check.ts)
     | "schema"
     | "layout"
@@ -37,17 +42,19 @@ export interface AssetInfo {
   surfaceHeight?: number;
   collision?: unknown;
   layer?: number;
+  static?: boolean;
 }
 
 export interface Box {
   name: string; // a/b for a group's child
-  top: string; // its top-level object
   c: Vec3; // centre (m)
   h: Vec3; // half sizes in its own frame (m)
   yaw: number; // radians
   collides: boolean;
-  wall: boolean; // a thin, tall box: walls and partitions
-  floorAsset: boolean; // an asset placed on the floor (placement floor or unset)
+  shape: boolean; // a shape of world.yaml's own, not a model
+  solid: boolean; // all of the box is filled
+  fixed: boolean; // it never moves
+  stands: boolean; // a model that stands on something (placement floor, on_top or unset)
   approx: boolean; // a size guessed (file: or an asset without bbox) or a tilt ignored
 }
 
@@ -58,78 +65,39 @@ export interface LintOptions {
   rows?: Set<string>; // layout entries (rows, grids, roads): their items are separate objects, not one object's parts
 }
 
-const WALL_THIN = 0.3;
-const WALL_TALL = 1.0;
-
 function collides(o: WorldObject, a: AssetInfo | undefined): boolean {
   const c = o.collision ?? a?.collision;
   return !(c === false || c === "none");
 }
 
-/** The world's objects as yawed boxes in the world frame (groups flattened). */
+/** The objects of an expanded world as yawed boxes in its frame (groups flattened), each joint at its start. */
 export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<string, AssetInfo>): Box[] {
-  const out: Box[] = [];
-  const walk = (
-    map: Record<string, WorldObject>,
-    prefix: string,
-    top: string | undefined,
-    origin: Vec3,
-    pyaw: number,
-    approxParent: boolean,
-  ) => {
-    for (const [n, o] of Object.entries(map)) {
-      const name = prefix ? `${prefix}/${n}` : n;
-      const t = top ?? n;
-      const cy = Math.cos(pyaw);
-      const sy = Math.sin(pyaw);
-      const p: Vec3 = [
-        origin[0] + cy * o.position[0] - sy * o.position[1],
-        origin[1] + sy * o.position[0] + cy * o.position[1],
-        origin[2] + o.position[2],
-      ];
-      const tilted = !!o.rotation && (Math.abs(o.rotation[0]) > 1 || Math.abs(o.rotation[1]) > 1);
-      const yaw = pyaw + ((o.rotation ? o.rotation[2] : (o.yaw ?? 0)) * Math.PI) / 180;
-      const approx = approxParent || tilted;
-      if (o.group) {
-        walk(o.group, name, t, p, yaw, approx);
-        continue;
-      }
-      const s = o.scale ?? [1, 1, 1];
-      const a = o.asset ? assets.get(o.asset) : undefined;
-      let size: Vec3;
-      let c: Vec3 = p;
-      let guessed = approx;
-      if (o.box) size = [o.box[0] * s[0], o.box[1] * s[1], o.box[2] * s[2]];
-      else if (o.cylinder) {
-        const d = 2 * o.cylinder.radius * Math.max(s[0], s[1]);
-        size = [d, d, o.cylinder.height * s[2]];
-      } else if (o.sphere) {
-        const d = 2 * o.sphere.radius * Math.max(...s);
-        size = [d, d, d];
-      } else if (o.plane) size = [o.plane[0] * s[0], o.plane[1] * s[1], 0.001];
-      else {
-        const b = a?.bbox;
-        guessed = guessed || !b;
-        const bb = b ?? [0.5, 0.5, 0.5];
-        size = [bb[0] * s[0], bb[1] * s[1], bb[2] * s[2]];
-        c = [p[0], p[1], p[2] + size[2] / 2]; // an asset's position is its base
-      }
-      const thin = Math.min(size[0], size[1]);
-      out.push({
+  const known = (o: WorldObject) => assets.get(o.asset ?? "")?.bbox;
+  const size = (o: WorldObject) => sizeOf(o, (model) => known(model) ?? [0.5, 0.5, 0.5]);
+  const frames = new Frames(objects, assets, (name) => name);
+  return Object.entries(objects).flatMap(([top, object]) => {
+    const { parts, joints } = assemble(top, object, size, frames.parentOf(object, top));
+    return parts.map((part): Box => {
+      const { name, spec, pose } = part;
+      const a = spec.asset ? assets.get(spec.asset) : undefined;
+      const [x, y, z] = part.size;
+      const middle: Vec3 = part.base ? [0, 0, z / 2] : [0, 0, 0];
+      const upright = rotate(pose.q, [0, 0, 1])[2] >= Math.cos(Math.PI / 180);
+      const onJoint = joints.some((j) => name === j.name || name.startsWith(`${j.name}/`));
+      return {
         name,
-        top: t,
-        c,
-        h: [size[0] / 2, size[1] / 2, size[2] / 2],
-        yaw,
-        collides: collides(o, a),
-        wall: !!o.box && !o.joint && thin < WALL_THIN && size[2] >= WALL_TALL && Math.max(size[0], size[1]) > 3 * thin,
-        floorAsset: !!o.asset && (a?.placement ?? "floor") === "floor",
-        approx: guessed,
-      });
-    }
-  };
-  walk(objects, "", undefined, [0, 0, 0], 0, false);
-  return out;
+        c: compose(pose, { p: middle, q: HERE.q }).p,
+        h: [x / 2, y / 2, z / 2],
+        yaw: (headingOf(turnOf(pose.q, 6)) * Math.PI) / 180,
+        collides: collides(spec, a),
+        shape: !part.base,
+        solid: !!spec.box && upright,
+        fixed: !onJoint && !object.parent && (spec.static ?? a?.static ?? true), // with a parent here: that moves
+        stands: !!spec.asset && ["floor", "on_top"].includes(a?.placement ?? "floor"),
+        approx: (part.base && !known(spec)) || !upright,
+      };
+    });
+  });
 }
 
 /** How deep two boxes' footprints (yawed rectangles) overlap, m: 0 when they do not (separating axes). */
@@ -148,8 +116,42 @@ export function footprintOverlap(a: Pick<Box, "c" | "h" | "yaw">, b: Pick<Box, "
   return depth;
 }
 
-function zOverlap(a: Box, b: Box): number {
+function zOverlap(a: Pick<Box, "c" | "h">, b: Pick<Box, "c" | "h">): number {
   return Math.min(a.c[2] + a.h[2], b.c[2] + b.h[2]) - Math.max(a.c[2] - a.h[2], b.c[2] - b.h[2]);
+}
+
+/** Along a box's own x (0) or y (1), from above. */
+const axis = ({ yaw }: Box, i: number): [number, number] =>
+  i ? [-Math.sin(yaw), Math.cos(yaw)] : [Math.cos(yaw), Math.sin(yaw)];
+
+/** From where to where a line from `p` along `d` is in a box, from above; backwards: nowhere. */
+function through(p: [number, number], d: [number, number], box: Box): [number, number] {
+  let [from, to] = [-Infinity, Infinity];
+  for (const i of [0, 1]) {
+    const [nx, ny] = axis(box, i);
+    const at = (p[0] - box.c[0]) * nx + (p[1] - box.c[1]) * ny;
+    const by = d[0] * nx + d[1] * ny;
+    if (Math.abs(by) < 1e-9 && Math.abs(at) < box.h[i] + 1e-9) continue; // between these two sides, however far it goes
+    const ends = [-1, 1].map((side) => (side * box.h[i] - at) / by);
+    [from, to] = [Math.max(from, Math.min(...ends)), Math.min(to, Math.max(...ends))];
+  }
+  return [from, to];
+}
+
+/** Whether a thing that overlaps a solid box is certainly in it, not only its bounding box: it touches every side of
+ * that, so some of it is in each whole slice of it that the box holds. */
+function surelyIn(it: Box, box: Box, tol: number): boolean {
+  if (!box.solid || it.approx) return false;
+  /** How far along its x and y the box holds it over its whole width. */
+  const held = [0, 1].map((i) => {
+    const [ox, oy] = axis(it, 1 - i).map((v) => v * it.h[1 - i]);
+    const sides = [-1, 1].map((s) => through([it.c[0] + s * ox, it.c[1] + s * oy], axis(it, i), box));
+    return Math.min(it.h[i], ...sides.map(([, to]) => to)) - Math.max(-it.h[i], ...sides.map(([from]) => from));
+  });
+  if (held.every((length, i) => length >= 2 * it.h[i] - tol)) return true; // all of it, from above
+  const above = it.c[2] + it.h[2] - (box.c[2] + box.h[2]);
+  const below = box.c[2] - box.h[2] - (it.c[2] - it.h[2]);
+  return Math.max(above, below) <= tol && Math.max(...held) > tol;
 }
 
 const fmt = (x: number) => (Math.round(x * 1000) / 1000).toString();
@@ -161,7 +163,7 @@ function checkUnknownSizes(
   out: Diagnostic[],
 ): void {
   for (const b of boxes) {
-    if (!b.approx || b.wall || b.name.split("/").length !== 1 || b.c[2] < 0) continue;
+    if (!b.approx || b.name.split("/").length !== 1 || b.c[2] < 0) continue;
     const o = objects[b.name];
     if (o?.file || (o?.asset && !assets.get(o.asset)?.bbox)) {
       out.push({
@@ -204,33 +206,50 @@ function checkPairwiseBoxes(boxes: Box[], tol: number, rows: Set<string>, out: D
         continue;
       }
       if (!a.collides || !b.collides || z <= tol || xy <= tol || parts(a, b)) continue;
-      if (a.wall && b.wall) continue;
-      const wall = a.wall ? a : b.wall ? b : undefined;
-      if (wall) {
-        const other = wall === a ? b : a;
-        out.push({
-          severity: "error",
-          code: "in_wall",
-          message: `${other.name} goes ${fmt(xy)} m into the wall ${wall.name}: move it ${fmt(xy + 0.01)} m away from the wall (or turn it)`,
-          objects: [other.name, wall.name],
-        });
-      } else {
+      if (a.shape && b.shape && a.fixed && b.fixed) continue; // built so: walls meet like this, and nothing moves
+      // which of them is to go elsewhere: what can move sooner than what is fixed, a model sooner than a shape
+      const stays = (box: Box) => (box.fixed ? 2 : 0) + (box.shape ? 1 : 0);
+      const [it, other] = stays(a) <= stays(b) ? [a, b] : [b, a];
+      const sure = [
+        [it, other],
+        [other, it],
+      ].find(([inner, outer]) => surelyIn(inner, outer, tol));
+      if (!sure) {
+        const guessed = a.approx || b.approx ? "; a size is estimated" : "";
+        const how = `${fmt(xy)} m across and ${fmt(z)} m in height (their bounding boxes${guessed})`;
         out.push({
           severity: "warning",
           code: "overlap",
-          message: `${a.name} and ${b.name} overlap by ${fmt(xy)} m across and ${fmt(z)} m in height (their bounding boxes${a.approx || b.approx ? "; a size is estimated" : ""})`,
+          message: `${a.name} and ${b.name} overlap by ${how}`,
           objects: [a.name, b.name],
         });
+        continue;
       }
+      const [inner, outer] = sure;
+      const by = Math.min(xy, z);
+      const upright = inner.c[2] < outer.c[2] ? "lower" : "raise";
+      const what = z < xy ? `${upright} it by ${fmt(by + 0.01)} m` : `move it ${fmt(by + 0.01)} m away (or turn it)`;
+      out.push({
+        severity: "error",
+        code: "inside",
+        message: `${inner.name} goes ${fmt(by)} m into ${outer.name}: ${what}`,
+        objects: [inner.name, outer.name],
+      });
     }
   }
 }
 
-function checkFloorHeights(boxes: Box[], tol: number, out: Diagnostic[]): void {
+function checkHeights(boxes: Box[], tol: number, out: Diagnostic[]): void {
+  const near = Math.max(tol, 0.03);
+  const bottom = (b: Box) => b.c[2] - b.h[2];
+  const top = (b: Box) => b.c[2] + b.h[2];
+  /** Whether `b` may stand on `s`: on its top, or within it (on a rack's board, on a desk below its shelf). */
+  const holds = (s: Box, b: Box): boolean =>
+    s !== b && bottom(b) >= bottom(s) - near && bottom(b) <= top(s) + near && footprintOverlap(s, b) > tol;
   for (const b of boxes) {
-    if (!b.floorAsset || b.approx) continue;
-    const base = b.c[2] - b.h[2];
-    const flatGround = !b.collides && b.c[2] + b.h[2] >= -tol && b.h[2] < 0.25; // a road tile sunk to its top
+    if (!b.stands || b.approx) continue;
+    const base = bottom(b);
+    const flatGround = !b.collides && top(b) >= -tol && b.h[2] < 0.25; // a road tile sunk to its top
     if (base < -tol && !flatGround) {
       out.push({
         severity: "warning",
@@ -238,18 +257,13 @@ function checkFloorHeights(boxes: Box[], tol: number, out: Diagnostic[]): void {
         message: `${b.name}: its base is at z ${fmt(base)}, below the floor: set z to 0 (or placement: ground in its asset.yaml if it is flat ground)`,
         objects: [b.name],
       });
-    } else if (base > tol) {
-      const support = boxes.find(
-        (s) => s !== b && Math.abs(s.c[2] + s.h[2] - base) <= Math.max(tol, 0.03) && footprintOverlap(s, b) > 0,
-      );
-      if (!support) {
-        out.push({
-          severity: "warning",
-          code: "floating",
-          message: `${b.name}: its base is at z ${fmt(base)} with nothing under it: set z to 0, or to the top of what it stands on`,
-          objects: [b.name],
-        });
-      }
+    } else if (base > tol && !boxes.some((s) => holds(s, b))) {
+      out.push({
+        severity: "warning",
+        code: "floating",
+        message: `${b.name}: its base is at z ${fmt(base)} with nothing under it: set z to 0, or to the top of what it stands on`,
+        objects: [b.name],
+      });
     }
   }
 }
@@ -263,16 +277,10 @@ function checkRobotSpawns(
   out: Diagnostic[],
 ): void {
   for (const [ns, r] of Object.entries(robots)) {
-    const disc: Box = {
-      name: ns,
-      top: ns,
+    const disc: Pick<Box, "c" | "h" | "yaw"> = {
       c: [r.position[0], r.position[1], r.position[2] + 0.05 + robotHeight / 2],
       h: [robotRadius, robotRadius, robotHeight / 2],
       yaw: 0,
-      collides: true,
-      wall: false,
-      floorAsset: false,
-      approx: false,
     };
     for (const b of boxes) {
       if (!b.collides) continue;
@@ -300,7 +308,7 @@ export function lintWorld(w: Pick<World, "objects" | "robots">, assets: Map<stri
 
   checkUnknownSizes(boxes, w.objects, assets, out);
   checkPairwiseBoxes(boxes, tol, rows, out);
-  checkFloorHeights(boxes, tol, out);
+  checkHeights(boxes, tol, out);
   checkRobotSpawns(w.robots, boxes, tol, rr, rh, out);
 
   const rank: Record<Severity, number> = { error: 0, warning: 1, info: 2 };

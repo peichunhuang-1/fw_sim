@@ -1,8 +1,19 @@
 # world.yaml `layout:`: many objects in a few lines
 
 `layout:` entries expand into objects (each entry one group, named after it; its items `<entry>/<item>`). The
-extension, the editor, `fw-sim world check` and `render` all see the expanded objects; `objects:` may refer to them
-(`on: hall/floor`). Expansion: extension/src/world/layout.ts.
+extension, the editor, `fw-sim world check` and `render` all see the expanded objects; what is in `objects:`, `robots:` and
+`views:` may refer to them (`parent: hall`, `parent: racks/r1_c2`). Expansion: extension/src/world/layout_expand.ts.
+
+Beside its kind, any entry may say where all of it is: `position` ([x, y] or [x, y, z]), `yaw`, `rotation`, `parent`, and
+`locked`, as an object does (conventions.md). The coordinates of its kind are then in that frame:
+
+```yaml
+layout:
+  fence: { along: { path: [[0, 0], [6, 0]], every: 1, object: { cylinder: [0.05, 1] } }, position: [4, 2], yaw: 90 }
+  chairs: { grid: { count: [3, 1], step: [0.8, 0], asset: lib/chair }, position: [-0.8, -1], parent: table }
+objects:
+  table: { asset: lib/table, position: [2, 0] }
+```
 
 ## road: tiles end to end
 
@@ -56,14 +67,14 @@ layout:
   n/s, y for e/w); `width` (0.9), `height` (2.1). A lintel fills above a door lower than the wall.
 - `color` of the walls, `floor`: a colour for a 2 mm visual floor (layer 0), or `false` for none.
 - Items: `floor`, `wall_n`, `wall_s_1`, `wall_s_2` (a wall cut by doors), `lintel_s_1`, ...
-- Furniture goes in `objects:` with world positions: inside the room means x in at.x ± size.x/2 (less half its depth
-  if against a wall).
+- Furniture goes in `objects:`, with positions in the world, or in the room's frame (`parent: studio`), in which it goes
+  along when the room is moved. Inside the room means x in at.x ± size.x/2 (less half its depth if against a wall).
 
 ## Automatic heights in objects
 
 ```yaml
 objects:
-  desk:   { asset: lib/desk, position: [3.55, -1.3], yaw: -90 }           # [x, y]: on the floor
-  screen: { asset: lib/screen, position: [3.75, -1.3], on: desk, yaw: -90 } # on the desk's surface_height
-  rug:    { asset: lib/rug, position: [-2.3, 1], yaw: 90 }                  # placement ground: just above the floor
+  desk:   { asset: lib/desk, position: [3.55, -1.3], yaw: -90 }  # [x, y]: on the floor
+  screen: { asset: lib/screen, position: [0, 0.2], parent: desk } # in the desk's frame: on its surface_height there
+  rug:    { asset: lib/rug, position: [-2.3, 1], yaw: 90 }         # placement ground: just above the floor
 ```

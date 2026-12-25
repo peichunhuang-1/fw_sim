@@ -1,161 +1,127 @@
-// Browser entry point for the interactive 2D/3D World Editor webview.
+// Browser entry point of the World Editor's page: puts its parts together, and deals with what the host says.
 
-import { jointStart, objectAt } from "../../shared/assembly";
 import type { EditorToHostMessage, HostToEditorMessage } from "../../shared/webview_protocol";
 import { byId } from "../dom";
-import { type InspectorDeps, renderInspector, renderPalette } from "./inspector";
-import { bindEditorInteractions } from "./interactions";
-import { draw2d } from "./renderer_2d";
+import { Controls } from "./controls";
+import { Inspector } from "./inspector";
+import { Names } from "./names";
+import { Palette } from "./palette";
+import { Plan } from "./plan";
 import { Preview3d } from "./renderer_3d";
-import { createEditorState, entryOf, setJointStart } from "./state";
+import { createEditorState, entryOf, select, startView, takeSnapshot } from "./state";
 
 const vscode = acquireVsCodeApi();
-const post = (msg: EditorToHostMessage): void => vscode.postMessage(msg);
+const post = (m: EditorToHostMessage): void => vscode.postMessage(m);
 
-const canvas = byId<HTMLCanvasElement>("canvas");
-const ctx = canvas.getContext("2d");
-if (!ctx) throw new Error("2D canvas context unavailable");
-
-const solidCanvas = byId<HTMLCanvasElement>("solid");
-const noWebgl = byId<HTMLElement>("noWebgl");
-const wrap = byId<HTMLElement>("canvasWrap");
-const inspectorEl = byId<HTMLElement>("inspector");
-const assetListEl = byId<HTMLElement>("assetList");
-const assetSearchEl = byId<HTMLInputElement>("assetSearch");
-const hudCursor = byId<HTMLElement>("hudCursor");
-const hudCounts = byId<HTMLElement>("hudCounts");
-const hudHint = byId<HTMLElement>("hudHint");
-const rtStatus = byId<HTMLElement>("rtPill");
-const rtLabel = byId<HTMLElement>("rtLabel");
-const btnPauseToggle = byId<HTMLButtonElement>("btnPauseToggle");
-const btnUndo = byId<HTMLButtonElement>("btnUndo");
-const btnRedo = byId<HTMLButtonElement>("btnRedo");
-const btnDup = byId<HTMLButtonElement>("btnDup");
-const btnDel = byId<HTMLButtonElement>("btnDel");
-const gridSnapEl = byId<HTMLSelectElement>("gridSnap");
+const wrap = byId("canvasWrap");
+const planEl = byId<HTMLDivElement>("plan");
+const solid = byId<HTMLCanvasElement>("solid");
+const noWebgl = byId("noWebgl");
+const grid = byId<HTMLSelectElement>("gridSnap");
+const inspectorEl = byId("inspector");
 
 const st = createEditorState();
-const gridStep = () => Number(gridSnapEl.value) || 0;
+const gridStep = () => Number(grid.value) || 0;
+const names = new Names(byId<HTMLCanvasElement>("names"));
+type Snapshot = Extract<HostToEditorMessage, { type: "snapshot" }>;
+/** What came while the mouse held something: that is ahead of it. */
+let held: Snapshot | undefined;
 
-const inspectorDeps: InspectorDeps = {
-  inspectorEl,
-  assetListEl,
-  assetSearchEl,
-  btnDup,
-  btnDel,
-  gridStep,
-  draw,
+/** What is selected changed. */
+function selected(): void {
+  inspector.show();
+  controls.show();
+  if (st.mode === "2d") plan.mark();
+  else draw();
+}
+
+const inspector = new Inspector(inspectorEl, st, { post, selected, moved: draw });
+const plan = new Plan(planEl, names, st, {
   post,
-};
+  gridStep,
+  selected,
+  settled: (told) => {
+    const missed = held;
+    held = undefined;
+    if (missed && !told) take(missed);
+  },
+  pointed: (x, y) => (byId("hudCursor").textContent = `x ${x.toFixed(2)}  y ${y.toFixed(2)}`),
+});
+const palette = new Palette(st, {
+  post,
+  gridStep,
+  dropPoint: (ev) => (st.mode === "2d" ? plan.pointOf(ev) : [st.view.cx, st.view.cy]),
+});
+const controls = new Controls(st, {
+  post,
+  changed: () => {
+    controls.show();
+    draw();
+  },
+  resetView: () => {
+    st.view = startView();
+    preview?.reset();
+    draw();
+  },
+  escape: () => {
+    if (plan.cancel() || !st.selected.length) return;
+    select(st, []);
+    selected();
+  },
+});
 
 /** Made when it is first looked at; null: this VS Code has no WebGL (hardware acceleration is off, say). */
 let preview: Preview3d | null | undefined;
 
 function openPreview(): Preview3d | null {
-  const gl = solidCanvas.getContext("webgl2", { antialias: true });
-  return gl && ctx ? new Preview3d(gl, canvas, ctx) : null;
+  const gl = solid.getContext("webgl2", { antialias: true });
+  return gl ? new Preview3d(gl, names) : null;
 }
 
+/** Shows the world as the page has it now. */
 function draw(): void {
-  if (!ctx) return;
-  const solid = st.mode === "3d";
-  if (solid && preview === undefined) preview = openPreview();
-  solidCanvas.hidden = !solid || !preview;
-  noWebgl.hidden = !solid || !!preview;
-  hudCursor.hidden = solid; // a place in the plan
-  hudHint.hidden = !noWebgl.hidden;
-  if (!solid) {
+  const is3d = st.mode === "3d";
+  if (is3d && preview === undefined) preview = openPreview();
+  planEl.hidden = is3d;
+  solid.hidden = !is3d || !preview;
+  noWebgl.hidden = !is3d || !!preview;
+  byId("hudCursor").hidden = is3d; // a place in the plan
+  byId("hudHint").hidden = !noWebgl.hidden;
+  if (!is3d) {
     preview?.hide();
-    draw2d(ctx, canvas, st);
+    plan.show();
   } else if (preview) preview.show(st);
-  else ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+  else names.clear();
 }
 
-function updateToolbar(): void {
-  const snap = st.snapshot;
-  if (!snap) return;
-  btnUndo.disabled = !snap.canUndo;
-  btnRedo.disabled = !snap.canRedo;
-  const nObj = Object.keys(snap.objects).length;
-  const nRob = Object.keys(snap.robots).length;
-  hudCounts.textContent = `${nObj} object${nObj === 1 ? "" : "s"} · ${nRob} robot${nRob === 1 ? "" : "s"}`;
-  const rt = snap.runtime;
-  const phase = rt.running ? (rt.paused ? "paused" : "running") : "stopped";
-  rtStatus.className = `rt-status ${phase}`;
-  rtLabel.textContent = `${rt.backend} · ${phase}`;
-  btnPauseToggle.style.display = rt.running ? "" : "none";
-  btnPauseToggle.textContent = rt.paused ? "Resume" : "Pause";
-}
-
-function resizeCanvas(): void {
-  if (!ctx) return;
-  const dpr = window.devicePixelRatio || 1;
-  const w = wrap.clientWidth;
-  const h = wrap.clientHeight;
-  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-  }
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+function take(m: Snapshot): void {
+  const before = inspector.key();
+  takeSnapshot(st, m.snapshot, m.select);
+  controls.show();
+  palette.show();
+  // a snapshot that leaves what the inspector shows as it was does not take away what is being typed
+  if (!inspectorEl.contains(document.activeElement) || inspector.key() !== before) inspector.show();
   draw();
 }
-
-new ResizeObserver(resizeCanvas).observe(wrap);
-
-bindEditorInteractions(st, {
-  canvas,
-  hudCursor,
-  hudHint,
-  assetSearchEl,
-  gridStep,
-  draw,
-  resetPreview: () => preview?.reset(),
-  renderPalette: () => renderPalette(st, inspectorDeps),
-  renderInspector: () => renderInspector(st, inspectorDeps),
-  post,
-});
 
 window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
   const m = ev.data;
   if (m.type === "snapshot") {
-    const shown = () =>
-      st.selected &&
-      JSON.stringify([st.selected, entryOf(st.snapshot, st.selected), st.snapshot?.problems[st.selected.name]]);
-    const before = shown();
-    const prev = st.snapshot;
-    st.snapshot = m.snapshot;
-    // what is under the pointer stays there: world.yaml lags behind a drag
-    if (st.drag?.type === "move" || st.drag?.type === "rotate") {
-      const live = entryOf(prev, st.drag);
-      const next = entryOf(st.snapshot, st.drag);
-      if (live && next) {
-        next.position = live.position;
-        next.yaw = live.yaw;
-      }
-    }
-    if (st.drag?.type === "joint") {
-      const live = prev && objectAt(prev.objects, st.drag.joint)?.joint;
-      if (live) setJointStart(st.snapshot, st.drag.joint, jointStart(live));
-    }
-    const part = m.select?.name === st.selected?.name ? st.selected?.part : undefined;
-    if (m.select) st.selected = { ...m.select, ...(part ? { part } : {}) };
-    if (st.selected && !entryOf(st.snapshot, st.selected)) st.selected = null;
-    if (st.selected?.part && !objectAt(st.snapshot.objects, st.selected.part)) delete st.selected.part;
-    updateToolbar();
-    renderPalette(st, inspectorDeps);
-    // a snapshot that leaves what the inspector shows as it was does not take away what is being typed
-    const typing = inspectorEl.contains(document.activeElement);
-    if (!typing || shown() !== before) renderInspector(st, inspectorDeps);
-    draw();
-  } else if (m.type === "focusObject" && st.snapshot?.objects[m.name]) {
-    const o = st.snapshot.objects[m.name];
-    st.selected = { kind: "object", name: m.name };
-    st.cam2d.cx = o.position[0];
-    st.cam2d.cy = o.position[1];
-    renderInspector(st, inspectorDeps);
+    if (plan.busy) held = { ...m, select: m.select ?? held?.select };
+    else take(m);
+  } else if (m.type === "focus") {
+    const o = entryOf(st.snapshot, m.ref);
+    if (!o) return;
+    select(st, [m.ref]);
+    [st.view.cx, st.view.cy] = o.position;
+    selected();
     draw();
   }
 });
 
-resizeCanvas();
+wrap.addEventListener("contextmenu", (ev) => ev.preventDefault()); // the right button moves the view
+new ResizeObserver(() => (st.mode === "2d" ? plan.look() : draw())).observe(wrap);
+// another theme has other colours
+new MutationObserver(draw).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+inspector.show();
 post({ type: "ready" });

@@ -60,6 +60,7 @@ test("views: fixed and following, their defaults, what is refused, and what the 
   assert.equal(describeView(w.views.top), "fixed at (0, 0, 10)");
   assert.deepEqual(w.views.orbit, { position: [5, 0, 2], look_at: [0, 0, 0], fov: 70, free: true });
   assert.equal(describeView(w.views.orbit), "free from (5, 0, 2)");
+  assert.equal(describeView({ ...w.views.orbit, parent: "desk" }), "free from (5, 0, 2) in desk's frame");
   assert.equal(describeView(w.views.cockpit), "follows r1's cam_link (full)");
   assert.deepEqual(wire(w, (r) => r).views, w.views);
   const bad: [unknown, RegExp][] = [

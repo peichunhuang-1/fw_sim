@@ -7,9 +7,10 @@ import * as path from "node:path";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { checkRobot } from "../src/robot_yaml";
-import { assemble } from "../src/shared/assembly";
+import { assemble, type AssemblyPart } from "../src/shared/assembly";
 import { RobotError, WorldError } from "../src/shared/errors";
-import { type WorldIR } from "../src/shared/types";
+import { type WorldIR, type WorldObject } from "../src/shared/types";
+import { expandWorld, framesOf } from "../src/world/layout_expand";
 import { checkWorld } from "../src/world/schema";
 import { wire } from "../src/world/wire";
 import { objectKey } from "../src/world/world_sync";
@@ -252,6 +253,8 @@ def judge(doc):
   sameVerdict(sent, sent.map(settings), kept.map(settings), "the world");
 });
 
+/** Where the world has each object that is no group. */
+type Places = Record<string, { position: number[]; quat: number[] }>;
 const real = (min: number, max: number) => fc.integer({ min: min * 100, max: max * 100 }).map((v) => v / 100);
 const vec3 = (min: number, max: number) => fc.tuple(real(min, max), real(min, max), real(min, max));
 const pose = {
@@ -268,7 +271,7 @@ const pose = {
     .chain((j) => fc.option(fc.double({ min: 0, max: 1, noNaN: true })).map((k) => started(j, k))),
 };
 const started = <T extends { range: readonly number[] }>(j: T, k: number | null) =>
-  k === null ? j : { ...j, start: j.range[0] + k * (j.range[1] - j.range[0]) };
+  k === null ? j : { ...j, start: Math.min(j.range[0] + k * (j.range[1] - j.range[0]), j.range[1]) };
 const { tree } = fc.letrec<{ tree: unknown }>((tie) => ({
   tree: fc
     .tuple(
@@ -287,21 +290,64 @@ test("random groups: the World Editor draws each part where the world puts it, i
   const docs = (await documents(tree)).slice(0, 1000);
   const checked = docs.map((o) => checkWorld({ fw_world: 2, objects: { o } }, "w").objects.o);
   assert.ok(checked.filter((o) => assemble("o", o, () => [1, 1, 1]).joints.length > 1).length > 100);
-  const there = inPython<Record<string, { position: number[]; quat: number[] }>>(
+  const there = inPython<Places>(
     `from fw_world.core.bodies import flatten_objects
 from fw_world.world_schema import object_spec
 def judge(o):
     return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects({"o": object_spec("o", o)})}`,
     checked,
   );
-  checked.forEach((o, i) => {
-    const { parts } = assemble("o", o, () => [1, 1, 1]);
-    assert.deepEqual(parts.map((p) => p.name).sort(), Object.keys(there[i]).sort());
-    for (const { name, pose: here } of parts) {
-      const { position, quat } = there[i][name];
-      const off = Math.hypot(...here.p.map((v, k) => v - position[k]));
-      const turned = 1 - Math.abs(here.q.reduce((sum, v, k) => sum + v * quat[k], 0));
-      assert.ok(off < 1e-6 && turned < 1e-9, `${name} of ${JSON.stringify(docs[i])}: ${off} m, ${turned}`);
-    }
+  checked.forEach((o, i) => samePlaces(assemble("o", o, () => [1, 1, 1]).parts, there[i], docs[i], 1e-6));
+});
+
+function samePlaces(parts: AssemblyPart[], there: Places, doc: unknown, eps: number): void {
+  assert.deepEqual(parts.map((p) => p.name).sort(), Object.keys(there).sort());
+  for (const { name, pose: here } of parts) {
+    const { position, quat } = there[name];
+    const off = Math.hypot(...here.p.map((v, k) => v - position[k]));
+    const turned = 1 - Math.abs(here.q.reduce((sum, v, k) => sum + v * quat[k], 0));
+    assert.ok(off < eps && turned < 1e-9, `${name} of ${JSON.stringify(doc)}: ${off} m, ${turned}`);
+  }
+}
+
+/** A few of those, some of them free, and most in the frame of one before it, or of a part of that. */
+const family = fc
+  .array(fc.tuple(tree, fc.boolean(), fc.option(fc.tuple(fc.nat(), fc.nat()), { freq: 4 })), {
+    minLength: 2,
+    maxLength: 5,
+  })
+  .map((all) => {
+    const objects: Record<string, WorldObject> = {};
+    const within = (path: string, o: WorldObject): string[] => [
+      path,
+      ...Object.entries(o.group ?? {}).flatMap(([name, part]) => within(`${path}/${name}`, part)),
+    ];
+    all.forEach(([o, free, up], i) => {
+      const paths = Object.entries(objects).flatMap(([name, before]) => within(name, before));
+      const name = `o${i}`;
+      objects[name] = structuredClone(o) as WorldObject;
+      if (free && !objects[name].joint) objects[name].static = false;
+      if (up && paths.length) objects[name].parent = paths[(up[0] * 7 + up[1]) % paths.length];
+    });
+    return { fw_world: 2, objects: Object.fromEntries(Object.entries(objects).reverse()) };
+  });
+
+test("random parents: the world has each thing where the World Editor shows it, and holds what goes along", async () => {
+  const docs = (await documents(family)).slice(0, 1000);
+  const checked = docs.map((doc) => checkWorld(doc, "w"));
+  const sent = checked.map((w) => wire(expandWorld(w, new Map()), String));
+  const held = sent.flatMap((ir) => Object.values(ir.objects).filter((o) => o.parent));
+  assert.ok(held.length > 500 && held.some((o) => o.joint) && held.some((o) => o.group), "a dull choice of documents");
+  const there = inPython<Places>(
+    `from fw_world.core.bodies import flatten_objects
+from fw_world.world_schema import world_spec
+def judge(w):
+    return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects(world_spec(w)["objects"])}`,
+    sent,
+  );
+  checked.forEach((w, i) => {
+    const frames = framesOf(w, new Map());
+    const parts = Object.keys(w.objects).flatMap((name) => frames.assembly(name).parts);
+    samePlaces(parts, there[i], docs[i], 1e-5); // what is not held is sent to a millionth of a metre and a degree
   });
 });

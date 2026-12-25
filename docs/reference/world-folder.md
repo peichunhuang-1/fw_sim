@@ -33,7 +33,7 @@ views:                      # 觀眾視角：不是模擬的一部分，存檔�
 
 | 要查什麼 | 在哪裡 |
 |---|---|
-| 軸向、單位、朝向、位置、碰撞、會動的東西（`static`、`mass`、`joint`） | [spec/conventions.md](../../spec/conventions.md) |
+| 軸向、單位、朝向、位置、父子關係（`parent`）、碰撞、會動的東西（`static`、`mass`、`joint`） | [spec/conventions.md](../../spec/conventions.md) |
 | `layout:`：路、一排、房間、貨架 | [spec/layout.md](../../spec/layout.md) |
 | 每個鍵的型別 | [spec/world.schema.json](../../spec/world.schema.json) |
 | 素材庫與 `asset.yaml` | [spec/asset-library.md](../../spec/asset-library.md) |
@@ -42,7 +42,7 @@ views:                      # 觀眾視角：不是模擬的一部分，存檔�
 
 觀眾自己的相機，不是機器人的感測器：不發 ROS topic，fw 也看不到。
 
-- 固定的：`{ position: [x, y, z], look_at: [x, y, z] }`，座標是世界的。
+- 固定的：`{ position: [x, y, z], look_at: [x, y, z] }`，座標是世界的。加 `parent: desk` 就從那張桌子算。
 - 自由的：固定的再加 `free: true`，可以在 panel 上用滑鼠移動。移動後的位置不會寫回 `world.yaml`。
 - 跟著機器人的：`{ follow: r1, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }`。
   - `offset` 與 `look_at` 在被跟隨的座標裡，預設是機器人的根 link，`link: cam_link` 可以換成別的 link。

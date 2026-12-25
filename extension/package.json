@@ -185,6 +185,24 @@
         "icon": "$(trash)"
       },
       {
+        "command": "fwSim.detachObject",
+        "title": "Detach from Its Parent",
+        "category": "fw sim",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "fwSim.lockObject",
+        "title": "Lock in the World Editor",
+        "category": "fw sim",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "fwSim.unlockObject",
+        "title": "Unlock in the World Editor",
+        "category": "fw sim",
+        "icon": "$(lock)"
+      },
+      {
         "command": "fwSim.installMissingLibraries",
         "title": "Install Missing Asset Libraries",
         "category": "fw sim",
@@ -564,6 +582,18 @@
           "when": "false"
         },
         {
+          "command": "fwSim.detachObject",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.lockObject",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.unlockObject",
+          "when": "false"
+        },
+        {
           "command": "fwSim.checkWorld",
           "when": "fwSim.world == found"
         },
@@ -651,13 +681,33 @@
         },
         {
           "command": "fwSim.focusObjectInEditor",
-          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout|robot)\\./",
           "group": "inline@1"
         },
         {
-          "command": "fwSim.removeObject",
-          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
+          "command": "fwSim.unlockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.locked$/",
           "group": "inline@2"
+        },
+        {
+          "command": "fwSim.removeObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout)\\./",
+          "group": "inline@3"
+        },
+        {
+          "command": "fwSim.detachObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.attached\\./",
+          "group": "1_frame@1"
+        },
+        {
+          "command": "fwSim.lockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.unlocked$/",
+          "group": "1_frame@2"
+        },
+        {
+          "command": "fwSim.unlockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.locked$/",
+          "group": "1_frame@2"
         },
         {
           "command": "fwSim.copyLibraryToProject",
@@ -1019,6 +1069,7 @@
     "typescript-eslint": "^8.19.0"
   },
   "dependencies": {
+    "konva": "^10.14.0",
     "three": "^0.188.0",
     "yaml": "^2.9.1"
   }

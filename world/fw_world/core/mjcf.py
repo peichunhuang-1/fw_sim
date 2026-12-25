@@ -4,7 +4,7 @@ and bodies with what is on joints on them. MuJoCo attaches the spec; Genesis is 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from pathlib import Path
 from typing import Any
 
@@ -114,9 +114,10 @@ def mechanism_model(mj: Any, root: Body, warn: Callable[[str], None]) -> Any:
     for i, one in enumerate(names):
         for other in names[i + 1 :]:
             spec.add_exclude(bodyname1=one, bodyname2=other)
+    others = {b.name for b in root.tree()}
     for b in root.tree():
         if b.mass is not None:
-            _set_mass(spec, b.name, b.mass)
+            _set_mass(spec, b.name, b.mass, others)
     return spec
 
 
@@ -180,14 +181,14 @@ def _name_bodies(spec: Any) -> None:
         body.name = body.name or f"unnamed_{i}"
 
 
-def _set_mass(spec: Any, name: str, mass: float) -> None:
-    """The mass of body `name` together with what is fixed on it."""
+def _set_mass(spec: Any, name: str, mass: float, others: Container[str] = ()) -> None:
+    """The mass of body `name` together with what is fixed on it, but for the bodies `others`."""
     _name_bodies(spec)
     m = spec.copy().compile()
     first = m.body(name).id
     fixed_on = {first}
     for i in range(first + 1, m.nbody):  # parents come first
-        if m.body_parentid[i] in fixed_on and not m.body_jntnum[i]:
+        if m.body_parentid[i] in fixed_on and not m.body_jntnum[i] and m.body(i).name not in others:
             fixed_on.add(i)
     now = float(sum(m.body_mass[i] for i in fixed_on))
     if now <= 0:

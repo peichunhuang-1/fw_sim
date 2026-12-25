@@ -166,6 +166,9 @@ export class TestWorld {
   /** What the extension told the user in dialogs, and wrote to its log. */
   readonly told: string[] = [];
   readonly log: string[] = [];
+  /** What the extension asked of the world's server that this did not do; how many of its questions have no answer yet. */
+  readonly refused: string[] = [];
+  private asking = 0;
   readonly ctl: WorldController;
   readonly robots: Robots;
 
@@ -189,13 +192,24 @@ export class TestWorld {
     }
     const out = { appendLine: (line: string) => void this.log.push(line), show: () => undefined };
     this.ctl = new WorldController(path.join(REPO, "world"), out as never, () => [this.folder]);
+    const request = this.ctl.request.bind(this.ctl);
+    this.ctl.request = async <T>(command: string, ...rest: [Record<string, unknown>?, number?]) => {
+      this.asking++;
+      try {
+        return await request<T>(command, ...rest);
+      } catch (e) {
+        this.refused.push(`${command}: ${String(e)}`);
+        throw e;
+      } finally {
+        this.asking--;
+      }
+    };
     this.ctl.chosen = this.file;
     this.ctl.state.worldFile = this.file;
     this.robots = new Robots(this.ctl);
     commands.executeCommand = async (command: unknown) => {
-      if (command === "fwSim.pause" || command === "fwSim.resume") {
-        await this.ctl.request(String(command).slice("fwSim.".length));
-      }
+      if (command === "fwSim.pause") await this.ctl.request("pause");
+      if (command === "fwSim.resume") await this.ctl.resume();
       return undefined;
     };
   }
@@ -223,8 +237,16 @@ export class TestWorld {
     await this.ctl.start();
   }
 
+  /** Waits until the last edit is done: nothing is asked of the world for a while. */
+  async idle(): Promise<void> {
+    for (let quiet = 0; quiet < 5; quiet = this.asking ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 20));
+  }
+
   async close(): Promise<void> {
-    if (this.ctl.running) await this.ctl.stop();
+    if (this.ctl.running) {
+      await this.idle();
+      await this.ctl.stop();
+    }
     this.ctl.dispose();
     fs.rmSync(this.folder, { recursive: true, force: true });
   }

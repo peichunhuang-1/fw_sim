@@ -1,19 +1,32 @@
-// "Objects" sidebar tree: lists all primitives, assets, 3D files, and recursive groups in world.yaml.
+// "Objects" sidebar tree: what is placed in world.yaml, each thing below the one whose frame it is in (its parent:),
+// and a group's parts below the group. Robots and views are here only in the frame of something: they have sections of
+// their own. A thing dragged onto another one goes with it from then on (frame_drag.ts).
 
 import * as vscode from "vscode";
-import { type WorldObject } from "../shared/types";
+import {
+  type LayoutEntry,
+  type Placed,
+  type World,
+  type WorldObject,
+  type WorldRobot,
+  type WorldView,
+} from "../shared/types";
+import { type ThingKind, type ThingRef } from "../shared/webview_protocol";
 import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
+import { describeView } from "../world/schema";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
-function shapeIcon(o: WorldObject): vscode.ThemeIcon {
-  if (o.group) return new vscode.ThemeIcon("layers");
-  if (o.asset) return new vscode.ThemeIcon("package");
-  if (o.file) return new vscode.ThemeIcon("file");
-  if (o.cylinder) return new vscode.ThemeIcon("circle-outline");
-  if (o.sphere) return new vscode.ThemeIcon("globe");
-  if (o.plane) return new vscode.ThemeIcon("layout");
-  return new vscode.ThemeIcon("symbol-struct");
+const LAYOUT_KINDS = ["road", "along", "room", "grid"] as const;
+
+function shapeIcon(o: WorldObject): string {
+  if (o.group) return "layers";
+  if (o.asset) return "package";
+  if (o.file) return "file";
+  if (o.cylinder) return "circle-outline";
+  if (o.sphere) return "globe";
+  if (o.plane) return "layout";
+  return "symbol-struct";
 }
 
 function shapeLabel(o: WorldObject): string {
@@ -27,54 +40,139 @@ function shapeLabel(o: WorldObject): string {
   return "object";
 }
 
-function formatObjectDesc(o: WorldObject): string {
-  const pos = `(${o.position.map((n) => Number(n.toFixed(2))).join(", ")})`;
-  const yaw = o.yaw ? ` · ${o.yaw}°` : "";
-  const dyn = o.static === false ? " · dynamic" : "";
-  return `${shapeLabel(o)} · ${pos}${yaw}${dyn}`;
+/** Where it is in its frame, as world.yaml has it: a height that is worked out is not said. */
+function placeText({ position, yaw, autoZ, on }: Partial<WorldObject>): string[] {
+  const given = position?.slice(0, autoZ || on ? 2 : 3).map((n) => Number(n.toFixed(2)));
+  return [...(given ? [`(${given.join(", ")})`] : []), ...(yaw ? [`${yaw}°`] : [])];
 }
 
+/** A thing, or a part of a group. */
 export class ObjectItem extends BaseTreeItem<ObjectItem> {
+  /** The things below it, however deep. */
+  private readonly things: string[];
+
+  /** `ref`: of a thing. `path`: what a thing in its frame has as its parent ("desk", "door/leaf"). */
   constructor(
-    readonly name: string,
-    readonly obj: WorldObject,
-    readonly isTopLevel: boolean,
-    children: ObjectItem[] = [],
+    label: string,
+    opts: Partial<vscode.TreeItem>,
+    children: ObjectItem[],
+    readonly ref: ThingRef | undefined,
+    readonly path: string,
   ) {
-    super(
-      name,
-      {
-        description: formatObjectDesc(obj),
-        tooltip: `${name}\n${formatObjectDesc(obj)}${obj.collision ? `\ncollision: ${String(obj.collision)}` : ""}`,
-        iconPath: shapeIcon(obj),
-        contextValue: isTopLevel ? "fwSim.object.root" : "fwSim.object.child",
-        ...(isTopLevel
-          ? {
-              command: {
-                command: "fwSim.focusObjectInEditor",
-                title: "Focus in World Editor",
-                arguments: [name],
-              },
-            }
-          : {}),
-      },
-      children,
-      vscode.TreeItemCollapsibleState.Collapsed,
-    );
+    const things = children.flatMap((c) => [...(c.ref ? [c.path] : []), ...c.things]);
+    const { Expanded, Collapsed } = vscode.TreeItemCollapsibleState;
+    super(label, opts, children, things.length ? Expanded : Collapsed);
+    this.things = things;
+    // VS Code leaves a line of the same id as open or shut as it was: what is new below it would not be seen
+    this.id = ["fwSim", ref?.kind ?? "part", path, ...things].join(" ");
   }
 }
 
-function buildItem(name: string, obj: WorldObject, isTopLevel: boolean): ObjectItem {
-  const children = obj.group
-    ? Object.entries(obj.group)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, child]) => buildItem(k, child, false))
-    : [];
-  return new ObjectItem(name, obj, isTopLevel, children);
+type Scene = Pick<World, "objects" | "layout" | "robots" | "views">;
+interface Thing {
+  ref: ThingRef;
+  entry: Placed;
+}
+
+const byName = ([a]: [string, unknown], [b]: [string, unknown]): number => a.localeCompare(b);
+const isWithin = (path: string | undefined, of: string): boolean => path === of || !!path?.startsWith(`${of}/`);
+
+/** The tree of a world's objects, by its `parent:`s. */
+class Objects {
+  private readonly things: Thing[];
+
+  constructor(private readonly scene: Scene) {
+    const of = (kind: ThingKind, all: Record<string, Placed> = {}): Thing[] =>
+      Object.entries(all)
+        .sort(byName)
+        .map(([name, entry]) => ({ ref: { kind, name }, entry }));
+    const { objects, layout, robots, views } = scene;
+    const fixed = views as Record<string, Placed>; // one that follows a robot has neither a parent nor a lock
+    this.things = [...of("object", objects), ...of("layout", layout), ...of("robot", robots), ...of("view", fixed)];
+  }
+
+  roots(): ObjectItem[] {
+    return this.things
+      .filter(({ ref, entry }) => !entry.parent && (ref.kind === "object" || ref.kind === "layout"))
+      .map((thing) => this.item(thing));
+  }
+
+  /** What is in the frame of `path`, or of something in it that has no item of its own. */
+  private inFrame(path: string, parts: ObjectItem[]): ObjectItem[] {
+    return this.things
+      .filter(({ entry: { parent } }) => isWithin(parent, path) && !parts.some((part) => isWithin(parent, part.path)))
+      .map((thing) => this.item(thing));
+  }
+
+  private item({ ref, entry }: Thing): ObjectItem {
+    const { name, kind } = ref;
+    const object = this.scene.objects[name];
+    const [icon, what] = describe(ref, entry);
+    const frame = entry.parent ? `in the frame of ${entry.parent}` : "in the world's frame";
+    const parts = kind === "object" && object.group ? this.parts(object.group, name) : [];
+    const locked = entry.locked ? "locked" : "unlocked";
+    const description = [...(entry.locked ? ["locked"] : []), what].join(" · "); // first: a narrow list cuts the rest off
+    return new ObjectItem(
+      name,
+      {
+        description,
+        tooltip: `${name}: ${description}\n${frame}${object?.collision ? `\ncollision: ${String(object.collision)}` : ""}`,
+        iconPath: new vscode.ThemeIcon(icon),
+        contextValue: `fwSim.thing.${kind}.${entry.parent ? "attached" : "free"}.${locked}`,
+        ...(kind === "view"
+          ? {}
+          : {
+              command: { command: "fwSim.focusObjectInEditor", title: "Focus in World Editor", arguments: [{ ref }] },
+            }),
+      },
+      kind === "robot" || kind === "view" ? [] : [...parts, ...this.inFrame(name, parts)],
+      ref,
+      name,
+    );
+  }
+
+  private parts(group: Record<string, WorldObject>, path: string): ObjectItem[] {
+    return Object.entries(group)
+      .sort(byName)
+      .map(([name, o]) => {
+        const at = `${path}/${name}`;
+        const parts = o.group ? this.parts(o.group, at) : [];
+        const description = ["part", shapeLabel(o), ...placeText(o)].join(" · ");
+        return new ObjectItem(
+          name,
+          {
+            description,
+            tooltip: `${at}: ${description}`,
+            iconPath: new vscode.ThemeIcon(shapeIcon(o)),
+            contextValue: "fwSim.part",
+          },
+          [...parts, ...this.inFrame(at, parts)],
+          undefined,
+          at,
+        );
+      });
+  }
+}
+
+/** A thing's icon, and what it is and where in its frame. */
+function describe({ kind }: ThingRef, entry: Placed): [icon: string, text: string] {
+  if (kind === "object") {
+    const o = entry as WorldObject;
+    return [shapeIcon(o), [shapeLabel(o), ...placeText(o), ...(o.static === false ? ["dynamic"] : [])].join(" · ")];
+  }
+  if (kind === "layout") {
+    const e = entry as LayoutEntry;
+    return ["list-tree", [LAYOUT_KINDS.find((k) => k in e) ?? "layout", ...placeText(e)].join(" · ")];
+  }
+  if (kind === "robot") {
+    const r = entry as WorldRobot;
+    return ["robot", [`robot ${r.robot}`, ...placeText(r)].join(" · ")];
+  }
+  return ["device-camera-video", `view ${describeView({ ...(entry as WorldView), parent: undefined })}`]; // it is below that
 }
 
 export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {
-  private cache: { file: string; objects: Record<string, WorldObject> } | undefined;
+  private cache: { file: string; scene: Scene } | undefined;
   private lastWorldFile: string | undefined;
 
   constructor(private readonly ctl: WorldController) {
@@ -94,23 +192,22 @@ export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {
     this.fire();
   }
 
-  private objects(): Record<string, WorldObject> {
+  private scene(): Scene | undefined {
     const file = this.ctl.state.worldFile;
-    if (!file) return {};
+    if (!file) return undefined;
     if (this.cache?.file !== file) {
       try {
-        this.cache = { file, objects: loadWorld(file).objects };
+        this.cache = { file, scene: loadWorld(file) };
       } catch {
-        return this.cache?.objects ?? {};
+        return this.cache?.scene;
       }
     }
-    return this.cache.objects;
+    return this.cache.scene;
   }
 
   getChildren(element?: ObjectItem): ObjectItem[] {
     if (element) return element.children;
-    return Object.entries(this.objects())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, obj]) => buildItem(name, obj, true));
+    const scene = this.scene();
+    return scene ? new Objects(scene).roots() : [];
   }
 }

@@ -103,6 +103,12 @@
           "yaw": {
             "type": "number",
             "default": 0
+          },
+          "parent": {
+            "$ref": "#/$defs/parent"
+          },
+          "locked": {
+            "$ref": "#/$defs/locked"
           }
         }
       }
@@ -110,12 +116,21 @@
     "views": {
       "type": "object",
       "additionalProperties": {
-        "type": "object"
+        "type": "object",
+        "description": "a fixed one: { position, look_at, fov?, free?, parent?, locked? }; one that follows a robot: { follow, link?, mode?, offset?, look_at?, smooth?, fov? }",
+        "properties": {
+          "parent": {
+            "$ref": "#/$defs/parent"
+          },
+          "locked": {
+            "$ref": "#/$defs/locked"
+          }
+        }
       }
     },
     "layout": {
       "type": "object",
-      "description": "entries that expand into many objects (spec/layout.md); each becomes a group named after it",
+      "description": "entries that expand into many objects (spec/layout.md); each becomes a group named after it, which position, yaw, rotation and parent place as a whole",
       "additionalProperties": {
         "oneOf": [
           {
@@ -155,6 +170,21 @@
                     "type": "number"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -216,6 +246,21 @@
                     "$ref": "#/$defs/worldObject"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -259,6 +304,21 @@
                     "$ref": "#/$defs/worldObject"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -350,6 +410,21 @@
                     }
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           }
@@ -553,14 +628,20 @@
         },
         "on": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)?$",
-          "description": "stand on this object (listed before it): z = its base + its surface_height (or top)"
+          "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$",
+          "description": "only its height is from this object: on its surface_height, or its top. Not with parent, which also takes it along"
+        },
+        "parent": {
+          "$ref": "#/$defs/parent"
+        },
+        "locked": {
+          "$ref": "#/$defs/locked"
         }
       },
       "additionalProperties": false
     },
     "position": {
-      "description": "[x, y, z] m; or [x, y]: z worked out (an asset by its placement, a primitive standing on the floor)",
+      "description": "[x, y, z] m; or [x, y]: z worked out, so that it stands on what its parent has there (without a parent: on the floor), an asset by its placement",
       "type": "array",
       "items": {
         "type": "number"
@@ -582,6 +663,16 @@
         "$ref": "#/$defs/vec2"
       },
       "description": "[[from, to], ...] m along the path"
+    },
+    "parent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$",
+      "description": "in the frame of this object or layout entry, or of a part of one (door/leaf): position, yaw and rotation are given in it, and it goes where that goes (spec/conventions.md); not for a part of a group"
+    },
+    "locked": {
+      "type": "boolean",
+      "default": false,
+      "description": "the World Editor leaves it where it is; not for a part of a group"
     }
   },
   "description": "fw_sim world.yaml. Conventions (spec/conventions.md): Z up, metres, yaw in degrees counter-clockwise from +x; an asset's front faces -y at yaw 0 and its position is its base centre; a primitive's position is its centre."

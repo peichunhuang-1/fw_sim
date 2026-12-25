@@ -20,6 +20,7 @@ import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import {
   type LayoutEntry,
+  type LayoutItem,
   type Vec3,
   type World,
   type WorldLibraryDecl,
@@ -114,6 +115,16 @@ export function forYaml(o: WorldObject): YamlWorldObject {
   return out;
 }
 
+/** The same for a layout entry: where all of it is, and what stands at its spots. */
+export function layoutForYaml({ autoZ, ...e }: LayoutEntry): Record<string, unknown> {
+  const item = (spec: LayoutItem) => ({ ...spec, ...(spec.object ? { object: forYaml(spec.object) } : {}) });
+  return {
+    ...e,
+    ...("along" in e ? { along: item(e.along) } : "grid" in e ? { grid: item(e.grid) } : {}),
+    ...(autoZ && e.position ? { position: e.position.slice(0, 2) } : {}),
+  };
+}
+
 /** The document with { a: 1 } and [1, 2, 3], as world.yaml is written by hand, and an entry on one line, however long.
  * (The yaml package pads both or neither, so that one edit would change every list of the file.) */
 function handwritten(doc: Document): string {
@@ -180,7 +191,7 @@ const isEntries = (v: unknown): v is Entries => typeof v === "object" && v !== n
  * so does every key of one that is not. */
 export function changeSection(
   doc: Document,
-  key: "robots" | "objects" | "layout",
+  key: "robots" | "objects" | "layout" | "views",
   before: Entries,
   after: Entries,
 ): void {
@@ -216,7 +227,13 @@ export function setEntry(
       m.delete(name);
       return;
     }
-    const node = doc.createNode(key === "objects" ? forYaml(entry as WorldObject) : entry);
+    const written =
+      key === "objects"
+        ? forYaml(entry as WorldObject)
+        : key === "layout"
+          ? layoutForYaml(entry as LayoutEntry)
+          : entry;
+    const node = doc.createNode(written);
     node.flow = true;
     m.set(name, node);
   });

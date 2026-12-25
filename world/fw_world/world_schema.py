@@ -11,6 +11,7 @@ from typing import Any
 
 from .common import is_finite_number as _number
 from .common import parse_vec3
+from .core.bodies import parents_first
 from .robot_schema import NAME
 
 FW_WORLD = 1
@@ -101,7 +102,8 @@ def joint_spec(where: str, j: Any) -> dict[str, Any]:
 
 
 def object_spec(name: str, o: Any) -> dict[str, Any]:
-    """One object: a box, cylinder, sphere, plane, model file, or group of objects, and where it stands."""
+    """One object: a box, cylinder, sphere, plane, model file, or group of objects, and where it stands: in the world, or
+    in the frame of its `parent`, another object or a part of one ("door/leaf"), with which it goes (core/bodies.py)."""
     where = f"objects.{name}"
     if not isinstance(o, dict):
         raise ValueError(f"{where} must be an object map")
@@ -115,6 +117,8 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         if not isinstance(o["group"], dict):
             raise ValueError(f"{where}.group must be a map")
         out["group"] = {k: object_spec(f"{name}.{k}", v) for k, v in o["group"].items()}
+        if own := [k for k, v in out["group"].items() if "parent" in v]:
+            raise ValueError(f"{where}.{own[0]}: what is in a group is in its frame, and has no parent")
     else:
         read, what = _SHAPES[shape]
         out[shape] = read(o[shape])
@@ -138,6 +142,12 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         if not isinstance(o["static"], bool):
             raise ValueError(f"{where}.static must be a boolean")
         out["static"] = o["static"]
+    if o.get("parent") is not None:
+        if not isinstance(o["parent"], str) or not o["parent"]:
+            raise ValueError(f"{where}.parent must be an object, or a part of one (door/leaf), got {o['parent']!r}")
+        if out.get("static") is False:
+            raise ValueError(f"{where}: what is free (static: false) goes with no parent")
+        out["parent"] = o["parent"]
     if o.get("mass") is not None:
         if not _positive(o["mass"]):
             raise ValueError(f"{where}.mass must be > 0, got {o['mass']!r}")
@@ -169,6 +179,7 @@ def world_spec(d: Any) -> dict[str, Any]:
     if not _positive(dt) or not _number(light) or light < 0:
         raise ValueError(f"physics_dt must be above 0 and light at least 0, got {dt!r}, {light!r}")
     objects = {n: object_spec(n, o) for n, o in names("objects").items()}
+    parents_first(objects)
     robots = {}
     for ns, r in names("robots").items():
         if not isinstance(r.get("robot_yaml"), str) or not _number(r.get("yaw", 0)):

@@ -1,7 +1,8 @@
-// Geometric expansion of `layout:` entries and automatic heights (`autoZ`, `on:`) into plain objects.
+// Geometric expansion of `layout:` entries into plain objects, and of a whole world into what the simulators are told.
 
 import { assetsByRef, listLibraries } from "../assets/store";
 import { WorldError } from "../shared/errors";
+import { compose, headingOf, HERE, type Pose, poseOf, roundVec, turnOf, upright } from "../shared/pose";
 import {
   type AlongSpec,
   type DoorSpec,
@@ -14,8 +15,11 @@ import {
   type Vec3,
   type World,
   type WorldObject,
+  type WorldRobot,
+  type WorldView,
 } from "../shared/types";
 import { type AssetInfo } from "./lint";
+import { autoZ, Frames, rise, type Things } from "./tree";
 
 const err = (msg: string) => new WorldError(msg);
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -40,14 +44,6 @@ export function spotsAlong(path: Vec2[], every: number, start: number, skip: Vec
     base += len;
   }
   return out;
-}
-
-/** The height an asset's base goes to by its placement: the floor (0), or sunk so a flat ground piece's walking
- * surface (its surface_height: a road's asphalt, below its kerbs; else its top) is just above the floor, a few mm
- * per layer (roads over pavements over lawns, none at the same height). */
-export function autoZ(a: AssetInfo | undefined): number {
-  if (a?.placement === "ground" && a.bbox) return r3(0.002 * ((a.layer ?? 1) + 1) - (a.surfaceHeight ?? a.bbox[2]));
-  return 0;
 }
 
 function place(it: LayoutItem, x: number, y: number, yaw: number, assets: Map<string, AssetInfo>): WorldObject {
@@ -175,56 +171,79 @@ export function expandLayoutEntry(e: LayoutEntry, assets: Map<string, AssetInfo>
   return { group: expandGrid(e.grid, assets), position: [0, 0, 0] };
 }
 
-function topOfObject(o: WorldObject, z: number, assets: Map<string, AssetInfo>): number {
-  if (o.asset) {
-    const a = assets.get(o.asset);
-    const s = o.scale?.[2] ?? 1;
-    return z + (a?.surfaceHeight ?? a?.bbox?.[2] ?? 0) * s;
-  }
-  if (o.box) return z + o.box[2] / 2;
-  if (o.cylinder) return z + o.cylinder.height / 2;
-  if (o.sphere) return z + o.sphere.radius;
-  return z;
+/** An object with the heights in its groups worked out: a part given as [x, y] stands on its group's base. */
+function settled(o: WorldObject, assets: Map<string, AssetInfo>): WorldObject {
+  if (!o.group) return o;
+  const parts = Object.entries(o.group).map(([name, part]): [string, WorldObject] => {
+    const { autoZ, ...rest } = settled(part, assets);
+    const [x, y] = part.position;
+    return [name, autoZ ? { ...rest, position: [x, y, rise(part, assets)] } : rest];
+  });
+  return { ...o, group: Object.fromEntries(parts) };
 }
 
-function defaultAutoZ(o: WorldObject, assets: Map<string, AssetInfo>): number {
-  if (o.asset) return autoZ(assets.get(o.asset));
-  if (o.box) return o.box[2] / 2;
-  if (o.cylinder) return o.cylinder.height / 2;
-  if (o.sphere) return o.sphere.radius;
-  return 0;
-}
-
-/** The world with its layout turned into objects and every automatic height worked out: what wire() sends. */
-export function expandWorld(w: World, assets: Map<string, AssetInfo>): World {
-  const objects: Record<string, WorldObject> = {};
+/** Everything of a world that can be a parent: its objects, and its layout's entries as the groups they stand for. */
+export function thingsOf(w: Pick<World, "file" | "objects" | "layout">, assets: Map<string, AssetInfo>): Things {
+  const things: Things = {};
   for (const [name, e] of Object.entries(w.layout ?? {})) {
     if (name in w.objects) throw err(`${w.file}: layout.${name} and objects.${name}: one name for each`);
-    objects[name] = expandLayoutEntry(e, assets, `${w.file}: layout.${name}`);
+    const { position = [0, 0, 0], yaw, rotation, autoZ, parent, locked } = e;
+    const own = settled(expandLayoutEntry(e, assets, `${w.file}: layout.${name}`), assets);
+    const { p, q } = compose(poseOf({ position, yaw, rotation }), poseOf(own));
+    things[name] = {
+      group: own.group,
+      position: roundVec(p, 6),
+      ...turnOf(q, 6),
+      ...(autoZ ? { autoZ } : {}),
+      ...(parent ? { parent } : {}),
+      ...(locked ? { locked } : {}),
+    };
   }
-  // objects in order: `on:` refers to one before it (or to a layout group's child as group/child)
-  const tops = new Map<string, number>(); // name -> height of its top surface
-  for (const [n, o] of Object.entries(objects)) {
-    for (const [cn, c] of Object.entries(o.group ?? {})) tops.set(`${n}/${cn}`, topOfObject(c, c.position[2], assets));
-  }
-  for (const [n, o0] of Object.entries(w.objects)) {
-    const o: WorldObject = { ...o0, position: [...o0.position] as Vec3 };
-    if (o.on !== undefined) {
-      const t = tops.get(o.on);
-      if (t === undefined)
-        throw err(
-          `${w.file}: objects.${n}.on: no object ${o.on} before it (on: names an object listed above this one)`,
-        );
-      o.position[2] = r3(t);
-    } else if (o.autoZ) {
-      o.position[2] = defaultAutoZ(o, assets);
-    }
-    delete o.on;
-    delete o.autoZ;
-    objects[n] = o;
-    tops.set(n, topOfObject(o, o.position[2], assets));
-  }
-  return { ...w, objects, layout: {} };
+  for (const [name, o] of Object.entries(w.objects)) things[name] = settled(o, assets);
+  return things;
+}
+
+export const framesOf = (w: Pick<World, "file" | "objects" | "layout">, assets: Map<string, AssetInfo>): Frames =>
+  new Frames(thingsOf(w, assets), assets, (name) => `${w.file}: ${name in w.objects ? "objects" : "layout"}.${name}`);
+
+/** An object given by where it is in the world. */
+export function putAt(o: WorldObject, { p, q }: Pose): WorldObject {
+  const { yaw: _yaw, rotation: _rotation, ...rest } = o;
+  return { ...rest, position: roundVec(p, 6), ...turnOf(q, 6) };
+}
+
+/** The world as the simulators have it: its layout turned into objects, every height worked out, and everything where it
+ * is in the world. What is held by something that moves keeps its `parent`, and is given in the frame of that: the two
+ * go together there. */
+export function expandWorld(w: World, assets: Map<string, AssetInfo>, frames = framesOf(w, assets)): World {
+  const { things } = frames;
+  const objects = Object.entries(things).map(([name, o]): [string, WorldObject] => {
+    const { parent, on: _on, autoZ: _autoZ, locked: _locked, ...rest } = o;
+    const held = parent !== undefined && !frames.isFree(o) && frames.moves(parent);
+    if (parent && !held) return [name, putAt(rest, frames.placed(name))];
+    return [name, { ...rest, position: frames.position(name), ...(held ? { parent } : {}) }];
+  });
+  const robots = Object.entries(w.robots).map(([ns, r]): [string, WorldRobot] => {
+    const { parent, locked: _locked, ...rest } = r;
+    if (!parent) return [ns, rest];
+    const { p, q } = upright(compose(frames.parentOf(r, `${w.file}: robots.${ns}`), poseOf(r)));
+    return [ns, { ...rest, position: roundVec(p, 6), yaw: headingOf(turnOf(q, 6)) }];
+  });
+  const views = Object.entries(w.views).map(([name, v]): [string, WorldView] => {
+    if ("follow" in v) return [name, v];
+    const { parent, locked: _locked, ...rest } = v;
+    if (!parent) return [name, rest];
+    const frame = frames.parentOf(v, `${w.file}: views.${name}`);
+    const at = (p: Vec3): Vec3 => roundVec(compose(frame, { p, q: HERE.q }).p, 6);
+    return [name, { ...rest, position: at(v.position), look_at: at(v.look_at) }];
+  });
+  return {
+    ...w,
+    objects: Object.fromEntries(objects),
+    robots: Object.fromEntries(robots),
+    views: Object.fromEntries(views),
+    layout: {},
+  };
 }
 
 /** What lint and layout need of every installed asset (project scope wins over global). */
@@ -237,6 +256,7 @@ export function assetInfos(worldFolder: string | undefined, assetsRoot: string):
       surfaceHeight: a.manifest.surface_height,
       collision: a.manifest.collision,
       layer: a.manifest.layer,
+      static: a.manifest.static,
     });
   }
   return out;

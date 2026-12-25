@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "world"))
-from fw_world.core.bodies import assemble, flatten_objects, joints, placed_parts
+from fw_world.core.bodies import assemble, flatten_objects, joints, parents_first, placed_parts, with_children
 from fw_world.world_schema import object_spec
 
 BOX = {"box": [1, 1, 1]}
@@ -95,6 +95,91 @@ class Bodies(unittest.TestCase):
         ((_, leaf),) = flatten_objects({"o": object_spec("o", {**BOX, "joint": {**HINGE, "start": 90}})})
         np.testing.assert_allclose(leaf["quat"], [0, 0, math.sqrt(0.5), math.sqrt(0.5)])
         self.assertFalse(leaf["static"])
+
+
+class Parents(unittest.TestCase):
+    """What is in the frame of another, or of a part of it."""
+
+    DOOR = {"position": [2, 0, 0], "yaw": 90, "scale": [2, 2, 2]}
+    LEAF = {**BOX, "position": [1, 0, 0], "joint": {**HINGE, "at": [-1, 0, 0]}}
+
+    def test_what_is_in_the_frame_of_what_moves_is_a_body_on_it(self):
+        lamp = {"mass": 3, "group": {"foot": BOX, "arm": {**BOX, "joint": HINGE}}}
+        roots = bodies(
+            bell={**BOX, "parent": "lamp/arm"},
+            lamp={**lamp, "parent": "cart"},
+            cart={"static": False, "mass": 20, "group": {"bed": BOX}},
+            handle={**BOX, "parent": "door/leaf"},
+            door={"group": {"frame": BOX, "leaf": self.LEAF}},
+            hatch={**BOX, "parent": "door/leaf", "joint": HINGE},
+        )
+        arm = ("lamp/arm", "hinge", ["lamp/arm"], [("bell", "fixed", ["bell"], [])])
+        on_leaf = [("handle", "fixed", ["handle"], []), ("hatch", "hinge", ["hatch"], [])]
+        self.assertEqual(
+            [outline(b) for b in roots],
+            [
+                ("cart", "free", ["cart/bed"], [("lamp", "fixed", ["lamp/foot"], [arm])]),
+                ("door/", "fixed", ["door/frame"], [("door/leaf", "hinge", ["door/leaf"], on_leaf)]),
+            ],
+        )
+        cart, door = roots
+        lamp, handle = cart.children[0], door.children[0].children[0]
+        self.assertEqual((cart.mass, lamp.mass), (20, 3), "each weighs what it did")
+        self.assertEqual((lamp.carrier, lamp.children[0].carrier), (cart, lamp.children[0]))
+        self.assertTrue(lamp.moves and handle.moves and not cart.alone)
+        self.assertFalse(handle.parts[0].spec["static"])
+
+    def test_it_is_where_its_parents_joints_put_it_and_has_its_own_size(self):
+        door = {**self.DOOR, "group": {"leaf": self.LEAF}}
+        roots = bodies(door=door, handle={**BOX, "position": [0.5, 0, 0], "parent": "door/leaf"})
+        np.testing.assert_allclose(placed_parts(roots)["handle"][0], [2, 2.5, 0], atol=1e-9)
+        ((_, _), (_, handle)) = flatten_objects(
+            {"door": object_spec("door", door), "handle": object_spec("handle", {**BOX, "parent": "door"})}
+        )
+        self.assertNotIn("scale", handle, "the scale of a group is for what is in it")
+        open_ = placed_parts(roots, {"door/leaf": math.pi / 2})
+        np.testing.assert_allclose(open_["handle"][0], [-0.5, 0, 0], atol=1e-9)
+
+    def test_in_the_frame_of_what_stands_still_it_is_a_thing_of_its_own(self):
+        roots = bodies(
+            desk={"position": [1, 0, 0], "yaw": 90, "group": {"top": BOX}},
+            screen={**BOX, "position": [1, 0, 0], "parent": "desk/top"},
+            lid={**BOX, "parent": "screen", "joint": HINGE},
+        )
+        self.assertEqual(
+            [outline(b) for b in roots],
+            [
+                ("desk/top", "fixed", ["desk/top"], []),
+                ("screen", "fixed", ["screen"], []),
+                ("lid/", "fixed", [], [("lid", "hinge", ["lid"], [])]),
+            ],
+        )
+        np.testing.assert_allclose(placed_parts(roots)["screen"][0], [1, 1, 0], atol=1e-9)
+
+    def test_a_parent_that_is_not_there_is_refused(self):
+        for objects, why in (
+            ({"a": {**BOX, "parent": "b"}}, "objects.a.parent: there is no b"),
+            ({"a": {**BOX, "parent": "b/leaf"}, "b": {"group": {"frame": BOX}}}, "there is no b/leaf"),
+            ({"a": {**BOX, "parent": "b/leaf"}, "b": BOX}, "there is no b/leaf"),
+            ({"a": {**BOX, "parent": "a"}}, "a: each is in the frame of another"),
+            ({"a": {**BOX, "parent": "b"}, "c": BOX, "b": {**BOX, "parent": "a"}}, "a, b: each is in the frame"),
+        ):
+            with self.subTest(objects), self.assertRaisesRegex(ValueError, why):
+                bodies(**objects)
+        for spec, why in (
+            ({**BOX, "parent": 3}, "parent must be an object"),
+            ({**BOX, "parent": ""}, "parent must be an object"),
+            ({**BOX, "parent": "b", "static": False}, "goes with no parent"),
+            ({"group": {"a": {**BOX, "parent": "b"}}}, "objects.o.a: what is in a group"),
+        ):
+            with self.subTest(spec), self.assertRaisesRegex(ValueError, why):
+                object_spec("o", spec)
+
+    def test_parents_come_first_and_children_along(self):
+        objects = {"d": {"parent": "c/x"}, "a": {}, "c": {"parent": "a", "group": {"x": {}}}, "b": {}}
+        self.assertEqual(list(parents_first(objects)), ["a", "b", "c", "d"])
+        self.assertEqual(list(with_children(objects, "a")), ["a", "c", "d"])
+        self.assertEqual(list(with_children(objects, "b")), ["b"])
 
 
 class JointRules(unittest.TestCase):

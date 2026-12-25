@@ -16,7 +16,7 @@ import type { WorldController } from "./world_controller";
 import { ensurePausedForEdit, type WarnHandler } from "./world/auto_pause";
 import { loadWorld, setEntry } from "./world/io";
 import { freeSpot } from "./world/wire";
-import { syncWorldToRunning } from "./world/world_sync";
+import { inStep, syncWorldToRunning } from "./world/world_sync";
 
 export interface SavedRobot {
   ns: string;
@@ -76,7 +76,7 @@ export class Robots {
     this.ctl.emit("change", this.ctl.state);
   }
 
-  /** Places world.yaml's robot `ns` in the running (paused) world, mapped for the active runtime. */
+  /** Places a robot of the expanded world in the running (paused) one, mapped for the active runtime. */
   async place(ns: string, entry: WorldRobot): Promise<void> {
     const root = await this.root();
     const folder = path.join(root, entry.robot);
@@ -159,8 +159,9 @@ export class Robots {
 
   /** Places the robot again after it was edited (what is in its folder now). */
   async reload(ns: string): Promise<void> {
-    const entry = this.world().robots[ns];
-    if (!entry) throw new Error(`${ns} is not in world.yaml`);
+    const w = this.world();
+    if (!w.robots[ns]) throw new Error(`${ns} is not in world.yaml`);
+    const entry = this.ctl.expand(w, readConfig().assetsRoot).robots[ns];
     await ensurePausedForEdit(this.ctl, `reload ${ns}`, this.warn);
     if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
       const root = await this.root();
@@ -177,25 +178,19 @@ export class Robots {
 
   /** Brings the paused world in line with world.yaml (objects and robots). Delegates to world_sync.ts. */
   apply(): Promise<string[]> {
-    // one at a time: the World Editor applies the world.yaml it writes, and the watcher sees that write and applies
-    // too; two at once both removed the same objects ("no box …"). The later one finds nothing left to change.
-    const next = this.applying.catch(() => undefined).then(() => this.applyNow());
-    this.applying = next;
-    return next;
-  }
-
-  private applying: Promise<unknown> = Promise.resolve();
-
-  private async applyNow(): Promise<string[]> {
-    const cfg = readConfig();
-    const w = this.world();
-    await this.ctl.ensureSensorData(readableRobots(w, cfg.robotsRoot));
-    return syncWorldToRunning(
-      this.ctl,
-      w,
-      (ns, entry) => this.place(ns, entry),
-      (world) => this.ctl.compileWorldIR(world, cfg.robotsRoot, cfg.assetsRoot),
-    );
+    // the World Editor applies the world.yaml it writes, and the watcher sees that write and applies too: the later one
+    // finds nothing left to change
+    return this.ctl.inTurn(async () => {
+      const cfg = readConfig();
+      const compiled = this.ctl.compile(this.world(), cfg.robotsRoot, cfg.assetsRoot);
+      await this.ctl.ensureSensorData(readableRobots(compiled.world, cfg.robotsRoot));
+      if (!this.ctl.state.status?.paused) {
+        // resumed before this had its turn: paused again only for what is still to be changed
+        if (inStep(compiled, await this.ctl.request("status"))) return [];
+        await ensurePausedForEdit(this.ctl, "apply world.yaml", this.warn);
+      }
+      return syncWorldToRunning(this.ctl, compiled, (ns, entry) => this.place(ns, entry));
+    });
   }
 
   /** world.yaml's robots the world does not have (not placed when it started), one line each. */

@@ -282,6 +282,8 @@ class Scene(ABC):
     ) -> dict[str, Any]:
         """The object's record moved; what is not given stays as it was."""
         o = self.object(name)
+        if "parent" in o:
+            raise ValueError(f"{name} is held by {o['parent']}: to be elsewhere on that, it is to be built again")
         where = parse_vec3(position, f"objects.{name}.position")
         if rotation is not None:
             o["rotation"] = parse_vec3(rotation, f"objects.{name}.rotation")

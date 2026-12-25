@@ -3,7 +3,6 @@
 import * as path from "node:path";
 import type * as vscode from "vscode";
 import { type WorldEditor } from "../editor/world_editor";
-import { type Robots } from "../robots";
 import { type CommandRunner } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { makeCommandRegistrar } from "./common";
@@ -14,7 +13,6 @@ import { registerObjectCommands } from "./object_commands";
 export function registerAssetCommands(
   ctx: vscode.ExtensionContext,
   ctl: WorldController,
-  robots: Robots,
   refreshWorldUi: () => void,
   editor: WorldEditor,
   out: vscode.OutputChannel,
@@ -29,5 +27,5 @@ export function registerAssetCommands(
 
   registerLibraryCommands(cmd, { ctl, out, refreshWorldUi, currentWorldFolder });
   registerImportAssetCommand(cmd, { ctl, worldDir, out, refreshWorldUi, currentWorldFolder });
-  registerObjectCommands(cmd, { ctl, robots, editor, out, refreshWorldUi });
+  registerObjectCommands(cmd, { ctl, editor, out, refreshWorldUi });
 }

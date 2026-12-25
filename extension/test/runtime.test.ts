@@ -209,12 +209,7 @@ test("syncWorldToRunning uses reload_world when backend requires rebuild_on_paus
     robots: {},
     views: {},
   };
-  const lines = await syncWorldToRunning(
-    ctl,
-    world,
-    async () => {},
-    () => ir,
-  );
+  const lines = await syncWorldToRunning(ctl, { world, ir }, async () => {});
   assert.deepEqual(
     calls.map((c) => c.cmd),
     ["reload_world"],
@@ -267,12 +262,7 @@ test("syncWorldToRunning (in place): a new object is the only change, though the
   };
   const objects = { ...want, potted_plant: { file: "/assets/k/plant/model.usda", position: [0, 1, 0] } };
   const world = { objects, robots: {} } as unknown as World;
-  await syncWorldToRunning(
-    ctl,
-    world,
-    async () => {},
-    () => ({ objects }) as unknown as WorldIR,
-  );
+  await syncWorldToRunning(ctl, { world, ir: { objects } as unknown as WorldIR }, async () => {});
   assert.deepEqual(calls, ["upsert_object potted_plant"]);
 });
 

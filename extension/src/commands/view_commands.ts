@@ -41,7 +41,7 @@ export function registerViewCommands(
     setEntry(file, "views", name, spec);
     out.appendLine(`world.yaml: view ${name} ${what}`);
     viewsView.reload();
-    if (ctl.running) await ctl.request("set_views", { views: loadWorld(file).views });
+    if (ctl.running) await ctl.request("set_views", { views: ctl.expand(loadWorld(file)).views });
   };
 
   cmd("fwSim.openView", "view", async (arg?: unknown) => {

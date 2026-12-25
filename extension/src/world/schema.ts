@@ -20,6 +20,7 @@ import { WorldError } from "../shared/errors";
 import {
   type CollisionMode,
   type LayoutEntry,
+  type Placed,
   type Vec3,
   type ViewMode,
   type World,
@@ -60,6 +61,8 @@ const OBJECT_KEYS = [
   "joint",
   "on",
 ];
+const PLACED_KEYS = ["parent", "locked"];
+const PATH = /^[a-z][a-z0-9_]*(\/[a-z][a-z0-9_]*)*$/; // of an object, or of a part in one
 const JOINT_KEYS = ["type", "axis", "at", "range", "start", "damping", "friction", "stiffness", "rest"];
 
 const worldErr = (msg: string) => new WorldError(msg);
@@ -172,12 +175,18 @@ function checkJoint(j: unknown, where: string): WorldJoint {
   return out;
 }
 
-function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
-  if (o.yaw !== undefined) {
-    if (!isFiniteNumber(o.yaw)) throw new WorldError(`${where}.yaw must be degrees, got ${formatValue(o.yaw)}`);
-    out.yaw = o.yaw;
+function checkTurn(o: Record<string, unknown>, where: string): Pick<WorldObject, "yaw" | "rotation"> {
+  if (o.yaw !== undefined && !isFiniteNumber(o.yaw)) {
+    throw new WorldError(`${where}.yaw must be degrees, got ${formatValue(o.yaw)}`);
   }
-  if (o.rotation !== undefined) out.rotation = vec(o.rotation, `${where}.rotation`);
+  return {
+    ...(o.yaw !== undefined ? { yaw: o.yaw } : {}),
+    ...(o.rotation !== undefined ? { rotation: vec(o.rotation, `${where}.rotation`) } : {}),
+  };
+}
+
+function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
+  Object.assign(out, checkTurn(o, where));
   if (o.scale !== undefined) out.scale = vec(o.scale, `${where}.scale`, true);
   if (o.color !== undefined) out.color = checkColor(o.color, `${where}.color`);
   if (o.static !== undefined) {
@@ -211,30 +220,53 @@ function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where:
   }
 }
 
-export function checkObject(o: unknown, where: string): WorldObject {
+/** What everything placed in a world can say: whose frame it is in, and that the editor is to leave it there. */
+function checkPlaced(o: Record<string, unknown>, where: string): Placed {
+  const { parent, locked } = o;
+  if (parent !== undefined && (typeof parent !== "string" || !PATH.test(parent))) {
+    throw new WorldError(
+      `${where}.parent must name an object or a layout entry (or a part of one, as door/leaf), got ${formatValue(parent)}`,
+    );
+  }
+  if (locked !== undefined && typeof locked !== "boolean") {
+    throw new WorldError(`${where}.locked must be true or false, got ${formatValue(locked)}`);
+  }
+  return { ...(parent !== undefined ? { parent } : {}), ...(locked ? { locked } : {}) };
+}
+
+/** `position` as [x, y, z], or as [x, y] with z left to be worked out (world/tree.ts). */
+function checkPosition(position: unknown, where: string): { position: Vec3; autoZ?: true } {
+  if (Array.isArray(position) && position.length === 2) {
+    return { position: vec([...(position as unknown[]), 0], `${where}.position`), autoZ: true };
+  }
+  return { position: vec(position ?? [0, 0, 0], `${where}.position`) };
+}
+
+/** An object of its own (`top`), or one in a group or a template. */
+export function checkObject(o: unknown, where: string, top = false): WorldObject {
   if (!isPlainObject(o)) {
     throw new WorldError(`${where} must be an object ({ box, cylinder, sphere, plane, asset, file, or group })`);
   }
   for (const k of Object.keys(o)) {
+    if (PLACED_KEYS.includes(k)) {
+      if (top) continue;
+      throw new WorldError(`${where}: ${k} is for an object of its own; the parts of a group are in the group's frame`);
+    }
     if (!OBJECT_KEYS.includes(k)) throw new WorldError(`${where}: unknown key ${k}`);
   }
   const presentShapes = OBJECT_SHAPE_KEYS.filter((k) => k in o);
   if (presentShapes.length !== 1) {
     throw new WorldError(`${where} must specify exactly one of box, cylinder, sphere, plane, asset, file, or group`);
   }
-  // [x, y]: z worked out from the asset's placement (or a primitive's half height: it stands on the floor)
-  const xy = Array.isArray(o.position) && o.position.length === 2;
-  const out: WorldObject = {
-    position: xy
-      ? vec([...(o.position as unknown[]), 0], `${where}.position`)
-      : vec(o.position ?? [0, 0, 0], `${where}.position`),
-    ...(xy ? { autoZ: true } : {}),
-  };
+  const out: WorldObject = { ...checkPosition(o.position, where), ...checkPlaced(o, where) };
   if (o.on !== undefined) {
-    if (typeof o.on !== "string" || !/^[a-z][a-z0-9_]*(\/[a-z][a-z0-9_]*)?$/.test(o.on)) {
+    if (typeof o.on !== "string" || !PATH.test(o.on)) {
       throw new WorldError(
-        `${where}.on must name an object above it (or a layout group's child as group/child), got ${formatValue(o.on)}`,
+        `${where}.on must name an object (or a part of one, as shelf/board), got ${formatValue(o.on)}`,
       );
+    }
+    if (out.parent) {
+      throw new WorldError(`${where}: on or parent, not both: position [x, y] stands it on its parent already`);
     }
     out.on = o.on;
   }
@@ -278,9 +310,9 @@ function checkView(v: unknown, where: string): WorldView {
     );
   }
   for (const k of Object.keys(v)) {
-    if (!["position", "follow", "free", "look_at", "fov", ...FOLLOW_ONLY].includes(k)) {
+    if (!["position", "follow", "free", "look_at", "fov", ...PLACED_KEYS, ...FOLLOW_ONLY].includes(k)) {
       throw new WorldError(
-        `${where}: unknown key ${k} (known: position, follow, free, look_at, fov, ${FOLLOW_ONLY.join(", ")})`,
+        `${where}: unknown key ${k} (known: position, follow, free, look_at, fov, ${[...PLACED_KEYS, ...FOLLOW_ONLY].join(", ")})`,
       );
     }
   }
@@ -299,7 +331,20 @@ function checkView(v: unknown, where: string): WorldView {
     if (v.free !== undefined && typeof v.free !== "boolean") {
       throw new WorldError(`${where}.free must be true or false, got ${formatValue(v.free)}`);
     }
-    return { position: vec(v.position, `${where}.position`), look_at, fov, ...(v.free ? { free: true } : {}) };
+    const placed = checkPlaced(v, where);
+    return {
+      position: vec(v.position, `${where}.position`),
+      look_at,
+      fov,
+      ...(v.free ? { free: true } : {}),
+      ...placed,
+    };
+  }
+  const placed = PLACED_KEYS.filter((k) => k in v);
+  if (placed.length) {
+    throw new WorldError(
+      `${where}: ${placed.join(", ")} is for a fixed view (position:), not one that follows a robot`,
+    );
   }
   if ("free" in v) {
     throw new WorldError(`${where}: free is for a fixed view (position:), not one that follows a robot`);
@@ -327,6 +372,30 @@ function checkView(v: unknown, where: string): WorldView {
     smooth,
     fov,
   };
+}
+
+/** What things are given by, `parent` and `on`, is there, and none is given by itself, however far around. */
+export function checkTree(w: Required<Pick<World, "objects" | "layout" | "robots" | "views">>, file: string): void {
+  type Given = Placed & { on?: string };
+  const things: Record<string, Given> = { ...w.objects, ...w.layout };
+  const next = (o: Given): string | undefined => (o.parent ?? o.on)?.split("/")[0];
+  for (const section of ["objects", "layout", "robots", "views"] as const) {
+    for (const [name, o] of Object.entries(w[section] as Record<string, Given>)) {
+      const where = `${file}: ${section}.${name}.${o.parent ? "parent" : "on"}`;
+      const way = [name];
+      for (let at = next(o); at; at = next(things[at])) {
+        if (!(at in things)) {
+          const robot = at in w.robots ? " (a robot is no parent; a view follows one: follow)" : "";
+          throw new WorldError(`${where}: there is no object or layout entry ${at}${robot}`);
+        }
+        if (section !== "robots" && section !== "views" && at === name) {
+          throw new WorldError(`${where}: it would be given by itself: ${[...way, name].join(" → ")}`);
+        }
+        if (way.includes(at, 1)) break; // the ring is another's, which says so
+        way.push(at);
+      }
+    }
+  }
 }
 
 /** world.yaml's content, checked; `file` names it in the messages and is where it lives. */
@@ -377,7 +446,7 @@ export function checkWorld(d: unknown, file: string): World {
   const libraries = checkLibraries(d, file);
   const objects: Record<string, WorldObject> = {};
   for (const [n, o] of Object.entries(names<unknown>(d, "objects", file, NAME_RULE))) {
-    objects[n] = checkObject(o, `${file}: objects.${n}`);
+    objects[n] = checkObject(o, `${file}: objects.${n}`, true);
   }
   const robots: Record<string, WorldRobot> = {};
   for (const [ns, r] of Object.entries(names<Record<string, unknown>>(d, "robots", file, ROBOT_NAME_RULE))) {
@@ -390,7 +459,12 @@ export function checkWorld(d: unknown, file: string): World {
     if (!isFiniteNumber(yaw)) {
       throw new WorldError(`${file}: robots.${ns}.yaw must be a number of degrees, got ${formatValue(yaw)}`);
     }
-    robots[ns] = { robot: r.robot, position: vec(r.position ?? [0, 0, 0], `${file}: robots.${ns}.position`), yaw };
+    robots[ns] = {
+      robot: r.robot,
+      position: vec(r.position ?? [0, 0, 0], `${file}: robots.${ns}.position`),
+      yaw,
+      ...checkPlaced(r, `${file}: robots.${ns}`),
+    };
   }
   const views: Record<string, WorldView> = {};
   for (const [n, v] of Object.entries(names<Record<string, unknown>>(d, "views", file, NAME_RULE))) {
@@ -399,8 +473,13 @@ export function checkWorld(d: unknown, file: string): World {
   const layout: Record<string, LayoutEntry> = {};
   for (const [n, v] of Object.entries(names<unknown>(d, "layout", file, NAME_RULE))) {
     if (n in objects) throw new WorldError(`${file}: layout.${n} and objects.${n}: one name for each`);
-    layout[n] = checkLayoutEntry(v, `${file}: layout.${n}`, checkObject);
+    layout[n] = checkLayoutEntry(v, `${file}: layout.${n}`, checkObject, (o, where) => ({
+      ...("position" in o ? checkPosition(o.position, where) : {}),
+      ...checkTurn(o, where),
+      ...checkPlaced(o, where),
+    }));
   }
+  checkTree({ objects, layout, robots, views }, file);
   return {
     file: path.resolve(file),
     folder,
@@ -418,9 +497,9 @@ export function checkWorld(d: unknown, file: string): World {
   };
 }
 
-/** What a view is, in a few words: "fixed at (-4, -4, 3)", "free from (5, 0, 2)", "follows r1 (yaw)". */
+/** What a view is, in a few words: "fixed at (-4, -4, 3)", "free from (5, 0, 2) in desk's frame", "follows r1 (yaw)". */
 export function describeView(v: WorldView): string {
-  return "follow" in v
-    ? `follows ${v.follow}${v.link ? `'s ${v.link}` : ""} (${v.mode})`
-    : `${v.free ? "free from" : "fixed at"} (${v.position.join(", ")})`;
+  if ("follow" in v) return `follows ${v.follow}${v.link ? `'s ${v.link}` : ""} (${v.mode})`;
+  const frame = v.parent ? ` in ${v.parent}'s frame` : "";
+  return `${v.free ? "free from" : "fixed at"} (${v.position.join(", ")})${frame}`;
 }

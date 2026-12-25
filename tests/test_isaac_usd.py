@@ -159,6 +159,36 @@ class Objects(Stage):
                 np.testing.assert_allclose(p, poses(roots, {**others, name: value})[body.name][0], atol=1e-5)
                 self.assertAlmostEqual(frames.position(parent, (p, q)), value, places=5, msg=name)
 
+    def test_what_is_fixed_on_a_body_is_a_part_of_it_and_weighs_what_it_does(self):
+        box = {"box": [1, 1, 1]}
+        cart = {"static": False, "mass": 12, "position": [0, 0, 1], "group": {"bed": box, "rail": {"box": [1, 1, 2]}}}
+        arm = {"box": [0.1, 0.1, 1], "position": [0, 0, 1], "joint": {"type": "hinge", "axis": [1, 0, 0], "start": 30}}
+        lamp = {"parent": "cart", "position": [1, 0, 0], "yaw": 90, "mass": 2, "group": {"foot": box, "arm": arm}}
+        bell = {"parent": "lamp/arm", "sphere": 0.1, "position": [0, 0, 0.5], "mass": 0.25}
+        objects = {"cart": cart, "lamp": lamp, "bell": bell}
+        roots = assemble({name: object_spec(name, spec) for name, spec in objects.items()})
+        moving = stage_of.build_bodies(self.stage, "/cart", roots)
+        stage_of.adopt_models(self.stage, moving)
+        cache = UsdGeom.XformCache()
+        bodies = stage_of.with_api(self.stage.GetPrimAtPath("/cart"), UsdPhysics.RigidBodyAPI)
+        self.assertEqual(
+            [path.rsplit("/", 1)[-1] for path in bodies], ["cart_0", "arm_2"], "the lamp is part of the cart"
+        )
+        for name, (p, q) in placed_parts(roots).items():
+            path, on_body = moving.parts[name]
+            got = km.compose(*stage_of.world_pose(cache, self.stage.GetPrimAtPath(path)), *on_body)
+            np.testing.assert_allclose(got[0], p, atol=1e-6, err_msg=name)
+            self.assertAlmostEqual(abs(float(np.dot(got[1], q))), 1.0, places=6, msg=name)
+        weigh = {
+            str(prim.GetPath()).rsplit("/", 1)[-1]: round(UsdPhysics.MassAPI(prim).GetMassAttr().Get(), 6)
+            for prim in Usd.PrimRange(self.stage.GetPrimAtPath("/cart"))
+            if prim.HasAPI(UsdPhysics.MassAPI)
+        }
+        self.assertEqual(
+            weigh, {"bed_0": 4, "rail_1": 8, "foot_0": 2, "bell_0": 0.25}, "a group by what its parts hold"
+        )
+        self.assertEqual((moving.joints["lamp/arm"].parent, moving.joints["lamp/arm"].child), tuple(bodies))
+
     def test_a_prim_is_moved_in_the_world_whatever_it_is_under(self):
         self.build("shelf", position=[1, 0, 0], yaw=90, scale=[2, 2, 2], group={"box": {"box": [1, 2, 3], "yaw": 30}})
         prim = self.stage.GetPrimAtPath("/shelf/box")

@@ -55,6 +55,25 @@ objects:
 - 單一物件：`static: false` 加 `mass`。
 - 整組一起動（例如一張有輪子的桌子）：在 `group` 寫 `static: false`，`mass` 是全部的總重。裡面的抽屜照樣能開。
 
+## 裝在門上、放在推車上的東西
+
+寫 `parent`，指到會動的那一個。它就跟著門開、跟著推車走：
+
+```yaml
+objects:
+  door:
+    group:
+      leaf: { box: [0.9, 0.04, 2.0], position: [0.45, 0, 1.02], joint: { type: hinge, at: [-0.45, 0, 0] } }
+  sign: { box: [0.3, 0.01, 0.2], position: [0, -0.025, 0.4], parent: door/leaf }
+  cart: { box: [0.8, 0.5, 0.3], position: [3, 0], static: false, mass: 20 }
+  lamp: { cylinder: [0.05, 0.4], position: [0.2, 0], parent: cart, mass: 1 }
+```
+
+- 位置從父物件的原點算。只寫 `[x, y]` 就是放在它上面。
+- 它和父物件是一整塊，重量加在一起，不會被撞掉。要能掉下來，加 `static: false`：這樣它只是從那裡出發。
+- 有自己的 `joint` 也可以：關節接在父物件上，例如推車上的蓋子。
+- 固定的視角不會跟著走，檢查會提醒（`left_behind`）。
+
 ## 用現成的模型
 
 有關節的 URDF、USD、MJCF 用 `file:` 放進來，關節會保留。底座要固定就寫 `static: true`。

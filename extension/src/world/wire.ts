@@ -1,6 +1,13 @@
 // WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
 
-import { type CollisionMode, type Vec3, type World, type WorldIR, type WorldObject } from "../shared/types";
+import {
+  type CollisionMode,
+  type Placed,
+  type Vec3,
+  type World,
+  type WorldIR,
+  type WorldObject,
+} from "../shared/types";
 
 /** Resolves an object tree for WorldIR wire serialization (translating `asset:` and relative `file:` paths). */
 export function resolveObjectForWire(
@@ -33,7 +40,14 @@ export function resolveObjectForWire(
   return obj;
 }
 
-/** What the world server builds (its FW_SIM_WORLD, JSON): robot.yaml and asset/file paths resolved for the runtime. */
+/** A world as the simulators have it (expandWorld), and what the world server is told of it. */
+export interface Compiled {
+  world: World;
+  ir: WorldIR;
+}
+
+/** What the world server builds (its FW_SIM_WORLD, JSON) of an expanded world (expandWorld): robot.yaml and asset/file
+ * paths resolved for the runtime. */
 export function wire(
   w: World,
   robotYaml: (robot: string) => string,
@@ -61,8 +75,11 @@ export function wire(
   };
 }
 
-/** What of a world a running world has to be told of at a pause (or a restart): all but its views. */
+/** What of a world a running world has to be told of at a pause (or a restart): all but its views, and what the World
+ * Editor keeps there for itself. */
 export function worldKey(w: World): string {
+  const told = (all: Record<string, Placed> = {}) =>
+    Object.entries(all).map(([name, { locked: _locked, ...rest }]) => [name, rest]);
   return JSON.stringify([
     w.version,
     w.name,
@@ -70,9 +87,7 @@ export function worldKey(w: World): string {
     w.geoOrigin,
     w.ground,
     w.light,
-    w.objects,
-    w.robots,
-    w.layout ?? {},
+    ...[w.objects, w.robots, w.layout].map(told),
   ]);
 }
 

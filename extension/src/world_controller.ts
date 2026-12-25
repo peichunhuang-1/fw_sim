@@ -31,7 +31,6 @@ import {
   DEFAULT_CAPABILITIES,
   type Robot,
   type World,
-  type WorldIR,
 } from "./shared/types";
 import {
   type InstanceSummary,
@@ -42,7 +41,7 @@ import {
 } from "./world_client";
 import { loadWorld, locateWorld } from "./world/io";
 import { assetInfos, expandWorld } from "./world/layout_expand";
-import { wire, worldKey } from "./world/wire";
+import { type Compiled, wire, worldKey } from "./world/wire";
 import { builtWorld, inStep } from "./world/world_sync";
 
 /** "elsewhere": the world running on this machine is another folder's (another window's): one world at a time. */
@@ -185,11 +184,17 @@ export class WorldController extends EventEmitter {
     return this.runtime.mapRobotYaml(robotName, hostRobotYaml, hostRobotFolder);
   }
 
-  /** Compiles a World into a WorldIR with robot, asset, and file paths mapped for the active runtime. */
-  compileWorldIR(world: World, robotsRoot: string, assetsRoot = this.state.config.assetsRoot): WorldIR {
+  /** The world with everything where it is in it, and its layout as objects (expandWorld). */
+  expand(world: World, assetsRoot = this.state.config.assetsRoot): World {
+    return expandWorld(world, assetInfos(world.folder, assetsRoot));
+  }
+
+  /** A world as the active runtime is told of it: expanded, and as a WorldIR, its robot, asset, and file paths mapped. */
+  compile(asWritten: World, robotsRoot: string, assetsRoot = this.state.config.assetsRoot): Compiled {
+    const world = this.expand(asWritten, assetsRoot);
     const libs = listLibraries(world.folder, assetsRoot);
-    return wire(
-      expandWorld(world, assetInfos(world.folder, assetsRoot)), // layout: as objects, automatic heights worked out
+    const ir = wire(
+      world,
       (name) => {
         const folder = path.join(robotsRoot, name);
         const file = path.join(folder, "robot.yaml");
@@ -206,6 +211,7 @@ export class WorldController extends EventEmitter {
       },
       (relOrAbs) => this.runtime.mapSceneFile(relOrAbs, world.folder),
     );
+    return { world, ir };
   }
 
   /** Looks for this window's world (world.yaml at the root of one of its folders). */
@@ -399,8 +405,8 @@ export class WorldController extends EventEmitter {
     }
     if (rt.requiresRobotsRoot) checkWorldRobots(world, config.robotsRoot);
     await this.ensureSensorData(readableRobots(world, config.robotsRoot));
-    const worldIR = this.compileWorldIR(world, config.robotsRoot, config.assetsRoot);
-    const runWorld = { folder: world.folder, json: JSON.stringify(worldIR) };
+    const { ir } = this.compile(world, config.robotsRoot, config.assetsRoot);
+    const runWorld = { folder: world.folder, json: JSON.stringify(ir) };
     this.set({
       phase: "starting",
       detail: `starting ${rt.label}`,
@@ -563,7 +569,7 @@ export class WorldController extends EventEmitter {
     try {
       const w = loadWorld(this.state.worldFile);
       this.set({ started: builtWorld(w, status), applied: undefined });
-      const same = inStep(w, this.compileWorldIR(w, this.state.config.robotsRoot), status);
+      const same = inStep(this.compile(w, this.state.config.robotsRoot), status);
       this.set({ applied: same ? worldKey(w) : undefined, worldChanged: !same });
       if (!same) this.log("world.yaml is not as the running world has it: it is applied at the next pause");
     } catch (e) {
@@ -671,6 +677,19 @@ export class WorldController extends EventEmitter {
       this.emit("cameras", r.cameras);
     }
     return r;
+  }
+
+  /** Does something to the running world once all is done that others began to do to it: an edit takes several requests,
+   * and what came between them (another edit, Resume) would get in its way. */
+  inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.turn.catch(() => undefined).then(work);
+    this.turn = next;
+    return next;
+  }
+  private turn: Promise<unknown> = Promise.resolve();
+
+  resume(): Promise<WorldStatus> {
+    return this.inTurn(() => this.request("resume"));
   }
 
   dispose() {

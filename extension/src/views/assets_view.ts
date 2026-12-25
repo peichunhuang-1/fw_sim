@@ -6,6 +6,7 @@ import * as vscode from "vscode";
 import { findMissingLibraries, listLibraries } from "../assets/store";
 import { type InstalledAsset, type InstalledLibrary } from "../assets/types";
 import { readConfig } from "../config";
+import { count } from "../shared/format";
 import { type AssetScope } from "../shared/types";
 import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
@@ -43,7 +44,7 @@ export class AssetsView extends ReactiveTreeProvider<AssetTreeItem> {
   private buildLibraryNode(lib: InstalledLibrary, overridden: boolean): AssetTreeItem {
     const badges: string[] = [];
     if (lib.manifest.version) badges.push(`v${lib.manifest.version}`);
-    badges.push(`${lib.assets.length} asset${lib.assets.length === 1 ? "" : "s"}`);
+    badges.push(count(lib.assets.length, "asset"));
     if (lib.isSymlink) badges.push("symlink");
     else if (lib.isGit) badges.push("git");
     if (overridden) badges.push("overridden by project");

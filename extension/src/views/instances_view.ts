@@ -3,6 +3,7 @@
 
 import * as vscode from "vscode";
 import { type Robots } from "../robots";
+import { type ThingRef } from "../shared/webview_protocol";
 import { type InstanceSummary } from "../world_client";
 import { type WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
@@ -13,6 +14,8 @@ export class InstanceItem extends BaseTreeItem<InstanceItem> {
     opts: Partial<vscode.TreeItem> = {},
     children: InstanceItem[] = [],
     readonly ns?: string,
+    /** What it is in world.yaml. */
+    readonly ref?: ThingRef,
   ) {
     super(label, opts, children, vscode.TreeItemCollapsibleState.Collapsed);
   }
@@ -83,6 +86,7 @@ export class InstancesView extends ReactiveTreeProvider<InstanceItem> {
           ...(inst ? resources(inst) : []),
         ],
         s.ns,
+        { kind: "robot", name: s.ns },
       );
       item.collapsibleState = vscode.TreeItemCollapsibleState.Expanded;
       out.push(item);

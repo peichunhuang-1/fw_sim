@@ -5,14 +5,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { listLibraries, modelFor, resolveAsset } from "../src/assets/store";
 import { type Vec3, type WorldObject } from "../src/shared/types";
 import { checkWorldFile, lineOf, problemLine } from "../src/world/check";
 import { setEntry } from "../src/world/io";
-import { assetInfos, autoZ, expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
+import { assetInfos, expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
 import { type AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
 import { checkWorld } from "../src/world/schema";
 import { copyTemplate, templateDescription, worldTemplates } from "../src/world/templates";
+import { autoZ } from "../src/world/tree";
 import { wire } from "../src/world/wire";
 
 const FIXTURES = path.resolve(__dirname, "../../../tests/fixtures/assets");
@@ -165,22 +167,9 @@ test("grid of object templates; [x, y] positions and on: work their heights out"
   near(w.objects.desk.position, [5, 5, 0]);
   near(w.objects.screen.position, [5, 5.1, 0.75]);
   near(w.objects.crate.position, [1, 1, 0.2]);
-  near(w.objects.on_rack.position, [3, 2, 2]);
+  near(w.objects.on_rack.position, [3, 2, 2.1]); // it stands there: its middle is above the rack's top
   assert.equal(w.objects.screen.on, undefined); // not sent on
   assert.equal(autoZ(assets.get("lib/road")), -0.074);
-  assert.throws(
-    () =>
-      expandWorld(
-        world({
-          objects: {
-            a: { box: [1, 1, 1], position: [0, 0], on: "later" },
-            later: { box: [1, 1, 1], position: [0, 0] },
-          },
-        }),
-        assets,
-      ),
-    /before it/,
-  );
 });
 
 test("checkWorld refuses bad layout entries and a layout name also in objects", () => {
@@ -214,14 +203,13 @@ test("checkWorld refuses bad layout entries and a layout name also in objects", 
   assert.throws(() => world({ objects: { a: { box: [1, 1, 1], on: "No Such" } } }), /on must/);
 });
 
-test("lint: overlap, into a wall, a blocked spawn, floating, sunk, flickering; parts of one object do not count", () => {
+test("lint: a blocked spawn, floating, sunk, flickering; parts of one object do not count", () => {
   const w = expandWorld(
     world({
       layout: { room: { room: { size: [6, 4], doors: [] } } },
       objects: {
         a: { box: [1, 1, 1], position: [0, 0] },
         b: { box: [1, 1, 1], position: [0.5, 0] }, // half into a
-        c: { box: [1, 1, 1], position: [2.6, 1] }, // 0.1 into the east wall (x = 3)
         desk: { asset: "lib/desk", position: [-2, 1, 0.4] }, // floating
         sunk: { asset: "lib/desk", position: [-2, -1, -0.3] },
         f1: { box: [2, 2, 0.002], position: [0, -1.5, 0.001], collision: "none" }, // same height as the room floor
@@ -237,10 +225,8 @@ test("lint: overlap, into a wall, a blocked spawn, floating, sunk, flickering; p
     }),
     assets,
   );
-  const d = lintWorld(w, assets, { rows: new Set(["room"]) });
+  const d = lintWorld(w, assets);
   const codes = (code: string) => d.filter((x) => x.code === code).map((x) => x.objects.join(","));
-  assert.deepEqual(codes("overlap"), ["a,b"]);
-  assert.deepEqual(codes("in_wall"), ["c,room/wall_e"]);
   assert.deepEqual(codes("spawn_blocked").sort(), ["r1,a", "r1,b"]);
   assert.deepEqual(codes("floating"), ["desk"]);
   assert.deepEqual(codes("sunk"), ["sunk"]);
@@ -255,6 +241,64 @@ test("lint: overlap, into a wall, a blocked spawn, floating, sunk, flickering; p
     footprintOverlap({ c: [0, 0, 0], h: [1, 0.1, 1], yaw: 0 }, { c: [0, 0.5, 0], h: [1, 0.1, 1], yaw: Math.PI / 2 }) >
       0,
   );
+});
+
+test("lint: what is in something for certain is an error, what may be by its bounding box a warning", () => {
+  const found = (objects: Record<string, unknown>) =>
+    lintWorld(expandWorld(world({ objects }), assets), assets).map((d) => `${d.severity} ${d.code}: ${d.message}`);
+  const wall = { box: [0.1, 4, 2.5], position: [3, 0, 1.25] };
+  const desk = (x: number, y: number, yaw = 90) => ({ asset: "lib/desk", position: [x, y, 0], yaw }); // 0.8 x 1.5
+  // its whole back is in the wall, or the wall goes right through it: some of it is there, whatever its shape
+  assert.deepEqual(found({ wall, desk: desk(2.6, 0) }), [
+    "error inside: desk goes 0.05 m into wall: move it 0.06 m away (or turn it)",
+  ]);
+  assert.match(found({ wall, desk: desk(2.9, 0) })[0], /^error inside: desk goes 0\.35 m into wall/);
+  assert.match(found({ wall, desk: desk(2.6, 0, 88) })[0], /^error inside/); // turned a little: a slice still is
+  assert.match(found({ wall, desk: desk(2.6, 0, 80) })[0], /^warning overlap/); // more: one end of its back
+  assert.deepEqual(found({ wall, desk: desk(2.5, 0) }), []);
+  // only a corner of its box, which may be empty; and two models, of which the boxes alone are known
+  assert.match(found({ wall, desk: desk(2.6, 2.3) })[0], /^warning overlap: wall and desk .*\(their bounding boxes\)/);
+  assert.match(found({ desk: desk(0, 0), tree: { asset: "lib/tree", position: [1, 0, 0] } })[0], /^warning overlap/);
+  // through the top of a table that is a box: all of it from above, so it is to go up
+  const table = { box: [1, 1, 0.7], position: [0, 0, 0.35] };
+  assert.deepEqual(found({ table, screen: { asset: "lib/screen", position: [0, 0, 0.65] } }), [
+    "error inside: screen goes 0.05 m into table: raise it by 0.06 m",
+  ]);
+  // fixed shapes meet like walls do, and nothing comes of it; one that is free would be thrown out
+  const crate = { box: [1, 1, 1], position: [2.6, 1, 0.5] };
+  assert.deepEqual(found({ wall, crate, wall_n: { box: [6, 0.1, 2.5], position: [0, 2, 1.25] } }), []);
+  assert.match(found({ wall, crate: { ...crate, static: false } })[0], /^error inside: crate goes 0\.15 m into wall/);
+  const door = { ...crate, joint: { type: "hinge", at: [-0.5, 0, 0] } };
+  assert.match(found({ wall, door })[0], /^error inside: door goes 0\.15 m into wall/);
+  // a round thing's box is not all of it
+  assert.match(
+    found({ post: { cylinder: { radius: 0.5, height: 2 }, position: [2.2, 0, 1] }, desk: desk(2.6, 0) })[0],
+    /^warning overlap/,
+  );
+});
+
+test("lint: what stands on something needs it there: a screen on a desk, a mug within a rack", () => {
+  const more = new Map([
+    ...assets,
+    ["lib/rack", { bbox: [1, 0.5, 2], placement: "floor", collision: "none" }], // boards at heights nobody told
+    ["lib/hutch", { bbox: [1.5, 0.8, 1.3], placement: "floor", surfaceHeight: 0.75, collision: "none" }],
+    ["lib/mug", { bbox: [0.1, 0.1, 0.12], placement: "on_top", collision: "box" }],
+    ["lib/picture", { bbox: [0.5, 0.02, 0.4], placement: "wall", collision: "none" }],
+  ] as [string, AssetInfo][]);
+  const floating = (objects: Record<string, unknown>) =>
+    lintWorld(expandWorld(world({ objects }), more), more).flatMap((d) => (d.code === "floating" ? d.objects : []));
+  const at = (asset: string, ...position: number[]) => ({ asset: `lib/${asset}`, position });
+  const screen = at("screen", 0, 0, 0.75);
+  assert.deepEqual(floating({ desk: at("desk", 0, 0), screen }), []);
+  assert.deepEqual(floating({ desk: at("desk", 3, 0), screen }), ["screen"]); // the desk went, the screen did not
+  assert.deepEqual(floating({ box: { box: [1, 1, 0.75], position: [0, 0] }, screen }), []);
+  assert.deepEqual(floating({ box: { box: [1, 1, 0.5], position: [0, 0] }, screen }), ["screen"]);
+  // a wall that it only touches holds nothing up; a rack may, at any height it has
+  assert.deepEqual(floating({ wall: { box: [4, 0.1, 2], position: [0, 0.14] }, screen }), ["screen"]);
+  assert.deepEqual(floating({ rack: at("rack", 0, 0), mug: at("mug", 0, 0, 1.2) }), []);
+  assert.deepEqual(floating({ rack: at("rack", 0, 0), mug: at("mug", 0, 0, 2.3) }), ["mug"]);
+  assert.deepEqual(floating({ hutch: at("hutch", 0, 0), screen: { ...at("screen", 0, 0), on: "hutch" } }), []);
+  assert.deepEqual(floating({ picture: at("picture", 0, 0, 1.5) }), []); // it hangs
 });
 
 test("asset.yaml v1 and v2 from the shared fixtures (tests/fixtures/assets, test_authoring.py reads the same)", () => {
@@ -338,6 +382,25 @@ test("every shipped world template is described, copies with its name set, and c
   );
 });
 
+test("every example of a world in the documents is one", () => {
+  const repo = path.resolve(__dirname, "../../..");
+  const files = ["spec", "docs"].flatMap((folder) =>
+    (fs.readdirSync(path.join(repo, folder), { recursive: true }) as string[]).map((f) => path.join(folder, f)),
+  );
+  const sections = ["fw_world", "objects", "layout", "views"];
+  let examples = 0;
+  for (const file of files.filter((f) => f.endsWith(".md") && !f.startsWith(path.join("docs", "plans")))) {
+    const text = fs.readFileSync(path.join(repo, file), "utf8");
+    for (const [, block] of text.matchAll(/^```yaml\n(.*?)^```/gms)) {
+      const d = parse(block) as Record<string, unknown>;
+      if (!sections.some((k) => k in d)) continue; // a robot.yaml's, an asset.yaml's, one of fw's
+      examples++;
+      assert.doesNotThrow(() => checkWorld({ fw_world: 1, ...d }, file), `${file}:\n${block}`);
+    }
+  }
+  assert.ok(examples > 10, `${examples} examples`);
+});
+
 test("a problem goes on its object's line; a schema error on the entry its message names, after the file path", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-problem-"));
   const file = path.join(dir, "world.yaml");
@@ -351,6 +414,32 @@ test("a problem goes on its object's line; a schema error on the entry its messa
   assert.equal(problemLine(text, { objects: ["table"], message: "x" }), 2);
   assert.equal(problemLine(text, { objects: [], message: "name must be text" }), 0);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("a view in the frame of something that moves is a warning on its line: it does not go with it", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-left-"));
+  const file = path.join(dir, "world.yaml");
+  const text = `fw_world: 1
+objects:
+  desk: { box: [1, 1, 1], position: [0, 0, 0.5] }
+  cart: { box: [1, 1, 1], position: [3, 0, 0.5], static: false }
+  lamp: { box: [0.1, 0.1, 0.1], position: [0, 0], parent: cart }
+views:
+  still: { position: [0, 0, 2], look_at: [1, 0, 0], parent: desk }
+  moved: { position: [0, 0, 2], look_at: [1, 0, 0], parent: lamp }
+`;
+  try {
+    fs.writeFileSync(file, text);
+    const { ok, errors, warnings = [] } = checkWorldFile(file, { assetsRoot: path.join(dir, "g") });
+    assert.deepEqual([ok, errors], [true, []]);
+    assert.deepEqual(
+      warnings.map((w) => [w.code, w.objects, problemLine(text, w)]),
+      [["left_behind", ["moved"], 7]],
+    );
+    assert.match(warnings[0].message, /^views\.moved: lamp moves/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a USD model (an asset made for Isaac) is an error for MuJoCo and Genesis, not for Isaac", () => {

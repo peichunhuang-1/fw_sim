@@ -1,81 +1,13 @@
-// Pure geometry, bounding-box, snapping, wall-alignment, arrangement, and layout-piece helpers for World Editor.
-// Zero vscode dependencies so every helper can be unit-tested in plain Node.
+// Pure geometry of the World Editor: what its palette places, sizes pulled on the canvas, backing a thing against
+// another, and rows. Zero vscode dependencies, so every helper can be unit-tested in plain Node.
 
+import { type AssemblyPart, corners, extentOf, outline } from "../shared/assembly";
 import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
-import { type LayoutEntry, type Vec3, type World, type WorldObject, type WorldRobot } from "../shared/types";
-import { type ArrangeOp, type LayoutPiece, type PrimitivePaletteKind } from "../shared/webview_protocol";
-import { assetInfos, expandWorld } from "../world/layout_expand";
-
-/** What the World Editor edits of a world. */
-export interface EditorSceneState {
-  objects: Record<string, WorldObject>;
-  robots: Record<string, WorldRobot>;
-  /** world.yaml's layout: entries (the array tool writes one); left alone when absent. */
-  layout?: Record<string, LayoutEntry>;
-}
-
-export const DEFAULT_OBJECT_BBOX: Vec3 = [0.8, 0.8, 0.8];
-
-/** Generates a valid unique object name like `box_1`, `chair_2`, etc. */
-export function nextUniqueName(base: string, existing: Record<string, unknown>): string {
-  const clean =
-    base
-      .toLowerCase()
-      .replace(/[^a-z0-9_]+/g, "_")
-      .replace(/^[^a-z]+/, "")
-      .replace(/_+$/g, "") || "obj";
-  if (!(clean in existing)) return clean;
-  for (let i = 1; ; i++) {
-    const candidate = `${clean}_${i}`;
-    if (!(candidate in existing)) return candidate;
-  }
-}
-
-/** Estimates the local axis-aligned bounding box [sx, sy, sz] (m) of any v1/v2 WorldObject. */
-export function estimateObjectBBox(obj: WorldObject, assetBboxes: Map<string, Vec3> = new Map()): Vec3 {
-  const s = obj.scale ?? [1, 1, 1];
-  if (obj.box) return [obj.box[0] * s[0], obj.box[1] * s[1], obj.box[2] * s[2]];
-  if (obj.cylinder) {
-    const d = obj.cylinder.radius * 2 * Math.max(s[0], s[1]);
-    return [d, d, obj.cylinder.height * s[2]];
-  }
-  if (obj.sphere) {
-    const d = obj.sphere.radius * 2 * Math.max(s[0], s[1], s[2]);
-    return [d, d, d];
-  }
-  if (obj.plane) return [obj.plane[0] * s[0], obj.plane[1] * s[1], 0.05];
-  if (obj.asset) {
-    const b = assetBboxes.get(obj.asset) ?? DEFAULT_OBJECT_BBOX;
-    return [b[0] * s[0], b[1] * s[1], b[2] * s[2]];
-  }
-  if (obj.group) {
-    let minX = Infinity,
-      minY = Infinity,
-      minZ = Infinity;
-    let maxX = -Infinity,
-      maxY = -Infinity,
-      maxZ = -Infinity;
-    for (const child of Object.values(obj.group)) {
-      const cb = estimateObjectBBox(child, assetBboxes);
-      const [cx, cy, cz] = child.position;
-      minX = Math.min(minX, cx - cb[0] / 2);
-      maxX = Math.max(maxX, cx + cb[0] / 2);
-      minY = Math.min(minY, cy - cb[1] / 2);
-      maxY = Math.max(maxY, cy + cb[1] / 2);
-      minZ = Math.min(minZ, cz - cb[2] / 2);
-      maxZ = Math.max(maxZ, cz + cb[2] / 2);
-    }
-    if (Number.isFinite(minX)) {
-      return [
-        Math.max(0.2, (maxX - minX) * s[0]),
-        Math.max(0.2, (maxY - minY) * s[1]),
-        Math.max(0.2, (maxZ - minZ) * s[2]),
-      ];
-    }
-  }
-  return [DEFAULT_OBJECT_BBOX[0] * s[0], DEFAULT_OBJECT_BBOX[1] * s[1], DEFAULT_OBJECT_BBOX[2] * s[2]];
-}
+import { type Pose } from "../shared/pose";
+import { type LayoutEntry, type Vec3, type WorldObject } from "../shared/types";
+import { type Placement, type PrimitivePaletteKind } from "../shared/webview_protocol";
+import { type SceneTree } from "./scene_tree";
 
 export function createPaletteObject(
   kind: PrimitivePaletteKind | "asset",
@@ -101,141 +33,94 @@ export function createPaletteObject(
   return { box: [1.0, 1.0, 1.0], position: [rx, ry, 0.5], yaw: 0, color: [0.3, 0.62, 0.82] };
 }
 
-/** A layout group's objects as world poses (groups inside it composed), each with its footprint. */
-export function flattenPieces(
-  layout: string,
-  group: WorldObject,
-  assetBboxes: Map<string, Vec3>,
-  infos: Map<string, { placement?: string }> = new Map(),
-): LayoutPiece[] {
-  const out: LayoutPiece[] = [];
-  const walk = (prefix: string, o: WorldObject, px: number, py: number, pz: number, pyaw: number) => {
-    const a = (pyaw * Math.PI) / 180;
-    const x = px + Math.cos(a) * o.position[0] - Math.sin(a) * o.position[1];
-    const y = py + Math.sin(a) * o.position[0] + Math.cos(a) * o.position[1];
-    const z = pz + o.position[2];
-    const yaw = pyaw + (o.yaw ?? 0);
-    if (o.group) {
-      for (const [n, c] of Object.entries(o.group)) walk(prefix ? `${prefix}/${n}` : n, c, x, y, z, yaw);
-      return;
-    }
-    out.push({
-      layout,
-      name: prefix,
-      position: [roundNum(x), roundNum(y), roundNum(z)],
-      yaw: roundNum(yaw),
-      bbox: estimateObjectBBox(o, assetBboxes),
-      round: !!(o.cylinder || o.sphere),
-      ...(o.color ? { color: o.color } : {}),
-      ground: !!o.plane || (!!o.asset && infos.get(o.asset)?.placement === "ground"),
-      base: !!(o.asset || o.file),
-    });
+/** Makes an object `size` wide and deep (m, along its own x and y); `was`: how large it is. What is round stays round,
+ * and a model or a group keeps its proportions; a joint stays where it is in it. */
+export function resizeObject(o: WorldObject, size: [number, number], was: [number, number]): void {
+  const [fx, fy] = size.map((v, i) => v / (was[i] || 1));
+  if (!(fx > 0) || !(fy > 0)) throw new WorldError("a size must be above 0");
+  const mm = (v: number) => Math.max(roundNum(v), 0.001);
+  const sized = o.box ?? o.plane ?? o.cylinder ?? o.sphere; // else it is scaled, and the joint with it
+  if (sized && o.joint?.at) o.joint.at = [roundNum(o.joint.at[0] * fx), roundNum(o.joint.at[1] * fy), o.joint.at[2]];
+  if (o.box) o.box = [mm(o.box[0] * fx), mm(o.box[1] * fy), o.box[2]];
+  else if (o.plane) o.plane = [mm(o.plane[0] * fx), mm(o.plane[1] * fy)];
+  else if (o.cylinder) o.cylinder = { ...o.cylinder, radius: mm(o.cylinder.radius * fx) };
+  else if (o.sphere) o.sphere = { radius: mm(o.sphere.radius * fx) };
+  else o.scale = (o.scale ?? [1, 1, 1]).map((v) => Math.max(roundNum(v * fx), 0.001)) as Vec3;
+}
+
+/** Pulls an object to a size, its origin then at `place`. It is a side of it that moves: what stands in its frame stays
+ * where it is, and it stands as high as it did (a sphere grows downwards too). */
+export function pullObject(tree: SceneTree, place: Placement, size: [number, number]): void {
+  const { name, position } = place;
+  const foot = () => {
+    const { parts } = tree.frames().assembly(name);
+    return Math.min(...parts.flatMap((part) => corners(part).map((c) => c[2])));
   };
-  walk("", group, 0, 0, 0, 0);
-  return out;
+  const was = foot();
+  const { xs, ys } = tree.frames().extent(name);
+  tree.change([place], true, () => {
+    resizeObject(tree.scene.objects[name], size, [xs[1] - xs[0], ys[1] - ys[0]]);
+    tree.move([place], true);
+    const up = was - foot();
+    if (Math.abs(up) > 1e-6) tree.move([{ ...place, position: [position[0], position[1], position[2] + up] }], true);
+  });
 }
 
-/** Expands a world's layout entries into flattened world-pose pieces along with asset bboxes. */
-export function expandWorldPieces(
-  world: World,
-  globalAssetsRoot: string,
-  assetBboxes?: Map<string, Vec3>,
-): { expanded?: World; pieces: LayoutPiece[]; bboxes: Map<string, Vec3> } {
-  const infos = assetInfos(world.folder, globalAssetsRoot);
-  const bboxes = assetBboxes ?? new Map([...infos].flatMap(([k, a]) => (a.bbox ? [[k, a.bbox] as const] : [])));
-  let expanded: World | undefined;
-  try {
-    expanded = expandWorld(world, infos);
-  } catch {
-    expanded = undefined;
-  }
-  const pieces: LayoutPiece[] = [];
-  for (const name of Object.keys(world.layout ?? {})) {
-    const g = expanded?.objects[name];
-    if (g) pieces.push(...flattenPieces(name, g, bboxes, infos));
-  }
-  return { expanded, pieces, bboxes };
-}
+const TOUCH = 0.02; // m: two things that share less height than that pass each other
+const GAP = 0.01; // m, from what a thing is put against
 
-/** A wall the snap tool backs things against: a thin, tall box, as a segment with its thickness. */
-export interface WallSegment {
-  a: [number, number];
-  b: [number, number];
-  thickness: number;
-}
+const heights = (part: AssemblyPart): [number, number] => {
+  const zs = corners(part).map((c) => c[2]);
+  return [Math.min(...zs), Math.max(...zs)];
+};
 
-/** Thin tall boxes (thinner than 0.35 m, taller than 1 m), from objects and layout pieces (a room's walls). */
-export function wallSegments(
-  objects: Record<string, WorldObject>,
-  pieces: LayoutPiece[],
-  skip?: string,
-): WallSegment[] {
-  const boxes: Array<{ p: Vec3; yaw: number; size: Vec3 }> = [];
-  for (const [n, o] of Object.entries(objects)) {
-    if (n !== skip && o.box) boxes.push({ p: o.position, yaw: o.yaw ?? 0, size: o.box });
-  }
-  for (const pc of pieces) if (!pc.round) boxes.push({ p: pc.position, yaw: pc.yaw, size: pc.bbox });
-  const out: WallSegment[] = [];
-  for (const { p, yaw, size } of boxes) {
-    const thin = Math.min(size[0], size[1]);
-    const long = Math.max(size[0], size[1]);
-    if (thin > 0.35 || size[2] < 1 || long < 0.5) continue;
-    const a = ((yaw + (size[0] >= size[1] ? 0 : 90)) * Math.PI) / 180;
-    const dx = (Math.cos(a) * long) / 2;
-    const dy = (Math.sin(a) * long) / 2;
-    out.push({ a: [p[0] - dx, p[1] - dy], b: [p[0] + dx, p[1] + dy], thickness: thin });
-  }
-  return out;
-}
-
-/** The pose that backs an object (footprint bbox, its front at -Y) against the nearest wall, facing away from it. */
-export function snapToWall(
-  position: Vec3,
-  bbox: Vec3,
-  walls: WallSegment[],
-  gap = 0.01,
+/** Where a thing goes with its back (its front is -Y) against the nearest side of all that is as high up as it is;
+ * undefined: there is no such thing. `parts`: its own, `others`: theirs, all in the world, as `pose` is. */
+export function backAgainst(
+  pose: Pose,
+  parts: AssemblyPart[],
+  others: AssemblyPart[],
 ): { position: Vec3; yaw: number } | undefined {
-  let best: { d: number; q: [number, number]; n: [number, number]; t: number } | undefined;
-  for (const w of walls) {
-    const ux = w.b[0] - w.a[0];
-    const uy = w.b[1] - w.a[1];
-    const len2 = ux * ux + uy * uy || 1;
-    const t = Math.max(0, Math.min(1, ((position[0] - w.a[0]) * ux + (position[1] - w.a[1]) * uy) / len2));
-    const q: [number, number] = [w.a[0] + t * ux, w.a[1] + t * uy];
-    const d = Math.hypot(position[0] - q[0], position[1] - q[1]);
-    if (best && d >= best.d) continue;
-    const len = Math.sqrt(len2);
-    let n: [number, number] = [-uy / len, ux / len];
-    if ((position[0] - q[0]) * n[0] + (position[1] - q[1]) * n[1] < 0) n = [-n[0], -n[1]];
-    best = { d, q, n, t: w.thickness };
+  const { xs, ys } = extentOf(parts, pose);
+  const low = Math.min(...parts.map((part) => heights(part)[0]));
+  const high = Math.max(...parts.map((part) => heights(part)[1]));
+  const [x, y] = pose.p;
+  let best: { d: number; at: [number, number]; n: [number, number] } | undefined;
+  for (const other of others) {
+    const [from, to] = heights(other);
+    if (Math.min(high, to) - Math.max(low, from) <= TOUCH) continue;
+    const shape = outline(other);
+    shape.forEach((a, i) => {
+      const b = shape[(i + 1) % shape.length];
+      const [ux, uy] = [b[0] - a[0], b[1] - a[1]];
+      const length = Math.hypot(ux, uy);
+      if (length < 1e-6) return;
+      const t = Math.max(0, Math.min(1, ((x - a[0]) * ux + (y - a[1]) * uy) / (length * length)));
+      const at: [number, number] = [a[0] + t * ux, a[1] + t * uy];
+      const d = Math.hypot(x - at[0], y - at[1]);
+      // two sides meet in a corner: the one that is looked at more squarely
+      const n: [number, number] = [uy / length, -ux / length];
+      const facing = (n[0] * (x - at[0]) + n[1] * (y - at[1])) / (d || 1);
+      const was = best ? (best.n[0] * (x - best.at[0]) + best.n[1] * (y - best.at[1])) / (best.d || 1) : -Infinity;
+      if (!best || d < best.d - 1e-9 || (d < best.d + 1e-9 && facing > was)) best = { d, at, n };
+    });
   }
   if (!best) return undefined;
-  const off = best.t / 2 + bbox[1] / 2 + gap;
-  // the front (-Y at yaw 0) is (sin yaw, -cos yaw): turn it along the wall's normal, into the room
-  const yaw = roundNum((Math.atan2(best.n[0], -best.n[1]) * 180) / Math.PI, 1);
+  const { at, n } = best;
+  // its front (-Y at yaw 0) is (sin yaw, -cos yaw): along the side's normal, away from it
+  const yaw = roundNum((Math.atan2(n[0], -n[1]) * 180) / Math.PI, 1);
+  const middle = (xs[0] + xs[1]) / 2; // of its back, along its x: (cos yaw, sin yaw) is (-n[1], n[0])
+  const off = ys[1] + GAP;
   return {
-    position: [roundNum(best.q[0] + best.n[0] * off), roundNum(best.q[1] + best.n[1] * off), position[2]],
-    yaw: Object.is(yaw, -0) || yaw === -180 ? Math.abs(yaw) : yaw,
+    position: [roundNum(at[0] + n[0] * off + n[1] * middle), roundNum(at[1] + n[1] * off - n[0] * middle), pose.p[2]],
+    yaw: yaw === -180 ? 180 : yaw,
   };
 }
 
-/** Lines objects up on the first one's x (or y), or spaces them evenly between the outermost two. */
-export function arrangeObjects(objects: Record<string, WorldObject>, names: string[], op: ArrangeOp): void {
-  const objs = names.map((n) => objects[n]).filter((o): o is WorldObject => !!o);
-  if (objs.length < 2) return;
-  const axis = op.endsWith("X") ? 0 : 1;
-  if (op.startsWith("align")) {
-    for (const o of objs.slice(1)) o.position[axis] = objs[0].position[axis];
-    return;
-  }
-  const sorted = [...objs].sort((a, b) => a.position[axis] - b.position[axis]);
-  const lo = sorted[0].position[axis];
-  const hi = sorted[sorted.length - 1].position[axis];
-  sorted.forEach((o, i) => (o.position[axis] = roundNum(lo + ((hi - lo) * i) / (sorted.length - 1))));
-}
-
-/** Turns an object into a row of count copies, step [dx, dy] apart: a layout `along:` entry of the same name. */
-export function arrayObject(scene: EditorSceneState, name: string, count: number, step: [number, number]): void {
+/** Turns an object into a row of count copies, step [dx, dy] apart in its parent's frame: a layout `along:` entry of the
+ * same name, which starts where the object was and has its parent and all that stands in its frame. */
+export function arrayObject(tree: SceneTree, name: string, count: number, step: [number, number]): void {
+  const { scene } = tree;
   const o = scene.objects[name];
   if (!o) throw new WorldError(`no object ${name}`);
   if (!(count >= 2) || !Number.isInteger(count)) throw new WorldError("a row needs 2 or more copies");
@@ -245,29 +130,32 @@ export function arrayObject(scene: EditorSceneState, name: string, count: number
   if (user) throw new WorldError(`${user[0]} stands on ${name} (on: ${name}): move it first`);
   if (o.on) throw new WorldError(`${name} stands on ${o.on}: rows of things standing on others are not supported`);
   const heading = (Math.atan2(step[1], step[0]) * 180) / Math.PI;
-  const [x, y] = o.position;
-  const end: [number, number] = [roundNum(x + step[0] * (count - 0.5)), roundNum(y + step[1] * (count - 0.5))];
-  const { position: _p, yaw: _y, autoZ: _a, ...rest } = o;
-  const plainAsset = o.asset && Object.keys(rest).length === 1;
-  const item = plainAsset
-    ? { asset: o.asset as string }
-    : { object: { ...rest, position: [0, 0, o.autoZ ? 0 : o.position[2]] as Vec3 } as WorldObject };
-  const yaw = roundNum((o.yaw ?? 0) - heading, 2);
-  scene.layout = {
-    ...(scene.layout ?? {}),
-    [name]: {
-      along: {
-        ...item,
-        path: [
-          [roundNum(x), roundNum(y)],
-          [end[0], end[1]],
-        ],
-        every: roundNum(every),
-        start: 0,
-        count,
-        ...(yaw ? { yaw } : {}),
-      },
-    } as LayoutEntry,
+  const { position, yaw = 0, autoZ, parent, locked, ...rest } = o;
+  const height = autoZ ? { autoZ } : {}; // that of what is below, for the row as for the object
+  const item =
+    o.asset && autoZ && Object.keys(rest).length === 1
+      ? { asset: o.asset }
+      : { object: { ...rest, position: [0, 0, 0] as Vec3, ...height } };
+  const turned = roundNum(yaw - heading, 2);
+  const entry: LayoutEntry = {
+    along: {
+      ...item,
+      path: [
+        [0, 0],
+        [roundNum(step[0] * (count - 0.5)), roundNum(step[1] * (count - 0.5))],
+      ],
+      every: roundNum(every),
+      start: 0,
+      count,
+      ...(turned ? { yaw: turned } : {}),
+    },
+    position,
+    ...height,
+    ...(parent ? { parent } : {}),
+    ...(locked ? { locked } : {}),
   };
-  delete scene.objects[name];
+  tree.change([{ kind: "object", name }], true, () => {
+    scene.layout[name] = entry;
+    delete scene.objects[name];
+  });
 }

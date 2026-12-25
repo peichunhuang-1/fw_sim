@@ -631,6 +631,24 @@ MOVING = {
         },
     },
     "crate": {"box": [0.3, 0.3, 0.3], "position": [-3.0, 0.8, 0.15], "static": False, "mass": 1.0},
+    # in the frames of those, and of a part of one: they go along
+    "handle": {"parent": "door/leaf", "box": [0.1, 0.06, 0.04], "position": [0.4, -0.05, 0.0], "mass": 0.2},
+    "lamp": {
+        "parent": "cart",
+        "position": [0.3, 0.3, 0.42],
+        "yaw": 90,
+        "mass": 2.0,
+        "group": {
+            "foot": {"cylinder": [0.05, 0.02], "position": [0.0, 0.0, 0.01]},
+            "arm": {
+                "box": [0.2, 0.02, 0.02],
+                "position": [0.1, 0.0, 0.3],
+                "mass": 0.5,
+                "joint": {"type": "hinge", "at": [-0.1, 0.0, 0.0], "range": [-90, 90]},
+            },
+        },
+    },
+    "bell": {"parent": "lamp/arm", "sphere": 0.03, "position": [0.1, 0.0, -0.05], "mass": 0.1},
 }
 
 
@@ -713,6 +731,7 @@ class MovingContract(unittest.TestCase):
                 "hatch": ("hinge", [0, 60]),
                 "lift": ("slide", [0, 0.5]),
                 "cart/drawer": ("slide", [0, 0.4]),
+                "lamp/arm": ("hinge", [-90, 90]),
             },
         )
         starts = [own[name]["position"] for name in ("door/leaf", "hatch", "lift", "cart/drawer")]
@@ -798,6 +817,32 @@ class MovingContract(unittest.TestCase):
         self.b.reset()
         np.testing.assert_allclose(self.where("cart/body"), [0.0, -7.0, 0.7], atol=2e-3)
         self.b.update_object_pose("cart", [0.0, -5.0, 1.0], yaw=0)
+
+    def test_what_is_in_the_frame_of_a_door_opens_with_it(self):
+        np.testing.assert_allclose(self.where("handle"), [2.05, 0.4, 1.0], atol=2e-3)
+        self.b.set_object_joint("door/leaf", -90)
+        np.testing.assert_allclose(self.where("handle"), [2.9, -0.55, 1.0], atol=2e-3)
+        self.run_for(0.2)
+        np.testing.assert_allclose(self.where("handle"), [2.9, -0.55, 1.0], atol=0.01)
+        self.b.reset()
+        np.testing.assert_allclose(self.where("handle"), [2.05, 0.4, 1.0], atol=2e-3)
+
+    def test_what_is_in_the_frame_of_a_cart_goes_with_it_and_weighs_what_it_does(self):
+        np.testing.assert_allclose(self.where("lamp/foot"), [0.3, -4.7, 1.43], atol=2e-3)
+        np.testing.assert_allclose(self.where("bell"), [0.3, -4.5, 1.67], atol=2e-3)
+        self.b.set_object_joint("lamp/arm", 90)
+        np.testing.assert_allclose(self.where("bell"), [0.1, -4.7, 1.67], atol=2e-3)
+        self.b.update_object_pose("cart", [0.0, -7.0, 0.5], yaw=90)
+        self.addCleanup(self.b.update_object_pose, "cart", [0.0, -5.0, 1.0], yaw=0)
+        np.testing.assert_allclose(self.where("lamp/foot"), [-0.3, -6.7, 0.93], atol=2e-3)
+        np.testing.assert_allclose(self.where("bell"), [-0.5, -6.7, 1.17], atol=2e-3, err_msg="and shut again")
+        if self.dynamics:
+            self.assertAlmostEqual(self.whole_mass("cart/body"), 12.0 + 1.1 + 2.0 + 0.5 + 0.1, delta=0.01)
+            self.run_for(1.5)
+            fell = 0.5 - (self.where("cart/body")[2] - 0.2)
+            self.assertAlmostEqual(fell, 0.5, delta=0.03, msg="it stands on the ground")
+            np.testing.assert_allclose(self.where("lamp/foot"), [-0.3, -6.7, 0.93 - fell], atol=0.02)
+            np.testing.assert_allclose(self.where("bell"), [-0.5, -6.7, 1.17 - fell], atol=0.05)
 
     def test_a_door_is_moved_with_its_hinge(self):
         self.b.update_object_pose("door", [3.0, -0.5, 0.0], yaw=90)
@@ -958,6 +1003,44 @@ class EditContract(unittest.TestCase):
         self.b.set_object_joint("door", 20)
         self.b.reset()
         self.assertEqual(at(), (90.0, [2.5, 3.5, 1.0]))
+
+    def test_what_is_held_is_given_another_place_and_another_parent(self):
+        """As from the World Editor. What would leave a parent out is refused, and changes nothing."""
+        leaf = {"box": [1.0, 0.04, 2.0], "joint": {"type": "hinge", "at": [-0.5, 0, 0], "range": [0, 110], "start": 90}}
+        door = {"position": [3.0, 3.0, 1.0], "group": {"leaf": leaf, "post": {"box": [0.1, 0.1, 2.0]}}}
+        cart = {"box": [1.0, 1.0, 0.2], "position": [6.0, 0.0, 1.0], "static": False}
+        knob = {"box": [0.1, 0.1, 0.1], "position": [0.4, 0.0, 0.0], "parent": "door/leaf"}
+
+        def at(name: str) -> list[float]:
+            return [round(x, 2) + 0.0 for x in self.b.export_state(0).objects[name].position]
+
+        self.b.upsert_object("door", door)
+        self.b.upsert_object("cart", cart)
+        self.b.upsert_object("knob", knob)
+        self.b.upsert_object("key", {**knob, "position": [0.0, 0.0, 0.1], "parent": "knob"})
+        self.assertEqual((at("door/leaf"), at("knob")), ([2.5, 3.5, 1.0], [2.5, 3.9, 1.0]))
+        self.b.upsert_object("knob", {**knob, "position": [-0.4, 0.0, 0.0]})
+        self.assertEqual((at("knob"), at("key")), ([2.5, 3.1, 1.0], [2.5, 3.1, 1.1]))
+        for edit in (
+            lambda: self.b.remove_object("door"),
+            lambda: self.b.upsert_object("door", {**door, "group": {"post": door["group"]["post"]}}),
+            lambda: self.b.upsert_object("knob", {**knob, "parent": "key"}),
+            lambda: self.b.upsert_object("cart", {**cart, "parent": "door/leaf"}),
+            lambda: self.b.update_object_pose("knob", [0.0, 0.0, 0.0]),
+        ):
+            with self.assertRaises(ValueError):
+                edit()
+        self.b.set_object_joint("door/leaf", 0)
+        self.assertEqual((at("door/leaf"), at("knob"), at("key")), ([3.0, 3.0, 1.0], [2.6, 3.0, 1.0], [2.6, 3.0, 1.1]))
+        self.b.upsert_object("knob", {**knob, "parent": "cart"})
+        self.assertEqual((at("knob"), at("key")), ([6.4, 0.0, 1.0], [6.4, 0.0, 1.1]))
+        self.b.update_object_pose("cart", [6.0, 2.0, 1.0])
+        self.assertEqual((at("cart"), at("knob"), at("key")), ([6.0, 2.0, 1.0], [6.4, 2.0, 1.0], [6.4, 2.0, 1.1]))
+        self.b.upsert_object("knob", {"box": [0.1, 0.1, 0.1], "position": [0.0, 5.0, 1.0]})
+        self.b.remove_object("cart")
+        self.b.remove_object("door")
+        self.b.step(DT)
+        self.assertEqual((set(self.b.export_state(0).objects), at("key")), ({"knob", "key"}, [0.0, 5.0, 1.1]))
 
     def test_a_sensor_without_a_frame_is_on_the_link_of_its_name_or_on_the_base(self):
         if not self.dynamics:

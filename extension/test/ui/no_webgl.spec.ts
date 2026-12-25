@@ -12,7 +12,7 @@ test("the plan is as ever, and the 3D preview says what it needs", async ({ page
   await expect(page.locator("#hudCounts")).toHaveText("1 object · 0 robots");
   const picture = async () => {
     await page.mouse.move(600, 300); // its place is in the picture
-    return (await page.locator("#canvas").screenshot()).toString("base64");
+    return (await page.locator("#canvasWrap").screenshot()).toString("base64");
   };
   const plan = await picture();
   await page.locator("#mode3d").click();

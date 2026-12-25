@@ -27,18 +27,22 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import type { Vec3, WorldObject } from "../../shared/types";
-import type { SelectionRef } from "../../shared/webview_protocol";
+import { add, poseOf, type Quat } from "../../shared/pose";
+import type { Vec3 } from "../../shared/types";
+import type { ThingRef } from "../../shared/webview_protocol";
 import type { Label } from "./labels";
-import { drawLabels } from "./renderer_2d";
+import { labelOf, type Names } from "./names";
 import {
+  assemblyOf,
   type CanvasTheme,
-  deg2rad,
+  colorOf,
   type EditorState,
+  entryOf,
   isPartSelected,
-  partsOf,
+  isSelected,
   rad2deg,
   readCanvasTheme,
+  thingsOf,
 } from "./state";
 
 /** What there is to draw, 1 m wide and high about the origin; a cylinder of three's own stands along y. */
@@ -58,8 +62,8 @@ const UNIT = new Box3(new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5))
 const UP = new Vector3(0, 0, 1);
 
 interface Solid {
-  /** The object or robot whose name is shown, one and the same for all its parts; none for a layout's piece. */
-  of?: SelectionRef;
+  /** The thing whose name is shown, one and the same for all its parts. */
+  of: ThingRef;
   shape: Shape;
   color: readonly number[];
   selected: boolean;
@@ -68,44 +72,30 @@ interface Solid {
 }
 
 /** `p`: where its middle is or, with `base`, the middle of its base. */
-function placed(p: Vec3, q: Quaternion, size: Vec3, base: boolean): Matrix4 {
-  const middle = new Vector3(0, 0, base ? size[2] / 2 : 0).applyQuaternion(q).add(new Vector3(...p));
-  return new Matrix4().compose(middle, q, new Vector3(...size));
+function placed(p: Vec3, q: Quat, [x, y, z]: Vec3, base: boolean): Matrix4 {
+  const turn = new Quaternion(...q);
+  const middle = new Vector3(0, 0, base ? z / 2 : 0).applyQuaternion(turn).add(new Vector3(...p));
+  return new Matrix4().compose(middle, turn, new Vector3(x, y, Math.max(z, 0.01))); // a plane has no height
 }
-const turned = (yaw: number): Quaternion => new Quaternion().setFromAxisAngle(UP, deg2rad(yaw));
-
-const colorOf = (o: WorldObject): readonly number[] => o.color ?? (o.asset ? [0.36, 0.47, 0.72] : [0.25, 0.56, 0.77]);
-
-const isSelected = ({ selected }: EditorState, of: SelectionRef): boolean =>
-  selected?.kind === of.kind && selected.name === of.name;
 
 function solidsOf(st: EditorState): Solid[] {
   const snap = st.snapshot;
   if (!snap) return [];
-  const objects = Object.keys(snap.objects).flatMap((name) => {
-    const of: SelectionRef = { kind: "object", name };
-    return partsOf(st, name).map((part): Solid => ({
+  return thingsOf(snap).flatMap((of): Solid[] => {
+    const selected = isSelected(st, of);
+    if (of.kind === "robot") {
+      const { p, q } = poseOf(entryOf(snap, of)!);
+      const matrix = placed(add(p, [0, 0, 0.2]), q, [0.55, 0.42, 0.35], false);
+      return [{ of, shape: "box", color: [0.94, 0.58, 0.21], selected, matrix }];
+    }
+    return assemblyOf(snap, of).parts.map((part) => ({
       of,
       shape: part.spec.cylinder ? "cylinder" : part.spec.sphere ? "sphere" : "box",
-      color: colorOf(part.spec),
-      selected: isSelected(st, of) && (!st.selected?.part || isPartSelected(st, part.name)),
-      matrix: placed(part.pose.p, new Quaternion(...part.pose.q), part.size, part.base),
+      color: colorOf(snap, part.spec),
+      selected: selected && (!st.part || isPartSelected(st, part.name)),
+      matrix: placed(part.pose.p, part.pose.q, part.size, part.base),
     }));
   });
-  const pieces = snap.layoutPieces.map(({ position, yaw, bbox: [x, y, z], base, round, color, ground }): Solid => ({
-    shape: round ? "cylinder" : "box",
-    color: color ?? (ground ? [0.3, 0.32, 0.36] : [0.45, 0.48, 0.55]),
-    selected: false,
-    matrix: placed(position, turned(yaw), [x, y, Math.max(z, 0.01)], base),
-  }));
-  const robots = Object.entries(snap.robots).map(([name, { position, yaw }]): Solid => ({
-    of: { kind: "robot", name },
-    shape: "box",
-    color: [0.94, 0.58, 0.21],
-    selected: isSelected(st, { kind: "robot", name }),
-    matrix: placed([position[0], position[1], position[2] + 0.2], turned(yaw), [0.55, 0.42, 0.35], false),
-  }));
-  return [...objects, ...pieces, ...robots];
 }
 
 /** The edges of some solids, in one piece. */
@@ -135,18 +125,18 @@ export class Preview3d {
   private world = new Group();
   private solid: InstancedMesh[] = [];
   /** `spots`: where a name may stand, on the top of what it names. */
-  private names: { of: SelectionRef; label: Omit<Label, "over">; spots: Vector3[] }[] = [];
+  private spots: { of: ThingRef; label: Omit<Label, "over">; spots: Vector3[] }[] = [];
 
-  /** Draws on the canvas of `gl`, and the names on `front`, the canvas above it, which has the mouse. */
+  /** Draws on the canvas of `gl`, and writes the names above it. */
   constructor(
     gl: WebGL2RenderingContext,
-    private readonly front: HTMLCanvasElement,
-    private readonly ctx: CanvasRenderingContext2D,
+    private readonly names: Names,
   ) {
-    this.renderer = new WebGLRenderer({ canvas: gl.canvas, context: gl });
+    const canvas = gl.canvas as HTMLCanvasElement;
+    this.renderer = new WebGLRenderer({ canvas, context: gl });
     this.camera.up.copy(UP);
     this.camera.position.set(-7.3, -8.8, 8.6);
-    this.controls = new OrbitControls(this.camera, front);
+    this.controls = new OrbitControls(this.camera, canvas);
     Object.assign(this.controls, {
       minDistance: 2,
       maxDistance: 60,
@@ -158,7 +148,7 @@ export class Preview3d {
     this.controls.update();
     this.controls.saveState();
     this.controls.addEventListener("change", () => this.render());
-    gl.canvas.addEventListener("webglcontextrestored", () => this.render());
+    canvas.addEventListener("webglcontextrestored", () => this.render());
     const sky = new HemisphereLight(0xffffff, 0x4d4d4d, 0.7 * Math.PI);
     sky.position.copy(UP);
     const sun = new DirectionalLight(0xffffff, 0.37 * Math.PI);
@@ -174,7 +164,7 @@ export class Preview3d {
     this.clear();
     const solids = solidsOf(st);
     this.solid = SHAPE_NAMES.map((shape) => this.meshOf(shape, solids));
-    this.names = this.namesOf(st, solids, theme);
+    this.spots = this.spotsOf(st, solids, theme);
     const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
     grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
     grid.material.depthWrite = false;
@@ -222,9 +212,8 @@ export class Preview3d {
     return mesh;
   }
 
-  private namesOf(st: EditorState, solids: Solid[], theme: CanvasTheme): typeof this.names {
-    return [...new Set(solids.map((s) => s.of))].flatMap((of) => {
-      if (!of) return [];
+  private spotsOf(st: EditorState, solids: Solid[], theme: CanvasTheme): typeof this.spots {
+    return [...new Set(solids.map((s) => s.of))].map((of) => {
       const own = solids.filter((s) => s.of === of);
       const around = new Box3();
       for (const { matrix } of own) around.union(UNIT.clone().applyMatrix4(matrix));
@@ -232,14 +221,12 @@ export class Preview3d {
       const further = own.flatMap(({ matrix }) =>
         [-0.35, 0.35].flatMap((x) => [-0.35, 0.35].map((y) => new Vector3(x, y, 0.5).applyMatrix4(matrix))),
       );
-      const first = isSelected(st, of);
-      const color = first ? theme.labelSelected : of.kind === "robot" ? theme.robotLabel : theme.label;
-      return [{ of, label: { text: of.name, color, font: "11px sans-serif", first }, spots: [middle, ...further] }];
+      return { of, label: labelOf(st, st.snapshot!, of, theme), spots: [middle, ...further] };
     });
   }
 
   /** Whether something else is between the eye and a point of `of`. */
-  private hidden(point: Vector3, of: SelectionRef): boolean {
+  private hidden(point: Vector3, of: ThingRef): boolean {
     const { ray } = this.sight;
     ray.origin.copy(this.camera.position);
     ray.direction.subVectors(point, ray.origin).normalize();
@@ -251,10 +238,10 @@ export class Preview3d {
 
   private render(): void {
     if (!this.controls.enabled) return;
-    const { renderer, camera, controls, front, ctx } = this;
-    const [w, h, dpr] = [front.clientWidth, front.clientHeight, window.devicePixelRatio || 1];
-    const now = renderer.domElement;
-    if (now.width !== Math.floor(w * dpr) || now.height !== Math.floor(h * dpr)) {
+    const { renderer, camera, controls } = this;
+    const canvas = renderer.domElement;
+    const [w, h, dpr] = [canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio || 1];
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
       renderer.setPixelRatio(dpr);
       renderer.setSize(w, h, false);
     }
@@ -265,8 +252,8 @@ export class Preview3d {
     camera.far = 1000;
     camera.updateProjectionMatrix();
     renderer.render(this.scene, camera);
-    ctx.clearRect(0, 0, w, h);
-    const labels = this.names.flatMap(({ of, label, spots }): Label[] => {
+    this.names.clear();
+    const labels = this.spots.flatMap(({ of, label, spots }): Label[] => {
       const inView = spots.filter((p) => {
         const { x, y, z } = p.clone().project(camera);
         return Math.abs(x) < 1 && Math.abs(y) < 1 && Math.abs(z) < 1;
@@ -276,6 +263,6 @@ export class Preview3d {
       const { x, y } = at.clone().project(camera);
       return [{ ...label, over: [[((x + 1) * w) / 2, ((1 - y) * h) / 2]] }];
     });
-    drawLabels(ctx, labels, readCanvasTheme().bg3d, 1); // what is higher up is another thing, further off
+    this.names.write(labels, readCanvasTheme().bg3d, 1); // what is higher up is another thing, further off
   }
 }

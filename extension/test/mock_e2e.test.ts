@@ -167,8 +167,10 @@ test("a window opened on a world that runs: whether world.yaml changed while nob
   const write = (...lines: string[]) => fs.writeFileSync(file, ["fw_world: 1", "name: yard", ...lines, ""].join("\n"));
   const door =
     "door: { box: [1, 0.1, 2], position: [2, 0, 1], joint: { type: hinge, axis: [0, 0, 1], range: [0, 90] } }";
+  const knob = "knob: { sphere: 0.05, position: [0.4, 0, 0], parent: door }";
   const rover = "robots: { r1: { robot: rover, position: [0, 1, 0], yaw: 90 } }";
-  const asStarted = ["light: 500", `objects: { ${door}, ball: { sphere: 0.2, position: [3, 0, 0.2] } }`, rover];
+  const ball = "ball: { sphere: 0.2, position: [3, 0, 0.2] }";
+  const asStarted = ["light: 500", `objects: { ${knob}, ${door}, ${ball} }`, rover];
   write(...asStarted);
 
   const rt = new LocalProcessRuntime("mock", true);
@@ -190,16 +192,16 @@ test("a window opened on a world that runs: whether world.yaml changed while nob
       () => [folder],
       runtime as never,
     );
-    const compile = ctl.compileWorldIR.bind(ctl);
-    ctl.compileWorldIR = (w) => compile(w, root);
+    const compile = ctl.compile.bind(ctl);
+    ctl.compile = (w) => compile(w, root);
     await ctl.refresh();
     const { worldChanged, started } = ctl.state;
     (ctl as unknown as { client: WorldClient }).client.close();
-    return { worldChanged, started, ir: () => compile(loadWorld(file), root) };
+    return { worldChanged, started, ir: () => compile(loadWorld(file), root).ir };
   };
   const first = new WorldController(WORLD_DIR, { appendLine: () => undefined } as never, () => [folder], rt);
   try {
-    const json = JSON.stringify(first.compileWorldIR(loadWorld(file), root));
+    const json = JSON.stringify(first.compile(loadWorld(file), root).ir);
     await rt.start({ ...cfg, pythonPath }, WORLD_DIR, root, { folder, json }, () => undefined);
     const boot = new WorldClient("127.0.0.1", cfg.controlPort);
     await boot.connectWithin(10_000);
@@ -209,7 +211,9 @@ test("a window opened on a world that runs: whether world.yaml changed while nob
     for (const [what, lines] of Object.entries({
       "an object moved": [asStarted[0], asStarted[1].replace("[3, 0, 0.2]", "[4, 0, 0.2]"), rover],
       "a joint's range": [asStarted[0], asStarted[1].replace("[0, 90]", "[0, 45]"), rover],
-      "an object gone": [asStarted[0], `objects: { ${door} }`, rover],
+      "an object gone": [asStarted[0], `objects: { ${door}, ${knob} }`, rover],
+      "one elsewhere on what holds it": [asStarted[0], asStarted[1].replace("[0.4, 0, 0]", "[0.3, 0, 0]"), rover],
+      "one held no more": [asStarted[0], asStarted[1].replace(", parent: door", ""), rover],
       "a robot turned": [asStarted[0], asStarted[1], rover.replace("yaw: 90", "yaw: 0")],
       "a robot gone": asStarted.slice(0, 2),
       "the light, which takes a restart": asStarted.slice(1),

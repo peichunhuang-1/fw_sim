@@ -27,6 +27,9 @@ export const ASSET_MODEL_SUFFIXES = [
 ] as const;
 export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
 
+/** How large the World Editor shows a model whose size is not known (m). */
+export const DEFAULT_OBJECT_BBOX: [number, number, number] = [0.8, 0.8, 0.8];
+
 /** An object's `collision` (true: coacd, false: none). */
 export const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
 

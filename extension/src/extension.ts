@@ -17,6 +17,7 @@ import { createCommandRunner, notifyAutoPaused, ui } from "./ui/dialogs";
 import { createStatusBar } from "./ui/status_bar";
 import { Viewers } from "./viewer";
 import { AssetsView } from "./views/assets_view";
+import { FrameDrag } from "./views/frame_drag";
 import { InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { ObjectsView } from "./views/objects_view";
@@ -29,6 +30,8 @@ import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
 import { registerRepoCommands, START_ON_OPEN } from "./commands/repo_commands";
 
+const SIDEBAR = "fwSim.sidebar";
+
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel("fw sim");
   const ctl = new WorldController(path.join(ctx.extensionPath, "dist", "world"), out);
@@ -36,7 +39,7 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   const robots = new Robots(ctl, notifyAutoPaused);
   const viewers = new Viewers(ctl, (s) => out.appendLine(s));
-  const editor = new WorldEditor(ctl, robots, out);
+  const editor = new WorldEditor(ctl, robots, out, ctx.workspaceState);
   const views = {
     world: new WorldView(ctl),
     objects: new ObjectsView(ctl),
@@ -48,8 +51,11 @@ export function activate(ctx: vscode.ExtensionContext) {
   };
   // one tree for all seven: one scrollbar, and a section opens in place (sidebar_view.ts)
   const sidebar = new SidebarView(ctl, views);
-  const sidebarTree = vscode.window.createTreeView("fwSim.sidebar", {
+  const sidebarTree = vscode.window.createTreeView(SIDEBAR, {
     treeDataProvider: sidebar,
+    dragAndDropController: new FrameDrag(SIDEBAR, (things, parent) =>
+      run("change what it goes with", () => editor.setParent(things, parent))(),
+    ),
     showCollapseAll: true,
   });
   const problems = new WorldProblems();
@@ -93,7 +99,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   });
 
-  // world.yaml's problems (overlaps, walls, missing assets...) in the Problems panel, kept in step with the file
+  // world.yaml's problems (overlaps, missing assets...) in the Problems panel, kept in step with the file
   let checked: string | undefined; // the world file and the backend last checked (its models are checked for it)
   ctl.on("change", () => {
     const key = `${ctl.state.worldFile}|${ctl.state.backend}`;
@@ -132,7 +138,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
   registerViewCommands(ctx, ctl, views.views, viewers, out, run);
-  registerAssetCommands(ctx, ctl, robots, refreshWorldUi, editor, out, run);
+  registerAssetCommands(ctx, ctl, refreshWorldUi, editor, out, run);
   registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
   registerRepoCommands(ctx, ctl, robots, views.repos, run);
 

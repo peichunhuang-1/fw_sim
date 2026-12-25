@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -468,13 +469,18 @@ class WorldToolsTest(unittest.TestCase):
         )
         self.assertEqual(
             self.cli(
-                "world", "set", str(w / "world.yaml"), "objects", "box1", '{"box": [1, 1, 1], "position": [2.6, 0]}'
+                "world",
+                "set",
+                str(w / "world.yaml"),
+                "objects",
+                "box1",
+                '{"box": [1, 1, 1], "position": [2.6, 0], "static": false}',
             )[0],
             0,
         )
         code, res = self.cli("world", "check", str(w / "world.yaml"))
         self.assertEqual(code, 1)
-        self.assertEqual([e["code"] for e in res["errors"]], ["in_wall"])
+        self.assertEqual([(e["code"], e["objects"]) for e in res["errors"]], [("inside", ["box1", "lab/wall_e"])])
         code, r = self.cli("world", "render", str(w / "world.yaml"), "--out", str(self.tmp / "top.png"))
         self.assertEqual(code, 0)
         self.assertTrue((self.tmp / "top.png").stat().st_size > 1000)
@@ -714,7 +720,7 @@ class McpTest(unittest.TestCase):
         json.loads(m.world_set(yaml_, "objects", "chair", '{"asset": "local_assets/chair", "position": [1, 0]}'))
         json.loads(m.world_set(yaml_, "objects", "crate", '{"box": [1, 1, 1], "position": [1, 0.2]}'))
         check = json.loads(m.world_check(yaml_))
-        self.assertEqual([e["code"] for e in check["warnings"]], ["overlap"])
+        self.assertEqual([(e["code"], e["objects"]) for e in check["errors"]], [("inside", ["chair", "crate"])])
         out, img = m.world_render(yaml_, view="iso")
         self.assertIn("chair", json.loads(out)["flagged"])
         self.assertTrue(Path(img.path).stat().st_size > 1000)
@@ -882,6 +888,37 @@ class LoadTestAndDocsTest(unittest.TestCase):
             backends.markdown().strip(),
             "regenerate: python -m fw_world.authoring.backends > spec/backends.md",
         )
+
+    @unittest.skipUnless(HAS_MCP, "jsonschema comes with mcp")
+    def test_the_json_schema_takes_every_world_of_the_documents_and_the_templates(self):
+        """What `fw-sim spec world` tells a model. (extension/test/layout.test.ts has the loader read the same.)"""
+        import jsonschema
+        import yaml
+
+        schema = json.loads((ROOT / "spec" / "world.schema.json").read_text())
+        jsonschema.Draft202012Validator.check_schema(schema)
+        check = jsonschema.Draft202012Validator(schema)
+        worlds = [(f, f.read_text()) for f in templates.TEMPLATES.glob("*/world.yaml")]
+        for f in [*ROOT.glob("spec/*.md"), *ROOT.glob("docs/[!p]*/*.md")]:  # not the plans
+            worlds += [
+                (f, text) for text in re.findall(r"^```yaml\n(.*?)^```", f.read_text(), re.DOTALL | re.MULTILINE)
+            ]
+        checked = 0
+        for f, text in worlds:
+            world = {k: v for k, v in yaml.safe_load(text).items() if v is not None}
+            if {"fw_world", "objects", "layout", "views"} & set(world):
+                checked += 1
+                self.assertEqual([e.message for e in check.iter_errors({"fw_world": 1, **world})], [], f"{f}:\n{text}")
+        self.assertGreater(checked, 12)
+        for wrong in (
+            {"objects": {"a": {"box": [1, 1, 1], "parent": 3}}},
+            {"objects": {"a": {"box": [1, 1, 1], "locked": "yes"}}},
+            {"layout": {"a": {"room": {"size": [1, 1]}, "parent": ["b"]}}},
+            {"layout": {"a": {"room": {"size": [1, 1]}, "under": "b"}}},
+            {"robots": {"a": {"robot": "rover", "parent": 3}}},
+            {"views": {"a": {"position": [1, 1, 1], "parent": 3}}},
+        ):
+            self.assertFalse(check.is_valid({"fw_world": 1, **wrong}), wrong)
 
     def test_every_template_is_described(self):
         for t in templates.names():

@@ -26,8 +26,8 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `add_instance` | `robot_yaml`, `ns?`, `position?`, `yaw?` | yes | `instance`: its summary |
 | `remove_instance` | `ns` | yes | |
 | `upsert_object` | `name`, `spec` | yes | `object`: the object as the world has it. One of that name is replaced |
-| `update_object_pose` | `name`, `position`, `yaw?` or `rotation?` | yes | `object`. Moves it in place; no backend rebuilds its scene for this |
-| `remove_object` | `name` | yes | |
+| `update_object_pose` | `name`, `position`, `yaw?` or `rotation?` | yes | `object`. Moves it in place, with all that it holds; no backend rebuilds its scene for this. Not for an object that is held (below) |
+| `remove_object` | `name` | yes | Not while it holds another |
 | `object_joints` | | | `joints`: each joint of the objects by name, `{type, range, position}` in degrees or m. The name is that of the object on it (`door/leaf`), or `<object>/<joint>` for a joint of a model file |
 | `set_object_joint` | `name`, `position` | yes | `name`, `joint`: as above. Opens a door: the joint is there at once, at rest; a reset puts it back to its start |
 | `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
@@ -39,6 +39,14 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused |
 
 A view that nobody has been connected to for 20 s is closed.
+
+An object whose `spec` names a `parent`, another object or a part of one (`door/leaf`), has its `position`, `yaw` and
+`rotation` in that one's frame, and is held by it: where that moves, it is one piece with it, or hangs on it by its own
+`joint`. Every other object is in the world. The extension sends a `parent` only where that moves; what world.yaml has in
+the frame of something that stands still, or that is free itself, it sends in the world, as it does robots and views.
+Refused are a `parent` that is not there, a ring, `parent` with `static: false`, and an edit that would take from a held
+object what holds it: an object goes after all that it holds, and comes before it. To be elsewhere on its parent, a held
+object is sent again (`upsert_object`).
 
 ## Capabilities
 

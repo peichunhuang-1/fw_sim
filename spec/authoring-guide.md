@@ -12,16 +12,17 @@ In VS Code the same tools sit behind commands (palette, "fw sim:"), installing t
 size, placement), **Import an Asset Kit** (a Kenney zip with its preset), **Get a Model from Poly Haven**, **Upgrade
 Asset Library**, **Check World** (also on every save, into the Problems panel), **Draw World as a Picture**,
 **Load-Test World**, and **Set Up the fw-sim MCP Server** (writes `.mcp.json` so an AI assistant gets the tools). The
-World Editor draws layout entries, marks objects with problems, shows each asset's front (a bar on its -Y edge), and
-has Snap to wall, Align / Space evenly (shift+click) and Repeat in a row (which writes a `layout: along:` entry).
+World Editor draws layout entries, marks objects with problems, shows each asset's front (a bar on its -Y edge), gives
+things a `parent` they go with, and has Back against the nearest side, Align and Space (shift+click) and Repeat in a row
+(which writes a `layout: along:` entry).
 
 ## The rules in five lines (spec/conventions.md)
 
 1. Z up, metres, yaw in degrees counter-clockwise from +x.
 2. Every asset's **front faces -y at yaw 0**: yaw 90 faces +x, 180 faces +y, -90 faces -x.
 3. An asset's position is its **base centre**; a primitive's (box, cylinder, sphere) is its **centre**.
-4. Write `position: [x, y]` to have z worked out (on the floor; flat ground just above it), `on: <object>` to stand
-   it on something (a screen on a desk).
+4. Write `position: [x, y]` to have z worked out (on the floor; flat ground just above it). `parent: <object>` puts a
+   thing in that one's frame: a screen with `position: [0, 0.2], parent: desk` stands on the desk and goes where it goes.
 5. Sizes come from `fw-sim asset list` (bbox [x, y, z]): at yaw 0 or 180 an asset spans x ± bbox.x/2, y ± bbox.y/2;
    at yaw ±90 the two swap.
 
@@ -39,7 +40,7 @@ fw-sim asset list --world ~/worlds/lab
 # kenney_furniture/desk         1.54 0.82 0.81     floor     0.81    furniture
 ```
 
-`surface` is where things stand on it (`on: desk` puts a screen at 0.81 m). `fw-sim asset views <ref>` (MCP:
+`surface` is where things stand on it (`parent: desk` puts a screen at 0.81 m). `fw-sim asset views <ref>` (MCP:
 asset_views) shows its four sides: its front is the "-Y" panel.
 
 ## 3. Add a 3D model (only if what you need is not there)
@@ -84,8 +85,11 @@ layout:
   lights: { along: { path: [[-36, 0], [36, 0]], every: 16, offset: 4.5, both: true, asset: city/light } }
   road: { road: { from: [-36, 0], to: [36, 0], tile: city/road_straight } }
 objects:
-  screen: { asset: kenney_furniture/computer_screen, position: [-2, -1], on: desks/r1_c1 }
+  screen: { asset: kenney_furniture/computer_screen, position: [0, 0.2], parent: desks/r1_c1 } # in that desk's frame
 ```
+
+What belongs to another thing gets that as its `parent`: what stands on a desk, what hangs on a wall, a handle on a door's
+leaf, the furniture of a room. Then one number moves all of it.
 
 A door, a window or a drawer is a group whose moving part has a `joint` (`fw-sim spec conventions`, What moves).
 
@@ -97,12 +101,14 @@ along x, so x = 4 - 0.82/2 = 3.59.
 
 ```sh
 fw-sim world check ~/worlds/lab/world.yaml
-#   error   in_wall        desk goes 0.04 m into the wall lab/wall_e: move it 0.05 m away from the wall (or turn it)
+#   error   inside         desk goes 0.04 m into lab/wall_e: move it 0.05 m away (or turn it)
 #   warning floating       screen: its base is at z 0.9 with nothing under it: set z to 0, or to the top of what it stands on
+#   warning left_behind    views.cart_cam: cart moves while the world runs, and the view does not go with it: ...
 ```
 
-Errors (schema, missing assets, objects in walls, a robot spawning inside something) must go; warnings (overlaps,
-floating, flickering flat pieces) almost always should. Run it after every change.
+Errors (schema, missing assets, a thing that is in a box for certain, a robot spawning inside something) must go;
+warnings (bounding boxes that overlap, floating, flickering flat pieces) almost always should. Shapes that are fixed may
+overlap, as walls do at a corner: nothing is said of that. Run it after every change.
 
 ## 6. Look at it
 
@@ -128,5 +134,5 @@ off or explodes; `lab.png` is the simulator's own picture. `--docker` runs it in
 1. `guide`, `spec conventions`. 2. `world_new` (a template close to what is asked). 3. `asset_list`; import only what
 is missing (`asset_inspect` → look at the views → `asset_import` with `front` and `scale_to` → look at the returned
 views: the -Y panel shows the front). 4. Write world.yaml: rooms, roads and rows with `layout:`, single objects with
-`[x, y]` positions and `on:`; compute wall-side positions from bbox (step 4). 5. `world_check`; fix every error and
-warning; repeat. 6. `world_render` top and iso; compare with what was asked; fix. 7. `world_test`.
+`[x, y]` positions, in the frame of what they belong to (`parent`); compute wall-side positions from bbox (step 4).
+5. `world_check`; fix every error and warning; repeat. 6. `world_render` top and iso; compare with what was asked; fix. 7. `world_test`.

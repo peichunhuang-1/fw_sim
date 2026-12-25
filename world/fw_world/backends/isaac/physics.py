@@ -26,7 +26,7 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
-from ...core.bodies import HERE, Pose, assemble, placed
+from ...core.bodies import HERE, Pose, assemble, outermost, parents_first, placed, with_children
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
 from ..base import WarpLidars
@@ -54,7 +54,7 @@ class IsaacPhysics(PhysicsEngine):
         self.steps_on: Callable[[], bool] = lambda: False
         self._tries = 0
         self._view: Any = None  # of the whole physics, through the tensor API
-        self._moving: dict[str, usd.Moving] = {}  # by object of world.yaml
+        self._moving: dict[str, usd.Moving] = {}  # by object of world.yaml, with all that is in its frame
         self._bodies: Any = None  # the objects that are not static, in it
         self._body_paths: list[str] = []
         self._late = False  # some of them are not in it yet
@@ -91,8 +91,10 @@ class IsaacPhysics(PhysicsEngine):
         if world_ir["ground"]:
             GroundPlane(f"{self.prim_root}/GroundPlane", positions=[0, 0, 0])
         UsdLux.DomeLight.Define(self.stage, f"{self.prim_root}/fw_sim_light").CreateIntensityAttr(world_ir["light"])
-        for name, o in world_ir["objects"].items():
-            self._put_object(name, self.check_object(name, o))
+        self.objects = parents_first({name: self.check_object(name, o) for name, o in world_ir["objects"].items()})
+        for name, o in self.objects.items():
+            self._build(name)
+            self.log(f"object {name} at {o['position']}")
         for ns, r in world_ir["robots"].items():
             try:
                 self._place(self.new_instance(r["robot_yaml"], ns, r["position"], r["yaw"]))
@@ -112,39 +114,53 @@ class IsaacPhysics(PhysicsEngine):
     def _object_path(self, name: str) -> str:
         return f"{OBJECTS}/{name}"
 
-    def _put_object(self, name: str, spec: dict[str, Any]) -> None:
-        was, stage, path = self.objects.pop(name, None), self.stage, self._object_path(name)
-        stage.RemovePrim(path)
+    def _edit(self, name: str, objects: dict[str, dict[str, Any]]) -> None:
+        """The record with another object `name`, or without it. All that hung or hangs together with that is built
+        again; what is refused leaves everything as it was."""
+        parents_first(objects)
+        before = self.objects
+        tops = dict.fromkeys(outermost(some, name) for some in (before, objects) if name in some)
+        self.objects = objects
         try:
-            self._build_object(name, spec)
+            for top in tops:
+                self._build(top)
         except Exception:
-            stage.RemovePrim(path)
-            if was is not None:
-                self._build_object(name, was)
-                self.objects[name] = was
+            self.objects = before
+            for top in tops:
+                self._build(top)
             raise
-        self.objects[name] = spec
-        self.log(f"object {name} at {spec['position']}")
 
-    def _build_object(self, name: str, spec: dict[str, Any]) -> None:
-        roots, stage = assemble({name: spec}), self.stage
-        inside = f"{self._object_path(name)}/"
-        self._starts = {path: pose for path, pose in self._starts.items() if not f"{path}/".startswith(inside)}
-        if not all(root.alone for root in roots):
-            moving = usd.build_bodies(stage, self._object_path(name), roots)
-        else:
-            usd.build_object(stage, self._object_path(name), spec)
-            leaves = [(self._object_path(root.name), root.parts[0]) for root in roots]
+    def _build(self, name: str) -> None:
+        """An object with all that is in its frame, as the record has it: nothing for one that is not there, or that is
+        in the frame of another itself."""
+        stage, path = self.stage, self._object_path(name)
+        stage.RemovePrim(path)
+        self._moving.pop(name, None)
+        self._starts = {at: pose for at, pose in self._starts.items() if not f"{at}/".startswith(f"{path}/")}
+        if name not in self.objects or "parent" in self.objects[name]:
+            return
+        if self._nested(name):
+            usd.build_object(stage, path, self.objects[name])
+            leaves = [(self._object_path(root.name), root.parts[0]) for root in assemble({name: self.objects[name]})]
             moving = usd.Moving(
-                parts={leaf.name: (path, HERE) for path, leaf in leaves},
-                files={leaf.name: usd.ModelFile(path, leaf.spec) for path, leaf in leaves if "file" in leaf.spec},
+                parts={leaf.name: (at, HERE) for at, leaf in leaves},
+                files={leaf.name: usd.ModelFile(at, leaf.spec) for at, leaf in leaves if "file" in leaf.spec},
             )
+        else:
+            moving = usd.build_bodies(stage, path, assemble(with_children(self.objects, name)))
         usd.adopt_models(stage, moving)
         self._moving[name] = moving
 
+    def _nested(self, name: str) -> bool:
+        """Whether an object is on the stage as world.yaml has it, group in group: no more than one thing in it moves
+        as one, and nothing else is in its frame."""
+        there = with_children(self.objects, name)
+        return len(there) == 1 and all(root.alone for root in assemble(there))
+
     def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
         checked = self.check_object(name, spec)
-        self._put_object(name, checked)
+        self._edit(name, {**self.objects, name: checked})
+        self.log(f"object {name} at {checked['position']}")
         self._changed()
         return {"object": dict(checked)}
 
@@ -152,18 +168,16 @@ class IsaacPhysics(PhysicsEngine):
         self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
-        if self._moving[name].joints or not all(root.alone for root in assemble({name: o})):
-            self.stage.RemovePrim(self._object_path(name))  # what is jointed to the world is so at a place of the world
-            self._build_object(name, o)
-        else:
+        if self._nested(name) and not self._moving[name].joints:
             usd.place(self.stage.GetPrimAtPath(self._object_path(name)), o["position"], usd.object_euler(o))
+        else:
+            self._build(name)  # what is jointed to the world is so at a place of the world
         self._changed()
         return {"object": dict(o)}
 
     def remove_object(self, name: str) -> None:
         self.object(name)
-        self.stage.RemovePrim(self._object_path(name))
-        del self.objects[name], self._moving[name]
+        self._edit(name, {other: o for other, o in self.objects.items() if other != name})
         self.log(f"object {name} removed")
         self._changed()
 

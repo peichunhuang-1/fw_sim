@@ -113,3 +113,58 @@ export interface OutputChannel {
   appendLine(s: string): void;
   show(b?: boolean): void;
 }
+
+// ------------------------------------------------------------------------------------------------- trees and drags
+
+export enum TreeItemCollapsibleState {
+  None = 0,
+  Collapsed = 1,
+  Expanded = 2,
+}
+
+export class ThemeIcon {
+  constructor(readonly id: string) {}
+}
+
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class MarkdownString {
+  constructor(readonly value: string) {}
+}
+
+export class FileDecoration {
+  constructor(
+    readonly badge: string,
+    readonly tooltip: string,
+    readonly color: ThemeColor,
+  ) {}
+}
+
+export class TreeItem {
+  constructor(
+    readonly label: string,
+    readonly collapsibleState = TreeItemCollapsibleState.None,
+  ) {}
+}
+
+export class EventEmitter<T> {
+  private readonly hear: ((e: T) => void)[] = [];
+  readonly event = (f: (e: T) => void) => {
+    this.hear.push(f);
+    return { dispose: () => undefined };
+  };
+  fire(e: T): void {
+    for (const f of this.hear) f(e);
+  }
+  dispose(): void {}
+}
+
+export const Uri = { from: (parts: { path: string }) => parts };
+
+export class DataTransferItem {
+  constructor(readonly value: unknown) {}
+}
+
+export class DataTransfer extends Map<string, DataTransferItem> {}

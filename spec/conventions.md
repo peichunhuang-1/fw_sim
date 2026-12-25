@@ -41,11 +41,50 @@ An imported asset (`fw_asset: 2`) is:
 - A **primitive's** `position` (box, cylinder, sphere, plane) is its **centre**. A box `[1, 1, 0.5]` on the floor
   is at z = 0.25.
 - An **asset's** `position` is its **base centre** (its own origin). An asset on the floor is at z = 0.
-- **`position: [x, y]`** (two numbers) lets fw_sim work z out: an asset by its placement (below), a primitive at
-  half its height (on the floor).
-- **`on: <object>`** stands it on that object's top surface (its asset's `surface_height`, else its top): a
-  screen `on: desk`, a TV `on: tv_cabinet`. Give x, y as usual; the object must be listed before it.
-- A **group**'s children are positioned relative to the group (its position and yaw).
+- **`position: [x, y]`** (two numbers) lets fw_sim work z out: an asset stands there by its placement (below), a
+  primitive on its lowest point. Without a `parent` they stand on the floor.
+- A **group**'s children are positioned relative to the group (its position, yaw and rotation).
+- With a **`parent`**, `position`, `yaw` and `rotation` are in that thing's frame (next section).
+- **`on: <object>`** takes only the height from another object, its highest surface: x and y stay the world's, and it does
+  not go along when that is moved. Not together with `parent`.
+
+## `parent`: in the frame of another thing
+
+```yaml
+objects:
+  desk: { asset: lib/desk, position: [3.55, -1.3], yaw: -90 }
+  screen: { asset: lib/screen, position: [0, 0.2], parent: desk }        # on the desk, 0.2 m behind its middle
+  door:
+    group:
+      leaf: { box: [0.9, 0.04, 2], position: [0.45, 0, 1], joint: { type: hinge, at: [-0.45, 0, 0] } }
+  handle: { sphere: 0.03, position: [0.4, -0.05, 0], parent: door/leaf } # opens with the door
+robots:
+  r1: { robot: rover, position: [0, -1, 0], parent: desk }
+views:
+  desk_cam: { position: [0, -1.2, 1.4], look_at: [0, 0, 0.7], parent: desk }
+```
+
+- An object, a robot, a fixed view and a `layout` entry may have one: the name of an object or of a layout entry, or a
+  part of one (`door/leaf`), however deep. Not a robot (a view follows one: `follow`), not a view.
+- It is a frame and nothing else. A child may be beside its parent, below it or in the air; no scale is passed on.
+- `position: [x, y]` stands the child on what the parent has right at that spot (its asset's `surface_height`, else the
+  highest point there), or, beside the parent, on the level the parent stands on. In a frame that leans, the child goes
+  where it is put as seen from above.
+- The children of a `group` are the parts of one thing. A thing with a `parent` stays one of its own, with its own name,
+  mass and place in the file.
+- `parent` is for what is directly under `objects`, `layout`, `robots` or `views`, not for a part of a group. A ring is
+  refused.
+
+What becomes of a child while the world runs:
+
+| Child | Its parent stands still | Its parent moves: free, on a joint, or held by what is |
+|---|---|---|
+| fixed (the default) | stands there | is held: one piece with it, and goes where it goes |
+| with a `joint` | hangs on the world there | hangs on the parent |
+| `static: false`, or a robot | starts there | starts there, then is on its own. A robot starts upright |
+| a view | looks from there | stays where that is at the start (`left_behind` in the world check) |
+
+`locked: true` on any of them: the World Editor leaves it where it is, its children not. No simulator is told of it.
 
 ## Placement (asset.yaml `placement`)
 
@@ -54,7 +93,7 @@ An imported asset (`fw_asset: 2`) is:
 | floor | stands on the floor (furniture, buildings, trees) | 0 |
 | ground | flat ground (roads, rugs, lawns, paths): no collision | sunk so its walking surface (`surface_height`) is 2 mm × (layer + 1) above the floor |
 | wall | hangs on a wall (shelves, pictures) | 0 (give z) |
-| on_top | sits on something (screens, lamps, books) | use `on:` |
+| on_top | sits on something (screens, lamps, books) | 0 (give it a `parent`) |
 | ceiling | hangs from the ceiling | give z |
 
 Flat things never share a height: `layer` orders them (lawn 0 < pavement 1 < road 2 < marking 3), 2 mm apart, so the
@@ -69,7 +108,7 @@ world.yaml may override it.
 ## What moves
 
 `static: false` with a `mass` makes an object something a robot can push. A group with `static: false` moves in one piece,
-and its `mass` is that of all its parts.
+and its `mass` is that of all its parts. What has it as its `parent` is held by it and weighs its own `mass` on top.
 
 `joint:` puts an object, or a whole group, on a hinge or a slide:
 
@@ -108,10 +147,11 @@ objects:
 | `stiffness` | N m/rad or N/m: a spring that pulls it to `rest` | 0 |
 | `rest` | where the spring pulls it (degrees or m). Beyond the range, it presses against its end | 0, or the end of the range next to it |
 
-- In a group that moves, what has a joint hangs on the group; anywhere else it hangs on the world.
-- The parts of a group with a joint in it do not collide with one another: only `range` stops a door.
-  With anything else they do: a door in a wall of another object needs a gap, half its thickness and more on the
-  hinge's side, or it is pushed back as it turns. Or put the wall into the door's group.
+- What has a joint hangs on the group it is in, or on its `parent`, if that moves; else it hangs on the world.
+- The parts of a group with a joint in it do not collide with one another, nor does a thing that moves with what it holds
+  (`parent`): only `range` stops a door.
+  With anything else they do, a `parent` that stands still too: a door in a wall of another object needs a gap, half its
+  thickness and more on the hinge's side, or it is pushed back as it turns. Or put the wall into the door's group.
 - A model file keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on MuJoCo
   and Genesis. With `static: true` its base is fixed.
   Such a model may also be a part of a group that moves: its base is then fixed on the group.

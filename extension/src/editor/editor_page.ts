@@ -1,5 +1,5 @@
-// Self-contained HTML/CSS shell for the interactive 2D Top-Down + 3D Perspective World Editor webview.
-// Browser script is compiled from src/webview/editor/main.ts and injected via `webview:editor`.
+// Self-contained HTML/CSS shell of the World Editor's page: the plan and the 3D preview with their toolbar, palette and
+// inspector. Its script is compiled from src/webview/editor/main.ts and injected via `webview:editor`.
 
 import editorScript from "webview:editor";
 import { escapeHtml } from "../shared/format";
@@ -68,6 +68,8 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .seg button:hover:not(.active) { background: var(--btn-hover); }
   .seg button.active { background: var(--primary); color: var(--primary-fg); }
   .sep { width: 1px; height: 20px; background: var(--hairline); margin: 0 4px; }
+  .btn[aria-pressed="true"] { background: var(--primary); color: var(--primary-fg); border-color: transparent; }
+  .btn[aria-pressed="true"]:hover { background: var(--primary-hover); }
   .toolbar-label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
   .rt-status {
     display: inline-flex; align-items: center; gap: 8px;
@@ -124,13 +126,14 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     color: var(--muted);
   }
   .canvas-wrap { position: relative; overflow: hidden; background: var(--canvas-bg); }
-  canvas { display: block; width: 100%; height: 100%; }
-  #canvas { position: relative; } /* above #solid, whose names it has */
-  #solid { position: absolute; inset: 0; }
-  #noWebgl { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; }
+  .canvas-wrap > * { position: absolute; inset: 0; }
+  #solid, #names { display: block; width: 100%; height: 100%; }
+  #names { pointer-events: none; } /* the mouse is for what is below it */
+  #plan.held * { cursor: inherit !important; } /* over whatever it is while it holds something */
+  #noWebgl { display: grid; place-content: center; padding: 24px; text-align: center; }
   [hidden] { display: none !important; }
   .hud {
-    position: absolute; inset: auto 12px 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
+    inset: auto 12px 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
     pointer-events: none; font-size: 11px; color: var(--canvas-hud-fg);
   }
   .hud span {
@@ -160,7 +163,11 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .parts { display: flex; flex-direction: column; gap: 4px; }
   .part { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
-  .part[aria-pressed="true"] { border-color: var(--accent); }
+  .part[aria-pressed="true"], .part[aria-pressed="true"]:hover {
+    background: var(--btn-hover); color: var(--btn-fg); border-color: var(--accent);
+  }
+  .part span:first-child { overflow: hidden; text-overflow: ellipsis; }
+  .beside { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
   .joint-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; align-items: center; }
   .joint-row input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
   .joint.chosen label { color: var(--fg); font-weight: 600; }
@@ -186,11 +193,14 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       </select>
     </label>
     <div class="sep"></div>
+    <button id="btnLock" class="btn" aria-pressed="false" title="Every drag moves the view, and nothing else; a click still selects (L)">Lock</button>
+    <button id="btnFollow" class="btn" aria-pressed="true" title="What is in the frame of a thing goes with it; with Ctrl/Cmd held as you drag it stays">Children follow</button>
+    <div class="sep"></div>
     <button id="btnUndo" class="btn" disabled title="Undo (Ctrl/Cmd+Z)">Undo</button>
     <button id="btnRedo" class="btn" disabled title="Redo (Ctrl/Cmd+Shift+Z)">Redo</button>
-    <button id="btnDup" class="btn" disabled title="Duplicate selected object (D)">Duplicate</button>
-    <button id="btnDel" class="btn danger" disabled title="Delete selected (Del)">Delete</button>
-    <button id="btnResetView" class="btn" title="Reset camera">Reset view</button>
+    <button id="btnDup" class="btn" disabled title="Duplicate what is selected, with what is in its frame (D)">Duplicate</button>
+    <button id="btnDel" class="btn danger" disabled title="Delete what is selected; what is in its frame stays (Del)">Delete</button>
+    <button id="btnResetView" class="btn" title="Look at the origin again">Reset view</button>
     <div class="rt">
       <span id="rtPill" class="rt-status stopped"><span class="rt-dot" aria-hidden="true"></span><span id="rtLabel">stopped</span></span>
       <button id="btnPauseToggle" class="btn" style="display:none">Pause</button>
@@ -218,13 +228,14 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     </div>
 
     <div class="canvas-wrap" id="canvasWrap">
+      <div id="plan"></div>
       <canvas id="solid" hidden></canvas>
-      <canvas id="canvas"></canvas>
+      <canvas id="names"></canvas>
       <div id="noWebgl" class="empty-note" hidden>3D Preview needs WebGL 2, which is not available here: VS Code's hardware acceleration may be off. The 2D view does without.</div>
       <div class="hud">
         <span id="hudCursor" class="num">x 0.00  y 0.00</span>
         <span id="hudCounts" class="num">0 objects · 0 robots</span>
-        <span id="hudHint" class="hint">Drag to move · Handle to rotate · Scroll to zoom · Drag empty to pan</span>
+        <span id="hudHint" class="hint"></span>
       </div>
     </div>
 

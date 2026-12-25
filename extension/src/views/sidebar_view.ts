@@ -9,11 +9,10 @@
 // and in the activity bar's badge; an info note is only in the hover.
 
 import * as vscode from "vscode";
-import { errorMessage } from "../shared/format";
+import { count, errorMessage } from "../shared/format";
 import { type WorldController } from "../world_controller";
 import {
   buildSectionSpecs,
-  count,
   type Note,
   type NoteLevel,
   type SectionKey,

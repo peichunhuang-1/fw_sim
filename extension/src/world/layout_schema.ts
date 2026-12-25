@@ -2,13 +2,21 @@
 
 import { ASSET_REF } from "../shared/constants";
 import { WorldError } from "../shared/errors";
-import { type DoorSpec, type LayoutEntry, type LayoutItem, type Vec2, type WorldObject } from "../shared/types";
+import {
+  type DoorSpec,
+  type LayoutEntry,
+  type LayoutItem,
+  type LayoutPlace,
+  type Vec2,
+  type WorldObject,
+} from "../shared/types";
 import { formatValue, isFiniteNumber, isPlainObject } from "../shared/validation";
 
 const err = (msg: string) => new WorldError(msg);
 const KINDS = ["road", "along", "room", "grid"] as const;
 type LayoutKind = (typeof KINDS)[number];
 type CheckObjectFn = (o: unknown, where: string) => WorldObject;
+const PLACE = ["position", "yaw", "rotation", "parent", "locked"]; // beside the kind: where all of it is, and in whose frame
 
 function vec2(v: unknown, where: string, positive = false): Vec2 {
   if (!Array.isArray(v) || v.length !== 2 || !v.every(isFiniteNumber) || (positive && !v.every((x) => x > 0))) {
@@ -135,17 +143,27 @@ function checkRoom(o: Record<string, unknown>, w: string): LayoutEntry {
   };
 }
 
-/** One `layout:` entry, checked (checkWorld calls it; checkObject checks an `object:` template). */
-export function checkLayoutEntry(v: unknown, where: string, checkObject: CheckObjectFn): LayoutEntry {
-  if (!isPlainObject(v) || Object.keys(v).length !== 1 || !KINDS.includes(Object.keys(v)[0] as LayoutKind)) {
-    throw err(`${where} must be one of { road: ... }, { along: ... }, { room: ... }, { grid: ... }`);
+/** One `layout:` entry, checked (checkWorld calls it; checkObject checks an `object:` template, checkPlace where all of
+ * it is). */
+export function checkLayoutEntry(
+  v: unknown,
+  where: string,
+  checkObject: CheckObjectFn,
+  checkPlace: (o: Record<string, unknown>, where: string) => LayoutPlace,
+): LayoutEntry {
+  const kinds = isPlainObject(v) ? Object.keys(v).filter((k) => !PLACE.includes(k)) : [];
+  if (!isPlainObject(v) || kinds.length !== 1 || !KINDS.includes(kinds[0] as LayoutKind)) {
+    throw err(
+      `${where} must be one of { road: ... }, { along: ... }, { room: ... }, { grid: ... } (and ${PLACE.join(", ")} of all of it)`,
+    );
   }
-  const kind = Object.keys(v)[0] as LayoutKind;
+  const kind = kinds[0] as LayoutKind;
   const o = v[kind];
   const w = `${where}.${kind}`;
   if (!isPlainObject(o)) throw err(`${w} must be a map`);
-  if (kind === "road") return checkRoad(o, w);
-  if (kind === "along") return checkAlong(o, w, checkObject);
-  if (kind === "grid") return checkGrid(o, w, checkObject);
-  return checkRoom(o, w);
+  const place = checkPlace(v, where);
+  if (kind === "road") return { ...checkRoad(o, w), ...place };
+  if (kind === "along") return { ...checkAlong(o, w, checkObject), ...place };
+  if (kind === "grid") return { ...checkGrid(o, w, checkObject), ...place };
+  return { ...checkRoom(o, w), ...place };
 }
