@@ -914,6 +914,39 @@ class EditContract(unittest.TestCase):
                 fell = 9.81 * dt**2 * n * (n + 1) / 2
                 self.assertAlmostEqual(self.b.export_state(0).objects["ball"].position[2], 9 - fell, delta=5e-3)
 
+    def test_a_rerun_after_a_reset_is_exactly_the_same(self):
+        """A rover drives into a heap: were the smallest thing left from the run before, they would end far apart."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        self.doCleanups()
+        shapes = ({"box": [0.2, 0.2, 0.2]}, {"sphere": 0.1}, {"cylinder": [0.1, 0.2]})
+        heap = {}
+        for i in range(27):
+            x, y, z = i % 3, i // 3 % 3, i // 9
+            place = [0.75 + 0.21 * x + 0.01 * z, -0.21 + 0.21 * y + 0.013 * (z % 2), 0.15 + 0.23 * z]
+            heap[f"o{i}"] = {**shapes[(i + z) % 3], "static": False, "mass": 0.5, "position": place}
+        self.start(robots={"r1": {"robot_yaml": ROVER, "position": [0, 0, 0.001]}}, objects=heap)
+
+        def run() -> np.ndarray:
+            self.b.reset()
+            said = []
+            for step in range(750):
+                if step % 10 == 0:
+                    self.b.set_command("r1", "wheels", dict.fromkeys(("fl", "fr", "rl", "rr"), 8.0))
+                self.b.step(DT)
+                if step % 50 == 49:
+                    objects = self.b.export_state(0).objects
+                    rows = [[*objects[name].position, *objects[name].orientation] for name in heap]
+                    p, q = self.b.link_pose("r1")[:2]
+                    said.append([*rows, [*p, *q]])
+            return np.array(said, dtype=float)
+
+        first = run()
+        moved = np.linalg.norm(first[-1, :-1, :3] - [o["position"] for o in heap.values()], axis=1)
+        self.assertGreater(int((moved > 0.1).sum()), 9, "the heap is driven apart")
+        for _ in range(2):
+            np.testing.assert_array_equal(run(), first)
+
     def test_what_is_refused_changes_nothing(self):
         for edit in (
             lambda: self.b.upsert_object("bad", {"file": "/no/such/model.glb"}),
