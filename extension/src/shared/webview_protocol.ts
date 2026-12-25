@@ -152,6 +152,8 @@ export interface InspectResult {
   unit_from: string;
   size_m: number[];
   colors: number;
+  /** What of it an import would leave out. */
+  warnings?: string[];
   views?: string;
 }
 

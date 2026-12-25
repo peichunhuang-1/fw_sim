@@ -56,6 +56,15 @@ test("a front, a size and a placement become the import's choices", async ({ pag
   });
 });
 
+test("what an import would leave out is said before it is done", async ({ page, show }) => {
+  const warnings = ["1 joint in it (lid_hinge), which an import leaves out", "another <thing>"];
+  await show(importPage({ ...CHAIR, warnings }, never).page);
+  await expect(page.getByRole("status")).toHaveText(
+    "1 joint in it (lid_hinge), which an import leaves out another <thing>",
+  );
+  await expect(page.getByRole("status")).toBeInViewport();
+});
+
 test("a factor instead of a size, and sizes that make no sense", async ({ page, show }) => {
   const { page: server, chosen } = importPage(CHAIR, never);
   await show(server);

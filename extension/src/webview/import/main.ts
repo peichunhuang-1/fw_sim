@@ -72,6 +72,7 @@ function show(r: InspectResult, image: string): void {
   factsEl.textContent =
     `${r.faces.toLocaleString()} faces · ${r.colors} colors · up ${r.up} (${r.up_from}) · ` +
     `${r.meters_per_unit} m/unit (${r.unit_from})`;
+  byId("warnings").textContent = (r.warnings ?? []).join("\n");
   upEl.value = r.up;
   unitEl.value = String(r.meters_per_unit);
   if (image) viewsEl.src = image;

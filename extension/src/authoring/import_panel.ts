@@ -95,6 +95,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   <div class="head">
     <h2>${escapeHtml(path.basename(r.file))}</h2>
     <div class="muted num" id="facts"></div>
+    <div class="warn" id="warnings" role="status"></div>
   </div>
   <div class="preview-frame"><img id="views" alt="Four orthographic sides of the model"></div>
   <section class="card">

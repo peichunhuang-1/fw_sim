@@ -69,8 +69,9 @@ def asset_list(world: str | None = None, category: str | None = None, search: st
 @server.tool()
 def asset_inspect(file: str, up: str | None = None, unit: float | None = None) -> list[Any]:
     """A model file before importing it: raw size, up axis and unit (said by the file or guessed), size in metres,
-    and a picture of its four sides: the side showing its front is the --front to import it with. When the model
-    lies on its side in the picture, inspect again with the other up ("Y" or "Z"); unit = metres per file unit."""
+    warnings (what an import leaves out: joints), and a picture of its four sides: the side showing its front is the
+    --front to import it with. When the model lies on its side in the picture, inspect again with the other up ("Y" or
+    "Z"); unit = metres per file unit."""
     views = _tmp_path(f"{Path(file).stem}_views")
     res = importer.inspect(file, views, up=up, unit=unit)
     return [_j(res), Image(path=str(views))]

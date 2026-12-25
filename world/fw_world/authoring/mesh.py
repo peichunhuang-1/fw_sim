@@ -6,7 +6,7 @@ Conventions (spec/conventions.md): Z up, metres, base at z = 0, centred in x/y, 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +42,12 @@ class Mesh:
 
 @dataclass
 class SourceInfo:
-    """What the file says about itself: its up axis and metres per unit, when it says (glTF: Y and 1, by its spec)."""
+    """What the file says about itself: its up axis and metres per unit, when it says (glTF: Y and 1, by its spec), and
+    the joints its parts move on, which one mesh does not have."""
 
     up: str | None
     meters_per_unit: float | None
+    joints: list[str] = field(default_factory=list)
 
 
 def srgb_to_linear(c: Any) -> np.ndarray:
@@ -150,14 +152,17 @@ def _usd_face_colors(prim: Any, n_faces: int) -> np.ndarray:
 
 
 def _load_usd(path: Path) -> tuple[Mesh, SourceInfo]:
-    from pxr import Usd, UsdGeom  # pyright: ignore[reportMissingImports]
+    from pxr import Usd, UsdGeom, UsdPhysics  # pyright: ignore[reportMissingImports]
 
     stage = Usd.Stage.Open(str(path))
     if stage is None:
         raise ValueError(f"{path}: not a USD stage")
     verts, faces, cols, off = [], [], [], 0
+    joints: list[str] = []
     cache = UsdGeom.XformCache()
     for prim in stage.Traverse():
+        if prim.IsA(UsdPhysics.Joint) and not prim.IsA(UsdPhysics.FixedJoint):  # pyright: ignore[reportCallIssue, reportArgumentType]
+            joints.append(prim.GetName())
         if not prim.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
             continue
         m = UsdGeom.Mesh(prim)
@@ -184,7 +189,7 @@ def _load_usd(path: Path) -> tuple[Mesh, SourceInfo]:
         raise ValueError(f"{path}: no meshes in it")
     up = str(UsdGeom.GetStageUpAxis(stage))
     mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
-    return Mesh(np.vstack(verts), np.vstack(faces), np.vstack(cols)), SourceInfo(up, mpu)
+    return Mesh(np.vstack(verts), np.vstack(faces), np.vstack(cols)), SourceInfo(up, mpu, joints)
 
 
 def load(path: str | Path) -> tuple[Mesh, SourceInfo]:

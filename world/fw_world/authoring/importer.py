@@ -24,6 +24,7 @@ from . import export, manifest, preview
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, QUANTISE_STEPS
 from .mesh import (
     Mesh,
+    SourceInfo,
     bbox_list,
     ground_surface,
     guess_unit,
@@ -128,6 +129,19 @@ def _copy_companions(src: Path, dst_dir: Path, *, beside: bool = False) -> None:
             shutil.copy2(f, dest)
 
 
+def _left_out(info: SourceInfo) -> list[str]:
+    """What an import would lose of a model, as warnings."""
+    n = len(info.joints)
+    if not n:
+        return []
+    names = ", ".join(info.joints[:5]) + (", ..." if n > 5 else "")
+    return [
+        f"{n} joint{'s' if n > 1 else ''} in it ({names}), which an import leaves out: it becomes one solid piece, and "
+        "nothing of it moves. To keep them place the file itself (file: in world.yaml; a USD one in Isaac only), or a "
+        "URDF of it."
+    ]
+
+
 def inspect(
     file: str | Path,
     views_out: str | Path | None = None,
@@ -136,8 +150,9 @@ def inspect(
     unit: float | None = None,
 ) -> dict[str, Any]:
     """What a model file is before importing it: its raw size, the up axis and unit it says (or a guess), its size in
-    metres once Z is up, and a picture of its four sides (views_out) to tell where its front is. up / unit override
-    what the file says (a model lying on its side in the views wants the other up)."""
+    metres once Z is up, what of it an import leaves out (warnings), and a picture of its four sides (views_out) to tell
+    where its front is. up / unit override what the file says (a model lying on its side in the views wants the other
+    up)."""
     src = Path(file).resolve()
     mesh, info = load(src)
     given_up = up
@@ -157,6 +172,7 @@ def inspect(
         "unit_from": unit_why,
         "size_m": bbox_list(upright),
         "colors": len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()}),
+        "warnings": _left_out(info),
     }
     if views_out:
         preview.side_views(views_out, upright, title=src.name, up_note=f"up {up} ({out['up_from']}), {unit_why}")
@@ -244,7 +260,7 @@ def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
     m = _manifest(src, o, mesh, factor, models)
     manifest.write_asset(d, m)
     bbox = m["bbox"]
-    warnings = []
+    warnings = _left_out(info)
     if max(bbox) > 200 or max(bbox) < 0.01:
         warnings.append(f"size {bbox} m looks wrong: give --scale-to height=<m> or --unit")
     if not info.up and not options.up:

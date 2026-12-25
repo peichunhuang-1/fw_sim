@@ -553,6 +553,27 @@ class CliTest(unittest.TestCase):
         self.assertEqual((r["up"], r["up_from"], r["unit_from"]), ("Z", "given", "given"))
         self.assertEqual([round(v, 3) for v in r["size_m"]], [0.2, 0.5, 0.3])  # as it lies, half size
 
+    def test_a_usd_with_joints_is_said_to_lose_them(self):
+        from pxr import Usd, UsdGeom, UsdPhysics
+
+        usd = self.tmp / "chest.usda"
+        stage = Usd.Stage.CreateNew(str(usd))
+        for name in ("chest", "lid"):
+            mesh = UsdGeom.Mesh.Define(stage, f"/{name}")
+            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
+            mesh.CreateFaceVertexCountsAttr([3, 3])
+            mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 0, 1, 3])
+        UsdPhysics.FixedJoint.Define(stage, "/to_world")  # moves nothing: nothing is lost
+        stage.Save()
+        look = ("asset", "inspect", str(usd), "--views", str(self.tmp / "v.png"))
+        self.assertEqual(self.cli(*look)[1]["warnings"], [])
+        UsdPhysics.RevoluteJoint.Define(stage, "/lid_hinge")
+        stage.Save()
+        [said] = self.cli(*look)[1]["warnings"]
+        self.assertRegex(said, r"^1 joint in it \(lid_hinge\), which an import leaves out")
+        code, r = self.cli("asset", "import", str(usd), "--world", str(self.tmp / "w"))
+        self.assertEqual((code, r["warnings"][:1]), (0, [said]))
+
     def test_import_then_reimport_and_views_through_the_cli(self):
         w = self.tmp / "w"
         self.assertEqual(self.cli("world", "new", str(w), "--name", "lab")[0], 0)
