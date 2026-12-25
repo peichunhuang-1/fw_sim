@@ -79,12 +79,28 @@ export const choices = actions(() => [
   ...["0", "0.1", "0.5", "1"].map((step) => choose("#gridSnap", step)),
   ...(hasCollision.current ? ["", "box", "coacd", "none"].map((mode) => choose("#inpCollision", mode)) : []),
 ]);
+/** A joint's slider moved in one go, to `part` of its way, and let go or not yet. */
+const slide = registerCustomAction("slide", async (document, _window, id: string, part: number, letGo: boolean) => {
+  const slider = document.querySelector<HTMLInputElement>(id);
+  if (!slider) return;
+  slider.value = String(Number(slider.min) + part * (Number(slider.max) - Number(slider.min)));
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  if (letGo) slider.dispatchEvent(new Event("change", { bubbles: true }));
+});
+const sliders = extract((state) => state.document.querySelectorAll("#inspector input[type=range]").length);
+export const joints = actions(() =>
+  Array.from({ length: sliders.current }, (_, i) => [
+    ...[0, 0.37, 1].map((part) => slide(`#slider${i}`, part, true)),
+    slide(`#slider${i}`, 0.7, false),
+  ]).flat(),
+);
 export const type = inputs;
 export const wheel = scroll;
 export const selectAndDrag = actions(() =>
   places().flatMap((from, i, all) => [
     { MouseDrag: { from, to: all[(i + 3) % all.length], steps: 6, delayMillis: 5 } },
     { MouseDrag: { from, to: { x: from.x + 1, y: from.y }, steps: 1, delayMillis: 0 } },
+    { MouseDrag: { from, to: from, steps: 1, delayMillis: 0 } }, // a click, which goes on to a group's parts
   ]),
 );
 export const keys = actions(() => [

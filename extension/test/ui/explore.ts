@@ -14,6 +14,15 @@ objects:
   a: { box: [1, 1, 1], position: [-2, 0, 0.5] }
   b: { cylinder: { radius: 0.5, height: 1 }, position: [2, 1, 0.5], color: [0.9, 0.2, 0.2] }
   desk: { asset: fixlib/desk, position: [0, 2] }
+  door:
+    position: [-3, 2, 0]
+    group:
+      frame: { box: [0.2, 0.2, 2], position: [-0.1, 0, 1] }
+      leaf:
+        box: [1, 0.2, 2]
+        position: [0.5, 0, 1]
+        joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110] }
+      bolt: { box: [0.2, 0.1, 0.1], position: [0, 0.3, 1], joint: { type: slide, axis: [1, 0, 0] } }
 robots:
   r1: { robot: rover, position: [0, -2, 0], yaw: 0 }
 `;
@@ -35,7 +44,7 @@ let at = 0;
 const server = new PageServer(
   () => editor.open(),
   (m) => {
-    if (["ready", "previewPose", "openCommand", "togglePause"].includes(m.type)) return;
+    if (["ready", "previewPose", "previewJoint", "openCommand", "togglePause"].includes(m.type)) return;
     edits++;
     // the panel has dealt with it by the next turn: the world does not run
     setImmediate(() => {

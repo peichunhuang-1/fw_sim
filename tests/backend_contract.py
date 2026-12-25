@@ -939,6 +939,26 @@ class EditContract(unittest.TestCase):
         self.b.upsert_object("b", box)
         self.assertEqual(seen(), ({"a": 0.2, "b": 1.0}, math.inf), "b stands still, above the beam")
 
+    def test_a_door_given_another_start_is_there_at_once_and_after_a_reset(self):
+        """As from the World Editor's slider."""
+
+        def door(start: float) -> dict:
+            hinge = {"type": "hinge", "at": [-0.5, 0, 0], "range": [0, 110], "start": start}
+            return {"box": [1.0, 0.04, 2.0], "position": [3.0, 3.0, 1.0], "joint": hinge}
+
+        def at() -> tuple[float, list[float]]:
+            joint = self.b.object_joints()["door"].describe()["position"]
+            return round(joint, 1), [round(x, 2) + 0.0 for x in self.b.export_state(0).objects["door"].position]
+
+        self.b.upsert_object("door", door(0))
+        self.assertEqual(at(), (0.0, [3.0, 3.0, 1.0]))
+        self.b.set_object_joint("door", 40)
+        self.b.upsert_object("door", door(90))
+        self.assertEqual(at(), (90.0, [2.5, 3.5, 1.0]))
+        self.b.set_object_joint("door", 20)
+        self.b.reset()
+        self.assertEqual(at(), (90.0, [2.5, 3.5, 1.0]))
+
     def test_a_sensor_without_a_frame_is_on_the_link_of_its_name_or_on_the_base(self):
         if not self.dynamics:
             self.skipTest("this backend has no links")
