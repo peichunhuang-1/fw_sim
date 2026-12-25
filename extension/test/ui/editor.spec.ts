@@ -385,8 +385,20 @@ test("the view: 3D and back, zoom about the pointer, pan, and back to the start"
   await page.locator("#mode3d").click();
   const solid = await picture();
   expect(solid).not.toBe(flat);
+  await page.locator("#solid").evaluate(async (canvas: HTMLCanvasElement) => {
+    const graphics = canvas.getContext("webgl2")!.getExtension("WEBGL_lose_context")!;
+    const comes = (what: string) => new Promise((r) => canvas.addEventListener(what, r, { once: true }));
+    const [lost, back] = [comes("webglcontextlost"), comes("webglcontextrestored")];
+    graphics.loseContext(); // as when a laptop wakes up, or the graphics driver starts again
+    await lost;
+    setTimeout(() => graphics.restoreContext());
+    await back;
+  });
+  expect((await picture()) === solid).toBe(true);
   await drag(page, await at(page, 1, 0), await at(page, 3, 1));
   expect(await picture()).not.toBe(solid);
+  await page.locator("#btnResetView").click();
+  expect((await picture()) === solid).toBe(true);
   await page.locator("#mode2d").click();
   await page.mouse.move(...(await at(page, 2, 1)));
   const cursor = page.locator("#hudCursor");
@@ -399,6 +411,108 @@ test("the view: 3D and back, zoom about the pointer, pan, and back to the start"
   await page.mouse.move(...(await at(page, 0, 0)));
   await expect(cursor).toHaveText(/^x -?0.00 {2}y -?0.00$/);
   expect(world.yaml).toBe(TWO_BOXES);
+});
+
+test("beside open side bars nothing is squeezed, cut off or covered", async ({ page }) => {
+  await page.locator("#btnPauseToggle").evaluate((el) => (el.style.display = "")); // as while a world runs
+  const parts = page.locator(".toolbar button, .toolbar select, #rtPill, .hud > span");
+  const boxes = () =>
+    parts.evaluateAll((all) => all.map((el) => el.getBoundingClientRect()).map((r) => [r.x, r.y, r.width, r.height]));
+  const wide = await boxes();
+  for (const width of [1000, 900, 800, 700, 500]) {
+    await page.setViewportSize({ width, height: 800 });
+    const now = await boxes();
+    const buttons = now.length - 3; // the notes on the canvas may take more lines
+    expect(now.slice(0, buttons).map((b) => b.slice(2))).toEqual(wide.slice(0, buttons).map((b) => b.slice(2)));
+    expect(now.slice(0, buttons).filter(([x, , w]) => x < 0 || x + w > width)).toEqual([]);
+    const across = now.flatMap(([x, y, w, h], i) =>
+      now.slice(i + 1).filter(([x2, y2, w2, h2]) => x < x2 + w2 - 1 && x2 < x + w - 1 && y < y2 + h2 && y2 < y + h),
+    );
+    expect(across).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    const beyond = await page.locator(".workspace").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(beyond > 0).toBe(width < 704); // the two panes and 200 px of canvas: narrower, it scrolls to the rest
+  }
+});
+
+/** The names in the last drawing, and where: the middle of each one's foot, in pixels of the page. */
+async function names(page: Page, redraw: () => Promise<unknown>): Promise<Record<string, [number, number]>> {
+  await page.evaluate(() => {
+    const own = window as unknown as { written: Record<string, [number, number]> };
+    own.written = {};
+    const pen = document.querySelector<HTMLCanvasElement>("#canvas")!.getContext("2d")!;
+    pen.fillText = function (text, x, y) {
+      const { left, top } = pen.canvas.getBoundingClientRect();
+      own.written[text] = [left + x + pen.measureText(text).width / 2, top + y];
+      CanvasRenderingContext2D.prototype.fillText.call(pen, text, x, y);
+    };
+  });
+  await redraw();
+  return page.evaluate(() => (window as unknown as { written: Record<string, [number, number]> }).written);
+}
+
+const ROOM = (x: number, floor = "[0, 1, 0]") => `fw_world: 1
+objects:
+  floor: { box: [30, 30, 0.1], position: [0, 0, -0.05], color: ${floor} }
+  wall_n: { box: [10, 0.1, 2.5], position: [0, 5, 1.25] }
+  wall_s: { box: [10, 0.1, 2.5], position: [0, -5, 1.25] }
+  wall_e: { box: [0.1, 10, 2.5], position: [5, 0, 1.25] }
+  wall_w: { box: [0.1, 10, 2.5], position: [-5, 0, 1.25] }
+  inside: { box: [1, 1, 1], position: [${x}, 4, 0.5], color: [1, 0, 0] }
+robots: {}
+`;
+
+test("the plan has every name right above what it names", async ({ page, makeWorld, show }) => {
+  const room = makeWorld(ROOM(4)).editor();
+  await show(new PageServer(() => room.open()));
+  await expect(page.locator("#hudCounts")).toHaveText("6 objects · 0 robots");
+  const written = await names(page, () => page.locator("#btnResetView").click());
+  for (const [name, x, y] of [
+    ["wall_n", 0, 5.05],
+    ["wall_s", 0, -4.95],
+    ["wall_e", 5, 5],
+    ["inside", 4, 4.5],
+  ] as const) {
+    const [left, top] = await at(page, x, y);
+    expect(Math.abs(written[name][0] - left)).toBeLessThan(1);
+    expect(written[name][1]).toBeGreaterThan(top - 7);
+    expect(written[name][1]).toBeLessThan(top - 3);
+  }
+});
+
+test("in 3D a wall hides what is behind it, from every side, and what reaches behind the eye is drawn", async ({
+  page,
+  makeWorld,
+  show,
+}) => {
+  const room = makeWorld(ROOM(4));
+  const panel = room.editor();
+  const host = await show(new PageServer(() => panel.open()));
+  const change = async (yaml: string) => {
+    fs.writeFileSync(room.file, yaml);
+    panel.reload();
+    await expect.poll(() => host.panel?.posted.length).toBe(host.sent);
+    await caughtUp(page, host);
+  };
+  const picture = async () => (await page.locator("#canvas").screenshot()).toString("base64");
+  await page.locator("#mode3d").click();
+  const over = await picture();
+  await change(ROOM(-4));
+  expect((await picture()) === over).toBe(false); // over the walls it is seen
+  const [x, y] = await at(page, 0, 0);
+  await drag(page, [x, y], [x, y - 300]); // the eye down to the ground
+  for (let side = 0; side < 8; side++) {
+    await drag(page, [x, y], [x + 95, y]);
+    const before = await picture();
+    await change(ROOM(side % 2 ? -4 : 4));
+    expect((await picture()) === before, `from side ${side}`).toBe(true); // nor is its name
+  }
+  expect(Object.keys(await names(page, () => change(ROOM(2))))).not.toContain("inside");
+  await page.mouse.move(x, y);
+  for (let i = 0; i < 20; i++) await page.mouse.wheel(0, -100);
+  const near = await picture();
+  await change(ROOM(2, "[0, 0, 1]"));
+  expect((await picture()) === near).toBe(false); // the floor is there, though it goes on behind the eye
 });
 
 test("the editor closed and opened again has the world and its undo", async ({ page }) => {

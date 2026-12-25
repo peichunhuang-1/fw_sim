@@ -8,7 +8,6 @@ import {
   canDuplicate,
   clamp,
   DEFAULT_CAM2D,
-  DEFAULT_CAM3D,
   type EditorState,
   entryOf,
   hitTest2d,
@@ -25,6 +24,7 @@ export interface InteractionDeps {
   assetSearchEl: HTMLInputElement;
   gridStep: () => number;
   draw: () => void;
+  resetPreview: () => void;
   renderPalette: () => void;
   renderInspector: () => void;
   post: (msg: EditorToHostMessage) => void;
@@ -64,13 +64,10 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
 
   // Mouse interactions on canvas
   canvas.addEventListener("mousedown", (ev) => {
+    if (st.mode === "3d") return; // the preview has the mouse
     const rect = canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
-    if (st.mode === "3d") {
-      st.drag = { type: "orbit3d", sx, sy, yaw0: st.cam3d.yaw, pitch0: st.cam3d.pitch };
-      return;
-    }
     const hit = ev.button === 0 ? hitTest2d(canvas, st, sx, sy) : null;
     if (!hit) {
       if (ev.button === 0) {
@@ -126,12 +123,6 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
     const drag = st.drag;
     const snapState = st.snapshot;
     if (!drag || !snapState || drag.type === "joint") return;
-    if (drag.type === "orbit3d") {
-      st.cam3d.yaw = drag.yaw0 - (sx - drag.sx) * 0.01;
-      st.cam3d.pitch = clamp(drag.pitch0 + (sy - drag.sy) * 0.01, 0.1, 1.45);
-      deps.draw();
-      return;
-    }
     if (drag.type === "pan2d") {
       st.cam2d.cx = drag.cx0 - (sx - drag.sx) / st.cam2d.ppm;
       st.cam2d.cy = drag.cy0 + (sy - drag.sy) / st.cam2d.ppm;
@@ -189,12 +180,8 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
   canvas.addEventListener(
     "wheel",
     (ev) => {
+      if (st.mode === "3d") return;
       ev.preventDefault();
-      if (st.mode === "3d") {
-        st.cam3d.dist = clamp(st.cam3d.dist * (ev.deltaY > 0 ? 1.12 : 0.89), 2, 60);
-        deps.draw();
-        return;
-      }
       const rect = canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
@@ -222,12 +209,12 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
     st.mode = "3d";
     mode3d.classList.add("active");
     mode2d.classList.remove("active");
-    deps.hudHint.textContent = "3D perspective · Drag to orbit · Scroll to zoom";
+    deps.hudHint.textContent = "3D perspective · Drag to orbit · Right-drag to pan · Scroll to zoom";
     deps.draw();
   });
   byId<HTMLButtonElement>("btnResetView").addEventListener("click", () => {
     st.cam2d = DEFAULT_CAM2D();
-    st.cam3d = DEFAULT_CAM3D();
+    deps.resetPreview();
     deps.draw();
   });
   byId<HTMLButtonElement>("btnUndo").addEventListener("click", () => deps.post({ type: "undo" }));

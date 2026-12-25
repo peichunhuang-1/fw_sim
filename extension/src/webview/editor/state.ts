@@ -10,17 +10,7 @@ export interface Cam2d {
   ppm: number;
 }
 
-export interface Cam3d {
-  yaw: number;
-  pitch: number;
-  dist: number;
-  tx: number;
-  ty: number;
-  tz: number;
-}
-
 export type DragState =
-  | { type: "orbit3d"; sx: number; sy: number; yaw0: number; pitch0: number }
   | { type: "pan2d"; sx: number; sy: number; cx0: number; cy0: number }
   | { type: "rotate"; kind: "object" | "robot"; name: string; changed: boolean }
   | {
@@ -42,20 +32,11 @@ export interface EditorState {
   /** Additional objects selected via Shift+click for align / distribute; `selected` is the first. */
   extra: string[];
   cam2d: Cam2d;
-  cam3d: Cam3d;
   drag: DragState | null;
   lastPreviewTs: number;
 }
 
 export const DEFAULT_CAM2D = (): Cam2d => ({ cx: 0, cy: 0, ppm: 48 });
-export const DEFAULT_CAM3D = (): Cam3d => ({
-  yaw: -Math.PI * 0.72,
-  pitch: 0.62,
-  dist: 14,
-  tx: 0,
-  ty: 0,
-  tz: 0.5,
-});
 
 export function createEditorState(): EditorState {
   return {
@@ -64,7 +45,6 @@ export function createEditorState(): EditorState {
     selected: null,
     extra: [],
     cam2d: DEFAULT_CAM2D(),
-    cam3d: DEFAULT_CAM3D(),
     drag: null,
     lastPreviewTs: 0,
   };
@@ -120,6 +100,12 @@ export function assemblyOf(st: EditorState, name: string): Assembly | undefined 
   const o = st.snapshot?.objects[name];
   if (!o || !(o.group || o.joint)) return undefined;
   return assemble(name, o, (part) => sizeOf(st, part));
+}
+
+/** What any object is made of: its parts, or itself. */
+export function partsOf(st: EditorState, name: string): AssemblyPart[] {
+  const o = st.snapshot?.objects[name];
+  return o ? assemble(name, o, (part) => sizeOf(st, part)).parts : [];
 }
 
 function sizeOf(st: EditorState, o: WorldObject): Vec3 {

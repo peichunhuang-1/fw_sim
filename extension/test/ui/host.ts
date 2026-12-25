@@ -50,6 +50,12 @@ const CHANNEL = `
   channel.addEventListener("test", (e) => { window.test = JSON.parse(e.data); });
 `;
 
+/** What VS Code puts before a page's own styles and moves things by (its webview/browser/pre/index.html). */
+const DEFAULT_STYLE = `<style>@layer vscode-default {
+  body { overscroll-behavior-x: none; font-size: 13px; margin: 0; padding: 0 20px; }
+  img, video { max-width: 100%; max-height: 100%; }
+}</style>`;
+
 export type Said = { type: string } & Record<string, unknown>;
 
 /** One panel's page at `url`. Loading it opens the panel (again), as a user who opens it in VS Code. */
@@ -87,6 +93,7 @@ export class PageServer {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(
         html
+          .replace("<head>", `<head>${DEFAULT_STYLE}`)
           .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
           .replace("<script nonce", () => `<script nonce="${nonce}">${CHANNEL}</script><script nonce`),
       );

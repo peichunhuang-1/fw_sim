@@ -1,0 +1,25 @@
+// The World Editor in a VS Code without WebGL: its hardware acceleration is off, or there is no graphics card.
+
+import { expect, test } from "./fixtures";
+import { PageServer } from "./host";
+
+test.use({ launchOptions: { args: ["--disable-gpu", "--disable-software-rasterizer"] } });
+
+test("the plan is as ever, and the 3D preview says what it needs", async ({ page, makeWorld, show }) => {
+  const editor = makeWorld("fw_world: 1\nobjects: { a: { box: [1, 1, 1], position: [0, 0, 0.5] } }\n").editor();
+  await show(new PageServer(() => editor.open()));
+  const note = page.getByText("3D Preview needs WebGL 2");
+  await expect(page.locator("#hudCounts")).toHaveText("1 object · 0 robots");
+  const picture = async () => {
+    await page.mouse.move(600, 300); // its place is in the picture
+    return (await page.locator("#canvas").screenshot()).toString("base64");
+  };
+  const plan = await picture();
+  await page.locator("#mode3d").click();
+  await expect(note).toBeVisible();
+  await expect(page.locator("#hudHint")).toBeHidden(); // there is nothing to orbit
+  await page.locator("#btnResetView").click();
+  await page.locator("#mode2d").click();
+  await expect(note).toBeHidden();
+  expect((await picture()) === plan).toBe(true);
+});

@@ -94,6 +94,9 @@ function browser(): string {
 
 const root = path.resolve(__dirname, "../../..");
 const trace = path.join(root, "dist", "test", "explored.trace");
+/** The browser with WebGL, drawn by the processor, as Playwright starts it: without, the 3D preview is only a note.
+ * Bombadil knows it by this name. */
+const chrome = path.join(root, "dist", "test", "ui", "chrome-headless-shell");
 
 /** Bombadil in a browser of its own for so long; what it exits with. */
 function explore(seconds: number): Promise<number> {
@@ -114,7 +117,7 @@ function explore(seconds: number): Promise<number> {
       ...["--output-path", trace, "--output-path-overwrite"],
       ...[server.url, path.join(root, "test", "ui", "editor.properties.ts")],
     ],
-    { env: { ...process.env, CHROME: browser() }, stdio: "inherit" },
+    { env: { ...process.env, CHROME: chrome }, stdio: "inherit" },
   );
   return new Promise((r) => run.on("exit", (c) => r(c ?? 1)));
 }
@@ -126,6 +129,7 @@ async function main(): Promise<number> {
     console.log(`the World Editor on ${world.file}: ${server.url}`); // by hand
     return new Promise(() => {});
   }
+  fs.writeFileSync(chrome, `#!/bin/sh\nexec "${browser()}" --enable-unsafe-swiftshader "$@"\n`, { mode: 0o755 });
   let code = 0;
   for (let left = seconds; left > 0 && !code; left -= ONE_BROWSER) code = await explore(Math.min(left, ONE_BROWSER));
   for (const text of broken) console.error(`BROKEN ${text}`);

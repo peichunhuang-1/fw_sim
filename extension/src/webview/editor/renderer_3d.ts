@@ -1,279 +1,281 @@
-// Pure Canvas 2D software 3D perspective projector (zero WebGL2 dependency).
+// The 3D preview, drawn by three.js: its depth buffer says what hides what, its controls move the eye.
 
-import { corners } from "../../shared/assembly";
+import {
+  AxesHelper,
+  Box3,
+  BoxGeometry,
+  Color,
+  CylinderGeometry,
+  DirectionalLight,
+  EdgesGeometry,
+  GridHelper,
+  Group,
+  HemisphereLight,
+  InstancedMesh,
+  Matrix4,
+  MeshLambertMaterial,
+  PerspectiveCamera,
+  Quaternion,
+  Raycaster,
+  Scene,
+  SphereGeometry,
+  SRGBColorSpace,
+  Vector3,
+  WebGLRenderer,
+} from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 import type { Vec3, WorldObject } from "../../shared/types";
-import { assemblyOf, clamp, deg2rad, type EditorState, getObjBBox, isPartSelected, readCanvasTheme } from "./state";
+import type { SelectionRef } from "../../shared/webview_protocol";
+import type { Label } from "./labels";
+import { drawLabels } from "./renderer_2d";
+import {
+  type CanvasTheme,
+  deg2rad,
+  type EditorState,
+  isPartSelected,
+  partsOf,
+  rad2deg,
+  readCanvasTheme,
+} from "./state";
 
-type Projected = [number, number, number];
+/** What there is to draw, 1 m wide and high about the origin; a cylinder of three's own stands along y. */
+const SHAPES = {
+  box: new BoxGeometry(),
+  cylinder: new CylinderGeometry(0.5, 0.5, 1, 32).rotateX(Math.PI / 2),
+  sphere: new SphereGeometry(0.5, 32, 16),
+};
+type Shape = keyof typeof SHAPES;
+const SHAPE_NAMES = Object.keys(SHAPES) as Shape[];
+const EDGES = {
+  box: new EdgesGeometry(SHAPES.box),
+  cylinder: new EdgesGeometry(SHAPES.cylinder, 30), // degrees: its rims, not each of its 32 sides
+  sphere: new EdgesGeometry(SHAPES.sphere, 30),
+};
+const UNIT = new Box3(new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5));
+const UP = new Vector3(0, 0, 1);
 
-interface Face3d {
-  proj: Projected[];
-  depth: number;
+interface Solid {
+  /** The object or robot whose name is shown, one and the same for all its parts; none for a layout's piece. */
+  of?: SelectionRef;
+  shape: Shape;
   color: readonly number[];
-  shade: number;
-  stroke: string;
+  selected: boolean;
+  /** Brings the shape to its size and place. */
+  matrix: Matrix4;
 }
 
-function project3d(canvas: HTMLCanvasElement, st: EditorState, x: number, y: number, z: number): Projected | null {
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  const { cam3d } = st;
-  const cy = Math.cos(cam3d.yaw);
-  const sy = Math.sin(cam3d.yaw);
-  const cp = Math.cos(cam3d.pitch);
-  const sp = Math.sin(cam3d.pitch);
-  const ex = cam3d.tx + cam3d.dist * cp * cy;
-  const ey = cam3d.ty + cam3d.dist * cp * sy;
-  const ez = cam3d.tz + cam3d.dist * sp;
-
-  let fx = cam3d.tx - ex;
-  let fy = cam3d.ty - ey;
-  let fz = cam3d.tz - ez;
-  const fl = Math.hypot(fx, fy, fz) || 1;
-  fx /= fl;
-  fy /= fl;
-  fz /= fl;
-
-  let rx = fy;
-  let ry = -fx;
-  const rz = 0;
-  const rl = Math.hypot(rx, ry) || 1;
-  rx /= rl;
-  ry /= rl;
-
-  const ux = ry * fz - rz * fy;
-  const uy = rz * fx - rx * fz;
-  const uz = rx * fy - ry * fx;
-
-  const dx = x - ex;
-  const dy = y - ey;
-  const dz = z - ez;
-  const cx = dx * rx + dy * ry + dz * rz;
-  const cy2 = dx * ux + dy * uy + dz * uz;
-  const cz = dx * fx + dy * fy + dz * fz;
-  if (cz <= 0.1) return null;
-  const focal = Math.min(w, h) * 0.95;
-  return [w / 2 + (cx / cz) * focal, h / 2 - (cy2 / cz) * focal, cz];
+/** `p`: where its middle is or, with `base`, the middle of its base. */
+function placed(p: Vec3, q: Quaternion, size: Vec3, base: boolean): Matrix4 {
+  const middle = new Vector3(0, 0, base ? size[2] / 2 : 0).applyQuaternion(q).add(new Vector3(...p));
+  return new Matrix4().compose(middle, q, new Vector3(...size));
 }
+const turned = (yaw: number): Quaternion => new Quaternion().setFromAxisAngle(UP, deg2rad(yaw));
 
-function draw3dLine(
-  ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
-  st: EditorState,
-  a: [number, number, number],
-  b: [number, number, number],
-  color: string,
-  width = 1,
-): void {
-  const pa = project3d(canvas, st, a[0], a[1], a[2]);
-  const pb = project3d(canvas, st, b[0], b[1], b[2]);
-  if (!pa || !pb) return;
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
-  ctx.beginPath();
-  ctx.moveTo(pa[0], pa[1]);
-  ctx.lineTo(pb[0], pb[1]);
-  ctx.stroke();
-}
+const colorOf = (o: WorldObject): readonly number[] => o.color ?? (o.asset ? [0.36, 0.47, 0.72] : [0.25, 0.56, 0.77]);
 
-function buildBoxFaces(
-  canvas: HTMLCanvasElement,
-  st: EditorState,
-  cx: number,
-  cy: number,
-  cz: number,
-  sx: number,
-  sy: number,
-  sz: number,
-  yawDeg: number,
-  baseColor: readonly number[],
-  strokeColor: string,
-): Face3d[] {
-  const r = deg2rad(yawDeg || 0);
-  const c = Math.cos(r);
-  const s = Math.sin(r);
-  const hx = sx / 2;
-  const hy = sy / 2;
-  const hz = sz / 2;
-  const local: [number, number, number][] = [
-    [-hx, -hy, -hz],
-    [hx, -hy, -hz],
-    [hx, hy, -hz],
-    [-hx, hy, -hz],
-    [-hx, -hy, hz],
-    [hx, -hy, hz],
-    [hx, hy, hz],
-    [-hx, hy, hz],
-  ];
-  const pts = local.map(([lx, ly, lz]): Vec3 => [cx + lx * c - ly * s, cy + lx * s + ly * c, cz + lz]);
-  return boxFaces(canvas, st, pts, baseColor, strokeColor);
-}
+const isSelected = ({ selected }: EditorState, of: SelectionRef): boolean =>
+  selected?.kind === of.kind && selected.name === of.name;
 
-/** The faces of a box by its corners: four below, then the four above them. */
-function boxFaces(
-  canvas: HTMLCanvasElement,
-  st: EditorState,
-  pts: Vec3[],
-  baseColor: readonly number[],
-  strokeColor: string,
-): Face3d[] {
-  const quads: Array<{ idx: [number, number, number, number]; shade: number }> = [
-    { idx: [4, 5, 6, 7], shade: 1.0 },
-    { idx: [0, 3, 2, 1], shade: 0.5 },
-    { idx: [0, 1, 5, 4], shade: 0.78 },
-    { idx: [1, 2, 6, 5], shade: 0.88 },
-    { idx: [2, 3, 7, 6], shade: 0.68 },
-    { idx: [3, 0, 4, 7], shade: 0.72 },
-  ];
-  const out: Face3d[] = [];
-  for (const q of quads) {
-    const proj: Projected[] = [];
-    let ok = true;
-    for (const idx of q.idx) {
-      const p = project3d(canvas, st, pts[idx][0], pts[idx][1], pts[idx][2]);
-      if (!p) {
-        ok = false;
-        break;
-      }
-      proj.push(p);
-    }
-    if (!ok) continue;
-    const depth = proj.reduce((acc, p) => acc + p[2], 0) / 4;
-    out.push({ proj, depth, color: baseColor, shade: q.shade, stroke: strokeColor });
-  }
-  return out;
-}
-
-function shadeRgb(rgb: readonly number[], k: number): string {
-  return `rgb(${rgb
-    .slice(0, 3)
-    .map((v) => Math.round(clamp(v * k, 0, 1) * 255))
-    .join(",")})`;
-}
-
-export function draw3d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, st: EditorState): void {
-  const theme = readCanvasTheme();
-  const w = canvas.clientWidth;
-  const h = canvas.clientHeight;
-  ctx.fillStyle = theme.bg3d;
-  ctx.fillRect(0, 0, w, h);
-
-  for (let i = -8; i <= 8; i++) {
-    const col = i === 0 ? theme.gridMajor : theme.gridMinor;
-    draw3dLine(ctx, canvas, st, [i, -8, 0], [i, 8, 0], col, 1);
-    draw3dLine(ctx, canvas, st, [-8, i, 0], [8, i, 0], col, 1);
-  }
-  draw3dLine(ctx, canvas, st, [0, 0, 0.01], [2, 0, 0.01], "#d9534f", 2);
-  draw3dLine(ctx, canvas, st, [0, 0, 0.01], [0, 2, 0.01], "#5cb85c", 2);
-  draw3dLine(ctx, canvas, st, [0, 0, 0.01], [0, 0, 2], "#4ea1ff", 2);
-
+function solidsOf(st: EditorState): Solid[] {
   const snap = st.snapshot;
-  if (!snap) return;
+  if (!snap) return [];
+  const objects = Object.keys(snap.objects).flatMap((name) => {
+    const of: SelectionRef = { kind: "object", name };
+    return partsOf(st, name).map((part): Solid => ({
+      of,
+      shape: part.spec.cylinder ? "cylinder" : part.spec.sphere ? "sphere" : "box",
+      color: colorOf(part.spec),
+      selected: isSelected(st, of) && (!st.selected?.part || isPartSelected(st, part.name)),
+      matrix: placed(part.pose.p, new Quaternion(...part.pose.q), part.size, part.base),
+    }));
+  });
+  const pieces = snap.layoutPieces.map(({ position, yaw, bbox: [x, y, z], base, round, color, ground }): Solid => ({
+    shape: round ? "cylinder" : "box",
+    color: color ?? (ground ? [0.3, 0.32, 0.36] : [0.45, 0.48, 0.55]),
+    selected: false,
+    matrix: placed(position, turned(yaw), [x, y, Math.max(z, 0.01)], base),
+  }));
+  const robots = Object.entries(snap.robots).map(([name, { position, yaw }]): Solid => ({
+    of: { kind: "robot", name },
+    shape: "box",
+    color: [0.94, 0.58, 0.21],
+    selected: isSelected(st, { kind: "robot", name }),
+    matrix: placed([position[0], position[1], position[2] + 0.2], turned(yaw), [0.55, 0.42, 0.35], false),
+  }));
+  return [...objects, ...pieces, ...robots];
+}
 
-  const faces: Face3d[] = [];
-  const labels: Array<{ x: number; y: number; text: string; color: string }> = [];
-  const defaultStroke = "rgba(220,235,255,0.45)";
+/** The edges of some solids, in one piece. */
+function outlines(solids: Solid[], material: LineMaterial): LineSegments2 {
+  const ends = solids.flatMap(({ shape, matrix }) => {
+    const at = EDGES[shape].getAttribute("position").clone().applyMatrix4(matrix);
+    return Array.from(at.array);
+  });
+  return new LineSegments2(new LineSegmentsGeometry().setPositions(ends), material);
+}
 
-  const colorOf = (o: WorldObject): readonly number[] =>
-    Array.isArray(o.color) && o.color.length >= 3 ? o.color : o.asset ? [0.36, 0.47, 0.72] : [0.25, 0.56, 0.77];
-  for (const [name, o] of Object.entries(snap.objects)) {
-    const bb = getObjBBox(st, name);
-    const isSel = st.selected?.kind === "object" && st.selected.name === name;
-    const assembly = assemblyOf(st, name);
-    if (assembly) {
-      let top = o.position[2];
-      for (const part of assembly.parts) {
-        const box = corners(part);
-        const chosen = isSel && (st.selected?.part === undefined || isPartSelected(st, part.name));
-        faces.push(...boxFaces(canvas, st, box, colorOf(part.spec), chosen ? theme.selection : defaultStroke));
-        top = Math.max(top, ...box.map((p) => p[2]));
-      }
-      const lp = project3d(canvas, st, o.position[0], o.position[1], top + 0.15);
-      if (lp) labels.push({ x: lp[0], y: lp[1], text: name, color: isSel ? theme.labelSelected : theme.label });
-      continue;
+export class Preview3d {
+  private readonly renderer: WebGLRenderer;
+  private readonly scene = new Scene();
+  private readonly camera = new PerspectiveCamera();
+  private readonly controls: OrbitControls;
+  private readonly sight = new Raycaster();
+  // faces a little further off than they are: their edges are seen on them
+  private readonly faces = new MeshLambertMaterial({
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1,
+  });
+  private readonly edges = new LineMaterial({ color: 0xdcebff, transparent: true, opacity: 0.45, linewidth: 1 });
+  private readonly selectedEdges = new LineMaterial({ linewidth: 2 });
+  /** What the last show() made of the world. */
+  private world = new Group();
+  private solid: InstancedMesh[] = [];
+  /** `spots`: where a name may stand, on the top of what it names. */
+  private names: { of: SelectionRef; label: Omit<Label, "over">; spots: Vector3[] }[] = [];
+
+  /** Draws on the canvas of `gl`, and the names on `front`, the canvas above it, which has the mouse. */
+  constructor(
+    gl: WebGL2RenderingContext,
+    private readonly front: HTMLCanvasElement,
+    private readonly ctx: CanvasRenderingContext2D,
+  ) {
+    this.renderer = new WebGLRenderer({ canvas: gl.canvas, context: gl });
+    this.camera.up.copy(UP);
+    this.camera.position.set(-7.3, -8.8, 8.6);
+    this.controls = new OrbitControls(this.camera, front);
+    Object.assign(this.controls, {
+      minDistance: 2,
+      maxDistance: 60,
+      maxPolarAngle: Math.PI / 2 - 0.1, // the eye stays above the ground
+      screenSpacePanning: false, // and what it looks at goes along it
+      zoomSpeed: 2.3,
+    } satisfies Partial<OrbitControls>);
+    this.controls.target.set(0, 0, 0.5);
+    this.controls.update();
+    this.controls.saveState();
+    this.controls.addEventListener("change", () => this.render());
+    gl.canvas.addEventListener("webglcontextrestored", () => this.render());
+    const sky = new HemisphereLight(0xffffff, 0x4d4d4d, 0.7 * Math.PI);
+    sky.position.copy(UP);
+    const sun = new DirectionalLight(0xffffff, 0.37 * Math.PI);
+    sun.position.set(5, -3, 8);
+    this.scene.add(sky, sun, this.world);
+  }
+
+  /** The world as it is now. */
+  show(st: EditorState): void {
+    const theme = readCanvasTheme();
+    this.scene.background = new Color(theme.bg3d);
+    this.selectedEdges.color.set(theme.selection);
+    this.clear();
+    const solids = solidsOf(st);
+    this.solid = SHAPE_NAMES.map((shape) => this.meshOf(shape, solids));
+    this.names = this.namesOf(st, solids, theme);
+    const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
+    grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
+    grid.material.depthWrite = false;
+    const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
+    axes.position.z = 0.01;
+    this.world.add(grid, axes, ...this.solid);
+    for (const [selected, material] of [
+      [false, this.edges],
+      [true, this.selectedEdges],
+    ] as const) {
+      const some = solids.filter((s) => s.selected === selected);
+      if (some.length) this.world.add(outlines(some, material));
     }
-    const rgb = colorOf(o);
-    const cz = o.asset || o.file ? o.position[2] + bb[2] / 2 : o.position[2];
-    faces.push(
-      ...buildBoxFaces(
-        canvas,
-        st,
-        o.position[0],
-        o.position[1],
-        cz,
-        bb[0],
-        bb[1],
-        bb[2],
-        o.yaw ?? 0,
-        rgb,
-        isSel ? theme.selection : defaultStroke,
-      ),
-    );
-    const lp = project3d(canvas, st, o.position[0], o.position[1], cz + bb[2] / 2 + 0.15);
-    if (lp) labels.push({ x: lp[0], y: lp[1], text: name, color: isSel ? theme.labelSelected : theme.label });
+    this.controls.enabled = true;
+    this.render();
   }
 
-  for (const pc of snap.layoutPieces) {
-    const rgb: readonly number[] =
-      Array.isArray(pc.color) && pc.color.length >= 3 ? pc.color : pc.ground ? [0.3, 0.32, 0.36] : [0.45, 0.48, 0.55];
-    const height = Math.max(pc.bbox[2], 0.01);
-    const cz = pc.base ? pc.position[2] + height / 2 : pc.position[2];
-    faces.push(
-      ...buildBoxFaces(
-        canvas,
-        st,
-        pc.position[0],
-        pc.position[1],
-        cz,
-        pc.bbox[0],
-        pc.bbox[1],
-        height,
-        pc.yaw || 0,
-        rgb,
-        defaultStroke,
-      ),
-    );
+  /** The plan is shown instead. */
+  hide(): void {
+    this.controls.enabled = false;
   }
 
-  for (const [ns, r] of Object.entries(snap.robots)) {
-    const isSel = st.selected?.kind === "robot" && st.selected.name === ns;
-    faces.push(
-      ...buildBoxFaces(
-        canvas,
-        st,
-        r.position[0],
-        r.position[1],
-        r.position[2] + 0.2,
-        0.55,
-        0.42,
-        0.35,
-        r.yaw,
-        [0.94, 0.58, 0.21],
-        isSel ? theme.selection : defaultStroke,
-      ),
-    );
-    const lp = project3d(canvas, st, r.position[0], r.position[1], r.position[2] + 0.55);
-    if (lp) labels.push({ x: lp[0], y: lp[1], text: ns, color: isSel ? theme.labelSelected : theme.robotLabel });
+  /** Looks at it from where it did at first. */
+  reset(): void {
+    this.controls.reset();
   }
 
-  faces.sort((a, b) => b.depth - a.depth);
-  for (const f of faces) {
-    ctx.fillStyle = shadeRgb(f.color, f.shade);
-    ctx.strokeStyle = f.stroke;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(f.proj[0][0], f.proj[0][1]);
-    for (let i = 1; i < f.proj.length; i++) ctx.lineTo(f.proj[i][0], f.proj[i][1]);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+  private clear(): void {
+    for (const it of this.world.children) {
+      if (it instanceof LineSegments2) it.geometry.dispose();
+      else (it as InstancedMesh | GridHelper | AxesHelper).dispose();
+    }
+    this.world.clear();
   }
 
-  ctx.font = "11px sans-serif";
-  ctx.textAlign = "center";
-  for (const l of labels) {
-    ctx.fillStyle = l.color;
-    ctx.fillText(l.text, l.x, l.y);
+  private meshOf(shape: Shape, solids: Solid[]): InstancedMesh {
+    const some = solids.filter((s) => s.shape === shape);
+    const mesh = new InstancedMesh(SHAPES[shape], this.faces, some.length);
+    const color = new Color();
+    some.forEach(({ matrix, color: [r, g, b] }, i) => {
+      mesh.setMatrixAt(i, matrix);
+      mesh.setColorAt(i, color.setRGB(r, g, b, SRGBColorSpace));
+    });
+    mesh.userData.of = some.map((s) => s.of);
+    return mesh;
   }
-  ctx.textAlign = "left";
+
+  private namesOf(st: EditorState, solids: Solid[], theme: CanvasTheme): typeof this.names {
+    return [...new Set(solids.map((s) => s.of))].flatMap((of) => {
+      if (!of) return [];
+      const own = solids.filter((s) => s.of === of);
+      const around = new Box3();
+      for (const { matrix } of own) around.union(UNIT.clone().applyMatrix4(matrix));
+      const middle = around.getCenter(new Vector3()).setZ(around.max.z);
+      const further = own.flatMap(({ matrix }) =>
+        [-0.35, 0.35].flatMap((x) => [-0.35, 0.35].map((y) => new Vector3(x, y, 0.5).applyMatrix4(matrix))),
+      );
+      const first = isSelected(st, of);
+      const color = first ? theme.labelSelected : of.kind === "robot" ? theme.robotLabel : theme.label;
+      return [{ of, label: { text: of.name, color, font: "11px sans-serif", first }, spots: [middle, ...further] }];
+    });
+  }
+
+  /** Whether something else is between the eye and a point of `of`. */
+  private hidden(point: Vector3, of: SelectionRef): boolean {
+    const { ray } = this.sight;
+    ray.origin.copy(this.camera.position);
+    ray.direction.subVectors(point, ray.origin).normalize();
+    this.sight.far = ray.origin.distanceTo(point) - 0.02;
+    return this.sight
+      .intersectObjects(this.solid, false)
+      .some(({ object, instanceId }) => object.userData.of[instanceId ?? -1] !== of);
+  }
+
+  private render(): void {
+    if (!this.controls.enabled) return;
+    const { renderer, camera, controls, front, ctx } = this;
+    const [w, h, dpr] = [front.clientWidth, front.clientHeight, window.devicePixelRatio || 1];
+    const now = renderer.domElement;
+    if (now.width !== Math.floor(w * dpr) || now.height !== Math.floor(h * dpr)) {
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(w, h, false);
+    }
+    camera.aspect = w / h;
+    camera.fov = 2 * rad2deg(Math.atan(h / (1.9 * Math.min(w, h))));
+    // as far off as the scene allows: the depth buffer tells the more finely what lies on what
+    camera.near = controls.getDistance() / 50;
+    camera.far = 1000;
+    camera.updateProjectionMatrix();
+    renderer.render(this.scene, camera);
+    ctx.clearRect(0, 0, w, h);
+    const labels = this.names.flatMap(({ of, label, spots }): Label[] => {
+      const inView = spots.filter((p) => {
+        const { x, y, z } = p.clone().project(camera);
+        return Math.abs(x) < 1 && Math.abs(y) < 1 && Math.abs(z) < 1;
+      });
+      const at = inView.find((p) => !this.hidden(p, of)) ?? (label.first ? inView[0] : undefined);
+      if (!at) return [];
+      const { x, y } = at.clone().project(camera);
+      return [{ ...label, over: [[((x + 1) * w) / 2, ((1 - y) * h) / 2]] }];
+    });
+    drawLabels(ctx, labels, readCanvasTheme().bg3d, 1); // what is higher up is another thing, further off
+  }
 }

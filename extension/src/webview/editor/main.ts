@@ -6,7 +6,7 @@ import { byId } from "../dom";
 import { type InspectorDeps, renderInspector, renderPalette } from "./inspector";
 import { bindEditorInteractions } from "./interactions";
 import { draw2d } from "./renderer_2d";
-import { draw3d } from "./renderer_3d";
+import { Preview3d } from "./renderer_3d";
 import { createEditorState, entryOf, setJointStart } from "./state";
 
 const vscode = acquireVsCodeApi();
@@ -16,6 +16,8 @@ const canvas = byId<HTMLCanvasElement>("canvas");
 const ctx = canvas.getContext("2d");
 if (!ctx) throw new Error("2D canvas context unavailable");
 
+const solidCanvas = byId<HTMLCanvasElement>("solid");
+const noWebgl = byId<HTMLElement>("noWebgl");
 const wrap = byId<HTMLElement>("canvasWrap");
 const inspectorEl = byId<HTMLElement>("inspector");
 const assetListEl = byId<HTMLElement>("assetList");
@@ -46,10 +48,27 @@ const inspectorDeps: InspectorDeps = {
   post,
 };
 
+/** Made when it is first looked at; null: this VS Code has no WebGL (hardware acceleration is off, say). */
+let preview: Preview3d | null | undefined;
+
+function openPreview(): Preview3d | null {
+  const gl = solidCanvas.getContext("webgl2", { antialias: true });
+  return gl && ctx ? new Preview3d(gl, canvas, ctx) : null;
+}
+
 function draw(): void {
   if (!ctx) return;
-  if (st.mode === "3d") draw3d(ctx, canvas, st);
-  else draw2d(ctx, canvas, st);
+  const solid = st.mode === "3d";
+  if (solid && preview === undefined) preview = openPreview();
+  solidCanvas.hidden = !solid || !preview;
+  noWebgl.hidden = !solid || !!preview;
+  hudCursor.hidden = solid; // a place in the plan
+  hudHint.hidden = !noWebgl.hidden;
+  if (!solid) {
+    preview?.hide();
+    draw2d(ctx, canvas, st);
+  } else if (preview) preview.show(st);
+  else ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
 }
 
 function updateToolbar(): void {
@@ -90,6 +109,7 @@ bindEditorInteractions(st, {
   assetSearchEl,
   gridStep,
   draw,
+  resetPreview: () => preview?.reset(),
   renderPalette: () => renderPalette(st, inspectorDeps),
   renderInspector: () => renderInspector(st, inspectorDeps),
   post,

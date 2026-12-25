@@ -49,11 +49,12 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     --canvas-hud-fg: #2c3645;
     --canvas-hud-border: rgba(28, 36, 48, 0.12);
   }
-  .app { display: grid; grid-template-rows: 40px 1fr; height: 100vh; }
+  .app { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); height: 100vh; }
   .toolbar {
-    display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 40px; padding: 4px 12px;
     background: var(--panel); border-bottom: 1px solid var(--border);
   }
+  .toolbar > * { flex: none; white-space: nowrap; } /* beside open side bars it takes another line; nothing is squeezed */
   .seg {
     display: inline-flex; height: 28px;
     border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden;
@@ -67,8 +68,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .seg button:hover:not(.active) { background: var(--btn-hover); }
   .seg button.active { background: var(--primary); color: var(--primary-fg); }
   .sep { width: 1px; height: 20px; background: var(--hairline); margin: 0 4px; }
-  .spacer { flex: 1; }
-  .toolbar-label { font-size: 12px; color: var(--muted); }
+  .toolbar-label { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
   .rt-status {
     display: inline-flex; align-items: center; gap: 8px;
     height: 28px; padding: 0 12px;
@@ -76,12 +76,16 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     background: var(--surface); color: var(--muted);
     font-family: var(--font-mono); font-size: 11px;
   }
+  .rt { display: flex; gap: 8px; margin-left: auto; }
   .rt-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
   .rt-status.running { color: var(--fg); border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); }
   .rt-status.running .rt-dot { background: var(--ok); }
   .rt-status.paused { color: var(--fg); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
   .rt-status.paused .rt-dot { background: var(--warn); }
-  .workspace { display: grid; grid-template-columns: 240px 1fr 264px; min-height: 0; height: 100%; }
+  .workspace {
+    display: grid; grid-template: minmax(0, 1fr) / 240px minmax(200px, 1fr) 264px;
+    overflow-x: auto; /* narrower than that, it scrolls */
+  }
   .pane {
     background: var(--panel); overflow-y: auto; padding: 12px;
     display: flex; flex-direction: column; gap: 12px;
@@ -121,20 +125,19 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   }
   .canvas-wrap { position: relative; overflow: hidden; background: var(--canvas-bg); }
   canvas { display: block; width: 100%; height: 100%; }
+  #canvas { position: relative; } /* above #solid, whose names it has */
+  #solid { position: absolute; inset: 0; }
+  #noWebgl { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; }
+  [hidden] { display: none !important; }
   .hud {
-    position: absolute; left: 12px; bottom: 12px; display: flex; gap: 8px;
+    position: absolute; inset: auto 12px 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
     pointer-events: none; font-size: 11px; color: var(--canvas-hud-fg);
   }
   .hud span {
     background: var(--canvas-hud-bg); padding: 4px 8px;
     border-radius: var(--r-sm); border: 1px solid var(--canvas-hud-border);
   }
-  .hint {
-    position: absolute; right: 12px; bottom: 12px; font-size: 11px; color: var(--canvas-hud-fg);
-    background: var(--canvas-hud-bg); padding: 4px 8px;
-    border-radius: var(--r-sm); border: 1px solid var(--canvas-hud-border);
-    pointer-events: none;
-  }
+  .hud .hint { margin-left: auto; }
   .summary-card {
     padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-lg);
     background: var(--surface); display: flex; flex-direction: column; gap: 4px;
@@ -173,23 +176,25 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       <button id="mode3d">3D Preview</button>
     </div>
     <div class="sep"></div>
-    <label class="toolbar-label" for="gridSnap">Grid</label>
-    <select id="gridSnap" class="num">
-      <option value="0">Off</option>
-      <option value="0.1">0.1 m</option>
-      <option value="0.25" selected>0.25 m</option>
-      <option value="0.5">0.5 m</option>
-      <option value="1">1.0 m</option>
-    </select>
+    <label class="toolbar-label" for="gridSnap">Grid
+      <select id="gridSnap" class="num">
+        <option value="0">Off</option>
+        <option value="0.1">0.1 m</option>
+        <option value="0.25" selected>0.25 m</option>
+        <option value="0.5">0.5 m</option>
+        <option value="1">1.0 m</option>
+      </select>
+    </label>
     <div class="sep"></div>
     <button id="btnUndo" class="btn" disabled title="Undo (Ctrl/Cmd+Z)">Undo</button>
     <button id="btnRedo" class="btn" disabled title="Redo (Ctrl/Cmd+Shift+Z)">Redo</button>
     <button id="btnDup" class="btn" disabled title="Duplicate selected object (D)">Duplicate</button>
     <button id="btnDel" class="btn danger" disabled title="Delete selected (Del)">Delete</button>
     <button id="btnResetView" class="btn" title="Reset camera">Reset view</button>
-    <div class="spacer"></div>
-    <span id="rtPill" class="rt-status stopped"><span class="rt-dot" aria-hidden="true"></span><span id="rtLabel">stopped</span></span>
-    <button id="btnPauseToggle" class="btn" style="display:none">Pause</button>
+    <div class="rt">
+      <span id="rtPill" class="rt-status stopped"><span class="rt-dot" aria-hidden="true"></span><span id="rtLabel">stopped</span></span>
+      <button id="btnPauseToggle" class="btn" style="display:none">Pause</button>
+    </div>
   </div>
 
   <div class="workspace">
@@ -213,12 +218,14 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     </div>
 
     <div class="canvas-wrap" id="canvasWrap">
+      <canvas id="solid" hidden></canvas>
       <canvas id="canvas"></canvas>
+      <div id="noWebgl" class="empty-note" hidden>3D Preview needs WebGL 2, which is not available here: VS Code's hardware acceleration may be off. The 2D view does without.</div>
       <div class="hud">
         <span id="hudCursor" class="num">x 0.00  y 0.00</span>
         <span id="hudCounts" class="num">0 objects · 0 robots</span>
+        <span id="hudHint" class="hint">Drag to move · Handle to rotate · Scroll to zoom · Drag empty to pan</span>
       </div>
-      <div class="hint" id="hudHint">Drag to move · Handle to rotate · Scroll to zoom · Drag empty to pan</div>
     </div>
 
     <div class="pane right" id="inspector"></div>

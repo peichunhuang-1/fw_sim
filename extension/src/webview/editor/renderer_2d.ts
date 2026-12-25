@@ -1,7 +1,9 @@
-// 2D Top-Down orthographic CAD canvas renderer for the World Editor webview.
+// 2D Top-Down orthographic CAD canvas renderer for the World Editor webview. Without WebGL, which a VS Code without
+// hardware acceleration does not have: the world is edited here, so this must work everywhere.
 
 import { type Assembly, outline } from "../../shared/assembly";
 import type { WorldObject } from "../../shared/types";
+import { type Label, placeLabels, type Point } from "./labels";
 import {
   assemblyOf,
   type CanvasTheme,
@@ -52,6 +54,41 @@ function drawAssembly(
     ctx.fillStyle = theme.selection;
     ctx.fill();
   }
+}
+
+type Span = [from: number, to: number];
+const around = (length: number): Span => [-length / 2, length / 2];
+
+/** The corners of a rectangle turned about the point (sx, sy) of the canvas; `x`, `y`: how far it goes from there, in px. */
+function turned([sx, sy]: Point, yaw: number, x: Span, y: Span): Point[] {
+  const [c, s] = [Math.cos(deg2rad(yaw)), Math.sin(deg2rad(yaw))];
+  const at = (x: number, y: number): Point => [sx + x * c - y * s, sy - x * s - y * c];
+  return [at(x[0], y[0]), at(x[1], y[0]), at(x[1], y[1]), at(x[0], y[1])];
+}
+
+/** `halo`: the colour around the letters, by which they are read on a white wall; `lines`: placeLabels has it. */
+export function drawLabels(ctx: CanvasRenderingContext2D, labels: Label[], halo: string, lines: number): void {
+  const widthOf = ({ text, font }: Label): number => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+  const write = (text: string, x: number, y: number, color: string): void => {
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  };
+  ctx.save();
+  ctx.strokeStyle = halo;
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
+  for (const { label, x, y } of placeLabels(labels, widthOf, ctx.canvas.clientWidth, lines)) {
+    const half = widthOf(label) / 2;
+    write(label.text, x - half, y, label.color);
+    if (!label.warn) continue;
+    ctx.font = "bold 12px sans-serif";
+    write("!", x + half + 3, y, label.warn);
+  }
+  ctx.restore();
 }
 
 export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, st: EditorState): void {
@@ -108,6 +145,8 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
   const snap = st.snapshot;
   if (!snap) return;
 
+  const labels: Label[] = []; // drawn last: nothing covers them
+
   // Layout pieces (roads, rows, rooms): drawn, not picked; ground pieces under the rest
   const pieces = snap.layoutPieces.slice().sort((a, b) => (b.ground ? 1 : 0) - (a.ground ? 1 : 0));
   const labelled = new Set<string>();
@@ -131,9 +170,12 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     ctx.restore();
     if (!labelled.has(pc.layout)) {
       labelled.add(pc.layout);
-      ctx.fillStyle = theme.axisText;
-      ctx.font = "italic 10px sans-serif";
-      ctx.fillText(`layout.${pc.layout}`, sx + 4, sy - 4);
+      labels.push({
+        text: `layout.${pc.layout}`,
+        color: theme.axisText,
+        font: "italic 10px sans-serif",
+        over: turned([sx, sy], pc.round ? 0 : pc.yaw, around(pw), around(ph)),
+      });
     }
   }
 
@@ -173,10 +215,11 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     ctx.lineWidth = isSel || isExtra ? 2.5 : bad ? 2 : 1.2;
     ctx.strokeStyle = isSel ? theme.selection : isExtra ? theme.selectionSoft : (bad ?? theme.stroke);
     if (o.plane || assembly) ctx.setLineDash([4, 3]);
+    let [x, y] = [around(pw), around(ph)];
     if (assembly) {
-      const { x, y } = footprint(o, assembly);
-      const [left, right, bottom, top] = [...x, ...y].map((m) => m * st.cam2d.ppm);
-      ctx.strokeRect(left - 3, -top - 3, right - left + 6, top - bottom + 6);
+      const { x: along, y: across } = footprint(o, assembly);
+      [x, y] = [along, across].map(([from, to]): Span => [from * st.cam2d.ppm - 3, to * st.cam2d.ppm + 3]);
+      ctx.strokeRect(x[0], -y[1], x[1] - x[0], y[1] - y[0]);
     } else if (o.cylinder || o.sphere) {
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(4, pw / 2), 0, Math.PI * 2);
@@ -205,17 +248,14 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     }
     ctx.restore();
 
-    if (bad) {
-      ctx.fillStyle = bad;
-      ctx.font = "bold 12px sans-serif";
-      ctx.fillText("!", sx + Math.max(pw, ph) / 2 + 2, sy - Math.max(pw, ph) / 2);
-    }
-
-    ctx.fillStyle = isSel ? theme.labelSelected : theme.label;
-    ctx.font = "11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(name, sx, sy - Math.max(ph, pw) / 2 - 5);
-    ctx.textAlign = "left";
+    labels.push({
+      text: name,
+      color: isSel ? theme.labelSelected : theme.label,
+      font: "11px sans-serif",
+      over: turned([sx, sy], !assembly && (o.cylinder || o.sphere) ? 0 : (o.yaw ?? 0), x, y),
+      first: isSel || isExtra,
+      ...(bad ? { warn: bad } : {}),
+    });
 
     if (isSel) {
       const [hx, hy] = handlePos2d(canvas, st.cam2d, o.position, o.yaw ?? 0, reach);
@@ -257,11 +297,13 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     ctx.fill();
     ctx.restore();
 
-    ctx.fillStyle = isSel ? theme.labelSelected : theme.robotLabel;
-    ctx.font = "bold 11px sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`${ns} (${r.robot})`, sx, sy - rad - 6);
-    ctx.textAlign = "left";
+    labels.push({
+      text: `${ns} (${r.robot})`,
+      color: isSel ? theme.labelSelected : theme.robotLabel,
+      font: "bold 11px sans-serif",
+      over: turned([sx, sy], 0, around(2 * rad), around(2 * rad)),
+      first: isSel,
+    });
 
     if (isSel) {
       const [hx, hy] = handlePos2d(canvas, st.cam2d, r.position, r.yaw, 0.35);
@@ -277,4 +319,6 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
       ctx.fill();
     }
   }
+
+  drawLabels(ctx, labels, theme.bg2d, 3);
 }

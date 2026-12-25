@@ -20,6 +20,7 @@ for (const [name, entry] of Object.entries(webviewEntries)) {
     format: "iife",
     target: "es2022",
     entryPoints: [entry],
+    minifyWhitespace: true, // three.js is large, and the page goes to the user's computer whole; names stay to be read
     write: false,
     metafile: true,
   });

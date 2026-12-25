@@ -50,7 +50,7 @@ export const WEBVIEW_BASE_CSS = `
   }
   *, *::before, *::after { box-sizing: border-box; }
   html, body {
-    margin: 0;
+    margin: 0; padding: 0; /* VS Code's own styles give the body 20px on each side */
     background: var(--bg);
     color: var(--fg);
     font: 12px/1.45 var(--font-ui);
