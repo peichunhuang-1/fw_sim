@@ -60,6 +60,7 @@ test("runArgs: host network, GPU, world mounted read-only, the server after the 
   assert.equal(a[a.indexOf("--cpu-threads", img) + 1], "4");
   assert.ok(!a.includes("--sensor-qos")); // every data topic is reliable (sim-protocol.md): no setting
   assert.equal(envOf(a).OMNICLIENT_HUB_MODE, "disabled"); // no Omniverse Hub: no assets come from it
+  assert.equal(envOf(a).__GL_4718a5, "0"); // the driver's record of every submit, which only grows
   assert.ok(!a.includes("--mode")); // it runs in the mode of the fw launch that connects (sim-protocol.md, hello)
   for (const gone of ["--name", "--dt", "--geo-origin"]) assert.ok(!a.slice(img).includes(gone), gone); // the world's: world.yaml
   assert.ok(!a.includes("--paused"));

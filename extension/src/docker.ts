@@ -151,6 +151,9 @@ export function runArgs(
     // no Omniverse Hub (a local cache for omniverse:// assets, which the world never loads): without it omni.client
     // tries to launch one at every start and logs ~40 warnings in the first 11 s
     OMNICLIENT_HUB_MODE: "disabled",
+    // NVIDIA's driver (seen in 610-620) keeps a record of every submit to the GPU, for its own statistics, and never
+    // drops one: ~1.5 MiB/min with a view open. 0: none are kept (forums.developer.nvidia.com/t/371770)
+    __GL_4718a5: "0",
     ...rosEnv(c, hostEnv),
   };
   return buildContainerArgs(c, worldDir, {

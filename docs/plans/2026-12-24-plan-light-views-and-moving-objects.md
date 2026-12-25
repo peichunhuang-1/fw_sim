@@ -77,7 +77,8 @@
 - [ ] World Editor 右側的標籤沒有和輸入框相連（點標籤不會選到，螢幕閱讀器讀不出來）。
 - [ ] log 裡的 `MaxListenersExceededWarning`，無害。
 
-- [ ] Isaac 出圖時漏記憶體，等 Isaac 修（見下）。升級 Isaac 時再量一次。
+- [x] NVIDIA 驅動每次提交工作就漏一點記憶體：用 `__GL_4718a5=0` 關掉（見下）。
+- [ ] Isaac 的物理每步漏 48 bytes（見下）。`omni.physx` 的 `update_simulation` 不漏，單步也快約 7 倍；換用前要確認感測器、接觸、Fabric 與延遲都不變。升級 Isaac 時再量一次。
 - [ ] 本機每分鐘有上千條短連線時，開視角偶爾回答 `no free port`：系統把視角的 port 配給了那些連線，要等 60 秒。extension 只用一條連線，不會自己造成；改用 32768 以下的 port 就能避開。
 
 沒測過：macOS、Remote-SSH。
@@ -87,8 +88,10 @@
 Isaac、MuJoCo、Mock 各一個世界跑 180 分鐘，輪流穩定行駛（訂閱所有感測器、開著視角）和隨機編輯。沒有崩潰，約 13.9 萬個指令，只有上面的 `no free port` 兩次。
 
 - **MuJoCo、Mock**：穩定行駛時每分鐘不到 0.1 MiB；隨機編輯時上下浮動，沒有持續上升。
-- **Isaac**：每分鐘約 4 MiB。關掉視角剩 0.1 MiB。視角開著時，不移動相機、不取圖、不串流都還是漏約 2.2 MiB。
-- **來源**：只有一個方塊和一台相機、不含 fw sim 程式的 Isaac Sim 6.1.0，每次 `RenderingManager.render()` 也多約 0.45 KiB。`malloc_trim` 後的底線照樣上升，所以不是記憶體碎片。
+- **Isaac**：每分鐘約 4 MiB，來源有兩個（2026-12-25 逐筆記錄 `malloc` 查出）：
+  - **NVIDIA 驅動 620.73.04**：`vkQueueSubmit` 每次多記一筆 GPU 忙碌時間，從不清掉。不含 Isaac 的 Vulkan 程式也能重現，每次提交約 20 bytes；純 Isaac 每張圖約 0.4 KiB。設 `__GL_4718a5=0` 後為 0。這個變數沒有官方文件，出自[論壇 371770](https://forums.developer.nvidia.com/t/371770)。
+  - **`omni.physx` 110.3.2**：`simulate()` 每步多留 48 bytes，每秒 500 步就是每分鐘 1.4 MiB。`flush_changes()`、停止再播放都不會清掉。
+  - 有視角的世界跑 14 分鐘：關掉統計前每分鐘 3.7 MiB，之後 2.4 MiB。
 
 ## 6. 發行
 
