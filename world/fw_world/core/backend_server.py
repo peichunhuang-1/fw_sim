@@ -50,7 +50,7 @@ class BackendServer(WorldServer):
 
     def _sample(self, due: list[PerceptionSensor], t_ns: int) -> None:
         """What the cameras, depths and lidars `due` see: published, and shown in the views open on them."""
-        stamp = ros_msgs.make_stamp(t_ns)
+        stamp = ros_msgs.make_stamp(t_ns) if self.ros.robots else None  # a class of ROS 2's
         for sample in self.sampler.sample(due, t_ns):
             t0 = time.perf_counter()
             if self.ros.robots and sample.frame is None:
