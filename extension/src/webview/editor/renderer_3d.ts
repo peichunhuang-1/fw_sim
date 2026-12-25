@@ -1,6 +1,8 @@
 // Pure Canvas 2D software 3D perspective projector (zero WebGL2 dependency).
 
-import { clamp, deg2rad, type EditorState, getObjBBox, readCanvasTheme } from "./state";
+import { corners } from "../../shared/assembly";
+import type { Vec3, WorldObject } from "../../shared/types";
+import { assemblyOf, clamp, deg2rad, type EditorState, getObjBBox, isPartSelected, readCanvasTheme } from "./state";
 
 type Projected = [number, number, number];
 
@@ -103,7 +105,18 @@ function buildBoxFaces(
     [hx, hy, hz],
     [-hx, hy, hz],
   ];
-  const pts = local.map(([lx, ly, lz]) => [cx + lx * c - ly * s, cy + lx * s + ly * c, cz + lz] as const);
+  const pts = local.map(([lx, ly, lz]): Vec3 => [cx + lx * c - ly * s, cy + lx * s + ly * c, cz + lz]);
+  return boxFaces(canvas, st, pts, baseColor, strokeColor);
+}
+
+/** The faces of a box by its corners: four below, then the four above them. */
+function boxFaces(
+  canvas: HTMLCanvasElement,
+  st: EditorState,
+  pts: Vec3[],
+  baseColor: readonly number[],
+  strokeColor: string,
+): Face3d[] {
   const quads: Array<{ idx: [number, number, number, number]; shade: number }> = [
     { idx: [4, 5, 6, 7], shade: 1.0 },
     { idx: [0, 3, 2, 1], shade: 0.5 },
@@ -161,18 +174,26 @@ export function draw3d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
   const labels: Array<{ x: number; y: number; text: string; color: string }> = [];
   const defaultStroke = "rgba(220,235,255,0.45)";
 
+  const colorOf = (o: WorldObject): readonly number[] =>
+    Array.isArray(o.color) && o.color.length >= 3 ? o.color : o.asset ? [0.36, 0.47, 0.72] : [0.25, 0.56, 0.77];
   for (const [name, o] of Object.entries(snap.objects)) {
     const bb = getObjBBox(st, name);
     const isSel = st.selected?.kind === "object" && st.selected.name === name;
-    const rgb: readonly number[] =
-      Array.isArray(o.color) && o.color.length >= 3
-        ? o.color
-        : o.asset
-          ? [0.36, 0.47, 0.72]
-          : o.group
-            ? [0.25, 0.56, 0.55]
-            : [0.25, 0.56, 0.77];
-    const cz = o.asset || o.file || o.group ? o.position[2] + bb[2] / 2 : o.position[2];
+    const assembly = assemblyOf(st, name);
+    if (assembly) {
+      let top = o.position[2];
+      for (const part of assembly.parts) {
+        const box = corners(part);
+        const chosen = isSel && (st.selected?.part === undefined || isPartSelected(st, part.name));
+        faces.push(...boxFaces(canvas, st, box, colorOf(part.spec), chosen ? theme.selection : defaultStroke));
+        top = Math.max(top, ...box.map((p) => p[2]));
+      }
+      const lp = project3d(canvas, st, o.position[0], o.position[1], top + 0.15);
+      if (lp) labels.push({ x: lp[0], y: lp[1], text: name, color: isSel ? theme.labelSelected : theme.label });
+      continue;
+    }
+    const rgb = colorOf(o);
+    const cz = o.asset || o.file ? o.position[2] + bb[2] / 2 : o.position[2];
     faces.push(
       ...buildBoxFaces(
         canvas,

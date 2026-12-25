@@ -121,6 +121,7 @@ test("every input of the inspector has a name, and a click on it goes there", as
     await expect(page.getByLabel("Position Y (m)")).toHaveValue(String(y));
   }
   await page.locator("#primPalette .palette-item").filter({ hasText: "Cylinder" }).click();
+  await expect(inspector(page)).toContainText("Object · cylinder");
   expect(await nameless()).toEqual([]);
   await expect(page.getByLabel("Height (m)")).toHaveValue(/./);
 });
@@ -190,6 +191,130 @@ test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, sho
   await page.locator("#btnApply").click();
   await expect.poll(() => hinged.now.objects.a.box).toEqual([1, 0.4, 1]);
   expect(hinged.yaml).toContain(`a: { box: [1, 0.4, 1], position: [-2, 0, 0.5], mass: 8, joint: ${joint} }`);
+});
+
+const DOOR = `${TWO_BOXES.replace("robots:", "  door: # to the yard\n    position: [0, 2, 0]\n    group:\n      frame: { box: [0.1, 0.1, 2], position: [-0.05, 0, 1] }\n      leaf:\n        box: [1, 0.04, 2]\n        position: [0.5, 0, 1]\n        joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110] } # opens to the yard\n      flap: { box: [0.2, 0.2, 0.1], position: [-0.5, 0, 0.1], joint: { type: slide, axis: [0, 1, 0], start: 0.1 } }\nrobots:")}`;
+
+/** The slider of a joint, set to a value and let go, or only moved there. */
+const slide = (page: Page, name: string, value: number, letGo = true) =>
+  page.getByRole("slider", { name }).evaluate(
+    (el: HTMLInputElement, [v, done]) => {
+      el.value = String(v);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      if (done) el.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+    [value, letGo] as const,
+  );
+
+test.describe("a door", () => {
+  let doors: TestWorld;
+  let host: PageServer;
+  test.beforeEach(async ({ page, makeWorld, show }) => {
+    doors = makeWorld(DOOR);
+    const other = doors.editor();
+    host = await show(new PageServer(() => other.open()));
+    await expect(page.locator("#hudCounts")).toHaveText("3 objects · 1 robot");
+  });
+  const start = (name: string) => doors.now.objects.door.group?.[name].joint?.start;
+
+  test("its parts are chosen by a second click or from the list, and the whole is dragged", async ({ page }) => {
+    const pressed = page.locator('[aria-pressed="true"]');
+    await select(page, 0.7, 2);
+    await expect(inspector(page)).toContainText("Object · door");
+    await expect(pressed).toHaveCount(0);
+    await select(page, 0.7, 2);
+    await expect(pressed).toHaveText("leafhinge");
+    await expect(page.locator("#btnDel")).toBeDisabled(); // it would take the whole door
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("d");
+    await page.getByRole("button", { name: "frame" }).click();
+    await expect(pressed).toHaveText("frame");
+    await page.getByRole("button", { name: "frame" }).click(); // the whole again
+    await expect(pressed).toHaveCount(0);
+    await expect(page.locator("#btnDel")).toBeEnabled();
+    await page.locator("#gridSnap").selectOption({ label: "0.5 m" });
+    await drag(page, await at(page, 0.7, 2), await at(page, 1.7, 3));
+    await expect.poll(() => doors.now.objects.door.position).toEqual([1, 3, 0]);
+    await expect(pressed).toHaveCount(0);
+    expect(Object.keys(doors.now.objects)).toEqual(["a", "b", "door"]);
+  });
+
+  test("its joints are set with a slider or a number, seen at once, and undone in one step", async ({ page }) => {
+    const picture = async () => (await page.locator("#canvas").screenshot()).toString("base64");
+    await select(page, 0.7, 2);
+    const shut = await picture();
+    const slider = page.getByRole("slider", { name: "leaf starts at (°)" });
+    const number = page.getByRole("spinbutton", { name: "leaf starts at (°)" });
+    await expect(slider).toHaveAttribute("max", "110");
+    await slide(page, "leaf starts at", 30.3, false);
+    await slide(page, "leaf starts at", 60.4, false);
+    await expect(number).toHaveValue("60");
+    expect(await picture()).not.toBe(shut);
+    expect(doors.yaml).toBe(DOOR); // not before it is let go
+    await slide(page, "leaf starts at", 90.2);
+    await expect.poll(() => start("leaf")).toBe(90);
+    expect(doors.yaml).toContain(
+      "joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110], start: 90 } # opens to the yard",
+    );
+    await caughtUp(page, host);
+    await select(page, 0, 2.8); // on the leaf where it is now: along y
+    await expect(page.locator('[aria-pressed="true"]')).toHaveText("leafhinge");
+    await number.fill("200");
+    await number.press("Tab");
+    await expect(number).toHaveValue("200"); // out of its range: refused where it is typed
+    expect(start("leaf")).toBe(90);
+    await number.fill("12.5");
+    await number.press("Tab");
+    await expect.poll(() => start("leaf")).toBe(12.5);
+    await caughtUp(page, host);
+    await page.getByRole("spinbutton", { name: "flap starts at (m)" }).fill("-0.25");
+    await page.keyboard.press("Tab");
+    await expect.poll(() => start("flap")).toBe(-0.25);
+    for (const before of [0.1, 0.1, 0.1]) {
+      await page.locator("#btnUndo").click();
+      await expect.poll(() => start("flap")).toBe(before);
+      await caughtUp(page, host);
+    }
+    await expect(page.locator("#btnUndo")).toBeDisabled();
+    expect(doors.yaml).toBe(DOOR);
+    await page.getByRole("button", { name: "leaf" }).click(); // the whole is selected, as in the first picture
+    await page.mouse.move(...(await at(page, 0.7, 2))); // which has the pointer's place too
+    expect(await picture()).toBe(shut);
+  });
+
+  test("in 3D it is drawn part by part", async ({ page }) => {
+    await page.locator("#mode3d").click();
+    const picture = async () => (await page.locator("#canvas").screenshot()).toString("base64");
+    const shut = await picture();
+    await page.locator("#mode2d").click();
+    await select(page, 0.7, 2);
+    await slide(page, "leaf starts at", 90);
+    await expect.poll(() => start("leaf")).toBe(90);
+    await page.locator("#canvas").click({ position: { x: 5, y: 5 } });
+    await page.locator("#mode3d").click();
+    expect(await picture()).not.toBe(shut);
+  });
+
+  test("a paused world follows the slider", async ({ page }, info) => {
+    test.skip(mockProblem !== undefined, mockProblem);
+    await doors.start(freePort(info.parallelIndex));
+    await expect(page.locator("#rtLabel")).toHaveText("mock · paused");
+    const inWorld = async (): Promise<number | undefined> => {
+      const reply: unknown = await doors.ctl.request("object_joints");
+      return (reply as { joints: Record<string, { position: number }> }).joints["door/leaf"]?.position;
+    };
+    await select(page, 0.7, 2);
+    await slide(page, "leaf starts at", 45, false);
+    await expect.poll(inWorld).toBeCloseTo(45, 3);
+    expect(doors.yaml).toBe(DOOR);
+    await slide(page, "leaf starts at", 70);
+    await expect.poll(() => start("leaf")).toBe(70);
+    await caughtUp(page, host);
+    await doors.ctl.request("reset");
+    await expect.poll(inWorld).toBeCloseTo(70, 3);
+    await page.locator("#btnUndo").click();
+    await expect.poll(inWorld).toBeCloseTo(0, 3);
+  });
 });
 
 test("a long list of assets scrolls and leaves the search above it its height", async ({ page, makeWorld, show }) => {

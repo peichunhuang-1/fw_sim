@@ -6,6 +6,7 @@ import * as fs from "node:fs";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
 import { type Robots } from "../robots";
+import { jointEnds, objectAt } from "../shared/assembly";
 import { errorMessage, roundNum } from "../shared/format";
 import { type Vec3, type World, type WorldObject } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
@@ -269,6 +270,23 @@ export class WorldEditor {
             obj.position = [roundNum(m.position[0]), roundNum(m.position[1]), roundNum(m.position[2])];
             if (m.yaw !== 0 || obj.yaw !== undefined) obj.yaw = roundNum(m.yaw);
             return { poseOnly: { name: m.name, position: obj.position, yaw: obj.yaw ?? 0 } };
+          });
+          return;
+        case "previewJoint":
+          if (this.ctl.running && this.ctl.state.status?.paused) {
+            void this.ctl
+              .request("set_object_joint", { name: m.joint, position: m.position }, 2000)
+              .catch(() => undefined);
+          }
+          return;
+        case "commitJoint":
+          await this.editObject(`move ${m.joint}`, m.name, (_obj, scene) => {
+            const joint = objectAt(scene.objects, m.joint)?.joint;
+            if (joint) {
+              const [low, high] = jointEnds(joint);
+              joint.start = Math.min(Math.max(low, roundNum(m.position)), high); // rounded, but not past its range
+            }
+            return {};
           });
           return;
         case "updateObject":

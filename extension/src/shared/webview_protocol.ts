@@ -8,7 +8,8 @@ import type { BackendCapabilities, Vec3, WorldObject, WorldRobot } from "./types
 
 export type PrimitivePaletteKind = "box" | "cylinder" | "sphere" | "plane";
 export type ArrangeOp = "alignX" | "alignY" | "distributeX" | "distributeY";
-export type SelectionRef = { kind: "object" | "robot"; name: string };
+/** `part`: what of a group is selected ("door/leaf"); `name` is then the whole object's. */
+export type SelectionRef = { kind: "object" | "robot"; name: string; part?: string };
 /** The commands the editor page has buttons for: the only ones it can run. */
 export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile"] as const;
 
@@ -76,6 +77,9 @@ export type EditorToHostMessage =
   | { type: "updateObject"; name: string; object: WorldObject }
   | { type: "commitPose"; name: string; position: Vec3; yaw: number }
   | { type: "previewPose"; name: string; position: Vec3; yaw: number }
+  /** A joint of object `name`'s ("door/leaf"), in degrees or m: shown while it is dragged, then kept as its start. */
+  | { type: "previewJoint"; joint: string; position: number }
+  | { type: "commitJoint"; name: string; joint: string; position: number }
   | { type: "updateRobot"; name: string; robot: WorldRobot }
   | { type: "duplicateObject"; name: string }
   | { type: "snapToWall"; name: string }

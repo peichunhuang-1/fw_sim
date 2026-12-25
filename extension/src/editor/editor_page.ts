@@ -155,6 +155,12 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   }
   .row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .parts { display: flex; flex-direction: column; gap: 4px; }
+  .part { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
+  .part[aria-pressed="true"] { border-color: var(--accent); }
+  .joint-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px; gap: 8px; align-items: center; }
+  .joint-row input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
+  .joint.chosen label { color: var(--fg); font-weight: 600; }
   .inline { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg); }
   .empty-note { color: var(--muted); font-size: 12px; line-height: 1.5; }
 </style>

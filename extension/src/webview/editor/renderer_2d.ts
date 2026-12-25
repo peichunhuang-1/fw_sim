@@ -1,15 +1,58 @@
 // 2D Top-Down orthographic CAD canvas renderer for the World Editor webview.
 
+import { type Assembly, outline } from "../../shared/assembly";
+import type { WorldObject } from "../../shared/types";
 import {
+  assemblyOf,
+  type CanvasTheme,
   colorCss,
   deg2rad,
   type EditorState,
+  footprint,
+  fromBelow,
   getObjBBox,
   handlePos2d,
+  handleRadius,
+  isPartSelected,
   readCanvasTheme,
   screenToWorld,
   worldToScreen,
 } from "./state";
+
+const fillOf = (o: WorldObject): string =>
+  o.asset ? "#5b79b8" : o.file ? "#4a8c8f" : o.group ? "#3f8f8b" : colorCss(o.color, "#3f8fc4");
+
+/** The parts of a group, or of what a joint moves, where they are at the start; and the hinges of what is selected. */
+function drawAssembly(
+  ctx: CanvasRenderingContext2D,
+  canvas: HTMLCanvasElement,
+  st: EditorState,
+  assembly: Assembly,
+  theme: CanvasTheme,
+  selected: boolean,
+): void {
+  for (const part of fromBelow(assembly.parts)) {
+    ctx.beginPath();
+    for (const [x, y] of outline(part)) ctx.lineTo(...worldToScreen(canvas, st.cam2d, x, y));
+    ctx.closePath();
+    ctx.fillStyle = fillOf(part.spec);
+    ctx.globalAlpha = part.spec.plane ? 0.35 : 0.72;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    const chosen = selected && isPartSelected(st, part.name);
+    ctx.strokeStyle = chosen ? theme.selection : theme.stroke;
+    ctx.lineWidth = chosen ? 2.5 : 1;
+    ctx.stroke();
+  }
+  if (!selected) return;
+  for (const joint of assembly.joints) {
+    if (joint.spec.type !== "hinge") continue;
+    ctx.beginPath();
+    ctx.arc(...worldToScreen(canvas, st.cam2d, joint.at[0], joint.at[1]), 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = theme.selection;
+    ctx.fill();
+  }
+}
 
 export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, st: EditorState): void {
   const theme = readCanvasTheme();
@@ -99,16 +142,19 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     const bb = getObjBBox(st, name);
     const isSel = st.selected?.kind === "object" && st.selected.name === name;
     const [sx, sy] = worldToScreen(canvas, st.cam2d, o.position[0], o.position[1]);
-    const pw = bb[0] * st.cam2d.ppm;
-    const ph = bb[1] * st.cam2d.ppm;
+    const assembly = assemblyOf(st, name);
+    const reach = handleRadius(st, { kind: "object", name });
+    const [pw, ph] = (assembly ? [2 * reach, 2 * reach] : [bb[0], bb[1]]).map((m) => m * st.cam2d.ppm);
+    if (assembly) drawAssembly(ctx, canvas, st, assembly, theme, isSel);
     ctx.save();
     ctx.translate(sx, sy);
     ctx.rotate(-deg2rad(o.yaw ?? 0));
 
-    const fill = o.asset ? "#5b79b8" : o.file ? "#4a8c8f" : o.group ? "#3f8f8b" : colorCss(o.color, "#3f8fc4");
-    ctx.fillStyle = fill;
+    ctx.fillStyle = fillOf(o);
     ctx.globalAlpha = o.plane ? 0.35 : 0.72;
-    if (o.cylinder || o.sphere) {
+    if (assembly) {
+      // its parts are drawn
+    } else if (o.cylinder || o.sphere) {
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(4, pw / 2), 0, Math.PI * 2);
       ctx.fill();
@@ -126,8 +172,12 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
         : null;
     ctx.lineWidth = isSel || isExtra ? 2.5 : bad ? 2 : 1.2;
     ctx.strokeStyle = isSel ? theme.selection : isExtra ? theme.selectionSoft : (bad ?? theme.stroke);
-    if (o.plane || o.group) ctx.setLineDash([4, 3]);
-    if (o.cylinder || o.sphere) {
+    if (o.plane || assembly) ctx.setLineDash([4, 3]);
+    if (assembly) {
+      const { x, y } = footprint(o, assembly);
+      const [left, right, bottom, top] = [...x, ...y].map((m) => m * st.cam2d.ppm);
+      ctx.strokeRect(left - 3, -top - 3, right - left + 6, top - bottom + 6);
+    } else if (o.cylinder || o.sphere) {
       ctx.beginPath();
       ctx.arc(0, 0, Math.max(4, pw / 2), 0, Math.PI * 2);
       ctx.stroke();
@@ -168,7 +218,7 @@ export function draw2d(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement,
     ctx.textAlign = "left";
 
     if (isSel) {
-      const [hx, hy] = handlePos2d(canvas, st.cam2d, o.position, o.yaw ?? 0, Math.max(bb[0], bb[1]) * 0.5);
+      const [hx, hy] = handlePos2d(canvas, st.cam2d, o.position, o.yaw ?? 0, reach);
       ctx.strokeStyle = theme.selection;
       ctx.lineWidth = 1.5;
       ctx.beginPath();

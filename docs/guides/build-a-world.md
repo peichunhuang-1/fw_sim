@@ -27,6 +27,8 @@
   - 素材正面那一側會畫一條粗線。
   - 選一個物件後，可以用 Snap to wall 讓它背貼最近的牆。
   - Shift+點選多個物件，可以對齊或平均分布。
+  - 群組會照零件畫出來。選了群組之後再點一次，或在右側的 Parts 清單，可以選裡面的零件。
+  - 有 `joint` 的零件，右側有滑桿調它一開始的角度或位置，見[做一扇門或一個抽屜](doors-and-drawers.md#調整一開始的角度)。
   - Repeat in a row 會把一個物件變成一整排，並寫成 `layout: along:`。
 - **給 AI 助手**：
   - 執行 **Set Up the fw-sim MCP Server**，會在資料夾裡寫出 `.mcp.json`。Claude Code 之類的工具讀到它，就能自己列素材、匯入、檢查和畫圖。

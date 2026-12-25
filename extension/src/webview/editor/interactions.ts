@@ -4,6 +4,8 @@ import { snapValue } from "../../shared/format";
 import type { EditorToHostMessage, PrimitivePaletteKind } from "../../shared/webview_protocol";
 import { byId, onActivate } from "../dom";
 import {
+  canDelete,
+  canDuplicate,
   clamp,
   DEFAULT_CAM2D,
   DEFAULT_CAM3D,
@@ -14,7 +16,7 @@ import {
   screenToWorld,
 } from "./state";
 
-const PREVIEW_EVERY_MS = 50; // while dragging, the running world follows at most this often
+export const PREVIEW_EVERY_MS = 50; // while dragging, the running world follows at most this often
 
 export interface InteractionDeps {
   canvas: HTMLCanvasElement;
@@ -86,8 +88,11 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
       deps.draw();
       return;
     }
-    if (!(st.selected?.kind === hit.kind && st.selected.name === hit.name)) st.extra = [];
-    st.selected = { kind: hit.kind, name: hit.name };
+    const again = st.selected?.kind === hit.kind && st.selected.name === hit.name;
+    if (!again) {
+      st.extra = [];
+      st.selected = { kind: hit.kind, name: hit.name };
+    }
     deps.renderInspector();
     deps.draw();
     const snapState = st.snapshot;
@@ -105,6 +110,7 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
         offX: entry.position[0] - wx,
         offY: entry.position[1] - wy,
         changed: false,
+        ...(again ? { part: hit.child ?? hit.name } : {}),
       };
     }
   });
@@ -119,7 +125,7 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
     }
     const drag = st.drag;
     const snapState = st.snapshot;
-    if (!drag || !snapState) return;
+    if (!drag || !snapState || drag.type === "joint") return;
     if (drag.type === "orbit3d") {
       st.cam3d.yaw = drag.yaw0 - (sx - drag.sx) * 0.01;
       st.cam3d.pitch = clamp(drag.pitch0 + (sy - drag.sy) * 0.01, 0.1, 1.45);
@@ -158,9 +164,16 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
 
   window.addEventListener("mouseup", () => {
     const d = st.drag;
+    if (d?.type === "joint") return; // its slider says when it is let go
     st.drag = null;
     const snapState = st.snapshot;
     if (!d || !snapState) return;
+    if (d.type === "move" && !d.changed && d.part && st.selected?.name === d.name) {
+      const { kind, name } = d; // a second click on a group is on what is under it; beside its parts, on the whole
+      st.selected = { kind, name, ...(d.part !== name ? { part: d.part } : {}) };
+      deps.renderInspector();
+      deps.draw();
+    }
     if ((d.type === "move" || d.type === "rotate") && d.changed) {
       deps.renderInspector();
       if (d.kind === "object") {
@@ -220,10 +233,11 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
   byId<HTMLButtonElement>("btnUndo").addEventListener("click", () => deps.post({ type: "undo" }));
   byId<HTMLButtonElement>("btnRedo").addEventListener("click", () => deps.post({ type: "redo" }));
   byId<HTMLButtonElement>("btnDup").addEventListener("click", () => {
-    if (st.selected?.kind === "object") deps.post({ type: "duplicateObject", name: st.selected.name });
+    if (st.selected && canDuplicate(st)) deps.post({ type: "duplicateObject", name: st.selected.name });
   });
   byId<HTMLButtonElement>("btnDel").addEventListener("click", () => {
-    if (st.selected) deps.post({ type: "deleteSelection", kind: st.selected.kind, name: st.selected.name });
+    if (st.selected && canDelete(st))
+      deps.post({ type: "deleteSelection", kind: st.selected.kind, name: st.selected.name });
   });
   byId<HTMLButtonElement>("btnPauseToggle").addEventListener("click", () => deps.post({ type: "togglePause" }));
   byId<HTMLButtonElement>("btnInstallLib").addEventListener("click", () =>
@@ -244,10 +258,10 @@ export function bindEditorInteractions(st: EditorState, deps: InteractionDeps): 
     } else if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "y") {
       ev.preventDefault();
       deps.post({ type: "redo" });
-    } else if ((ev.key === "Delete" || ev.key === "Backspace") && st.selected) {
+    } else if ((ev.key === "Delete" || ev.key === "Backspace") && st.selected && canDelete(st)) {
       ev.preventDefault();
       deps.post({ type: "deleteSelection", kind: st.selected.kind, name: st.selected.name });
-    } else if (ev.key.toLowerCase() === "d" && st.selected?.kind === "object") {
+    } else if (ev.key.toLowerCase() === "d" && st.selected && canDuplicate(st)) {
       ev.preventDefault();
       deps.post({ type: "duplicateObject", name: st.selected.name });
     }

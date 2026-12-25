@@ -1,12 +1,13 @@
 // Browser entry point for the interactive 2D/3D World Editor webview.
 
+import { jointStart, objectAt } from "../../shared/assembly";
 import type { EditorToHostMessage, HostToEditorMessage } from "../../shared/webview_protocol";
 import { byId } from "../dom";
 import { type InspectorDeps, renderInspector, renderPalette } from "./inspector";
 import { bindEditorInteractions } from "./interactions";
 import { draw2d } from "./renderer_2d";
 import { draw3d } from "./renderer_3d";
-import { createEditorState, entryOf } from "./state";
+import { createEditorState, entryOf, setJointStart } from "./state";
 
 const vscode = acquireVsCodeApi();
 const post = (msg: EditorToHostMessage): void => vscode.postMessage(msg);
@@ -41,6 +42,7 @@ const inspectorDeps: InspectorDeps = {
   btnDup,
   btnDel,
   gridStep,
+  draw,
   post,
 };
 
@@ -111,8 +113,14 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
         next.yaw = live.yaw;
       }
     }
-    if (m.select) st.selected = m.select;
+    if (st.drag?.type === "joint") {
+      const live = prev && objectAt(prev.objects, st.drag.joint)?.joint;
+      if (live) setJointStart(st.snapshot, st.drag.joint, jointStart(live));
+    }
+    const part = m.select?.name === st.selected?.name ? st.selected?.part : undefined;
+    if (m.select) st.selected = { ...m.select, ...(part ? { part } : {}) };
     if (st.selected && !entryOf(st.snapshot, st.selected)) st.selected = null;
+    if (st.selected?.part && !objectAt(st.snapshot.objects, st.selected.part)) delete st.selected.part;
     updateToolbar();
     renderPalette(st, inspectorDeps);
     // a snapshot that leaves what the inspector shows as it was does not take away what is being typed

@@ -1,12 +1,24 @@
 // Palette and right-hand Inspector rendering for the World Editor webview.
 // Every dynamic string is HTML-escaped and every input is queried explicitly (zero implicit ID globals).
 
+import { type Assembly, type AssemblyJoint, jointEnds } from "../../shared/assembly";
 import { COLLISION_MODES } from "../../shared/constants";
 import { escapeHtml, snapValue } from "../../shared/format";
 import type { WorldObject } from "../../shared/types";
 import type { ArrangeOp, EditorToHostMessage } from "../../shared/webview_protocol";
 import { byId, onActivate } from "../dom";
-import { type EditorState, getObjBBox, hexToRgb, rgbToHex } from "./state";
+import { PREVIEW_EVERY_MS } from "./interactions";
+import {
+  assemblyOf,
+  canDelete,
+  canDuplicate,
+  type EditorState,
+  getObjBBox,
+  hexToRgb,
+  isPartSelected,
+  rgbToHex,
+  setJointStart,
+} from "./state";
 
 export interface InspectorDeps {
   inspectorEl: HTMLElement;
@@ -15,6 +27,7 @@ export interface InspectorDeps {
   btnDup: HTMLButtonElement;
   btnDel: HTMLButtonElement;
   gridStep: () => number;
+  draw: () => void;
   post: (msg: EditorToHostMessage) => void;
 }
 
@@ -156,6 +169,93 @@ function buildDimensionFieldsHtml(o: WorldObject): string {
   return field("Scale [X, Y, Z]", 0.1, xyz("Scale"), o.scale ?? [1, 1, 1]);
 }
 
+const SLIDE_SPAN = 1; // m: how far a slide's slider goes to each side when the slide has no range
+
+/** A group's parts, to choose one, and for each joint in it where it starts: a slider and its number. */
+function assemblyHtml(st: EditorState, name: string, assembly: Assembly): string {
+  const { parts, joints } = assembly;
+  // the groups in between too: a drawer with its knob is on one joint
+  const paths = [...new Set([...joints.map((j) => j.name), ...parts.map((p) => p.name)])]
+    .filter((p) => p !== name)
+    .sort();
+  const row = (path: string): string => {
+    const joint = joints.find((j) => j.name === path);
+    return (
+      `<button class="btn part" data-part="${escapeHtml(path)}" aria-pressed="${st.selected?.part === path}">` +
+      `<span>${escapeHtml(path.slice(name.length + 1))}</span>` +
+      `${joint ? `<span class="badge project">${joint.spec.type}</span>` : ""}</button>`
+    );
+  };
+  const control = (j: AssemblyJoint, i: number): string => {
+    const [low, high] = jointEnds(j.spec);
+    const [from, to] = [Math.max(low, j.start - SLIDE_SPAN), Math.min(high, j.start + SLIDE_SPAN)];
+    const ends = j.spec.type === "hinge" || j.spec.range ? [low, high] : [from, to];
+    const what = `${j.name === name ? "It" : j.name.slice(name.length + 1)} starts at (${j.spec.type === "hinge" ? "°" : "m"})`;
+    const step = j.spec.type === "hinge" ? 1 : 0.01;
+    const bounds = j.spec.range || j.spec.type === "hinge" ? ` min="${low}" max="${high}"` : "";
+    // the slider's steps count from its lowest: "any" lets it reach a range's ends, and it is rounded when read
+    return (
+      `<div class="field joint${isPartSelected(st, j.name) || st.selected?.part?.startsWith(`${j.name}/`) ? " chosen" : ""}">` +
+      `<label for="joint${i}">${escapeHtml(what)}</label><div class="joint-row">` +
+      `<input type="range" id="slider${i}" data-joint="${escapeHtml(j.name)}" data-step="${step}" min="${ends[0]}" max="${ends[1]}" ` +
+      `step="any" value="${j.start}" aria-label="${escapeHtml(what)}">` +
+      `<input type="number" id="joint${i}" data-joint="${escapeHtml(j.name)}" step="any"${bounds} value="${j.start}"></div></div>`
+    );
+  };
+  return (
+    (paths.length
+      ? `<div class="field"><span class="label">Parts (or click one on the canvas)</span><div class="parts">${paths.map(row).join("")}</div></div>`
+      : "") + joints.map(control).join("")
+  );
+}
+
+/** The joints follow their sliders on the canvas and in a paused world; let go, world.yaml has it. */
+function bindAssembly(st: EditorState, name: string, deps: InspectorDeps): void {
+  for (const btn of deps.inspectorEl.querySelectorAll<HTMLButtonElement>("[data-part]")) {
+    btn.addEventListener("click", () => {
+      const part = btn.dataset.part;
+      st.selected = { kind: "object", name, ...(st.selected?.part !== part ? { part } : {}) };
+      renderInspector(st, deps);
+      deps.draw();
+      deps.inspectorEl.querySelector<HTMLButtonElement>(`[data-part="${part}"]`)?.focus();
+    });
+  }
+  for (const input of deps.inspectorEl.querySelectorAll<HTMLInputElement>("input[data-joint]")) {
+    const joint = input.dataset.joint ?? "";
+    const other = [...deps.inspectorEl.querySelectorAll<HTMLInputElement>("input[data-joint]")].find(
+      (i) => i !== input && i.dataset.joint === joint,
+    );
+    const read = (): number => {
+      const step = Number(input.dataset.step);
+      const v = Number(input.value);
+      if (!step || v === Number(input.min) || v === Number(input.max)) return v;
+      return Number((Math.round(v / step) * step).toFixed(4));
+    };
+    let preview: number | undefined;
+    const usable = () => input.value !== "" && input.checkValidity();
+    input.addEventListener("input", () => {
+      if (!st.snapshot || !usable()) return;
+      const position = read();
+      st.drag = { type: "joint", name, joint };
+      if (other) other.value = String(position);
+      setJointStart(st.snapshot, joint, position);
+      deps.draw();
+      clearTimeout(preview);
+      const wait = Math.max(0, st.lastPreviewTs + PREVIEW_EVERY_MS - performance.now());
+      preview = window.setTimeout(() => {
+        st.lastPreviewTs = performance.now();
+        deps.post({ type: "previewJoint", joint, position });
+      }, wait);
+    });
+    input.addEventListener("change", () => {
+      st.drag = null;
+      clearTimeout(preview);
+      if (usable()) deps.post({ type: "commitJoint", name, joint, position: read() });
+      else input.reportValidity();
+    });
+  }
+}
+
 function renderObjectInspector(st: EditorState, name: string, deps: InspectorDeps): void {
   const snap = st.snapshot;
   const o = snap?.objects[name];
@@ -193,6 +293,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
         )
         .join("")}</div>`
     : "";
+  const assembly = assemblyOf(st, name);
   const heightNote = o.on ? `Height: on top of ${escapeHtml(o.on)}` : o.autoZ ? "Height: automatic (placement)" : "";
   const many = st.extra.length;
   const stepDefault = Math.max(0.5, Math.round(getObjBBox(st, name)[0] * 10 + 2) / 10);
@@ -225,6 +326,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     `<h3>Object · ${escapeHtml(name)}</h3>` +
     `<div class="empty-note">Type: <strong>${escapeHtml(shapeType)}</strong>${o.joint ? ` on a ${escapeHtml(o.joint.type)}` : ""}${heightNote ? `<br>${heightNote}` : ""}</div>` +
     probHtml +
+    (assembly ? assemblyHtml(st, name, assembly) : "") +
     positionField(o.position) +
     yawField(o.yaw ?? 0) +
     buildDimensionFieldsHtml(o) +
@@ -240,6 +342,7 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     `<button id="btnApply" class="btn primary">Apply changes</button>` +
     arrangeHtml;
 
+  bindAssembly(st, name, deps);
   byId<HTMLButtonElement>("btnSnapWall").addEventListener("click", () => deps.post({ type: "snapToWall", name }));
   byId<HTMLButtonElement>("btnArray").addEventListener("click", () => {
     const arrN = byId<HTMLInputElement>("arrN");
@@ -312,8 +415,8 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
 }
 
 export function renderInspector(st: EditorState, deps: InspectorDeps): void {
-  deps.btnDup.disabled = !(st.selected?.kind === "object");
-  deps.btnDel.disabled = !st.selected;
+  deps.btnDup.disabled = !canDuplicate(st);
+  deps.btnDel.disabled = !canDelete(st);
   if (!st.snapshot || !st.selected) {
     renderEmptyInspector(st, deps);
     return;
