@@ -10,6 +10,7 @@ import { registerRobotCommands } from "./commands/robot_commands";
 import { registerViewCommands } from "./commands/view_commands";
 import { createWorldActions, registerWorldCommands } from "./commands/world_commands";
 import { SECTION } from "./config";
+import { DEFAULTS } from "./settings";
 import { WorldEditor } from "./editor/world_editor";
 import { Robots } from "./robots";
 import { createCommandRunner, notifyAutoPaused, ui } from "./ui/dialogs";
@@ -22,7 +23,7 @@ import { ObjectsView } from "./views/objects_view";
 import { SidebarView } from "./views/sidebar_view";
 import { ReposView } from "./views/repos_view";
 import { ViewsView } from "./views/views_view";
-import { WorldView } from "./views/world_view";
+import { KEEP_RUNNING, WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
 import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
@@ -136,11 +137,25 @@ export function activate(ctx: vscode.ExtensionContext) {
   registerRepoCommands(ctx, ctl, robots, views.repos, run);
 
   ctx.subscriptions.push(
+    sidebarTree.onDidChangeCheckboxState(({ items }) => {
+      const row = items.find(([i]) => i.contextValue === KEEP_RUNNING);
+      if (!row) return;
+      const on = row[1] === vscode.TreeItemCheckboxState.Checked;
+      void run("keep running", async () =>
+        vscode.workspace.getConfiguration(SECTION).update("keepRunning", on, vscode.ConfigurationTarget.Global),
+      )();
+    }),
+  );
+
+  ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
       void ctl.refresh().catch(() => {});
       views.assets.reload(); // the global libraries' folder may have moved
-      if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
+      const changed = (key: string) => e.affectsConfiguration(`${SECTION}.${key}`);
+      if (changed("keepRunning")) void run("keep running", () => ctl.tellKeepRunning())();
+      const atRestart = Object.keys(DEFAULTS).some((k) => k !== "keepRunning" && changed(k));
+      if (ctl.state.phase === "running" && atRestart && !changed("backend")) {
         void ui.info("fw sim: the new settings apply when the world restarts.", "Restart").then(
           (p) => p && vscode.commands.executeCommand("fwSim.restart"),
           () => {},
@@ -166,4 +181,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   return undefined;
 }
 
+/** Nothing to do for the world: it sees that this window's connection is gone (world server, --alone-limit). */
 export function deactivate() {}

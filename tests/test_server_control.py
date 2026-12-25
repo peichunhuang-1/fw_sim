@@ -336,6 +336,15 @@ class Ending(unittest.TestCase):
         p.terminate()
         self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
 
+    def test_a_world_nobody_is_connected_to(self):
+        """It ends well by itself, but not while somebody is connected, however silent."""
+        p = self.world("-m", "fw_world", "--backend", "mock", "--no-ros", "--port", "0", "--alone-limit", "2")
+        assert p.stdout is not None
+        self.assertTrue(any(" up: " in line for line in p.stdout))
+        out = p.communicate(timeout=15)[0]
+        self.assertIn("nobody has been connected for 2 s: the world ends", out)
+        self.assertEqual(p.returncode, 0)
+
     def test_a_world_that_is_being_made(self):
         p = self.world(
             "-c",
@@ -344,6 +353,40 @@ class Ending(unittest.TestCase):
             "__main__.main(['--backend', 'mock'])",
         )
         self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
+
+
+class Alone(ServerCase):
+    """--alone-limit: the world ends once no window has been connected for so long."""
+
+    config = {"alone_limit": 30.0}
+
+    def look(self, alone: bool, at: float) -> bool:
+        with mock.patch.object(ControlServer, "alone", alone):
+            self.srv._end_alone(at)
+        return self.srv.quit
+
+    def test_ends_after_the_limit_from_when_the_last_one_left(self):
+        self.assertFalse(self.look(True, 0.0), "just opened: a window has as long to connect")
+        self.assertFalse(self.look(False, 25.0))
+        self.assertFalse(self.look(False, 9000.0), "a window whose link is down for hours is still connected")
+        self.assertFalse(self.look(True, 9001.0))
+        self.assertFalse(self.look(True, 9030.0))
+        self.assertTrue(self.look(True, 9031.0))
+
+    def test_a_window_that_reloads_is_back_in_time(self):
+        self.look(True, 0.0)
+        self.look(False, 20.0)
+        self.assertFalse(self.look(True, 40.0))
+        self.assertFalse(self.look(True, 69.0))
+
+    def test_told_to_run_on_it_never_ends(self):
+        self.assertEqual(self.srv.handle({"cmd": "set_alone_limit", "seconds": 0}), {"alone_limit": 0.0})
+        self.look(True, 0.0)
+        self.assertFalse(self.look(True, 1e9))
+        for bad in (-1, "30", None, True, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                self.srv.handle({"cmd": "set_alone_limit", "seconds": bad})
+        self.assertEqual(self.srv.cmd_status({})["alone_limit"], 0.0)
 
 
 class OpenedInLockstep(ServerCase):

@@ -22,6 +22,7 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `pause`, `resume` | | | as `status` |
 | `reset` | | | as `status`, with `resetting: true` until the fw boxes are ready |
 | `quit` | | | |
+| `set_alone_limit` | `seconds` | | `alone_limit`. The world ends once nobody has been connected to this channel for so long; 0: never. A world starts with `--alone-limit` (default 0) |
 | `add_instance` | `robot_yaml`, `ns?`, `position?`, `yaw?` | yes | `instance`: its summary |
 | `remove_instance` | `ns` | yes | |
 | `upsert_object` | `name`, `spec` | yes | `object`: the object as the world has it. One of that name is replaced |
@@ -55,6 +56,7 @@ A view that nobody has been connected to for 20 s is closed.
 | `waiting` | what lockstep stands still for, in words; empty while it runs |
 | `unrated` | the sensors without a `rate` (`r1/encoders`) for whose data alone lockstep waited for fw at a third of the last second's steps or more; empty when fw had something else to do at them |
 | `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
+| `alone_limit` | s without a client after which the world ends; 0: never |
 | `geo_origin`, `ground`, `light` | world.yaml's, as the world was built with them |
 | `late_ms` | realtime: how long after its time the latest step of the last second began, which a controller hears as jitter |
 | `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render. On MuJoCo the scans and renders of a realtime world run on a thread of their own, beside the steps |

@@ -92,7 +92,7 @@ abstract class DockerWorldRuntime implements SimulatorRuntime {
           running: false,
           containerState,
           elsewhereFolder: of,
-          detail: `the world of ${of} is running (started from another window, which may be closed): stop it to start this one`,
+          detail: `the world of ${of} is running on this machine, which runs one at a time`,
         };
       }
       return { available: true, needsPrepare: !imagePresent, running: true, containerState };

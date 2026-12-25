@@ -83,25 +83,37 @@ export function registerWorldCommands(
 ): void {
   const cmd = makeCommandRegistrar(ctx, run);
 
+  /** Whether this window's world may start: another folder's that runs is stopped first, if the user says so. */
+  const makeRoom = async (): Promise<boolean> => {
+    const other = await ctl.otherWorld();
+    if (!other) return true;
+    const yes = "Stop it and start this one";
+    const text = `The world of ${other} is running, and this machine runs one at a time. Stop it and start this window's?`;
+    if ((await ui.confirm(text, yes)) !== yes) return false;
+    await ctl.stop();
+    return true;
+  };
+
   cmd("fwSim.createWorld", "create world", actions.createWorld);
   cmd("fwSim.openWorld", "open world", async () => {
     await vscode.window.showTextDocument(vscode.Uri.file(ctl.worldFile()));
   });
   cmd("fwSim.pullImage", "pull", () => ctl.pull());
   cmd("fwSim.start", "start", async () => {
+    if (!(await makeRoom())) return;
     out.show(true);
     await ctl.start();
   });
   cmd("fwSim.stop", "stop", async () => {
-    // another folder's world: its window may be closed (a world outlives its window), so this one can stop it
+    // another folder's world: its window may be closed (fwSim.keepRunning), so this one can stop it
     if (ctl.state.phase === "elsewhere") {
       const yes = "Stop it";
-      if ((await ui.confirm(`${ctl.state.detail ?? "another folder's world is running"}. Stop it?`, yes)) !== yes)
-        return;
+      if ((await ui.confirm(`Stop the world of ${ctl.state.elsewhere}?`, yes)) !== yes) return;
     }
     await ctl.stop();
   });
   cmd("fwSim.restart", "restart", async () => {
+    if (!(await makeRoom())) return;
     await ctl.stop();
     await ctl.start();
   });

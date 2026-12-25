@@ -170,6 +170,17 @@ test("configProblems: the defaults pass; bad values are named", () => {
     );
 });
 
+test("a world in a container ends without a window unless fwSim.keepRunning", () => {
+  const limit = (args: string[]) => args[args.indexOf("--alone-limit") + 1];
+  for (const make of [
+    (c: WorldConfig) => runArgs(c, "/w"),
+    (c: WorldConfig) => backendContainerRunArgs(c, "img", "/w"),
+  ]) {
+    assert.equal(limit(make(DEFAULTS)), "30");
+    assert.ok(!make({ ...DEFAULTS, keepRunning: true }).includes("--alone-limit"));
+  }
+});
+
 test("the world is told of smooth views only when they are asked for", () => {
   const has = (smoothViews: boolean) => runArgs({ ...DEFAULTS, smoothViews }, "/w").includes("--smooth-views");
   assert.deepEqual([has(false), has(true)], [false, true]);

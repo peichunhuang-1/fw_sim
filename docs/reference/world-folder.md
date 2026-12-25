@@ -11,7 +11,7 @@
 - 世界只在**暫停或停止時**改變。
   - 世界跑著時存檔，修改不會套用，World view 會顯示「applies at the next pause」，暫停時就套用。
   - `name`、`physics_dt`、`geo_origin`、`ground`、`light` 要等下次 Start 才生效（會跳 Restart 提示）。
-- 一台機器同時只跑一個世界。另一個視窗開了別的世界資料夾時，它會顯示「another folder's world is running」，要先停掉那個世界。
+- 一台機器同時只跑一個世界。另一個視窗開了別的世界資料夾時，它會顯示「another folder's world is running」，要先停掉那個世界（World 裡有一列可以按，見[關掉視窗以後](../guides/install-and-start.md#關掉視窗以後)）。
 
 ```yaml
 fw_world: 1

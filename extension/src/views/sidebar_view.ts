@@ -162,7 +162,17 @@ export class SidebarView implements vscode.TreeDataProvider<vscode.TreeItem>, vs
         const icon = i.iconPath instanceof vscode.ThemeIcon ? i.iconPath.id : "";
         const tip = typeof i.tooltip === "string" ? i.tooltip : "";
         parts.push(
-          JSON.stringify([depth, i.label, i.description, icon, i.contextValue, tip, i.collapsibleState, i.command]),
+          JSON.stringify([
+            depth,
+            i.label,
+            i.description,
+            icon,
+            i.contextValue,
+            tip,
+            i.collapsibleState,
+            i.command,
+            i.checkboxState,
+          ]),
         );
         if (i.collapsibleState) walk(spec.provider.getChildren(i), depth + 1);
       }

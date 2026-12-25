@@ -37,4 +37,19 @@ V=0.2.0-rc.4; curl -fLO https://github.com/peichunhuang-1/fw_sim/releases/downlo
 2. 按 World 標題列的 ▶ **Start**。看到 *running*、狀態列顯示 `sim 1.00×` 就好了，約 30 秒。**第一次打開視角時要編譯 shader，需要好幾分鐘**：這段時間世界停著、不回應任何要求，World、狀態列和視角的 panel 都會寫 *compiling shaders*，按下的 Pause 或 Reset 等編完才生效。中途按 Stop 的話，下次啟動會接著編。
 3. 標題列還有 ⏸ 暫停、↺ Reset（機器人和門回到起點，時間從 0 開始）、⟳ 重啟、■ 停止，以及顯示 log。
 
+## 關掉視窗以後
+
+由 World 裡的 **Keep running without a window** 決定（就是設定 `fwSim.keepRunning`），世界跑著時也能切換，立刻生效：
+
+| | 不勾（預設） | 勾選 |
+|---|---|---|
+| 關掉視窗，或在同一個視窗換開別的資料夾 | 30 秒後世界自己結束 | 繼續跑 |
+| Reload Window | 繼續跑 | 繼續跑 |
+| 遠端連線中斷 | 繼續跑。VS Code 等不到你回來才算視窗關了（預設 3 小時），再過 30 秒世界結束 | 繼續跑 |
+
+- 斷線期間才在自己的電腦上關掉 VS Code，遠端無從得知，所以算斷線。
+- `mock` 跑在擴充功能自己的行程底下，視窗一關或 Reload 就結束，沒有這個選項；`remote` 的世界不歸擴充功能管。
+
+一台機器同時只跑一個世界。別的資料夾的世界還在跑時，World 會多出兩列：**Stop the running world** 停掉它，**Stop it and start this window's world** 停掉它並啟動這個視窗的世界。兩者都會先問。
+
 設定改了要重啟世界才生效，會跳出提示。每一項見[設定](../reference/settings.md)。

@@ -74,6 +74,7 @@ class ServerConfig:
     step_timeout: float = 2.0
     reset_timeout: float = 10.0
     smooth_views: bool = False
+    alone_limit: float = 0.0
 
     @classmethod
     def add_arguments(cls, p: argparse.ArgumentParser) -> None:
@@ -120,10 +121,18 @@ class ServerConfig:
             "cameras' images come at the same steps and show the same moments, but their pixels differ a little "
             "from a run without a view",
         )
+        p.add_argument(
+            "--alone-limit",
+            type=float,
+            default=cls.alone_limit,
+            help="end once nobody has been connected to the control channel for this long (s); 0 (default): never",
+        )
 
     @classmethod
     def from_args(cls, args: argparse.Namespace, physics_dt: float) -> ServerConfig:
         """Raises ValueError."""
+        if args.alone_limit < 0:
+            raise ValueError("need --alone-limit >= 0")
         if args.rtf < 0 or args.render_dt < 0 or 0 < args.render_dt < physics_dt:
             raise ValueError("need --render-dt 0 or >= the world's physics_dt, and --rtf >= 0")
         args.render_dt = round(args.render_dt / physics_dt) * physics_dt  # a whole number of steps
@@ -161,6 +170,8 @@ class WorldServer(ABC):
         self.mode = config.mode
         self.paused = config.paused
         self.quit = False
+        self.alone_limit = config.alone_limit
+        self._alone_since: float | None = None  # when it was first seen that nobody is on the control channel
         self.epoch = 0
         self.k = 0
         self.t_ns = 0
@@ -480,6 +491,7 @@ class WorldServer(ABC):
             **self.built,
             "render_dt": self.cfg.render_dt,
             "rtf_target": self.cfg.rtf,
+            "alone_limit": self.alone_limit,
             "rtf": self.rtf,
             **self.timings,
             "instances": self.scene.instances_summary(),
@@ -506,6 +518,13 @@ class WorldServer(ABC):
     def cmd_quit(self, _req: dict[str, Any]) -> dict[str, Any]:
         self.quit = True
         return {}
+
+    def cmd_set_alone_limit(self, req: dict[str, Any]) -> dict[str, Any]:
+        limit = self.need(req, "seconds")
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not 0 <= limit < float("inf"):
+            raise ValueError("set_alone_limit: seconds must be a number >= 0 (0: never)")
+        self.alone_limit = float(limit)
+        return {"alone_limit": self.alone_limit}
 
     def cmd_add_instance(self, req: dict[str, Any]) -> dict[str, Any]:
         placed = self.scene.add_instance(
@@ -656,6 +675,17 @@ class WorldServer(ABC):
                 f"robot.yaml the world could take up to {share:.0%} of the steps on its own"
             )
 
+    def _end_alone(self, now: float) -> None:
+        """Ends the world once nobody has been connected for `alone_limit`. A window whose remote link is down still is:
+        its extension host lives on beside the world."""
+        if not self.control.alone:
+            self._alone_since = None
+        elif self._alone_since is None:
+            self._alone_since = now
+        elif self.alone_limit and now - self._alone_since >= self.alone_limit:
+            self.log(f"nobody has been connected for {self.alone_limit:g} s: the world ends")
+            self.quit = True
+
     def _measure(self, now: float) -> None:
         """Once a second: the speed, and where the time went."""
         start, k0 = self._window
@@ -663,6 +693,7 @@ class WorldServer(ABC):
         if window_s < 1.0:
             return
         self._window = (now, self.k)
+        self._end_alone(now)
         self.rtf = round((self.k - k0) * self.dt / window_s, 3)
         self._note_unrated()
         self.timings = self.cost.means(window_s)

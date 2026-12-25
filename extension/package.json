@@ -398,7 +398,7 @@
       "view/title": [
         {
           "command": "fwSim.start",
-          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(stopped|failed|no-image)$/",
+          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(stopped|failed|no-image|elsewhere)$/",
           "group": "navigation@1"
         },
         {
@@ -932,6 +932,12 @@
           "type": "boolean",
           "default": false,
           "description": "Open the world paused."
+        },
+        "fwSim.keepRunning": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "The world runs on without a VS Code window, until you stop it. Off: it ends by itself 30 s after its window closes; a remote connection that drops does not close the window, as VS Code waits for it (3 hours by default). Isaac Sim, MuJoCo and Genesis; takes effect at once."
         },
         "fwSim.rosDomainId": {
           "type": [

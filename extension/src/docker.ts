@@ -4,7 +4,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import * as path from "node:path";
-import { IN_CONTAINER } from "./shared/constants";
+import { ALONE_LIMIT_S, IN_CONTAINER } from "./shared/constants";
 import { execProcess, type ExecResult } from "./shared/process";
 import { createLineSplitter } from "./shared/streams";
 import { type ContainerState, type PullProgress, type WorldRun } from "./shared/types";
@@ -130,6 +130,7 @@ function buildContainerArgs(
   for (const [vol, target] of Object.entries(opts.volumes ?? {})) args.push("-v", `${vol}:${target}:rw`);
   for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
   args.push(...c.extraDockerArgs, ...(opts.preImageArgs ?? []), opts.image, ...opts.serverArgs);
+  if (!c.keepRunning) args.push("--alone-limit", String(ALONE_LIMIT_S));
   if (c.startPaused) args.push("--paused");
   return args;
 }

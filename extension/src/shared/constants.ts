@@ -6,6 +6,10 @@ export const FW_ROBOT_SUPPORTED = [1, 2] as const;
 export const FW_WORLD = 1;
 export const FW_WORLD_SUPPORTED = [1, 2] as const;
 export const WORLD_FILE = "world.yaml";
+
+/** Without fwSim.keepRunning, a world in a container ends once no window has been connected for this long (s): more
+ *  than a window takes to reload. */
+export const ALONE_LIMIT_S = 30;
 export const ASSET_MODEL_SUFFIXES = [
   ".glb",
   ".gltf",

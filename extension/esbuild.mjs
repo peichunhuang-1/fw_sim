@@ -69,7 +69,12 @@ await esbuild.build({
 // the tests in a real VS Code (tests/test_vscode.sh): the runner, and the suite VS Code loads
 await esbuild.build({
   ...node,
-  entryPoints: ["test/vscode/run.ts", "test/vscode/index.ts", "test/vscode/world.test.ts"],
+  entryPoints: [
+    "test/vscode/run.ts",
+    "test/vscode/index.ts",
+    "test/vscode/world.test.ts",
+    "test/vscode/windows.test.ts",
+  ],
   outdir: "dist/test/vscode",
 });
 // the pages in a real browser: Playwright's tests, and Bombadil's random use of one (test/ui)

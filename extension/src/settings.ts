@@ -18,6 +18,7 @@ export interface WorldConfig {
   rtf: number;
   smoothViews: boolean; // Isaac, lockstep: views render between the robot cameras' renders too
   startPaused: boolean;
+  keepRunning: boolean; // the world runs on without a window (else it ends ALONE_LIMIT_S after the last one)
   cpuThreads: number; // Kit's worker threads (carb.tasking, TBB)
   rosDomainId: number | null; // null: the extension host's ROS_DOMAIN_ID, else 0
   rmw: string;
@@ -41,6 +42,7 @@ export const DEFAULTS: WorldConfig = {
   rtf: 1,
   smoothViews: false,
   startPaused: false,
+  keepRunning: false,
   cpuThreads: 1,
   rosDomainId: null,
   rmw: "rmw_cyclonedds_cpp", // fw's default (Humble's Fast DDS can crash when processes stop at once)

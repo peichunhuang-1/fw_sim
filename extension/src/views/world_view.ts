@@ -2,6 +2,7 @@
 
 import * as vscode from "vscode";
 import { rosEnv } from "../docker";
+import { ALONE_LIMIT_S } from "../shared/constants";
 import { waitingText } from "../world_client";
 import { type ControllerState, type WorldController } from "../world_controller";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
@@ -28,6 +29,9 @@ const PHASE: Record<ControllerState["phase"], [string, string]> = {
   failed: ["failed", "error"],
   elsewhere: ["another folder's world is running", "warning"],
 };
+
+/** The row whose checkbox is fwSim.keepRunning. */
+export const KEEP_RUNNING = "fwSim.world.keepRunning";
 
 export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
   constructor(private readonly ctl: WorldController) {
@@ -67,6 +71,35 @@ export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
         contextValue: "fwSim.world.backend",
       }),
     );
+    if (s.phase === "elsewhere" && s.elsewhere) {
+      top.push(
+        new WorldTreeItem("Stop the running world", s.elsewhere, {
+          iconPath: new vscode.ThemeIcon("debug-stop"),
+          command: { command: "fwSim.stop", title: "Stop the running world" },
+          tooltip: `The world of ${s.elsewhere} is running. Click to stop it.`,
+        }),
+      );
+      if (s.worldFile) {
+        top.push(
+          new WorldTreeItem("Stop it and start this window's world", undefined, {
+            iconPath: new vscode.ThemeIcon("debug-restart"),
+            command: { command: "fwSim.start", title: "Stop it and start this window's world" },
+          }),
+        );
+      }
+    }
+    if (s.usesDocker) {
+      top.push(
+        new WorldTreeItem("Keep running without a window", c.keepRunning ? "until you stop it" : "off", {
+          checkboxState: c.keepRunning ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked,
+          contextValue: KEEP_RUNNING,
+          tooltip:
+            `Off: the world ends by itself ${ALONE_LIMIT_S} s after its window closes. A remote connection that drops ` +
+            "does not close the window: VS Code waits for it (3 hours by default).\n" +
+            "On: the world never ends by itself, only when you stop it.",
+        }),
+      );
+    }
     // s.detail is a note in the World section's header (sidebar_view.ts)
     if (s.worldFile) {
       top.push(

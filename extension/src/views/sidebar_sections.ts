@@ -44,7 +44,11 @@ function worldNotes(ctl: WorldController): Note[] {
   if (s.phase === "failed") {
     out.push({ level: "error", text: "The world failed", detail: s.detail ?? "The world's log says why." });
   } else if (s.phase === "elsewhere") {
-    out.push({ level: "warning", text: "Another folder's world is running", detail: s.detail });
+    out.push({
+      level: "warning",
+      text: "Another folder's world is running",
+      detail: `${s.detail}\nStop it in the World section.`,
+    });
   } else if (s.phase === "no-image") {
     out.push({
       level: "warning",

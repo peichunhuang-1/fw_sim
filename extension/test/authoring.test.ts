@@ -486,12 +486,24 @@ test("a world left running when its window closed: the window of its folder take
   // a window of c only: another folder's; Stop (shown for it now) stops it
   const other = window([c]);
   await other.ctl.refresh();
-  assert.equal(other.ctl.state.phase, "elsewhere");
+  assert.deepEqual([other.ctl.state.phase, other.ctl.state.elsewhere], ["elsewhere", a]);
+  assert.equal(await other.ctl.otherWorld(), a); // so Start asks before it takes the place of a's world
   await other.ctl.stop();
   assert.equal(stopped, 1);
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8"));
   const stopMenu = pkg.contributes.menus["view/title"].find((m: { command: string }) => m.command === "fwSim.stop");
   assert.match(stopMenu.when, /elsewhere/);
+
+  // a's world ends by itself: the window sees it without being asked to look
+  const waits = window([c]);
+  const look = setTimeout(() => {}, 20_000); // the controller's own timer keeps no process alive
+  await waits.ctl.refresh();
+  assert.equal(waits.ctl.state.phase, "elsewhere");
+  runtime.inspect = async () => ({ available: true, needsPrepare: false, running: false, containerState: "exited" });
+  await new Promise<void>((r) => waits.ctl.on("change", (s: { phase: string }) => s.phase === "stopped" && r()));
+  assert.equal(waits.ctl.state.elsewhere, undefined);
+  clearTimeout(look);
+  waits.ctl.dispose();
   [reopened, attached, picked, other].forEach((w) => w.ctl.dispose());
   fs.rmSync(dir, { recursive: true, force: true });
 });

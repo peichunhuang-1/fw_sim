@@ -22,6 +22,7 @@ import { configProblems, type WorldConfig } from "./settings";
 import { WorldProblem } from "./shared/errors";
 import { errorMessage } from "./shared/format";
 import { realPath } from "./shared/paths";
+import { ALONE_LIMIT_S } from "./shared/constants";
 import { stripAnsi } from "./shared/streams";
 import {
   type BackendCapabilities,
@@ -53,6 +54,8 @@ const COMPILE_TIMEOUT_MS = 15 * 60 * 1000;
 /** World ticks (one a second) with pictures in them before the shaders count as compiled: the first picture alone may
  *  come before the rest of them. */
 const PICTURE_TICKS = 3;
+/** How often a window looks whether another folder's world still runs. */
+const ELSEWHERE_MS = 5000;
 export const COMPILING_NOTE =
   "Compiling the shaders for the first pictures: several minutes, only the first time with this Isaac Sim image. " +
   "The world stands still and answers nothing meanwhile; Pause and Reset take effect once it is done.";
@@ -70,6 +73,7 @@ export interface ControllerState {
   image: string;
   imagePresent: boolean;
   container: ContainerState;
+  elsewhere?: string; // the folder whose world runs on this machine instead of this window's
   status?: WorldStatus;
   world?: Record<string, unknown>;
   instances: InstanceSummary[];
@@ -91,6 +95,7 @@ export class WorldController extends EventEmitter {
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
+  private lookAgain: ReturnType<typeof setTimeout> | undefined;
   private shadersPending = false; // the first pictures of the running world have shaders to compile
   private pictureTicks = 0;
   state: ControllerState;
@@ -258,6 +263,7 @@ export class WorldController extends EventEmitter {
 
   /** Inspects the active runtime: availability, image/process state; attaches if already running. */
   async refresh(): Promise<void> {
+    clearTimeout(this.lookAgain);
     const config = readConfig();
     const rt = this.syncRuntime(config);
     this.set({
@@ -276,10 +282,14 @@ export class WorldController extends EventEmitter {
       this.set({ phase: "failed", detail: info.detail, imagePresent: false, container: info.containerState });
       return;
     }
-    this.set({ imagePresent: !info.needsPrepare, container: info.containerState });
+    const ours = info.elsewhereFolder && this.ownWorld(info.elsewhereFolder);
+    this.set({
+      imagePresent: !info.needsPrepare,
+      container: info.containerState,
+      elsewhere: ours ? undefined : info.elsewhereFolder,
+    });
     if (!info.running) this.set({ ...NO_WORLD, status: this.state.status });
     if (["pulling", "starting", "stopping"].includes(this.state.phase)) return;
-    const ours = info.elsewhereFolder && this.ownWorld(info.elsewhereFolder);
     if (ours) {
       // this window's own world (one of its folders), only not the one located: a window reopened before a
       // world.yaml was picked among several. Take it back rather than call it another window's.
@@ -292,6 +302,8 @@ export class WorldController extends EventEmitter {
       this.client?.close();
       this.client = undefined;
       this.set({ ...NO_WORLD, phase: "elsewhere", detail: info.detail });
+      this.lookAgain = setTimeout(() => void this.refresh().catch(() => {}), ELSEWHERE_MS); // it may end by itself
+      this.lookAgain.unref();
       return;
     }
     if (info.running) {
@@ -444,6 +456,25 @@ export class WorldController extends EventEmitter {
     }
   }
 
+  /** The folder whose world runs on this machine now, when it is not this window's: a start here would replace it. */
+  async otherWorld(): Promise<string | undefined> {
+    const config = readConfig();
+    const info = await this.syncRuntime(config).inspect(config, path.dirname(this.worldFile()), this.worldDir);
+    return info.elsewhereFolder;
+  }
+
+  /** Tells the running world whether to go on without a window (fwSim.keepRunning). Only one in a container can. */
+  async tellKeepRunning(): Promise<void> {
+    if (!this.runtime.usesDocker || !this.client?.connected) return;
+    const { keepRunning } = readConfig();
+    await this.request("set_alone_limit", { seconds: keepRunning ? 0 : ALONE_LIMIT_S }, COMPILE_TIMEOUT_MS);
+    this.log(
+      keepRunning
+        ? "the world runs on without a window (fwSim.keepRunning)"
+        : `the world ends once no window has been connected for ${ALONE_LIMIT_S} s (fwSim.keepRunning)`,
+    );
+  }
+
   /** The host folder the running world has as its robots root, or undefined. */
   async mountedRoot(): Promise<string | undefined> {
     return this.runtime.mountedRobotsRoot(this.state.config);
@@ -523,6 +554,7 @@ export class WorldController extends EventEmitter {
       participants: { launches: status.launches, refused: status.refused },
     });
     this.emit("attached", status);
+    void this.tellKeepRunning().catch((e: unknown) => this.log(`fwSim.keepRunning: ${errorMessage(e)}`));
   }
 
   /** A world that ran already when this window came to it: world.yaml may have changed while nobody watched. */
@@ -642,6 +674,7 @@ export class WorldController extends EventEmitter {
   }
 
   dispose() {
+    clearTimeout(this.lookAgain);
     this.client?.close();
     this.logProc?.kill();
     this.runtime.dispose?.();

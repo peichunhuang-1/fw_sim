@@ -2,7 +2,7 @@
 
 # 設定
 
-在 VS Code 的 Settings 搜尋 `fw sim`。改了要重啟世界才生效，會跳出提示。
+在 VS Code 的 Settings 搜尋 `fw sim`。改了要重啟世界才生效，會跳出提示；只有 `fwSim.keepRunning` 立刻生效。
 
 世界本身的東西（名字、步長、`geo_origin`、地面、光、物件、機器人）不在這裡，在 [`world.yaml`](world-folder.md)。
 
@@ -15,6 +15,7 @@
 | `fwSim.pythonPath` | 空 | `mock` 用的 Python。空：自動找 `.venv` 或 `python3` |
 | `fwSim.remoteHost` | `127.0.0.1` | `remote` 要連的主機 |
 | `fwSim.startPaused` | 關 | 世界開好後先暫停 |
+| `fwSim.keepRunning` | 關 | 沒有視窗也繼續跑，直到你停掉它。關：最後一個視窗關閉 30 秒後，世界自己結束。只對 Docker 裡的後端有效，見[關掉視窗以後](../guides/install-and-start.md#關掉視窗以後) |
 | `fwSim.rtf` | `1` | 相對於真實時間的速度；0 是盡可能快 |
 | `fwSim.renderDt` | `0` | 兩次 render 之間的秒數，湊成整數個物理步。0：有相機或雷射需要時才 render |
 | `fwSim.smoothViews` | 關 | Isaac 的 lockstep 下，機器人有相機時讓視角每秒更新約 40 次，見[畫面與視角](../concepts/rendering.md) |
