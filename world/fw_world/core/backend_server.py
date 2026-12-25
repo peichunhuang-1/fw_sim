@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import signal
 import time
 from typing import Any
 
@@ -104,14 +106,18 @@ def open_ros(args: argparse.Namespace) -> Any:
     return NullRosIO()
 
 
+def serve(server: WorldServer) -> None:
+    """Run `server` until it is told to quit, on the control channel or by a SIGTERM (docker stop), and close it."""
+    signal.signal(signal.SIGTERM, lambda *_: setattr(server, "quit", True))
+    try:
+        server.run()
+    finally:
+        server.close()
+
+
 def run_backend(backend: SimBackend, world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -> None:
     """Run `world` on `backend` until it ends."""
     ros = open_ros(args)
-    backend.startup(world)
-    server = BackendServer(backend, world, config, ros)
-    try:
-        server.run()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.close()
+    with contextlib.suppress(KeyboardInterrupt):
+        backend.startup(world)
+        serve(BackendServer(backend, world, config, ros))

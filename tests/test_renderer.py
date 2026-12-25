@@ -11,11 +11,16 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
+from fw_world.core.interfaces import CannotDraw
 from fw_world.core.renderer import MOST
 
 DT = 0.01
 CAMERA = "  front: { kind: camera, frame: cam_link, rate: 50, width: 16, height: 12 }"
 TOPIC = "/r1/front"
+
+
+def no_gl(*_):
+    raise CannotDraw("there is no OpenGL")
 
 
 class Slow(harness.Beside):
@@ -149,6 +154,28 @@ class Beside(unittest.TestCase):
         self.steps(4)
         self.w.settle()
         self.assertEqual((self.w.views.open, len(self.ros.msgs(TOPIC))), ({}, 2))
+
+    def test_where_the_machine_cannot_draw_all_but_the_pictures_goes_on(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        eyes = f"{CAMERA}\n  scan: {{ kind: lidar, frame: cam_link, rate: 50, horizontal: {{ fov: 90, samples: 9 }} }}"
+        robots = {"r1": {"robot_yaml": harness.robot(folder.name, eyes)}}
+        b = Slow()
+        w, ros = harness.start(
+            harness.world(physics_dt=DT, robots=robots, views={"top": {"position": [0, 0, 9]}}), backend=b
+        )
+        self.addCleanup(w.close)
+        w.switch_mode("lockstep", "a test")
+        with mock.patch.multiple(b, render_view=no_gl, render_sensor=no_gl):
+            for _ in range(4):
+                w.step()
+            self.assertEqual((w.k, len(ros.msgs(TOPIC)), len(ros.msgs("/r1/scan"))), (4, 0, 2))
+            self.assertNotIn(TOPIC, w.sent(), "fw does not wait for a picture that never comes")
+            with self.assertRaisesRegex(ValueError, "no OpenGL"):
+                w.views.open_view("top")
+            self.assertEqual((w.views.open, len(w.logs(level="warn"))), ({}, 1), w.logs(level="warn"))
+        w.views.open_view("top")
+        self.assertEqual(list(w.views.open), ["top"], "a view too large for the machine leaves the next its chance")
 
     def test_what_a_picture_dies_of_ends_the_world_too(self):
         self.b.render_sensor = lambda *_: 1 / 0

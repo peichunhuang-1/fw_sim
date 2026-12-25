@@ -7,6 +7,7 @@ object only moves its body. MuJoCo's quaternions are (w, x, y, z), fw_sim's (x, 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple
@@ -21,6 +22,7 @@ from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, plac
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
+    CannotDraw,
     RobotState,
     SceneState,
     SensorFrame,
@@ -117,6 +119,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._frozen: _Frozen | None = None  # what is drawn and scanned; None: the scene as it is
         self._spare: list[Any] = []  # copies of the data to freeze the next in
         self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
+        self._no_gl = ""  # why there are none; it is not tried twice, which can end the process
         self._rendered: Any = None  # the model they draw
         self._default_fovy = 45.0
         self._bodies: dict[str, int] = {}  # of bodies.assemble's bodies
@@ -508,9 +511,18 @@ class MuJoCoBackend(SceneBackedSimBackend):
         key = (width, height, depth)
         renderer = self._renderers.get(key)
         if renderer is None:
+            if self._no_gl:
+                raise CannotDraw(self._no_gl)
             size = self._model.vis.global_
             size.offwidth, size.offheight = max(size.offwidth, width), max(size.offheight, height)
-            renderer = self._ensure_mj().Renderer(self._model, height=height, width=width)
+            try:
+                renderer = self._ensure_mj().Renderer(self._model, height=height, width=width)
+            except Exception as e:  # which one it is depends on what of OpenGL is missing
+                gl = os.environ.get("MUJOCO_GL", "not set")
+                why = f"MuJoCo cannot draw here (MUJOCO_GL {gl}): {type(e).__name__}: {e}"
+                if not self._renderers:
+                    self._no_gl = why
+                raise CannotDraw(why) from e
             if depth:
                 renderer.enable_depth_rendering()
             self._renderers[key] = renderer

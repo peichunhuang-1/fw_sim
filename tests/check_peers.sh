@@ -67,4 +67,14 @@ else
   docker logs "$WORLD" 2>&1 | tail -20
   fail=1
 fi
+echo "== docker stop ends the world well, though rclpy would take ROS 2 away under it"
+docker stop -t 10 "$WORLD" > /dev/null
+code=$(docker inspect -f '{{.State.ExitCode}}' "$WORLD")
+if [ "$code" = 0 ] && ! docker logs "$WORLD" 2>&1 | grep -q Traceback; then
+  echo "ok: it ended by itself"
+else
+  echo "FAIL: exit code $code"
+  docker logs "$WORLD" 2>&1 | tail -20
+  fail=1
+fi
 exit $fail

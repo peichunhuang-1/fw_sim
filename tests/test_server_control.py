@@ -11,6 +11,7 @@ import math
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -27,6 +28,7 @@ from fw_world.core import server
 from ros_stubs import message, serializer
 
 WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
+WORLD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "world")
 
 
 class ServerCase(unittest.TestCase):
@@ -145,6 +147,23 @@ class Modes(ServerCase):
         self.ros.hello("lockstep", op="bye")
         self.ros.hello("realtime", box="other", launch="M")
         self.assertEqual(s.mode, "realtime")
+
+    def test_a_hello_that_is_refused_whatever_the_mode_changes_nothing(self):
+        for opened, other in (protocol.MODES, reversed(protocol.MODES)):
+            for wrong in ({"ns": "nobody"}, {"ros_distro": "jazzy"}):
+                with self.subTest(opened=opened, **wrong):
+                    s, ros = harness.start(harness.world(), mode=opened)
+                    self.addCleanup(s.close)
+                    ros.nodes = {"/fw/ctl"}
+                    if opened == "realtime":  # lockstep stands at step 0 until a launch is there
+                        s.step()
+                    k = s.k
+                    ros.hello(other, **wrong)
+                    s.follow_launches()
+                    self.assertEqual((s.mode, s.epoch, s.k, s._held), (opened, 0, k, []))
+                    self.assertEqual(list(s.participants.refused), [("L", "ctl")])
+                    ros.hello(other)
+                    self.assertEqual((s.mode, list(s.participants.launches)), (other, ["L"]), "run again, right")
 
     def test_a_hello_whose_node_comes_into_the_graph_later_still_switches_it(self):
         s = self.srv
@@ -295,6 +314,36 @@ class Modes(ServerCase):
         s.control.poll = lambda _h: setattr(s, "quit", s.k >= 5 or time.monotonic() > end)  # type: ignore
         s.run()
         self.assertGreaterEqual(s.k, 5)
+
+
+class Ending(unittest.TestCase):
+    """A SIGTERM (docker stop) ends the process as `quit` does: well, and without a word."""
+
+    def world(self, *args: str) -> subprocess.Popen[str]:
+        spec = {"fw_world": 1, "robots": {"r1": {"robot_yaml": harness.ROVER}}}
+        env = {**os.environ, "PYTHONPATH": WORLD_DIR, server.WORLD_ENV: json.dumps(spec)}
+        p = subprocess.Popen(
+            [sys.executable, "-u", *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_a_world_that_runs(self):
+        p = self.world("-m", "fw_world", "--backend", "mock", "--no-ros", "--port", "0")
+        assert p.stdout is not None
+        self.assertTrue(any(" up: " in line for line in p.stdout))
+        p.terminate()
+        self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
+
+    def test_a_world_that_is_being_made(self):
+        p = self.world(
+            "-c",
+            "import os, signal, time; from fw_world import __main__; from fw_world.backends import mock\n"
+            "mock.run = lambda *_: (os.kill(os.getpid(), signal.SIGTERM), time.sleep(10))\n"
+            "__main__.main(['--backend', 'mock'])",
+        )
+        self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
 
 
 class OpenedInLockstep(ServerCase):

@@ -13,6 +13,7 @@ import argparse
 import faulthandler
 import importlib
 import signal
+import sys
 
 from .backends import BACKENDS
 from .core.server import ServerConfig, world_from_env
@@ -35,6 +36,9 @@ def main(argv: list[str] | None = None) -> None:
 
     if hasattr(signal, "SIGUSR1"):  # kill -USR1: where every thread is, for a world that hangs
         faulthandler.register(signal.SIGUSR1, all_threads=True)
+    # docker stop while the world is being made (then: backend_server.serve). The first process of a container has to say
+    # that it wants to end
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     backend.run(world, config, args)
 
 

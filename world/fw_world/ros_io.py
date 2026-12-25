@@ -69,12 +69,13 @@ class RosIO(ControlTopics):
         super().__init__()
         import rclpy  # pyright: ignore[reportMissingImports]
         from rclpy.serialization import serialize_message  # pyright: ignore[reportMissingImports]
+        from rclpy.signals import SignalHandlerOptions  # pyright: ignore[reportMissingImports]
         from rosgraph_msgs.msg import Clock  # pyright: ignore[reportMissingImports]
         from std_msgs.msg import String  # pyright: ignore[reportMissingImports]
 
         self.rclpy: Any = rclpy
         if not rclpy.ok():
-            rclpy.init()
+            rclpy.init(signal_handler_options=SignalHandlerOptions.NO)  # its own take ROS 2 away under the loop
         self.node: Any = rclpy.create_node(node_name)
         self.String, self.serialize = String, serialize_message
         self._clock = serialize_message(Clock())[:4]  # how it is encoded; the rest is its one field, the time
@@ -148,7 +149,7 @@ class RosIO(ControlTopics):
         """Run the callbacks waiting now, and say how many. Each subscription is asked for its messages directly, as
         rclpy's executor does once its wait set says that there are some: it builds that set anew for every call, which
         takes longer than a step of the physics. What else it does has a turn now and then: the warnings of a QoS that
-        does not match, the node's parameter services, and that the process was told to stop."""
+        does not match, and the node's parameter services."""
         ran = 0
         for sub in list(self._subs):
             while ran < SPIN_MOST and sub in self._subs:  # a callback may have taken it away

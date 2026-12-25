@@ -304,14 +304,15 @@ class WorldServer(ABC):
         ]
         for line in self.participants.supersede(m):
             self.log(line)
-        now, resetting = time.monotonic(), self.reset_wait.pending
-        if m.get("op") == "hello" and mode in protocol.MODES and mode != self.mode:
+        now, resetting, robots = time.monotonic(), self.reset_wait.pending, self.scene.namespaces()
+        fits = not protocol.hello_problems(m, robots)  # one that is refused in any mode changes nothing
+        if m.get("op") == "hello" and mode in protocol.MODES and mode != self.mode and fits:
             # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
             if not resetting and not self.participants.others(who[0]) and node in self.ros.node_names():
                 self.switch_mode(mode, f"launch {who[0]} said hello in {mode}")
             else:
                 self._held.append((now, m))
-        line = self.participants.hello(m, self.mode, self.scene.namespaces(), now, (self.epoch, self.k))
+        line = self.participants.hello(m, self.mode, robots, now, (self.epoch, self.k))
         # It may count from an epoch that is over, having read of that one (_epoch_ended) or missed the reset under way
         if resetting or (self.mode == "lockstep" and now - self._epoch_ended < STALE_S):
             self.participants.tell(who)
@@ -447,7 +448,7 @@ class WorldServer(ABC):
     def scene_changed(self) -> None:
         self.rebind()
         self.views.mark_dirty()
-        for line in self.participants.recheck(self.mode, self.scene.namespaces()):
+        for line in self.participants.recheck(self.scene.namespaces()):
             self.log(line, "warn")
         self.publish_world()
         self.broadcast_participants()

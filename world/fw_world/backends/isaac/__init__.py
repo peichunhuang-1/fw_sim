@@ -84,12 +84,8 @@ def run(world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -
 
         physics = IsaacPhysics(args.physics_device)
         physics.startup(world)
-        server = IsaacServer(physics, world, config, backend_server.open_ros(args), app)
-        try:
-            server.run()
-        finally:
-            server.close()
-    except KeyboardInterrupt:
+        backend_server.serve(IsaacServer(physics, world, config, backend_server.open_ros(args), app))
+    except (KeyboardInterrupt, SystemExit):
         pass
     except BaseException:
         traceback.print_exc()  # now: app.close() ends the process

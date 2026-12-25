@@ -19,7 +19,7 @@ from .view_math import (
     Pacer,
     SimRate,
     Smoother,
-    port_free,
+    free_port,
     safe_look,
     view_pose,
 )
@@ -194,11 +194,14 @@ class Views(ABC):
         return self._reply(v)
 
     def _free_port(self) -> int:
+        """The first of the world's VIEW_PORTS that nobody holds, else any: the system may have given all of them away,
+        to connections that programs of this machine make to others."""
         used = {v.stream()["port"] for v in self.open.values()}
-        for port in range(self.base_port, self.base_port + VIEW_PORTS):
-            if port not in used and port_free(port):
-                return port
-        raise ValueError(f"no free port for the view in {self.base_port}-{self.base_port + VIEW_PORTS - 1}")
+        ours = [p for p in range(self.base_port, self.base_port + VIEW_PORTS) if p not in used]
+        port = next(filter(None, map(free_port, [*ours, 0])), None)
+        if port is None:
+            raise ValueError("no port is free for the view")
+        return port
 
     def _reply(self, v: OpenView) -> dict[str, Any]:
         reply = {"name": v.name, "kind": v.kind, **v.stream()}

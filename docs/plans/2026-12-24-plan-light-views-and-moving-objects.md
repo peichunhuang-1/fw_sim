@@ -69,9 +69,9 @@
 
 ## 5. 零碎的已知問題
 
-- [ ] 沒有 OpenGL 的電腦上，有相機的世界在第一張圖就結束。應該說清楚原因並繼續跑。
-- [ ] 收到 SIGTERM 時，世界以狀態 1 結束並印出 rclpy 的 traceback（`quit` 和 Ctrl+C 正常）。
-- [ ] 帶著不存在的 `ns` 的 hello，會讓世界的模式短暫切換。
+- [x] MuJoCo：沒有 OpenGL 的電腦上，有相機的世界在第一張圖就結束。現在 log 說一次原因，世界照常跑，相機不發布，視角帶著原因被拒絕。Genesis 在開機時就說明原因並結束。
+- [x] 收到 SIGTERM 時，世界以狀態 1 結束並印出 rclpy 的 traceback。現在和 `quit` 一樣結束。Isaac 的容器例外：映像的 `python.sh` 不轉送訊號，`docker stop` 要等到時限。
+- [x] 帶著不存在的 `ns` 的 hello，如果 mode 也和世界不同，會讓整個世界重設。現在先檢查，任何 mode 下都會被拒絕的 hello 不改變世界（`Launches.tla` 的規則 `refuse first`）。
 - [ ] 用資料夾連結安裝的素材庫，`library.yaml` 的名字和宣告的不同時，仍被當成沒安裝。
 - [ ] 視窗關著時 `world.yaml` 被別的程式改過，重開視窗後會以為已經套用，直到下一次編輯。
 - [ ] World Editor 右側的標籤沒有和輸入框相連（點標籤不會選到，螢幕閱讀器讀不出來）。
@@ -82,7 +82,7 @@
 - [x] Isaac：世界暫停時放東西或拿掉東西，畫面裡動過的東西會跳回放置的位置，直到下一步。
 - [x] Isaac：`physics_dt` 不是整數分之一秒時，每一步走得比它長（0.016667 秒走成 0.016949 秒），模擬比 `/clock` 快 1.7 %。
 - [x] Isaac 用 GPU 算物理（`--physics-device gpu`）時，加一台機器人，從下一步起所有機器人的位置都是亂數。PhysX 在 GPU 上只有載入時能收機器人，所以改成重新載入，所有東西回到放置的位置。契約測試可以用 GPU 跑了：`FW_SIM_PHYSICS_DEVICE=gpu tests/check_isaac.sh`。
-- [ ] 本機每分鐘有上千條短連線時，開視角偶爾回答 `no free port`：系統把視角的 port 配給了那些連線，要等 60 秒。extension 只用一條連線，不會自己造成；改用 32768 以下的 port 就能避開。
+- [x] 本機每分鐘有上千條短連線時，開視角偶爾回答 `no free port`：系統把視角的 port 配給了那些連線，要等 60 秒。現在 8 個 port 都被佔用時，改用任何一個空的。
 
 沒測過：macOS、Remote-SSH。
 

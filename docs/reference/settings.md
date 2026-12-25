@@ -34,7 +34,7 @@
 |---|---|---|
 | `fwSim.containerName` | `fw_sim_world` | 世界的容器名稱 |
 | `fwSim.controlPort` | `47811` | 控制通道的 port |
-| `fwSim.viewPort` | `47820` | 視角串流的第一個 port，連同後面 7 個，一個打開的 panel 用一個 |
+| `fwSim.viewPort` | `47820` | 視角串流的第一個 port，連同後面 7 個，一個打開的 panel 用一個；都被別的程式佔用時，改用任何一個空的 |
 | `fwSim.assetsRoot` | 空 | 全域素材庫的資料夾。空：`~/.local/share/fw_sim/libraries`。專案裡 `libraries/` 的同名素材庫優先 |
 | `fwSim.env` | `{}` | 給世界容器的其他環境變數 |
 | `fwSim.extraDockerArgs` | `[]` | 加在 `docker run` 映像名稱之前的參數 |

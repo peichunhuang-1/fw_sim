@@ -903,7 +903,7 @@
         "fwSim.viewPort": {
           "type": "integer",
           "default": 47820,
-          "description": "The first of the local ports the world streams its views on (RTSP, H.264), one per open view panel: this one and the 7 after it. A view streams only while its panel shows it."
+          "description": "The first of the local ports the world streams its views on (RTSP, H.264), one per open view panel: this one and the 7 after it (any other free one where programs hold them all). A view streams only while its panel shows it."
         },
         "fwSim.renderDt": {
           "type": "number",

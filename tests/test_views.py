@@ -3,10 +3,12 @@ opening, moving and closing them in a world (core/views.py, core/http_views.py) 
 
 import math
 import os
+import socket
 import sys
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 import numpy as np
 
@@ -15,6 +17,7 @@ import harness
 from fw_world import kinematics as km
 from fw_world import protocol, world_schema
 from fw_world.core import view_math as v
+from fw_world.core import views
 
 
 def quat_z(deg):
@@ -324,6 +327,14 @@ class Opening(Opened):
             self.views.open_view(f"v{i}", 32, 32)
         with self.assertRaisesRegex(ValueError, "8 views are open already"):
             self.views.open_view("v8", 32, 32)
+
+    def test_one_whose_port_a_program_holds_opens_at_another(self):
+        with socket.create_server(("0.0.0.0", 0)) as program, mock.patch.object(views, "VIEW_PORTS", 1):
+            self.views.base_port = program.getsockname()[1]
+            reply = self.views.open_view("overview", 32, 32)
+            self.assertNotEqual(reply["port"], self.views.base_port)
+            with urllib.request.urlopen(reply["url"], timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
 
     def test_one_nobody_watches_is_closed(self):
         watched, left = self.views.open_view("overview", 32, 32), self.views.open_view("orbit", 32, 32)

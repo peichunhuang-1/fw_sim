@@ -12,7 +12,7 @@ from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from typing import Any, TypeVar
 
 from ..common import StepMetrics
-from .interfaces import SensorFrame, SimBackend, ViewFrame
+from .interfaces import CannotDraw, SensorFrame, SimBackend, ViewFrame
 
 T = TypeVar("T")
 
@@ -36,6 +36,7 @@ class Renderer:
         self._thread = ThreadPoolExecutor(1, "fw_sim draw") if backend.draws_beside else _AtOnce()
         self._jobs: deque[Future[Any]] = deque()
         self._closed = False
+        self.unable = ""  # why the last picture could not be drawn (CannotDraw)
 
     # -- on the thread that steps the world --------------------------------------------------------
     def do(self, t_ns: int, job: Callable[[], T]) -> Future[T]:
@@ -75,9 +76,15 @@ class Renderer:
             self._thread.shutdown()
 
     # -- in a job ----------------------------------------------------------------------------------
-    def _picture(self, render: Callable[[], T]) -> T:
-        t0 = time.perf_counter()
-        out = render()
+    def _picture(self, render: Callable[[], T | None]) -> T | None:
+        t0, was = time.perf_counter(), self.unable
+        try:
+            out, self.unable = render(), ""
+        except CannotDraw as e:
+            self.unable = str(e)
+            if not was:
+                self.backend.log(f"cameras and views have no pictures, and the world goes on without: {e}", "warn")
+            return None
         self.cost.render += time.perf_counter() - t0
         self.cost.renders += 1
         return out
