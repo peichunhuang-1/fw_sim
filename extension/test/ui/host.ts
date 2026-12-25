@@ -136,6 +136,12 @@ export class PageServer {
     return this.said.filter((m) => m.type === type);
   }
 
+  /** Lets go of what was said and sent so far, which in a long use of the page would fill the memory. */
+  forget(): void {
+    this.said.length = 0;
+    this.panel?.posted.fill({}, 0, this.delivered);
+  }
+
   close(): void {
     this.panel?.dispose();
     this.server.closeAllConnections();

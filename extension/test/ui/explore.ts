@@ -18,6 +18,10 @@ robots:
   r1: { robot: rover, position: [0, -2, 0], yaw: 0 }
 `;
 
+/** Seconds one browser is used for, before another goes on with the same world. After 6000 to 10000 looks at a page, be
+ * it only a button, Chrome's debugger keeps Bombadil waiting for many seconds, after 15000 for so long that it gives up. */
+const ONE_BROWSER = 20; // some 3500 looks
+
 const world = new TestWorld(WORLD, true);
 const editor = world.editor();
 /** What went wrong at this end. */
@@ -41,6 +45,7 @@ const server = new PageServer(
         broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
       }
       server.test({ broken, edits, objects: Object.keys(world.now.objects), robots: Object.keys(world.now.robots) });
+      server.forget();
     });
   },
 );
@@ -78,16 +83,11 @@ function browser(): string {
   return path.join(browsers, shell);
 }
 
-async function main(): Promise<number> {
-  await server.listen();
-  const seconds = Number(process.argv[2] ?? 60);
-  const root = path.resolve(__dirname, "../../..");
-  const trace = path.join(root, "dist", "test", "explored.trace");
-  if (!(seconds > 0)) {
-    console.log(`the World Editor on ${world.file}: ${server.url}`); // by hand
-    return new Promise(() => {});
-  }
+const root = path.resolve(__dirname, "../../..");
+const trace = path.join(root, "dist", "test", "explored.trace");
 
+/** Bombadil in a browser of its own for so long; what it exits with. */
+function explore(seconds: number): Promise<number> {
   const run = spawn(
     path.join(root, "node_modules", ".bin", "bombadil"),
     [
@@ -107,7 +107,18 @@ async function main(): Promise<number> {
     ],
     { env: { ...process.env, CHROME: browser() }, stdio: "inherit" },
   );
-  const code = await new Promise<number>((r) => run.on("exit", (c) => r(c ?? 1)));
+  return new Promise((r) => run.on("exit", (c) => r(c ?? 1)));
+}
+
+async function main(): Promise<number> {
+  await server.listen();
+  const seconds = Number(process.argv[2] ?? 60);
+  if (!(seconds > 0)) {
+    console.log(`the World Editor on ${world.file}: ${server.url}`); // by hand
+    return new Promise(() => {});
+  }
+  let code = 0;
+  for (let left = seconds; left > 0 && !code; left -= ONE_BROWSER) code = await explore(Math.min(left, ONE_BROWSER));
   for (const text of broken) console.error(`BROKEN ${text}`);
   console.log(`${edits} edits of world.yaml, ${texts.length} of its texts remembered; npx bombadil trace ${trace}`);
   return code || (broken.length ? 1 : 0);
