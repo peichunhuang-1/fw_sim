@@ -3,6 +3,8 @@
 // drives Control Protocol v2 over WorldClient, and streams PNG frames over MjpegClient.
 
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { type ImageFrame, MjpegClient } from "../src/http_stream";
@@ -10,6 +12,8 @@ import { checkBackendImports } from "../src/runtime/env_manager";
 import { LocalProcessRuntime, resolvePythonBin } from "../src/runtime/local_runtime";
 import { DEFAULTS } from "../src/settings";
 import { WorldClient } from "../src/world_client";
+import { WorldController } from "../src/world_controller";
+import { loadWorld } from "../src/world/io";
 
 const REPO = path.resolve(__dirname, "..", "..", "..");
 const WORLD_DIR = path.join(REPO, "world");
@@ -147,6 +151,77 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
   } finally {
     mjpeg?.close();
     client.close();
+    await rt.stop(cfg);
+  }
+});
+
+test("a window opened on a world that runs: whether world.yaml changed while nobody watched", async (t) => {
+  const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort: 48713, viewPort: 48730, startPaused: true };
+  const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
+  if (!(await checkBackendImports(resolvePythonBin({ ...cfg, pythonPath }, WORLD_DIR, "mock"), "mock")).ok) {
+    t.skip("set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt");
+    return;
+  }
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fw-window-"));
+  const file = path.join(folder, "world.yaml");
+  const write = (...lines: string[]) => fs.writeFileSync(file, ["fw_world: 1", "name: yard", ...lines, ""].join("\n"));
+  const door =
+    "door: { box: [1, 0.1, 2], position: [2, 0, 1], joint: { type: hinge, axis: [0, 0, 1], range: [0, 90] } }";
+  const rover = "robots: { r1: { robot: rover, position: [0, 1, 0], yaw: 90 } }";
+  const asStarted = ["light: 500", `objects: { ${door}, ball: { sphere: 0.2, position: [3, 0, 0.2] } }`, rover];
+  write(...asStarted);
+
+  const rt = new LocalProcessRuntime("mock", true);
+  const root = path.join(REPO, "examples");
+  const window = async () => {
+    const runtime = {
+      kind: "isaac",
+      label: "running",
+      inspect: async () => ({ available: true, needsPrepare: false, running: true, containerState: "none" }),
+      endpoint: () => ({ host: "127.0.0.1", port: cfg.controlPort }),
+      followLogs: () => undefined,
+      isRunning: async () => true,
+      mapRobotYaml: (_name: string, f: string) => f,
+      mapSceneFile: (f: string) => f,
+    };
+    const ctl = new WorldController(
+      WORLD_DIR,
+      { appendLine: () => undefined } as never,
+      () => [folder],
+      runtime as never,
+    );
+    const compile = ctl.compileWorldIR.bind(ctl);
+    ctl.compileWorldIR = (w) => compile(w, root);
+    await ctl.refresh();
+    const { worldChanged, started } = ctl.state;
+    (ctl as unknown as { client: WorldClient }).client.close();
+    return { worldChanged, started, ir: () => compile(loadWorld(file), root) };
+  };
+  const first = new WorldController(WORLD_DIR, { appendLine: () => undefined } as never, () => [folder], rt);
+  try {
+    const json = JSON.stringify(first.compileWorldIR(loadWorld(file), root));
+    await rt.start({ ...cfg, pythonPath }, WORLD_DIR, root, { folder, json }, () => undefined);
+    const boot = new WorldClient("127.0.0.1", cfg.controlPort);
+    await boot.connectWithin(10_000);
+    boot.close();
+
+    assert.equal((await window()).worldChanged, false);
+    for (const [what, lines] of Object.entries({
+      "an object moved": [asStarted[0], asStarted[1].replace("[3, 0, 0.2]", "[4, 0, 0.2]"), rover],
+      "a joint's range": [asStarted[0], asStarted[1].replace("[0, 90]", "[0, 45]"), rover],
+      "an object gone": [asStarted[0], `objects: { ${door} }`, rover],
+      "a robot turned": [asStarted[0], asStarted[1], rover.replace("yaw: 90", "yaw: 0")],
+      "a robot gone": asStarted.slice(0, 2),
+      "the light, which takes a restart": asStarted.slice(1),
+    })) {
+      write(...lines);
+      const w = await window();
+      assert.equal(w.worldChanged, true, what);
+      assert.equal(w.started?.light, 500, "what it was built with, for the note that it takes a restart");
+    }
+    write(...asStarted, "views: { top: { position: [0, 0, 9] } }");
+    assert.equal((await window()).worldChanged, false, "views are no part of the scene");
+  } finally {
     await rt.stop(cfg);
   }
 });

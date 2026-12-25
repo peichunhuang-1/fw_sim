@@ -72,10 +72,10 @@
 - [x] MuJoCo：沒有 OpenGL 的電腦上，有相機的世界在第一張圖就結束。現在 log 說一次原因，世界照常跑，相機不發布，視角帶著原因被拒絕。Genesis 在開機時就說明原因並結束。
 - [x] 收到 SIGTERM 時，世界以狀態 1 結束並印出 rclpy 的 traceback。現在和 `quit` 一樣結束。Isaac 的容器例外：映像的 `python.sh` 不轉送訊號，`docker stop` 要等到時限。
 - [x] 帶著不存在的 `ns` 的 hello，如果 mode 也和世界不同，會讓整個世界重設。現在先檢查，任何 mode 下都會被拒絕的 hello 不改變世界（`Launches.tla` 的規則 `refuse first`）。
-- [ ] 用資料夾連結安裝的素材庫，`library.yaml` 的名字和宣告的不同時，仍被當成沒安裝。
-- [ ] 視窗關著時 `world.yaml` 被別的程式改過，重開視窗後會以為已經套用，直到下一次編輯。
-- [ ] World Editor 右側的標籤沒有和輸入框相連（點標籤不會選到，螢幕閱讀器讀不出來）。
-- [ ] log 裡的 `MaxListenersExceededWarning`，無害。
+- [x] 用資料夾連結安裝的素材庫，`library.yaml` 的名字和宣告的不同時，仍被當成沒安裝。現在以資料夾的名字（也就是宣告的名字）為準，`library.yaml` 的名字也認得。
+- [x] 視窗關著時 `world.yaml` 被別的程式改過，重開視窗後會以為已經套用。現在重開時和執行中的世界比對，不同就在下次暫停時套用。
+- [x] World Editor 右側的標籤沒有和輸入框相連（點標籤不會選到，螢幕閱讀器讀不出來）。
+- [x] log 裡的 `MaxListenersExceededWarning`，無害。
 
 - [x] NVIDIA 驅動每次提交工作就漏一點記憶體：用 `__GL_4718a5=0` 關掉（見下）。
 - [x] Isaac 的物理每步漏 48 bytes：`omni.physx` 預設把每一步的計時記下來，一直不清。用 `enable_profile(False)` 關掉（見下）。升級 Isaac 時再量一次。

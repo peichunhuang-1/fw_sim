@@ -22,6 +22,7 @@ import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { type World } from "../src/shared/types";
 import { defaultWorldText, loadWorld, setEntry } from "../src/world/io";
 import { checkWorld } from "../src/world/schema";
+import { assetInfos } from "../src/world/layout_expand";
 import { wire } from "../src/world/wire";
 import { type SyncableWorld, syncWorldToRunning } from "../src/world/world_sync";
 
@@ -228,6 +229,39 @@ test("an asset.yaml is read again when it has changed, and only then", () => {
     }
     fs.rmSync(manifest);
     assert.equal(mass(), undefined, "it is gone");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a library installed under another name than its library.yaml has answers to both", async () => {
+  const root = mkTempDir("fw-sim-alias-");
+  try {
+    const [worldDir, globalRoot, src] = ["world", "global", "src"].map((d) => path.join(root, d));
+    const model = (dir: string, asset: string) => {
+      fs.mkdirSync(path.join(dir, "assets", asset), { recursive: true });
+      fs.writeFileSync(path.join(dir, "assets", asset, "m.obj"), "v 0 0 0\n");
+      fs.writeFileSync(path.join(dir, "assets", asset, "asset.yaml"), "bbox: [1, 2, 3]\n");
+    };
+    fs.mkdirSync(worldDir);
+    model(src, "stove");
+    fs.writeFileSync(path.join(src, "library.yaml"), "fw_asset_lib: 1\nname: kitchen_v2\n");
+    const decl = { source: src, scope: "project" as const };
+    await installDeclared("kitchen", decl, worldDir, globalRoot);
+
+    const libs = listLibraries(worldDir, globalRoot);
+    assert.deepEqual([libs[0].name, libs[0].alias, libs[0].assets[0].ref], ["kitchen", "kitchen_v2", "kitchen/stove"]);
+    const world = (ref: string) =>
+      ({ libraries: { kitchen: decl }, objects: { s: { asset: ref, position: [0, 0, 0] } } }) as unknown as World;
+    for (const ref of ["kitchen/stove", "kitchen_v2/stove"]) {
+      assert.deepEqual(findMissingLibraries(world(ref), worldDir, globalRoot), [], ref);
+      assert.equal(resolveAsset(ref, worldDir, globalRoot).libraryDir, path.join(worldDir, "libraries", "kitchen"));
+      assert.deepEqual(assetInfos(worldDir, globalRoot).get(ref)?.bbox, [1, 2, 3]);
+    }
+
+    model(path.join(worldDir, "libraries", "kitchen_v2"), "stove"); // a folder's own name comes first
+    const dir = (ref: string) => path.basename(resolveAsset(ref, worldDir, globalRoot).libraryDir);
+    assert.deepEqual([dir("kitchen/stove"), dir("kitchen_v2/stove")], ["kitchen", "kitchen_v2"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

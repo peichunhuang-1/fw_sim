@@ -157,6 +157,7 @@ class WorldServer(ABC):
         self.dt = float(world["physics_dt"])
         self.dt_ns = round(self.dt * 1e9)
         self.geo_origin: tuple[float, float, float] = world["geo_origin"]
+        self.built = {k: world[k] for k in ("ground", "light")}
         self.mode = config.mode
         self.paused = config.paused
         self.quit = False
@@ -475,6 +476,8 @@ class WorldServer(ABC):
             "waiting": self.waiting_for(),
             "unrated": self.unrated,
             "physics_dt": self.dt,
+            "geo_origin": dict(zip(("lat", "lon", "alt"), self.geo_origin)),
+            **self.built,
             "render_dt": self.cfg.render_dt,
             "rtf_target": self.cfg.rtf,
             "rtf": self.rtf,

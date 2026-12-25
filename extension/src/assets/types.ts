@@ -55,7 +55,8 @@ export interface InstalledAsset {
 }
 
 export interface InstalledLibrary {
-  name: string;
+  name: string; // its folder's, by which world.yaml declares it and asset references begin
+  alias?: string; // the name in its library.yaml, when that is another: references by it are understood too
   scope: AssetScope;
   dir: string;
   isSymlink: boolean;

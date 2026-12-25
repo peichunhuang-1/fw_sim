@@ -1,7 +1,7 @@
 // World Editor snapshot assembly and comment-preserving YAML persistence (zero vscode dependencies).
 // Undo and redo are in editor_history.ts, geometry, rows and snapping in editor_geometry.ts.
 
-import { listLibraries } from "../assets/store";
+import { assetsByRef, listLibraries } from "../assets/store";
 import { type Vec3, type World, type WorldObject } from "../shared/types";
 import { type EditorAssetSummary, type EditorProblem, type EditorSnapshot } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
@@ -19,12 +19,11 @@ export function buildEditorSnapshot(
   const seenRefs = new Set<string>();
   const assets: EditorAssetSummary[] = [];
   const assetBboxes = new Map<string, Vec3>();
+  for (const [ref, a] of assetsByRef(libs)) assetBboxes.set(ref, a.manifest.bbox ?? DEFAULT_OBJECT_BBOX);
   for (const lib of libs) {
     for (const a of lib.assets) {
       if (seenRefs.has(a.ref)) continue; // project scope precedes global scope in listLibraries
       seenRefs.add(a.ref);
-      const bbox: Vec3 = a.manifest.bbox ?? DEFAULT_OBJECT_BBOX;
-      assetBboxes.set(a.ref, bbox);
       assets.push({
         ref: a.ref,
         library: lib.name,
@@ -32,7 +31,7 @@ export function buildEditorSnapshot(
         name: a.manifest.name,
         category: a.manifest.category,
         scope: lib.scope,
-        bbox,
+        bbox: a.manifest.bbox ?? DEFAULT_OBJECT_BBOX,
         static: a.manifest.static,
         placement: a.manifest.placement,
       });

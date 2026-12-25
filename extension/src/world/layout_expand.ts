@@ -1,6 +1,6 @@
 // Geometric expansion of `layout:` entries and automatic heights (`autoZ`, `on:`) into plain objects.
 
-import { listLibraries } from "../assets/store";
+import { assetsByRef, listLibraries } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import {
   type AlongSpec,
@@ -230,16 +230,14 @@ export function expandWorld(w: World, assets: Map<string, AssetInfo>): World {
 /** What lint and layout need of every installed asset (project scope wins over global). */
 export function assetInfos(worldFolder: string | undefined, assetsRoot: string): Map<string, AssetInfo> {
   const out = new Map<string, AssetInfo>();
-  for (const lib of [...listLibraries(worldFolder, assetsRoot)].reverse()) {
-    for (const a of lib.assets) {
-      out.set(a.ref, {
-        bbox: a.manifest.bbox,
-        placement: a.manifest.placement,
-        surfaceHeight: a.manifest.surface_height,
-        collision: a.manifest.collision,
-        layer: a.manifest.layer,
-      });
-    }
+  for (const [ref, a] of assetsByRef(listLibraries(worldFolder, assetsRoot))) {
+    out.set(ref, {
+      bbox: a.manifest.bbox,
+      placement: a.manifest.placement,
+      surfaceHeight: a.manifest.surface_height,
+      collision: a.manifest.collision,
+      layer: a.manifest.layer,
+    });
   }
   return out;
 }

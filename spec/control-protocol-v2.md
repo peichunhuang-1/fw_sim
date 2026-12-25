@@ -55,6 +55,7 @@ A view that nobody has been connected to for 20 s is closed.
 | `waiting` | what lockstep stands still for, in words; empty while it runs |
 | `unrated` | the sensors without a `rate` (`r1/encoders`) for whose data alone lockstep waited for fw at a third of the last second's steps or more; empty when fw had something else to do at them |
 | `physics_dt`, `render_dt`, `rtf_target`, `rtf` | s; Isaac's `--render-dt` (0: on demand); the speed asked for and reached, relative to wall time |
+| `geo_origin`, `ground`, `light` | world.yaml's, as the world was built with them |
 | `late_ms` | realtime: how long after its time the latest step of the last second began, which a controller hears as jitter |
 | `step_ms`, `apply_ms`, `publish_ms`, `lidar_ms`, `render_ms`, `renders_per_s` | mean wall time over the last second: per physics step, per lidar scan, per render. On MuJoCo the scans and renders of a realtime world run on a thread of their own, beside the steps |
 | `instances` | the robots: `ns`, `robot`, `path`, `prim`, `position`, `yaw`, `built`, `declared`, `cameras`, `topics` |

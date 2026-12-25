@@ -10,7 +10,7 @@ import {
   type WorldObject,
   type WorldRobot,
 } from "../shared/types";
-import { type InstanceSummary } from "../world_client";
+import { type InstanceSummary, type WorldStatus } from "../world_client";
 
 export interface SyncableWorld {
   readonly state: { readonly instances: InstanceSummary[] };
@@ -68,6 +68,48 @@ function canonicalObject(o: unknown): Record<string, unknown> {
   );
 }
 
+function movedRobot(want: WorldRobot, inst: InstanceSummary): boolean {
+  return (
+    want.robot !== inst.robot ||
+    JSON.stringify(want.position) !== JSON.stringify(inst.position) ||
+    want.yaw !== inst.yaw
+  );
+}
+
+/** What a running world was built with, by what its status says of it. */
+export function builtWorld(world: World, s: WorldStatus): World {
+  return {
+    ...world,
+    name: s.name,
+    physicsDt: s.physics_dt,
+    geoOrigin: s.geo_origin ?? world.geoOrigin,
+    ground: s.ground ?? world.ground,
+    light: s.light ?? world.light,
+  };
+}
+
+/** Whether a running world, by its status, has all that `world` (`ir`: compiled for it) says; its views aside. */
+export function inStep(world: World, ir: WorldIR, s: WorldStatus): boolean {
+  const built = builtWorld(world, s);
+  const { lat, lon, alt } = built.geoOrigin;
+  const g = world.geoOrigin;
+  const has = s.objects ?? {};
+  const names = Object.keys(ir.objects);
+  return (
+    built.name === world.name &&
+    built.physicsDt === world.physicsDt &&
+    lat === g.lat &&
+    lon === g.lon &&
+    alt === g.alt &&
+    built.ground === world.ground &&
+    built.light === world.light &&
+    names.length === Object.keys(has).length &&
+    names.every((n) => has[n] && objectKey(has[n]) === objectKey(ir.objects[n])) &&
+    s.instances.length === Object.keys(world.robots).length &&
+    s.instances.every((i) => world.robots[i.ns] && !movedRobot(world.robots[i.ns], i))
+  );
+}
+
 /**
  * Brings the running (paused) world in line with `world`:
  * - For "rebuild_on_pause" backends (e.g. Genesis, MuJoCo), sends `reload_world` with the full compiled WorldIR.
@@ -108,11 +150,7 @@ export async function syncWorldToRunning(
 
   for (const [ns, inst] of live) {
     const want = world.robots[ns];
-    const moved =
-      want &&
-      (want.robot !== inst.robot ||
-        JSON.stringify(want.position) !== JSON.stringify(inst.position) ||
-        want.yaw !== inst.yaw);
+    const moved = want && movedRobot(want, inst);
     if (!want || moved) {
       await ctl.request("remove_instance", { ns });
       out.push(`${ns} removed${moved ? " (placed again below)" : ""}`);

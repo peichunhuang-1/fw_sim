@@ -33,6 +33,10 @@ license: "MIT"
 tags: [indoor, furniture]
 ```
 
+References (`asset: "<library>/<asset>"`) begin with the name of the library's folder, which is the one world.yaml's
+`libraries:` declares it by. Where `library.yaml` has another `name`, references by that one are understood too; when both
+fit different libraries of one scope, the folder's counts.
+
 ### `asset.yaml`
 
 Version 2 (`fw_asset: 2`, written by `fw-sim asset import`, schema in [asset.schema.json](asset.schema.json)) records

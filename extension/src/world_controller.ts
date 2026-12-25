@@ -42,6 +42,7 @@ import {
 import { loadWorld, locateWorld } from "./world/io";
 import { assetInfos, expandWorld } from "./world/layout_expand";
 import { wire, worldKey } from "./world/wire";
+import { builtWorld, inStep } from "./world/world_sync";
 
 /** "elsewhere": the world running on this machine is another folder's (another window's): one world at a time. */
 export type Phase =
@@ -104,6 +105,7 @@ export class WorldController extends EventEmitter {
     runtimeOverride?: SimulatorRuntime,
   ) {
     super();
+    this.setMaxListeners(30); // each view and command that shows its state listens: more than Node's 10
     const config = readConfig();
     this.runtime = runtimeOverride ?? createRuntime(config.backend, this.docker);
     this.state = {
@@ -511,14 +513,7 @@ export class WorldController extends EventEmitter {
         void this.refresh();
       }
     });
-    if (!this.state.started && this.state.worldFile) {
-      try {
-        const w = loadWorld(this.state.worldFile);
-        this.set({ started: w, applied: worldKey(w) });
-      } catch {
-        /* reported at Start */
-      }
-    }
+    if (this.state.phase !== "starting") this.compareWith(status);
     this.set({
       phase: "running",
       ...this.compileState(Object.keys(status.open_views ?? {}).length > 0),
@@ -528,6 +523,20 @@ export class WorldController extends EventEmitter {
       participants: { launches: status.launches, refused: status.refused },
     });
     this.emit("attached", status);
+  }
+
+  /** A world that ran already when this window came to it: world.yaml may have changed while nobody watched. */
+  private compareWith(status: WorldStatus): void {
+    if (!this.state.worldFile) return;
+    try {
+      const w = loadWorld(this.state.worldFile);
+      this.set({ started: builtWorld(w, status), applied: undefined });
+      const same = inStep(w, this.compileWorldIR(w, this.state.config.robotsRoot), status);
+      this.set({ applied: same ? worldKey(w) : undefined, worldChanged: !same });
+      if (!same) this.log("world.yaml is not as the running world has it: it is applied at the next pause");
+    } catch (e) {
+      this.log(`world.yaml: ${errorMessage(e)}`);
+    }
   }
 
   /** What the state says of the shaders: compiling once a picture is asked for that needs them. */

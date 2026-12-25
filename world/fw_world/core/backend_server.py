@@ -83,6 +83,7 @@ class BackendServer(WorldServer):
         """The whole scene anew, for a backend that cannot edit it in place."""
         world = world_schema.world_spec(self.need(req, "world"))
         self.backend.reload_world(world)
+        self.built = {k: world[k] for k in self.built}
         self.views.set_specs(world["views"])
         self.scene_changed()
         return self.cmd_status(req)

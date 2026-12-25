@@ -148,7 +148,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .problem-item.warning { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
   .problem-item.info { color: var(--muted); }
   .field { display: flex; flex-direction: column; gap: 4px; }
-  .field label { font-size: 11px; color: var(--muted); }
+  .field label, .field .label { font-size: 11px; color: var(--muted); }
   .color-swatch {
     width: 100%; height: 28px; padding: 2px;
     background: var(--surface); border: 1px solid var(--input-border); border-radius: var(--r-md); cursor: pointer;

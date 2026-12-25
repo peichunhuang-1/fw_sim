@@ -103,6 +103,28 @@ test("a robot is dragged and turned like an object", async ({ page }) => {
   await expect.poll(() => world.now.robots.r1.yaw).toBe(30);
 });
 
+test("every input of the inspector has a name, and a click on it goes there", async ({ page }) => {
+  const nameless = () =>
+    inspector(page)
+      .locator("input, select")
+      .evaluateAll((all) =>
+        (all as HTMLInputElement[]).filter((i) => !i.labels?.length && !i.ariaLabel).map((i) => i.id),
+      );
+  for (const [x, y] of [
+    [-2, 0],
+    [0, -2],
+  ]) {
+    await select(page, x, y);
+    expect(await nameless()).toEqual([]);
+    await inspector(page).getByText("Yaw (°)").click();
+    await expect(page.locator("#inpYaw")).toBeFocused();
+    await expect(page.getByLabel("Position Y (m)")).toHaveValue(String(y));
+  }
+  await page.locator("#primPalette .palette-item").filter({ hasText: "Cylinder" }).click();
+  expect(await nameless()).toEqual([]);
+  await expect(page.getByLabel("Height (m)")).toHaveValue(/./);
+});
+
 test("keys: duplicate and delete what is selected, but not while a number is typed", async ({ page }) => {
   await select(page, -2, 0);
   await page.keyboard.press("d");

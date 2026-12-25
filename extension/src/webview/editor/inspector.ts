@@ -80,6 +80,33 @@ function renderEmptyInspector(st: EditorState, deps: InspectorDeps): void {
     `</div>`;
 }
 
+/** A labelled field of one number input, or of several beside each other, each with a name of its own. */
+function numbers(
+  label: string,
+  attrs: string,
+  inputs: { id: string; name?: string; value: number | string; attrs?: string }[],
+  after = "",
+): string {
+  const html = inputs
+    .map(
+      (i) =>
+        `<input id="${i.id}" type="number" ${i.attrs ?? attrs} value="${i.value}"` +
+        `${i.name ? ` aria-label="${escapeHtml(i.name)}"` : ""}>`,
+    )
+    .join("");
+  const row = inputs.length > 1 ? `<div class="row${inputs.length}">${html}</div>` : html;
+  return `<div class="field"><label for="${inputs[0].id}">${escapeHtml(label)}</label>${row}${after}</div>`;
+}
+
+const positionField = (p: readonly number[]): string =>
+  numbers(
+    "Position [X, Y, Z] (m)",
+    `step="0.1"`,
+    ["X", "Y", "Z"].map((a, i) => ({ id: `inp${a}`, name: `Position ${a} (m)`, value: p[i] })),
+  );
+
+const yawField = (yaw: number): string => numbers("Yaw (°)", `step="5"`, [{ id: "inpYaw", value: yaw }]);
+
 function renderRobotInspector(st: EditorState, name: string, deps: InspectorDeps): void {
   const snap = st.snapshot;
   const r = snap?.robots[name];
@@ -91,14 +118,8 @@ function renderRobotInspector(st: EditorState, name: string, deps: InspectorDeps
   deps.inspectorEl.innerHTML =
     `<h3>Robot · ${escapeHtml(name)}</h3>` +
     `<div class="empty-note">Kind: <strong>${escapeHtml(r.robot)}</strong></div>` +
-    `<div class="field"><label>Position [X, Y, Z] (m)</label><div class="row3">` +
-    `<input id="inpX" type="number" step="0.1" value="${r.position[0]}">` +
-    `<input id="inpY" type="number" step="0.1" value="${r.position[1]}">` +
-    `<input id="inpZ" type="number" step="0.1" value="${r.position[2]}">` +
-    `</div></div>` +
-    `<div class="field"><label>Yaw (°)</label>` +
-    `<input id="inpYaw" type="number" step="5" value="${r.yaw}">` +
-    `</div>` +
+    positionField(r.position) +
+    yawField(r.yaw) +
     `<button id="btnApply" class="btn primary">Apply</button>`;
   byId<HTMLButtonElement>("btnApply").addEventListener("click", () => {
     const inpX = byId<HTMLInputElement>("inpX");
@@ -118,45 +139,21 @@ function renderRobotInspector(st: EditorState, name: string, deps: InspectorDeps
 }
 
 function buildDimensionFieldsHtml(o: WorldObject): string {
-  if (o.box) {
-    return (
-      `<div class="field"><label>Box size [X, Y, Z] (m)</label><div class="row3">` +
-      `<input id="dim0" type="number" step="0.1" min="0.01" value="${o.box[0]}">` +
-      `<input id="dim1" type="number" step="0.1" min="0.01" value="${o.box[1]}">` +
-      `<input id="dim2" type="number" step="0.1" min="0.01" value="${o.box[2]}">` +
-      `</div></div>`
+  const field = (label: string, step: number, names: string[], values: number[]): string =>
+    numbers(
+      label,
+      `step="${step}" min="0.01"`,
+      values.map((value, i) => ({ id: `dim${i}`, name: names[i], value })),
     );
-  }
+  const xyz = (what: string, unit = "") => ["X", "Y", "Z"].map((a) => `${what} ${a}${unit}`);
+  if (o.box) return field("Box size [X, Y, Z] (m)", 0.1, xyz("Size", " (m)"), o.box);
   if (o.cylinder) {
-    return (
-      `<div class="field"><label>Cylinder [radius, height] (m)</label><div class="row2">` +
-      `<input id="dim0" type="number" step="0.05" min="0.01" value="${o.cylinder.radius}">` +
-      `<input id="dim1" type="number" step="0.1" min="0.01" value="${o.cylinder.height}">` +
-      `</div></div>`
-    );
+    const { radius, height } = o.cylinder;
+    return field("Cylinder [radius, height] (m)", 0.05, ["Radius (m)", "Height (m)"], [radius, height]);
   }
-  if (o.sphere) {
-    return (
-      `<div class="field"><label>Sphere radius (m)</label>` +
-      `<input id="dim0" type="number" step="0.05" min="0.01" value="${o.sphere.radius}"></div>`
-    );
-  }
-  if (o.plane) {
-    return (
-      `<div class="field"><label>Plane size [X, Y] (m)</label><div class="row2">` +
-      `<input id="dim0" type="number" step="0.2" min="0.01" value="${o.plane[0]}">` +
-      `<input id="dim1" type="number" step="0.2" min="0.01" value="${o.plane[1]}">` +
-      `</div></div>`
-    );
-  }
-  const sc = o.scale ?? [1, 1, 1];
-  return (
-    `<div class="field"><label>Scale [X, Y, Z]</label><div class="row3">` +
-    `<input id="dim0" type="number" step="0.1" min="0.01" value="${sc[0]}">` +
-    `<input id="dim1" type="number" step="0.1" min="0.01" value="${sc[1]}">` +
-    `<input id="dim2" type="number" step="0.1" min="0.01" value="${sc[2]}">` +
-    `</div></div>`
-  );
+  if (o.sphere) return field("Sphere radius (m)", 0.05, [], [o.sphere.radius]);
+  if (o.plane) return field("Plane size [X, Y] (m)", 0.2, xyz("Size", " (m)"), o.plane);
+  return field("Scale [X, Y, Z]", 0.1, xyz("Scale"), o.scale ?? [1, 1, 1]);
 }
 
 function renderObjectInspector(st: EditorState, name: string, deps: InspectorDeps): void {
@@ -203,13 +200,18 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     `<div class="section-divider"></div>` +
     `<h3>Arrange</h3>` +
     `<div class="row2"><button id="btnSnapWall" class="btn" title="Back it against the nearest wall, its front facing the room">Snap to wall</button></div>` +
-    `<div class="field"><label>Repeat in a row (copies, step X, step Y)</label><div class="row3">` +
-    `<input id="arrN" type="number" min="2" step="1" value="4">` +
-    `<input id="arrDx" type="number" step="0.1" value="${stepDefault}">` +
-    `<input id="arrDy" type="number" step="0.1" value="0">` +
-    `</div><button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button></div>` +
+    numbers(
+      "Repeat in a row (copies, step X, step Y)",
+      `step="0.1"`,
+      [
+        { id: "arrN", name: "Copies", value: 4, attrs: `min="2" step="1"` },
+        { id: "arrDx", name: "Step X (m)", value: stepDefault },
+        { id: "arrDy", name: "Step Y (m)", value: 0 },
+      ],
+      `<button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button>`,
+    ) +
     (many
-      ? `<div class="field"><label>${many + 1} selected (Shift+click for more)</label><div class="row2">` +
+      ? `<div class="field"><span class="label">${many + 1} selected (Shift+click for more)</span><div class="row2">` +
         `<button class="btn" data-arrange="alignX">Align X</button>` +
         `<button class="btn" data-arrange="alignY">Align Y</button>` +
         (many >= 2
@@ -223,22 +225,16 @@ function renderObjectInspector(st: EditorState, name: string, deps: InspectorDep
     `<h3>Object · ${escapeHtml(name)}</h3>` +
     `<div class="empty-note">Type: <strong>${escapeHtml(shapeType)}</strong>${o.joint ? ` on a ${escapeHtml(o.joint.type)}` : ""}${heightNote ? `<br>${heightNote}` : ""}</div>` +
     probHtml +
-    `<div class="field"><label>Position [X, Y, Z] (m)</label><div class="row3">` +
-    `<input id="inpX" type="number" step="0.1" value="${o.position[0]}">` +
-    `<input id="inpY" type="number" step="0.1" value="${o.position[1]}">` +
-    `<input id="inpZ" type="number" step="0.1" value="${o.position[2]}">` +
-    `</div></div>` +
-    `<div class="field"><label>Yaw (°)</label>` +
-    `<input id="inpYaw" type="number" step="5" value="${o.yaw ?? 0}">` +
-    `</div>` +
+    positionField(o.position) +
+    yawField(o.yaw ?? 0) +
     buildDimensionFieldsHtml(o) +
     `<div class="row2">` +
-    `<div class="field"><label>Color</label><input id="inpColor" class="color-swatch" type="color" value="${rgbToHex(o.color)}"></div>` +
-    `<div class="field"><label>Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
+    `<div class="field"><label for="inpColor">Color</label><input id="inpColor" class="color-swatch" type="color" value="${rgbToHex(o.color)}"></div>` +
+    `<div class="field"><label for="inpCollision">Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
     `</div>` +
     `<div class="row2">` +
     `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}${o.joint ? " disabled" : ""}> Static</label>` +
-    `<div class="field"><label>Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
+    `<div class="field"><label for="inpMass">Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
     `placeholder="${o.asset ? "the asset's" : "from its size"}" value="${o.mass ?? ""}"${isStatic ? " disabled" : ""}></div>` +
     `</div>` +
     `<button id="btnApply" class="btn primary">Apply changes</button>` +

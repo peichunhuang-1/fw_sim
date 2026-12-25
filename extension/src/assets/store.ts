@@ -48,6 +48,8 @@ export function scopeRootDir(scope: AssetScope, worldFolder: string | undefined,
   return effectiveAssetsRoot(globalRoot);
 }
 
+const LIBRARY_FOLDER = /^[A-Za-z0-9_-]+$/;
+
 type Doc = Record<string, unknown> | undefined;
 
 // The library.yaml and asset.yaml files as last read: the sidebar, the editor and the checks each list every library
@@ -188,10 +190,12 @@ function scanScope(rootDir: string, scope: AssetScope): InstalledLibrary[] {
     const isSymlink = entry.isSymbolicLink();
     const isGit = fs.existsSync(path.join(libDir, ".git"));
     const raw = readYamlSafe(path.join(libDir, "library.yaml"));
-    const libName = typeof raw?.name === "string" && raw.name ? raw.name : entry.name;
+    const yamlName = typeof raw?.name === "string" && raw.name ? raw.name : entry.name;
+    // Of a folder made by hand, whose name no reference could begin with, it is the library.yaml's
+    const [libName, alias] = LIBRARY_FOLDER.test(entry.name) ? [entry.name, yamlName] : [yamlName, entry.name];
     const manifest: LibraryManifest = {
       fw_asset_lib: typeof raw?.fw_asset_lib === "number" ? raw.fw_asset_lib : 1,
-      name: libName,
+      name: yamlName,
       ...(typeof raw?.version === "string" ? { version: raw.version } : {}),
       ...(typeof raw?.description === "string" ? { description: raw.description } : {}),
       ...(typeof raw?.author === "string" ? { author: raw.author } : {}),
@@ -211,7 +215,16 @@ function scanScope(rootDir: string, scope: AssetScope): InstalledLibrary[] {
         if (loaded) assets.push(loaded);
       }
     }
-    out.push({ name: libName, scope, dir: libDir, isSymlink, isGit, manifest, assets });
+    out.push({
+      name: libName,
+      ...(alias !== libName ? { alias } : {}),
+      scope,
+      dir: libDir,
+      isSymlink,
+      isGit,
+      manifest,
+      assets,
+    });
   }
   return out;
 }
@@ -221,6 +234,23 @@ export function listLibraries(worldFolder: string | undefined, globalRoot: strin
   const project = worldFolder ? scanScope(projectLibrariesDir(worldFolder), "project") : [];
   const global = scanScope(effectiveAssetsRoot(globalRoot), "global");
   return [...project, ...global];
+}
+
+/** Every asset by each reference that resolves to it, as resolveAsset has it. */
+export function assetsByRef(libs: InstalledLibrary[]): Map<string, InstalledAsset> {
+  const out = new Map<string, InstalledAsset>();
+  for (const scope of ["project", "global"] as const) {
+    const here = libs.filter((l) => l.scope === scope);
+    const note = (name: string, l: InstalledLibrary) => {
+      for (const a of l.assets) {
+        const ref = `${name}/${a.manifest.id}`;
+        if (!out.has(ref)) out.set(ref, a);
+      }
+    };
+    for (const l of here) note(l.name, l);
+    for (const l of here) if (l.alias) note(l.alias, l);
+  }
+  return out;
 }
 
 /** Resolves `asset: "<library>/<asset_id>"` checking project scope first, then global scope; modelPath is the model
@@ -240,10 +270,10 @@ export function resolveAsset(
   const assetId = ref.slice(slash + 1);
   const libs = cachedLibs ?? listLibraries(worldFolder, globalRoot);
   for (const scope of ["project", "global"] as const) {
-    const lib = libs.find((l) => l.scope === scope && l.name === libName);
-    if (!lib) continue;
-    const asset = lib.assets.find((a) => a.manifest.id === assetId);
-    if (asset) {
+    const here = libs.filter((l) => l.scope === scope);
+    for (const lib of [...here.filter((l) => l.name === libName), ...here.filter((l) => l.alias === libName)]) {
+      const asset = lib.assets.find((a) => a.manifest.id === assetId);
+      if (!asset) continue;
       return {
         ref,
         library: lib.name,
@@ -286,7 +316,7 @@ export function findMissingLibraries(
   worldFolder: string | undefined,
   globalRoot: string,
 ): MissingLibrary[] {
-  const installed = new Set(listLibraries(worldFolder, globalRoot).map((l) => l.name));
+  const installed = new Set(listLibraries(worldFolder, globalRoot).flatMap((l) => [l.name, l.alias]));
   const needed = new Set<string>(Object.keys(world.libraries));
   for (const ref of collectAssetRefs(world.objects)) {
     const lib = ref.split("/")[0];
