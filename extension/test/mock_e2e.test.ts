@@ -20,8 +20,8 @@ const WORLD_DIR = path.join(REPO, "world");
 const ROVER_YAML = path.join(REPO, "examples", "rover", "robot.yaml");
 
 test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no GPU/Docker)", async (t) => {
-  const controlPort = 48711;
-  const viewPort = 48720;
+  const controlPort = 28711; // below what Linux gives to outgoing connections (32768 and up)
+  const viewPort = 28720;
   // FW_SIM_TEST_PYTHON: a Python with world/requirements/mock.txt (scripts/check.sh passes its own)
   const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
   const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort, viewPort, startPaused: true, pythonPath };
@@ -156,7 +156,7 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
 });
 
 test("a window opened on a world that runs: whether world.yaml changed while nobody watched", async (t) => {
-  const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort: 48713, viewPort: 48730, startPaused: true };
+  const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort: 28713, viewPort: 28730, startPaused: true };
   const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
   if (!(await checkBackendImports(resolvePythonBin({ ...cfg, pythonPath }, WORLD_DIR, "mock"), "mock")).ok) {
     t.skip("set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt");

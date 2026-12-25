@@ -30,8 +30,10 @@ export const mockProblem = ((): string | undefined => {
   return r.status === 0 ? undefined : `${python}: ${r.stderr?.trim().split("\n").at(-1) ?? r.error?.message}`;
 })();
 
-/** The first of a few ports for the world of the test worker with this index (its control port, then its views'). */
-export const freePort = (worker: number): number => 48_800 + 20 * worker;
+/** The first of a few ports for the world of the test worker with this index (its control port, then its views').
+ * Below 32768: from there on Linux gives them to outgoing connections, and a world cannot start on one that has been
+ * such a connection's in the last minute. */
+export const freePort = (worker: number): number => 28_800 + 20 * worker;
 
 /** The page's end of the channel: acquireVsCodeApi, and the panel's messages as VS Code gives them. `handled` counts the
  * ones the page is done with. */
