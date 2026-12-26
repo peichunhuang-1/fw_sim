@@ -49,7 +49,7 @@ CAPABILITIES = BackendCapabilities(
     mesh_formats=(".obj", ".stl", ".glb", ".gltf"),
     keeps_colors="MJCF: one rgba per geom (imported assets: a geom per colour); a bare mesh: one colour",
     keeps_textures="no (baked to face colours on import)",
-    collision_approx="MJCF: its collision geoms (box / hull / CoACD parts); a bare mesh: its convex hull",
+    collision_approx="MJCF: its collision geoms; a glTF: as asset.yaml's collision says; a bare mesh: its convex hull",
 )
 
 # (stiffness, damping) of a joint actuator whose robot.yaml gives none

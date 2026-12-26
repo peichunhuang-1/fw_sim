@@ -41,6 +41,7 @@ export interface AssetManifest {
   static: boolean;
   mass?: number;
   collision?: CollisionMode;
+  collision_boxes?: [Vec3, Vec3][]; // around the pieces that it collides as: the lowest and the highest corner of each
   license?: string;
   source?: Record<string, unknown>;
   thumbnail?: string; // absolute path if thumbnail.png exists

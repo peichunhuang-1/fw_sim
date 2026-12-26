@@ -4,19 +4,21 @@ and bodies with what is on joints on them. MuJoCo attaches the spec; Genesis is 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Container
+import itertools
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from .asset_cache import prepare_mujoco_asset
-from .bodies import HERE, Body, rgba_from_spec
+from .bodies import EMPTY, HERE, Body, as_a_block, rgba_from_spec
 
 PLANE_THICKNESS = 0.01  # m: a `plane` that moves is a box this thin
 # How hard a joint's friction holds what it can hold: with MuJoCo's own 0.9 a door on a slope creeps by degrees a second
 FRICTION_IMPEDANCE = (0.999, 0.999, 0.001, 0.5, 2.0)
 UNCOLORED = (0.5, 0.5, 0.5, 1.0)  # MJCF's colour of a geom whose file gives it none
+NOTHING = 1e-12  # kg, or kg m^2
 
 
 def object_model(mj: Any, path: str, o: dict[str, Any], warn: Callable[[str], None]) -> Any:
@@ -41,12 +43,13 @@ def object_model(mj: Any, path: str, o: dict[str, Any], warn: Callable[[str], No
     spec = mj.MjSpec()
     body = spec.worldbody.add_body(name="object")
     spec.attach(file, prefix="model/", frame=body.add_frame())
-    if o.get("static", True):
+    still = o.get("static", True)
+    if still:
         _exclude_neighbours(spec, body)
     else:
         body.add_freejoint()
-    if o.get("mass") is not None:
-        _set_mass(spec, "object", float(o["mass"]))
+    if o.get("mass") is not None or not still:
+        _weigh(mj, spec, {"object": o.get("mass")})
     return spec
 
 
@@ -114,10 +117,7 @@ def mechanism_model(mj: Any, root: Body, warn: Callable[[str], None]) -> Any:
     for i, one in enumerate(names):
         for other in names[i + 1 :]:
             spec.add_exclude(bodyname1=one, bodyname2=other)
-    others = {b.name for b in root.tree()}
-    for b in root.tree():
-        if b.mass is not None:
-            _set_mass(spec, b.name, b.mass, others)
+    _weigh(mj, spec, {b.name: b.mass for b in root.tree()})
     return spec
 
 
@@ -181,25 +181,46 @@ def _name_bodies(spec: Any) -> None:
         body.name = body.name or f"unnamed_{i}"
 
 
-def _set_mass(spec: Any, name: str, mass: float, others: Container[str] = ()) -> None:
-    """The mass of body `name` together with what is fixed on it, but for the bodies `others`."""
+def _weigh(mj: Any, spec: Any, masses: Mapping[str, float | None]) -> None:
+    """Some bodies, each together with what is fixed on it but for the others of them: they weigh that, or, for None, what
+    they do now. What moves, or is to weigh something, and collides as nothing has no mass by itself: that is given one."""
     _name_bodies(spec)
-    m = spec.copy().compile()
-    first = m.body(name).id
-    fixed_on = {first}
-    for i in range(first + 1, m.nbody):  # parents come first
-        if m.body_parentid[i] in fixed_on and not m.body_jntnum[i] and m.body(i).name not in others:
-            fixed_on.add(i)
-    now = float(sum(m.body_mass[i] for i in fixed_on))
-    if now <= 0:
-        return
-    names = {m.body(i).name for i in fixed_on}
-    for body in spec.bodies:
-        if body.name in names:
-            _times(body, mass / now, inertia=mass / now)
-            for geom in body.geoms:
-                geom.density *= mass / now
-                geom.mass *= mass / now  # not a number: its density counts
+    trial = spec.copy()
+    trial.compiler.boundmass = trial.compiler.boundinertia = NOTHING  # it does not compile what moves without a mass
+    m = trial.compile()
+    at = mj.MjData(m)
+    mj.mj_kinematics(m, at)
+    ids = {m.body(body.name).id: body for body in spec.bodies}
+    for name, mass in masses.items():
+        first = m.body(name).id
+        fixed_on = [first]
+        for i in range(first + 1, m.nbody):  # parents come first
+            if m.body_parentid[i] in fixed_on and not m.body_jntnum[i] and ids[i].name not in masses:
+                fixed_on.append(i)
+        now = float(sum(m.body_mass[i] for i in fixed_on))
+        if now <= len(fixed_on) * NOTHING:
+            if mass is not None or m.body_jntnum[first]:
+                body = ids[first]
+                body.mass, body.ipos, body.inertia = as_a_block(*_reach(m, at, fixed_on), mass)
+                body.iquat, body.explicitinertial = [1.0, 0.0, 0.0, 0.0], True
+        elif mass is not None:
+            for body in (ids[i] for i in fixed_on):
+                _times(body, mass / now, inertia=mass / now)
+                for geom in body.geoms:
+                    geom.density *= mass / now
+                    geom.mass *= mass / now  # not a number: its density counts
+
+
+def _reach(m: Any, at: Any, bodies: list[int]) -> tuple[Any, Any]:
+    """The lowest and the highest corner of what is on bodies, in the frame of the first."""
+    geoms = np.flatnonzero(np.isin(m.geom_bodyid, bodies))
+    if not len(geoms):
+        return -EMPTY / 2, EMPTY / 2
+    middle, half = np.split(m.geom_aabb[geoms], 2, axis=1)
+    corners = middle[:, None] + half[:, None] * np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
+    turned = corners @ at.geom_xmat[geoms].reshape(-1, 3, 3).swapaxes(1, 2) + at.geom_xpos[geoms][:, None]
+    corners = (turned.reshape(-1, 3) - at.xpos[bodies[0]]) @ at.xmat[bodies[0]].reshape(3, 3)
+    return corners.min(axis=0), corners.max(axis=0)
 
 
 def _times(body: Any, mass: float, inertia: float) -> None:

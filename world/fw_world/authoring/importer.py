@@ -7,35 +7,44 @@ front facing -Y) and written once for every backend, with its size, thumbnail an
     model.usdc           Isaac (UsdPreviewSurface per colour)
     model.glb            default (standard glTF: Y up, front +Z)
     mujoco/model.xml     MuJoCo and Genesis (a visual geom per colour, collision geoms)
+    parts/<part>/        of a file with joints instead of the models: an asset for each part, with its own asset.yaml and
+                         models; `object` in asset.yaml says how they hang together
     thumbnail.png, views.png
 """
 
 from __future__ import annotations
 
 import hashlib
+import itertools
+import json
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import export, manifest, preview, world_tools
+import numpy as np
+
+from . import export, manifest, preview, solids, world_tools
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, QUANTISE_STEPS
 from .manifest import sanitize_id
+from .mechanism import ITSELF, Part, parts_of
 from .mesh import (
     Mesh,
-    SourceInfo,
     bbox_list,
     ground_surface,
     guess_unit,
     guess_up,
-    load,
-    normalise,
+    joined,
     parse_scale_to,
+    to_conventions,
     top_surface,
 )
+from .model import USD_SUFFIXES, Joint, Model, Piece, read
+from .solids import Solid
 
 PARTS = "parts"  # the folder of an asset with those that it is made of
 _GLTF_COMPANIONS = (".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2")
@@ -58,9 +67,10 @@ class ImportOptions:
     scale_to: str | dict[str, float] | None = None  # its real size (mesh.parse_scale_to)
     front: str = "-Y"  # where its front faces once Z is up
     placement: str = "floor"
-    collision: str | None = None  # none for ground, box for the rest
+    collision: str | None = None  # else what is usual (_usual)
+    joints: bool = True  # what moves in the file is to move
     static: bool = True
-    mass: float | None = None
+    mass: float | None = None  # kg, of all of it; else what the file says
     surface_height: float | str | None = None  # m, or "auto"
     layer: int | None = None
     license: str | None = None
@@ -69,16 +79,17 @@ class ImportOptions:
     overwrite: bool = False
 
     def checked(self, src: Path) -> ImportOptions:
-        """The same for the model `src`, with its library, id, collision and size worked out."""
+        """The same for the model `src`, with its library, id and size worked out."""
         if not src.is_file():
             raise FileNotFoundError(f"model file not found: {src}")
         if self.front not in FRONTS:
             raise ValueError(f"--front must be one of {', '.join(FRONTS)}, got {self.front!r}")
         if self.placement not in PLACEMENTS:
             raise ValueError(f"--placement must be one of {', '.join(PLACEMENTS)}, got {self.placement!r}")
-        collision = self.collision if self.collision is not None else "none" if self.placement == "ground" else "box"
-        if collision not in COLLISIONS:
-            raise ValueError(f"--collision must be one of {', '.join(COLLISIONS)}, got {collision!r}")
+        if self.collision is not None and self.collision not in COLLISIONS:
+            raise ValueError(f"--collision must be one of {', '.join(COLLISIONS)}, got {self.collision!r}")
+        if self.mass is not None and not self.mass > 0:
+            raise ValueError(f"--mass must be above 0 kg, got {self.mass!r}")
         if self.scale is not None and self.scale <= 0:
             raise ValueError(f"--scale must be above 0, got {self.scale!r}")
         if self.scale is not None and self.scale_to:
@@ -87,7 +98,6 @@ class ImportOptions:
             self,
             library_dir=Path(self.library_dir).resolve(),
             asset_id=sanitize_id(self.asset_id or src.stem),
-            collision=collision,
             scale_to=parse_scale_to(self.scale_to),
         )
         if not self.overwrite and (out.asset_dir / "asset.yaml").exists():
@@ -117,10 +127,15 @@ def _sha256(path: Path) -> str:
 
 
 def _copy_companions(src: Path, dst_dir: Path, *, beside: bool = False) -> None:
-    """Copies a model and the textures, materials and buffers that go with it into `dst_dir`. `beside`: also what
-    lies beside a model of a kind that names no companions (a v1 asset's folder)."""
-    shutil.copy2(src, dst_dir / src.name)
+    """Copies a model and the textures, materials, buffers and other files that go with it into `dst_dir`. `beside`: also
+    what lies beside a model of a kind that names no companions (a v1 asset's folder)."""
     suffix = src.suffix.lower()
+    if suffix in USD_SUFFIXES:
+        from .usd_model import copy_with_references
+
+        copy_with_references(src, dst_dir)
+    else:
+        shutil.copy2(src, dst_dir / src.name)
     if suffix == ".gltf":
         found = [f for f in src.parent.rglob("*") if f.suffix.lower() in _GLTF_COMPANIONS]
     elif suffix == ".obj" or beside:
@@ -134,17 +149,20 @@ def _copy_companions(src: Path, dst_dir: Path, *, beside: bool = False) -> None:
             shutil.copy2(f, dest)
 
 
-def _left_out(info: SourceInfo) -> list[str]:
-    """What an import would lose of a model, as warnings."""
-    n = len(info.joints)
-    if not n:
-        return []
-    names = ", ".join(info.joints[:5]) + (", ..." if n > 5 else "")
-    return [
-        f"{n} joint{'s' if n > 1 else ''} in it ({names}), which an import leaves out: it becomes one solid piece, and "
-        "nothing of it moves. To keep them place the file itself (file: in world.yaml; a USD one in Isaac only), or a "
-        "URDF of it."
-    ]
+def _sizing(model: Model, mesh: Mesh, up: str | None, unit: float | None) -> tuple[str, str, float, str]:
+    """A file's up axis and its metres per unit, each with where that is from: given, its own word, or a guess."""
+    how = "given" if up else "the file" if model.info.up else "a guess"
+    metres, why = (float(unit), "given") if unit else guess_unit(mesh, model.info)
+    return up or guess_up(mesh, model.info), how, metres, why
+
+
+def _moves(part: Part, within: str = "") -> Iterator[dict[str, Any]]:
+    """What of a model moves, each by its name in a world after that of the asset, and how."""
+    for it in part.parts:
+        path = f"{within}{it.name}"
+        joint = _joint(it.joint, np.zeros(3)) if it.joint else {}
+        yield {"name": path, **{k: joint[k] for k in ("type", "range") if k in joint}}
+        yield from _moves(it, f"{path}/")
 
 
 def inspect(
@@ -155,32 +173,34 @@ def inspect(
     unit: float | None = None,
 ) -> dict[str, Any]:
     """What a model file is before importing it: its raw size, the up axis and unit it says (or a guess), its size in
-    metres once Z is up, what of it an import leaves out (warnings), and a picture of its four sides (views_out) to tell
-    where its front is. up / unit override what the file says (a model lying on its side in the views wants the other
-    up)."""
+    metres once Z is up, how many shapes it says that it collides as (colliders), what moves in it on joints (moves), what
+    it weighs if it says so (mass, kg), what of it an import leaves out (warnings), and a picture of its four sides
+    (views_out) to tell where its front is. up / unit override what the file says (a model lying on its side in the views
+    wants the other up)."""
     src = Path(file).resolve()
-    mesh, info = load(src)
-    given_up = up
-    up = up or guess_up(mesh, info)
-    if unit:
-        unit_why = "given"
-    else:
-        unit, unit_why = guess_unit(mesh, info)
-    upright, _ = normalise(mesh, up=up, unit=unit)
+    model = read(src)
+    mesh = model.mesh
+    up, up_from, unit, unit_why = _sizing(model, mesh, up, unit)
+    to, _ = to_conventions(mesh, up=up, unit=unit)
+    upright = mesh.moved(to)
+    whole, lost = parts_of(model.moved(to))
     out: dict[str, Any] = {
         "file": str(src),
         "faces": len(mesh.faces),
-        "raw_size": bbox_list(mesh),
+        "raw_size": _rounded(mesh.size, 3),
         "up": up,
-        "up_from": "given" if given_up else "the file" if info.up else "a guess",
+        "up_from": up_from,
         "meters_per_unit": unit,
         "unit_from": unit_why,
-        "size_m": bbox_list(upright),
+        "size_m": _rounded(upright.size, 3),
         "colors": len({tuple(c) for c in (mesh.face_rgb * QUANTISE_STEPS).round().tolist()}),
-        "warnings": _left_out(info),
+        "colliders": sum(it.collides is not None for it in model.pieces),
+        "moves": list(_moves(whole)),
+        "mass": _mass_of(model),
+        "warnings": [*model.left_out, *lost],
     }
     if views_out:
-        preview.side_views(views_out, upright, title=src.name, up_note=f"up {up} ({out['up_from']}), {unit_why}")
+        preview.side_views(views_out, upright, title=src.name, up_note=f"up {up} ({up_from}), {unit_why}")
         out["views"] = str(Path(views_out).resolve())
     out["hint"] = (
         "Look at views: the panel showing the model's front names --front (-Y, +X, +Y or -X). Size it with "
@@ -189,30 +209,190 @@ def inspect(
     return out
 
 
-def _build(asset_dir: Path, mesh: Mesh, *, asset_id: str, collision: str) -> dict[str, str]:
-    """Writes every backend's model and the pictures; returns the model map."""
-    export.write_usd(asset_dir / "model.usdc", mesh)
+# -- writing an asset --------------------------------------------------------------------------------------------------
+
+# What asset.yaml says of an asset that is one model: of one that is made of parts it is in the asset.yaml of a part
+_OF_ONE_MODEL = ("model", "bbox", "static", "mass", "collision", "collision_boxes", "surface_height", "layer")
+_WRITTEN = ("model.usdc", "model.glb", "mujoco", PARTS)  # what an import puts beside asset.yaml, or did before
+_BEING_MADE = ".new-"  # what the folder begins with in which it does that
+_AXES = {"up_axis": "Z", "front": "-Y"}
+
+
+def _rounded(values: Any, digits: int = 5) -> list[float | int]:
+    """Numbers as a hand would write them: no 0.0, and no -0."""
+    all_ = [round(float(v), digits) for v in values]
+    return [int(v) if v == int(v) else v for v in all_]
+
+
+def _mass_of(model: Model) -> float | None:
+    """What a file says that all of it weighs (kg)."""
+    return round(sum(body.mass or 0.0 for body in model.bodies.values()), 4) or None
+
+
+def _solids(pieces: Sequence[Piece], collision: str, own: bool, filled: list[Mesh]) -> list[Solid]:
+    """What pieces collide as. `own`: their file says it, to which `collision: pieces` leaves it. `filled`: gets those
+    that are hollow and are not to be here (solids.decomposed)."""
+    if collision != "pieces" or not own:
+        return solids.of_meshes([it.mesh for it in pieces if it.seen], collision, filled)
+
+    def of(it: Piece) -> list[Solid]:
+        if isinstance(it.collides, Solid):
+            return [it.collides.settled()]
+        return [solids.hull(it.mesh.verts)] if it.collides == "hull" else solids.decomposed(it.mesh, filled)
+
+    return list(itertools.chain(*solids.each_of(of, (it for it in pieces if it.collides))))
+
+
+def _write_model(asset_dir: Path, name: str, mesh: Mesh, hits: Sequence[Solid], collision: str) -> dict[str, Any]:
+    """Writes every backend's model; returns what asset.yaml says of them."""
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    export.write_usd(asset_dir / "model.usdc", mesh, hits)
     export.write_glb(asset_dir / "model.glb", mesh)
-    export.write_mjcf(asset_dir / "mujoco", mesh, name=asset_id, collision=collision)
-    preview.thumbnail(asset_dir / "thumbnail.png", mesh)
-    preview.side_views(asset_dir / "views.png", mesh, title=asset_id)
-    return {"default": "model.glb", "isaac": "model.usdc", "mujoco": "mujoco/model.xml", "genesis": "mujoco/model.xml"}
+    export.write_mjcf(asset_dir / "mujoco", mesh, name=name, solids=hits)
+    mjcf = "mujoco/model.xml"
+    boxes = [it.reach for it in hits]
+    all_of_it = len(boxes) == 1 and np.allclose(boxes[0], [mesh.lo, mesh.hi], atol=1e-3)
+    return {
+        "model": {"default": "model.glb", "isaac": "model.usdc", "mujoco": mjcf, "genesis": mjcf},
+        "bbox": bbox_list(mesh),
+        "collision": collision if hits else "none",
+        **({} if all_of_it or not hits else {"collision_boxes": [_rounded(it.ravel(), 4) for it in boxes]}),
+    }
 
 
-def _manifest(src: Path, o: ImportOptions, mesh: Mesh, factor: float, models: dict[str, str]) -> dict[str, Any]:
-    """The asset.yaml of `mesh`, imported from `src` with the options as used."""
+def _stands_on(o: ImportOptions, mesh: Mesh, base: float = 0.0) -> dict[str, Any]:
+    """What asset.yaml says of what stands on a model, whose base is so far above that of all of the asset (m)."""
+    out: dict[str, Any] = {}
+    if o.surface_height == "auto":
+        out["surface_height"] = round(top_surface(mesh), 3)
+    elif o.surface_height is not None:
+        out["surface_height"] = round(float(o.surface_height) - base, 5)
+    elif o.placement == "ground":
+        out["surface_height"] = round(ground_surface(mesh), 3)  # sunk to this: a road's asphalt just above the floor
+    if o.layer is not None or o.placement == "ground":
+        out["layer"] = 1 if o.layer is None else o.layer
+    return out
+
+
+def _joint(joint: Joint, origin: np.ndarray) -> dict[str, Any]:
+    """A joint as world.yaml writes it, of an object that has its origin there. What it is without a word is left out."""
+    out: dict[str, Any] = {"type": joint.kind}
+    if (axis := _rounded(joint.axis, 6)) != [0, 0, 1]:
+        out["axis"] = axis
+    if joint.kind == "hinge" and any(at := _rounded(joint.at - origin)):  # where a slide is changes nothing
+        out["at"] = at
+    nearest, start, rest = 0.0, joint.drawn, joint.rest
+    if joint.range:
+        out["range"] = _rounded(joint.range)
+        nearest = min(max(0.0, joint.range[0]), joint.range[1])
+    [nearest, start, rest] = _rounded([nearest, start, rest])
+    if start != nearest:
+        out["start"] = start
+    if joint.damping is not None:
+        out["damping"] = float(f"{joint.damping:.6g}")
+    if joint.friction:
+        out["friction"] = float(f"{joint.friction:.6g}")
+    if joint.stiffness:
+        out["stiffness"] = float(f"{joint.stiffness:.6g}")
+        if rest != nearest:
+            out["rest"] = rest
+    return out
+
+
+def _write_parts(asset_dir: Path, whole: Part, o: ImportOptions, own: bool, filled: list[Mesh]) -> dict[str, Any]:
+    """Writes an asset for each part of a model; returns what asset.yaml says of all of it (object)."""
+    parts = list(whole.tree())
+    of_each = solids.each_of(lambda part: _solids(part.pieces, str(o.collision), own, filled), parts)
+    hits = {part.name: some for part, some in zip(parts, of_each)}
+    mass = {part.name: part.mass for part in parts}
+    if o.mass is not None:  # each has its share: of what the file says, or of what they hold
+        full = {name: of or solids.DENSITY * sum(it.volume for it in hits[name]) for name, of in mass.items()}
+        all_ = sum(full.values())
+        mass = {name: o.mass * of / all_ if all_ else None for name, of in full.items()}
+
+    def made(part: Part) -> tuple[dict[str, Any], np.ndarray]:
+        """The model of a part, and where its origin is in all of it; a part that is nothing but a joint has none."""
+        look = joined([it.mesh for it in part.pieces if it.seen] or [it.mesh for it in part.pieces])
+        if not len(look.faces):
+            return {}, np.array(_rounded(part.joint.at if part.joint else np.zeros(3)))
+        origin = np.array(_rounded([*(look.lo + look.hi)[:2] / 2, look.lo[2]]))
+        away = np.eye(4)
+        away[3, :3] = -origin
+        folder, look = asset_dir / PARTS / part.name, look.moved(away)
+        about = _write_model(folder, part.name, look, [it.moved(away) for it in hits[part.name]], str(o.collision))
+        name = part.name.replace("_", " ").title()
+        of = mass[part.name]
+        on = _stands_on(o, look, float(origin[2])) if part is whole else {}
+        weighs = {"mass": round(of, 4)} if of else {}
+        manifest.write_asset(folder, {"fw_asset": manifest.FW_ASSET, "name": name, **about, **on, **weighs, **_AXES})
+        return {"asset": f"./{PARTS}/{part.name}"}, origin
+
+    def written(part: Part, around: np.ndarray) -> dict[str, Any]:
+        """A part as an object in the frame of what it hangs on, which has its origin there."""
+        model, origin = made(part)
+        place: dict[str, Any] = {"position": _rounded(origin - around)}
+        if part.joint:
+            place["joint"] = _joint(part.joint, origin)
+        if not part.parts:
+            return {**model, **place}
+        itself = {ITSELF: {**model, "position": [0, 0, 0]}} if model else {}
+        return {**place, "group": {**itself, **{it.name: written(it, origin) for it in part.parts}}}
+
+    base, origin = made(whole)
+    group = {whole.name: {**base, "position": _rounded(origin)}} if base else {}
+    group |= {it.name: written(it, np.zeros(3)) for it in whole.parts}
+    return {"object": {**({} if o.static else {"static": False}), "group": group}}
+
+
+def _usual(placement: str, in_pieces: bool = False) -> str:
+    """How something collides when nobody has asked for anything. `in_pieces`: it has parts that move, or its file says
+    itself what of it collides."""
+    return "none" if placement == "ground" else "pieces" if in_pieces else "box"
+
+
+def _by_hand(asset_dir: Path, raw: dict[str, Any]) -> bool:
+    """Whether what an import made of parts has been changed since."""
+    return "object" in raw and (raw.get("import") or {}).get("made") != _made(asset_dir, raw["object"])
+
+
+def _made(asset_dir: Path, object_: Any) -> str:
+    """What tells an asset that is made of parts from the same with something changed."""
+    h = hashlib.sha256(json.dumps(object_, sort_keys=True).encode())
+    for f in sorted((asset_dir / PARTS).glob("*/asset.yaml")):
+        h.update(f"{f.parent.name}\0".encode() + f.read_bytes())
+    return h.hexdigest()[:16]
+
+
+@contextmanager
+def _in_place_of(asset_dir: Path) -> Iterator[Path]:
+    """A folder to make an asset in: when that is done, what is in it takes the place of what an import once made. One that
+    fails or is broken off leaves that as it was."""
+    asset_dir.mkdir(parents=True, exist_ok=True)
+    for left in asset_dir.glob(f"{_BEING_MADE}*"):  # by one that was killed
+        shutil.rmtree(left, ignore_errors=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix=_BEING_MADE, dir=asset_dir) as tmp:
+            yield Path(tmp)
+            made = list(Path(tmp).iterdir())
+            for old in (asset_dir / name for name in {*_WRITTEN, *(it.name for it in made)}):
+                shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink(missing_ok=True)
+            for it in made:
+                it.replace(asset_dir / it.name)
+    finally:
+        if not any(asset_dir.iterdir()):
+            asset_dir.rmdir()
+
+
+def _about(src: Path, o: ImportOptions, factor: float) -> dict[str, Any]:
+    """What asset.yaml says of an asset imported from `src`, its own copy of the file, with the options as used, whatever it
+    is made of."""
     m: dict[str, Any] = {
         "fw_asset": manifest.FW_ASSET,
         "name": o.name or str(o.asset_id).replace("_", " ").title(),
         "category": o.category,
         "tags": o.tags,
-        "model": models,
-        "bbox": bbox_list(mesh),
-        "up_axis": "Z",
-        "front": "-Y",
+        **_AXES,
         "placement": o.placement,
-        "static": o.static,
-        "collision": o.collision,
         "import": {
             "file": f"src/{src.name}",
             "sha256": _sha256(src),
@@ -222,65 +402,71 @@ def _manifest(src: Path, o: ImportOptions, mesh: Mesh, factor: float, models: di
             **({"scale": o.scale} if o.scale is not None else {}),
             **({"scale_to": o.scale_to} if o.scale_to else {}),
             "factor": round(float(factor), 6),
+            **({} if o.joints else {"joints": False}),
         },
     }
-    if o.mass is not None:
-        m["mass"] = o.mass
-    if o.surface_height == "auto":
-        m["surface_height"] = round(top_surface(mesh), 3)
-    elif o.surface_height is not None:
-        m["surface_height"] = float(o.surface_height)
-    elif o.placement == "ground":
-        m["surface_height"] = round(ground_surface(mesh), 3)  # sunk to this: a road's asphalt just above the floor
-    if o.layer is not None or o.placement == "ground":
-        m["layer"] = 1 if o.layer is None else o.layer
     if o.license:
         m["license"] = o.license
     if o.source:
         m["source"] = o.source if isinstance(o.source, dict) else {"url": o.source}
-    return {**o.also, **m}
+    return m
 
 
 def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
-    """Imports one model into <library>/assets/<id>; returns {ref, dir, bbox, models, thumbnail, views, warnings}."""
+    """Imports one model into <library>/assets/<id>; returns {ref, dir, bbox, models, moves, thumbnail, views,
+    warnings}."""
     src = Path(file).resolve()
     o = options.checked(src)
-    raw, info = load(src)
-    up = o.up or guess_up(raw, info)
-    o = replace(o, up=up, unit=float(o.unit if o.unit is not None else guess_unit(raw, info)[0]))
+    raw = read(src)
+    up, up_from, unit, _ = _sizing(raw, raw.mesh, o.up, o.unit)
     scale_to = parse_scale_to(o.scale_to)
-    mesh, factor = normalise(raw, up=up, unit=o.unit or 1.0, scale=o.scale, scale_to=scale_to, front=o.front)
+    to, factor = to_conventions(raw.mesh, up=up, unit=unit, scale=o.scale, scale_to=scale_to, front=o.front)
+    model = raw.moved(to)
+    mesh = model.mesh
+    whole, lost = parts_of(model) if o.joints else (None, [])
+    in_parts = whole is not None and bool(whole.parts)
+    own = any(it.collides is not None for it in model.pieces)
+    usual = _usual(o.placement, in_parts or own)
+    asked, o = o.collision, replace(o, up=up, unit=unit, collision=o.collision or usual)
 
     manifest.ensure_library(Path(o.library_dir), o.ref.split("/")[0], description="Imported with fw-sim asset import")
-    d = o.asset_dir
-    d.mkdir(parents=True, exist_ok=True)
-    src_dir = d / "src"
-    if src.parent != src_dir.resolve():
-        if src_dir.exists():
-            shutil.rmtree(src_dir)
-        src_dir.mkdir()
-        _copy_companions(src, src_dir)
-
-    models = _build(d, mesh, asset_id=str(o.asset_id), collision=str(o.collision))
-    m = _manifest(src, o, mesh, factor, models)
-    manifest.write_asset(d, m)
-    bbox = m["bbox"]
-    warnings = _left_out(info)
-    if max(bbox) > 200 or max(bbox) < 0.01:
-        warnings.append(f"size {bbox} m looks wrong: give --scale-to height=<m> or --unit")
-    if not info.up and not options.up:
+    filled: list[Mesh] = []
+    with _in_place_of(o.asset_dir) as d:
+        (d / "src").mkdir()
+        _copy_companions(src, d / "src")
+        about = _about(d / "src" / src.name, o, factor)
+        if whole is not None and in_parts:
+            about |= {**_write_parts(d, whole, o, own, filled), "bbox": bbox_list(mesh)}
+            given = {"collision": o.collision, "mass": o.mass, "surface_height": o.surface_height, "layer": o.layer}
+            about["import"] |= {k: v for k, v in given.items() if v is not None}
+            about["import"]["made"] = _made(d, about["object"])
+        else:
+            hits = _solids(model.pieces, str(o.collision), own, filled)
+            about |= {**_write_model(d, str(o.asset_id), mesh, hits, str(o.collision)), **_stands_on(o, mesh)}
+            about |= {"static": o.static, **({"mass": mass} if (mass := o.mass or _mass_of(model)) else {})}
+            about["import"] |= {"collision": asked} if asked not in (None, usual) else {}
+        preview.thumbnail(d / "thumbnail.png", mesh)
+        preview.side_views(d / "views.png", mesh, title=str(o.asset_id))
+        manifest.write_asset(d, {**o.also, **about})
+    warnings = [*model.left_out, *lost]
+    if filled:
+        warnings.append("what is hollow collides as if it were filled: CoACD is not installed (pip install coacd)")
+    if max(about["bbox"]) > 200 or max(about["bbox"]) < 0.01:
+        warnings.append(f"size {about['bbox']} m looks wrong: give --scale-to height=<m> or --unit")
+    if up_from == "a guess":
         warnings.append(f"the file does not say its up axis: guessed {up}; check views.png, pass --up if wrong")
     return {
         "ref": o.ref,
-        "dir": str(d),
-        "bbox": bbox,
-        "models": models,
+        "dir": str(o.asset_dir),
+        "bbox": about["bbox"],
+        "models": about.get("model", {}),
+        "moves": list(_moves(whole)) if whole is not None else [],
         "front": "-Y",
         "placement": o.placement,
-        "surface_height": m.get("surface_height"),
+        "surface_height": about.get("surface_height"),
         "collision": o.collision,
-        "thumbnail": str(d / "thumbnail.png"),
-        "views": str(d / "views.png"),
+        "thumbnail": str(o.asset_dir / "thumbnail.png"),
+        "views": str(o.asset_dir / "views.png"),
         "warnings": warnings,
     }
 
@@ -295,23 +481,32 @@ def _place(asset_dir: Path) -> dict[str, Any]:
 
 def _recorded(raw: dict[str, Any], asset_dir: Path) -> ImportOptions:
     """What the asset.yaml in a folder says of the asset, as the options that import it again."""
-    source = raw.get("source")
+    source, placement = raw.get("source"), raw.get("placement", "floor")
+    about, static = raw, raw.get("static", True)
+    if "object" in raw:
+        about, static = raw.get("import") or {}, raw["object"].get("static", True)
+    collision = (raw.get("import") or {}).get("collision")
+    if collision is None and raw.get("collision") != _usual(placement):
+        collision = raw.get("collision")  # not what an import does by itself: it was asked for
     return ImportOptions(
         **_place(asset_dir),
         name=raw.get("name"),
         category=raw.get("category", "general"),
         tags=raw.get("tags") or [],
-        placement=raw.get("placement", "floor"),
-        collision=raw.get("collision"),
-        static=raw.get("static", True),
-        mass=raw.get("mass"),
-        surface_height=raw.get("surface_height"),
-        layer=raw.get("layer"),
+        placement=placement,
+        collision=collision,
+        static=static,
+        mass=about.get("mass"),
+        surface_height=about.get("surface_height"),
+        layer=about.get("layer"),
         license=raw.get("license"),
         source=source if isinstance(source, dict) or not source else {"text": source},
-        also=raw,
+        also={k: v for k, v in raw.items() if k not in (*_OF_ONE_MODEL, "object")},
         overwrite=True,
     )
+
+
+BY_HAND = "what it is made of was changed since it was imported"
 
 
 def _given(changes: dict[str, Any]) -> dict[str, Any]:
@@ -320,12 +515,15 @@ def _given(changes: dict[str, Any]) -> dict[str, Any]:
 
 def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
     """Rebuilds an imported asset from its src/ file with its recorded settings, some of them changed (front,
-    scale, scale_to, up, unit, collision, placement, ...; None: as recorded)."""
+    scale, scale_to, up, unit, collision, placement, joints, ...; None: as recorded). Not one that is made of parts of
+    which a hand has changed something: that would be lost."""
     d = Path(asset_dir).resolve()
     raw = manifest.read_yaml(d / "asset.yaml")
     imp = raw.get("import") or {}
     if not imp.get("file") or not (d / imp["file"]).exists():
         raise ValueError(f"the file it was imported from is not there: {imp.get('file') or 'none is recorded'}")
+    if _by_hand(d, raw):
+        raise ValueError(f"{BY_HAND}: import {imp['file']} again with --overwrite to lose that")
     changes = _given(changes)
     sized = "scale" in changes or "scale_to" in changes  # one takes the other's place
     options = replace(
@@ -335,6 +533,7 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
         scale=None if sized else imp.get("scale"),
         scale_to=None if sized else imp.get("scale_to"),
         front=imp.get("front", "-Y"),
+        joints=imp.get("joints", True),
     )
     src = d / imp["file"]
     with tempfile.TemporaryDirectory() as tmp:  # src/ is rewritten: import from a copy, companions and all
@@ -355,7 +554,9 @@ def _left_alone(raw: dict[str, Any], asset_dir: Path, overwrite: bool) -> str | 
         return None
     if not overwrite:
         return "already fw_asset: 2"
-    if not _imported(raw) and len(manifest.models_of(raw)) > 1:
+    if _imported(raw):
+        return BY_HAND if _by_hand(asset_dir, raw) else None
+    if len(manifest.models_of(raw)) > 1:
         return "not imported: its models are somebody's own"
     return None
 
@@ -368,11 +569,11 @@ def _rebuild(
     the pictures."""
     from .packs import settings_for
 
-    if "object" in raw:
-        return world_tools.draw_asset(asset_dir, assets_root=assets_root)
     settings = _given(settings_for(rules, asset_dir.name))
     if _imported(raw):
         return reimport(asset_dir, **{k: settings.get(k) for k in ("placement", "collision", "layer")})
+    if "object" in raw:
+        return world_tools.draw_asset(asset_dir, assets_root=assets_root)
     rel = manifest.model_for(manifest.models_of(raw), None)
     if not rel or not (asset_dir / rel).exists():
         raise ValueError("no model file")
@@ -394,9 +595,10 @@ def _rebuild(
 
 
 def _assets_in(folder: Path) -> Iterator[Path]:
-    """The folders of the assets in one, each after those that it is made of."""
+    """The folders of the assets in one, each after those that it is made of; an import makes these itself."""
     for d in sorted(folder.iterdir()) if folder.is_dir() else []:
-        yield from _assets_in(d / PARTS)
+        if not _imported(manifest.read_yaml(d / "asset.yaml")):
+            yield from _assets_in(d / PARTS)
         if (d / "asset.yaml").exists():
             yield d
 

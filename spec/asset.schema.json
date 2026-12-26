@@ -167,13 +167,27 @@
         },
         {
           "enum": [
+            "pieces",
             "coacd",
             "convex_hull",
             "box",
             "none"
           ]
         }
-      ]
+      ],
+      "description": "what it collides as: convex pieces (its file's own colliders, else one around each piece of its geometry that hangs together), convex pieces that CoACD cuts it into, its hull, its box, nothing"
+    },
+    "collision_boxes": {
+      "type": "array",
+      "description": "the boxes around the pieces that it collides as, m, in its own frame: the lowest x, y and z of each and the highest; without it, all of it is one. The checks of a world go by them",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 6,
+        "maxItems": 6
+      }
     },
     "license": {
       "type": "string"
@@ -219,6 +233,40 @@
         },
         "factor": {
           "type": "number"
+        },
+        "joints": {
+          "type": "boolean",
+          "description": "false: what moves in the file is not to move; true without it"
+        },
+        "collision": {
+          "enum": [
+            "pieces",
+            "coacd",
+            "convex_hull",
+            "box",
+            "none"
+          ],
+          "description": "what was asked for; without it, what is usual. Of a file with joints that of all its parts, as mass, surface_height and layer: these are said in the asset.yaml of a part"
+        },
+        "mass": {
+          "type": "number"
+        },
+        "surface_height": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "layer": {
+          "type": "integer"
+        },
+        "made": {
+          "type": "string",
+          "description": "tells whether a hand has changed what the import made of the parts: then it is not made anew"
         }
       }
     }

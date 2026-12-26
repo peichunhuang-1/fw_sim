@@ -201,7 +201,13 @@ export interface InspectResult {
   unit_from: string;
   size_m: number[];
   colors: number;
-  /** What of it an import would leave out. */
+  /** How many of its shapes it says itself that they collide. */
+  colliders?: number;
+  /** What is on a joint in it, by the names that it has in a world after that of the asset. */
+  moves?: { name: string; type: "hinge" | "slide"; range?: [number, number] }[];
+  /** What it says that all of it weighs (kg). */
+  mass?: number | null;
+  /** What of it an import cannot keep. */
   warnings?: string[];
   views?: string;
 }

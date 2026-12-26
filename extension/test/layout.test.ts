@@ -342,6 +342,46 @@ test("lint: what stands on something needs it there: a screen on a desk, a mug w
   assert.deepEqual(floating({ door: { position: [0, 0, 0], group: { leaf } } }), []); // and all that is on it
 });
 
+test("lint: a model is as hollow as the pieces that it collides as", () => {
+  const board = (z: number): [Vec3, Vec3] => [
+    [-0.5, -0.25, z],
+    [0.5, 0.25, z + 0.04],
+  ];
+  const rack: AssetInfo = { bbox: [1, 0.5, 2], placement: "floor", collision: "pieces" };
+  const more = new Map([
+    ...assets,
+    ["lib/rack", { ...rack, collisionBoxes: [board(0), board(1)] }],
+    ["lib/block", rack],
+  ]);
+  const found = (objects: Record<string, unknown>, robots = {}) =>
+    lintWorld(expandWorld(world({ objects, robots }), more), more).map((d) => `${d.severity} ${d.code}: ${d.message}`);
+  const crate = (...position: number[]) => ({ box: [0.3, 0.3, 0.3], position, static: false });
+  const at = { asset: "lib/rack", position: [0, 0, 0] };
+  assert.deepEqual(found({ rack: at, crate: crate(0, 0, 0.19), other: crate(0.3, 0, 1.19) }), []);
+  assert.match(found({ rack: { ...at, asset: "lib/block" }, crate: crate(0, 0, 0.19) })[0], /overlap|inside/);
+  // through the upper board: once, however many of its pieces it is in
+  assert.deepEqual(found({ rack: at, crate: crate(0, 0, 1) }), [
+    "warning overlap: rack and crate overlap by 0.4 m across and 0.04 m in height (the boxes around what collides)",
+  ]);
+  // where a turn and a scale have put the boards: at 2 m, along y
+  const large = { ...at, scale: [2, 2, 2], yaw: 90 };
+  assert.deepEqual(found({ rack: large, crate: crate(0, 0.8, 1) }), []);
+  assert.match(found({ rack: large, crate: crate(0, 0.8, 2) })[0], /^warning overlap/);
+  assert.deepEqual(found({ rack: large, crate: crate(0.8, 0, 2) }), [], "beside it");
+  // nothing of it is there when its object says so
+  assert.deepEqual(found({ rack: { ...at, collision: "none" }, crate: crate(0, 0, 1) }), []);
+  // a robot in a hall is not in what the hall is made of
+  const wall = (x: number): [Vec3, Vec3] => [
+    [x - 0.1, -3, 0],
+    [x + 0.1, 3, 3],
+  ];
+  more.set("lib/hall", { bbox: [6, 6, 3], placement: "floor", collisionBoxes: [wall(-2.9), wall(2.9)] });
+  const hall = { asset: "lib/hall", position: [0, 0, 0] };
+  const robot = (x: number) => ({ r1: { robot: "bot", position: [x, 0, 0] } });
+  assert.deepEqual(found({ hall }, robot(0)), []);
+  assert.match(found({ hall }, robot(2.6)).join("\n"), /^error spawn_blocked: robot r1 starts inside hall[^\n]*$/);
+});
+
 test("asset.yaml v1 and v2 from the shared fixtures (tests/fixtures/assets, test_authoring.py reads the same)", () => {
   const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, "expected.json"), "utf8"));
   const libs = listLibraries(FIXTURES, path.join(os.tmpdir(), "fw-sim-no-global-libs"));
@@ -364,7 +404,19 @@ test("asset.yaml v1 and v2 from the shared fixtures (tests/fixtures/assets, test
       ref,
     );
   }
-  assert.equal(assetInfos(FIXTURES, "/nonexistent").get("fixlib/road")?.surfaceHeight, 0.08);
+  const infos = assetInfos(FIXTURES, "/nonexistent");
+  assert.equal(infos.get("fixlib/road")?.surfaceHeight, 0.08);
+  assert.equal(infos.get("fixlib/road")?.collisionBoxes, undefined);
+  assert.deepEqual(infos.get("fixlib/desk")?.collisionBoxes, [
+    [
+      [-0.75, -0.4, 0.7],
+      [0.75, 0.4, 0.75],
+    ],
+    [
+      [-0.75, -0.4, 0],
+      [-0.65, 0.4, 0.7],
+    ],
+  ]);
 });
 
 test("wire sends expanded, resolved objects; setEntry writes [x, y] back as two numbers", () => {

@@ -1,7 +1,7 @@
 // Shared domain types used across world.yaml, robot.yaml, layout, runtimes, and the control channel.
 // Pure leaf module: must never import from higher-level directories (world/, runtime/, assets/, etc.).
 
-import { type VIEW_MODES } from "./constants";
+import { type COLLISION_MODES, type VIEW_MODES } from "./constants";
 
 export type Vec2 = [number, number];
 export type Vec3 = [number, number, number];
@@ -12,7 +12,7 @@ export interface GeoOrigin {
   alt: number;
 }
 
-export type CollisionMode = boolean | "coacd" | "convex_hull" | "box" | "none";
+export type CollisionMode = boolean | (typeof COLLISION_MODES)[number];
 
 /** How an object moves on a joint (world/fw_world/core/bodies.py), in the object's own frame. */
 export interface WorldJoint {
@@ -97,6 +97,9 @@ export interface AssetInfo {
   placement?: string;
   surfaceHeight?: number;
   collision?: unknown;
+  /** The boxes around the pieces that it collides as, by the lowest and the highest corner of each; without them, all of it
+   * is one. */
+  collisionBoxes?: [Vec3, Vec3][];
   layer?: number;
   static?: boolean;
   /** What it is made of, where it is not one model; its references are as those of a world. */

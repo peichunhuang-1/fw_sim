@@ -76,6 +76,33 @@ class ObjectModel(unittest.TestCase):
         m = self.model(collision="none").compile()
         self.assertFalse(np.any(m.geom_contype) or np.any(m.geom_conaffinity))
 
+    def test_what_moves_and_collides_as_nothing_has_a_mass(self):
+        """By its geoms it has none, and MuJoCo takes no such body. In Isaac it is the same (tests/test_isaac_usd.py)."""
+        text = """<mujoco><worldbody>
+          <geom type="box" size="0.5 0.05 0.5" pos="0 0 1" contype="0" conaffinity="0" density="0"/>
+        </worldbody></mujoco>"""
+        for o, mass, inertia, middle in (
+            ({}, 100, (8.416667, 16.666667, 8.416667), (0, 0, 1)),
+            ({"mass": 3.0}, 3, (0.2525, 0.5, 0.2525), (0, 0, 1)),
+            ({"mass": 12.0, "scale": [1.0, 1.0, 2.0]}, 12, (4.01, 5.0, 1.01), (0, 0, 2)),
+        ):
+            with self.subTest(o):
+                m = self.model(text, static=False, **o).compile()
+                self.assertAlmostEqual(float(m.body_mass[1]), mass, places=5)
+                np.testing.assert_allclose(sorted(m.body_inertia[1]), sorted(inertia), rtol=1e-5)
+                np.testing.assert_allclose(m.body_ipos[1], middle, atol=1e-6)
+
+    def test_a_body_with_nothing_on_it_moves_between_two_joints(self):
+        from fw_world.core.bodies import assemble
+        from fw_world.core.mjcf import mechanism_model
+        from fw_world.world_schema import object_spec
+
+        hinge = {"type": "hinge"}
+        sign = {"box": [1, 0.1, 1], "joint": {**hinge, "axis": [1, 0, 0]}, "mass": 2}
+        [root] = assemble({"o": object_spec("o", {"joint": hinge, "group": {"sign": sign}})})
+        m = mechanism_model(mujoco, root, self.said.append).compile()
+        self.assertEqual({m.body(i).name: round(m.body_mass[i], 6) for i in range(2, 4)}, {"o": 1, "o/sign": 2})
+
     def test_the_file_written_for_genesis_is_whole_wherever_it_is(self):
         from fw_world.core.mjcf import object_model, written
 

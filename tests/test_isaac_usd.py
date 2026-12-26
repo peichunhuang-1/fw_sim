@@ -22,6 +22,7 @@ try:
     from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
     from fw_world.backends.isaac import usd as stage_of
+    from fw_world.core.usd_shapes import triangles
 except ImportError:
     Usd = None
 
@@ -48,6 +49,71 @@ def Xform "lamp"
         point3f[] points = [(-5, 90, 0), (5, 90, 0), (0, 100, 0)]
         int[] faceVertexCounts = [3]
         int[] faceVertexIndices = [0, 1, 2]
+    }
+}
+"""
+
+TWO_LAMPS = """#usda 1.0
+(
+    defaultPrim = "lamps"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+def Xform "lamps"
+{
+    def Xform "a" (
+        instanceable = true
+        prepend references = @./lamp.usda@
+    )
+    {
+    }
+    def Xform "b" (
+        instanceable = true
+        prepend references = @./lamp.usda@
+    )
+    {
+    }
+}
+"""
+# With a box to collide as, and a hull in an instance, which is only there for that
+BENCH = """#usda 1.0
+(
+    defaultPrim = "bench"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "bench"
+{
+    def Mesh "look"
+    {
+        point3f[] points = [(-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+    def Cube "seat" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+        uniform token purpose = "guide"
+    }
+    def Xform "legs" (
+        instanceable = true
+        prepend references = </bench/parts>
+    )
+    {
+    }
+    over "parts"
+    {
+        def Mesh "leg" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+            uniform token purpose = "guide"
+            point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 1)]
+            int[] faceVertexCounts = [3, 3, 3, 3]
+            int[] faceVertexIndices = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]
+        }
     }
 }
 """
@@ -229,8 +295,9 @@ class Objects(Stage):
 
 class Physics(Stage):
     def apis(self, prim):
-        there = {"collides": UsdPhysics.CollisionAPI, "moves": UsdPhysics.RigidBodyAPI, "mass": UsdPhysics.MassAPI}
-        return {name for name, api in there.items() if prim.HasAPI(api)}
+        there = {"moves": UsdPhysics.RigidBodyAPI, "mass": UsdPhysics.MassAPI}
+        said = {name for name, api in there.items() if prim.HasAPI(api)}
+        return said | ({"collides"} if stage_of.collides(prim) else set())
 
     def test_what_collides_moves_and_weighs(self):
         box = {"box": [1, 1, 1]}
@@ -254,6 +321,46 @@ class Physics(Stage):
             self.assertEqual(UsdPhysics.MeshCollisionAPI(foot).GetApproximationAttr().Get(), physx)
         self.build("ghost", file=self.lamp(), collision="none")
         self.assertEqual(self.apis(self.stage.GetPrimAtPath("/ghost/model/foot")), set())
+
+    def test_a_model_with_colliders_of_its_own_keeps_them(self):
+        """Those that an import wrote, of whatever kind, beside the meshes that are only to be seen."""
+        file = self.folder / "bench.usda"
+        file.write_text(BENCH)
+        for name, collision, there in (("bench", "box", {"seat", "leg"}), ("ghost", "none", set())):
+            self.build(name, file=str(file), collision=collision, static=False)
+            got = {str(prim.GetPath()).rsplit("/", 1)[-1] for prim, _ in stage_of.colliders(self.stage)}
+            self.assertEqual(got, there)
+            leg = self.stage.GetPrimAtPath(f"/{name}/model/legs/leg")
+            self.assertEqual(UsdPhysics.MeshCollisionAPI(leg).GetApproximationAttr().Get(), "convexHull", "as it was")
+            self.stage.RemovePrim(f"/{name}")
+
+    def test_the_meshes_in_an_instance_collide_too(self):
+        lamp = self.lamp()
+        file = self.folder / "lamps.usda"
+        file.write_text(TWO_LAMPS)
+        self.build("lamps", file=str(file))
+        got = sorted(str(prim.GetPath()) for prim, _ in stage_of.colliders(self.stage))
+        self.assertEqual(got, [f"/lamps/model/{name}/{part}" for name in "ab" for part in ("foot", "shade")], lamp)
+
+    def test_what_moves_and_collides_as_nothing_has_a_mass(self):
+        """PhysX takes that of a body from its colliders. In MuJoCo it is the same (tests/test_mjcf.py)."""
+        hinge = {"type": "hinge", "at": [-0.5, 0, 0]}
+        panel = {"box": [1, 0.1, 1], "position": [0, 0, 1], "yaw": 30, "collision": "none"}
+        door = {"joint": hinge, "position": [1, 2, 0], "yaw": 50, "group": {"panel": {**panel, "yaw": 0}}}
+        for spec, mass, inertia, middle in (
+            ({**panel, "joint": hinge}, 100, (8.416667, 16.666667, 8.416667), (0, 0, 0)),
+            ({**panel, "joint": hinge, "mass": 3}, 3, (0.2525, 0.5, 0.2525), (0, 0, 0)),
+            ({**door, "mass": 6}, 6, (0.505, 1.0, 0.505), (0, 0, 1)),
+            ({"joint": hinge, "group": {"sign": {**panel, "joint": hinge}}}, 1, (1 / 600,) * 3, (0, 0, 0)),
+        ):
+            with self.subTest(spec):
+                moving = stage_of.build_bodies(self.stage, "/o", assemble({"o": object_spec("o", spec)}))
+                stage_of.adopt_models(self.stage, moving)
+                body = UsdPhysics.MassAPI(self.stage.GetPrimAtPath(moving.bodies["o"]))
+                self.assertAlmostEqual(body.GetMassAttr().Get(), mass, places=4)
+                np.testing.assert_allclose(body.GetDiagonalInertiaAttr().Get(), inertia, rtol=1e-5)
+                np.testing.assert_allclose(body.GetCenterOfMassAttr().Get(), middle, atol=1e-6)
+                self.stage.RemovePrim("/o")
 
     def test_colliders_come_with_the_body_they_are_part_of(self):
         self.build("crate", box=[1, 1, 1], static=False)
@@ -280,7 +387,7 @@ class Physics(Stage):
         """Its pose, which is all PhysX tells of it later, puts them where the stage has them."""
         crate = self.build(box=[0.4, 0.6, 0.8], position=[1, 2, 3], yaw=30, static=False)
         cache = UsdGeom.XformCache()
-        in_world = rs.transform(stage_of.triangles(crate)[0], stage_of.world_matrix(cache, crate))
+        in_world = rs.transform(triangles(crate)[0], stage_of.world_matrix(cache, crate))
         on_body = rs.transform(in_world, np.linalg.inv(stage_of.body_matrix(cache, crate)))
         np.testing.assert_allclose(np.abs(on_body).max(0), (0.2, 0.3, 0.4), atol=1e-6)
         p, q = stage_of.world_pose(cache, crate)
@@ -333,7 +440,7 @@ class Triangles(Stage):
                 for name, value in fields.items():
                     getattr(gprim, f"Create{name}Attr")(value)
                 extent = gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default())
-                v, t = stage_of.triangles(gprim.GetPrim())
+                v, t = triangles(gprim.GetPrim())
                 self.assertEqual(t.max(), len(v) - 1)
                 np.testing.assert_allclose((v.min(0), v.max(0)), np.array(extent), atol=0.01)
                 self.stage.RemovePrim("/shape")
@@ -342,16 +449,16 @@ class Triangles(Stage):
         for schema in (UsdGeom.Cube, UsdGeom.Sphere, UsdGeom.Cylinder, UsdGeom.Capsule, UsdGeom.Cone):
             gprim = schema.Define(self.stage, "/shape")
             extent = np.array(gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default()))
-            v, _ = stage_of.triangles(gprim.GetPrim())
+            v, _ = triangles(gprim.GetPrim())
             np.testing.assert_allclose((v.min(0), v.max(0)), extent, atol=0.05, err_msg=schema.__name__)
             self.stage.RemovePrim("/shape")
 
     def test_a_mesh_and_what_has_no_triangles(self):
         self.build("lamp", file=self.lamp())
-        v, t = stage_of.triangles(self.stage.GetPrimAtPath("/lamp/model/foot"))
+        v, t = triangles(self.stage.GetPrimAtPath("/lamp/model/foot"))
         self.assertEqual((len(v), len(t)), (5, 6), "a square is two triangles")
-        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/empty", "Mesh")))
-        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/cloud", "Points")))
+        self.assertIsNone(triangles(self.stage.DefinePrim("/empty", "Mesh")))
+        self.assertIsNone(triangles(self.stage.DefinePrim("/cloud", "Points")))
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ from ... import rayscene as rs
 from ...core.bodies import HERE, Pose, assemble, outermost, parents_first, placed, with_children
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
+from ...core.usd_shapes import select_physx, triangles
 from ..base import WarpLidars
 from . import CAPABILITIES, usd
 from .articulation import Articulation
@@ -207,7 +208,7 @@ class IsaacPhysics(PhysicsEngine):
         except Exception:
             self.stage.RemovePrim(inst.prim)
             raise
-        usd.select_physx(prim)
+        select_physx(prim)
         usd.place(prim, inst.position, [0.0, 0.0, inst.yaw])
         self.instances[inst.ns] = inst
         self.robots[inst.ns] = Articulation(inst, self.stage, self.warn_once)
@@ -467,7 +468,7 @@ class IsaacPhysics(PhysicsEngine):
         static: list[tuple[np.ndarray, np.ndarray]] = []
         cache = UsdGeom.XformCache()
         for prim, body in usd.colliders(self.stage):
-            shape = usd.triangles(prim)
+            shape = triangles(prim)
             if shape is None:
                 path = str(prim.GetPath())
                 self.warn_once(path, f"lidar: the collider {path} ({prim.GetTypeName()}) is not a shape the lidar sees")

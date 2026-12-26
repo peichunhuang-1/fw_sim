@@ -25,7 +25,8 @@ CAPABILITIES = BackendCapabilities(
     mesh_formats=(".usd", ".usda", ".usdc", ".glb", ".gltf", ".obj", ".stl"),
     keeps_colors="yes (UsdPreviewSurface)",
     keeps_textures="USD: yes; glTF/OBJ through omni.kit.asset_converter (cached, metres, Z up)",
-    collision_approx="PhysX convex decomposition / convex hull / box (asset.yaml collision)",
+    collision_approx="its own colliders (imported assets have them); a model without any: PhysX convex decomposition / "
+    "convex hull / box of its meshes (asset.yaml collision)",
 )
 
 KIT_APP = Path(__file__).resolve().parents[3] / "fw_sim.kit"

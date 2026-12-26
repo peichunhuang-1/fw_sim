@@ -13,7 +13,8 @@ from typing import Any
 
 import numpy as np
 
-from .mesh import Y_TO_Z, Mesh, load
+from .mesh import Y_TO_Z, Mesh
+from .model import load
 
 LIGHT = np.array([0.35, -0.5, 0.8])
 LIGHT = LIGHT / np.linalg.norm(LIGHT)
@@ -204,7 +205,7 @@ def _configure_axes(
     title: str | None,
     extent: tuple[float, float, float, float] | None,
 ) -> None:
-    pad = max(0.05 * float((hi - lo).max()), 0.1)
+    pad = 0.05 * float((hi - lo).max()) or 0.1  # m: around nothing at all
     if extent:
         ax.set_xlim(extent[0], extent[1])
         ax.set_ylim(extent[2], extent[3])

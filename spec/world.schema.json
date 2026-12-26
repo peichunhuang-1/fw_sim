@@ -807,6 +807,7 @@
             {
               "type": "string",
               "enum": [
+                "pieces",
                 "coacd",
                 "convex_hull",
                 "box",

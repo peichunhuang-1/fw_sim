@@ -177,6 +177,9 @@ class Edits(backend_contract.EditContract):
     name = "mujoco+mock"
     make = staticmethod(make)
 
+    def mass(self, name):
+        return backend_contract.MASS["mujoco"](self.b.physics, name)
+
 
 @unittest.skipUnless(mujoco, "mujoco is not installed")
 class Moving(backend_contract.MovingContract):

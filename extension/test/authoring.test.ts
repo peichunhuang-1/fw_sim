@@ -15,6 +15,7 @@ import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../
 import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
 import { registerAuthoringCommands } from "../src/commands/authoring_commands";
+import { registerImportAssetCommand } from "../src/commands/import_asset_command";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
 import type { World, WorldObject, WorldView } from "../src/shared/types";
@@ -28,7 +29,7 @@ import { loadWorld, setEntry } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
 import { worldKey } from "../src/world/wire";
 import { setupWorldWatcher } from "../src/world/world_watcher";
-import { registered, settings, watchers } from "./vscode_stub";
+import { panels, registered, settings, watchers } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-authoring-"));
@@ -42,6 +43,18 @@ function fakePython(dir: string, stdout: string, code: number, stderr = ""): str
     p,
     `#!/bin/sh\n[ "$1" = -c ] && echo "[]" && exit\nprintf '%s\\n' "$@" > "${dir}/args.txt"\nenv > "${dir}/env.txt"\ncat "${dir}/out.txt"\ncat "${dir}/err.txt" >&2\nexit ${code}\n`,
   );
+  fs.chmodSync(p, 0o755);
+  return p;
+}
+
+/** A stand-in for python and the tools, with an answer for each of their commands. */
+function fakeTools(dir: string, answers: Record<string, unknown>): string {
+  for (const [name, answer] of Object.entries(answers)) {
+    fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(answer));
+  }
+  const p = path.join(dir, "python");
+  const find = `for it; do [ -f "${dir}/$it.json" ] && cat "${dir}/$it.json" && exit; done`;
+  fs.writeFileSync(p, `#!/bin/sh\n[ "$1" = -c ] && echo "[]" && exit\n${find}\nexit 1\n`);
   fs.chmodSync(p, 0o755);
   return p;
 }
@@ -151,6 +164,7 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
     scaleTo: "height=0.75",
     placement: "on_top",
     collision: "convex_hull",
+    joints: true,
     category: "furniture",
     surfaceAuto: true,
     dynamic: true,
@@ -189,6 +203,7 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
     ],
   );
   assert.deepEqual([a.surface_height, a.dynamic, a.mass, a.global_scope], ["auto", true, 4.5, false]);
+  assert.equal(a.joints, null); // kept, as without a word
   const g = parse(
     importArgs("/m/rug.obj", "global", "lib", "rug", {
       ...choice,
@@ -198,14 +213,17 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
       dynamic: false,
       placement: "ground",
       collision: "none",
+      joints: false,
     }),
   );
+  const own = parse(importArgs("/m/a.glb", "global", "l", "a", { ...choice, scaleTo: undefined }));
+  assert.deepEqual([own.scale, own.scale_to], [null, null], "as large as the file says");
   for (const front of ["-Y", "+X", "+Y", "-X"] as const) {
     assert.equal(parse(importArgs("/m/a.glb", "global", "l", "a", { ...choice, front })).front, front);
   }
   assert.deepEqual(
-    [g.global_scope, g.world, g.scale, g.scale_to, g.surface_height, g.dynamic, g.mass],
-    [true, null, 2, null, null, false, null],
+    [g.global_scope, g.world, g.scale, g.scale_to, g.surface_height, g.dynamic, g.mass, g.joints],
+    [true, null, 2, null, null, false, null, false],
   );
 });
 
@@ -797,18 +815,93 @@ test("Upgrade Asset Library: asks which assets, for the library of a row or one 
     const all = await upgrade({ upgraded: [{}, {}], skipped: [], failed });
     assert.deepEqual(all, ["asset", "upgrade", dirOf("other"), "--overwrite"]);
     assert.equal(told.pop(), "warning: fw sim: rebuilt 2 assets of other, but not crate");
-    assert.equal(log.at(-1), "other/crate is as it was: ValueError: no model file");
+    assert.equal(log.at(-1), "not crate: ValueError: no model file");
+    const warnings = ["string is of a kind that does not move here: a ball joint"];
+    await upgrade({ upgraded: [{ ref: "other/lamp", warnings }], skipped: [], failed: [] });
+    assert.equal(told.pop(), "warning: fw sim: rebuilt 1 asset of other, with 1 warning");
+    assert.equal(log.at(-1), `other/lamp: ${warnings[0]}`);
     const own = ["a", "b", "c", "d", "e", "f"].map((asset) => ({ asset, why: "its own" }));
     await upgrade({ upgraded: [], skipped: own, failed: [] });
     assert.equal(told.pop(), "fw sim: rebuilt 0 assets of other, but not a, b, c, d, e and 1 more");
 
     answer = undefined;
     assert.equal(await upgrade({}, { library }), undefined, "nothing is run");
-    assert.deepEqual([told, redrawn], [[], 3]);
+    assert.deepEqual([told, redrawn], [[], 4]);
   } finally {
     Object.assign(ui, dialogs);
     for (const key of Object.keys(settings)) delete settings[key];
     Object.assign(settings, before);
+  }
+});
+
+test("Import 3D Asset File and a kit: what an import warns of, and what it leaves out, is told once and is in the log", async () => {
+  const d = tmp();
+  const [log, told]: [string[], string[]] = [[], []];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const say = async (...words: string[]) => void told.push(words.join(" | "));
+  Object.assign(ui, {
+    info: say,
+    warn: (...words: string[]) => say("warning", ...words),
+    pickFile: async () => path.join(d, "lamp.usda"),
+    pickItem: async (rows: unknown[]) => rows[0],
+    ask: async ({ value }: { value: string }) => value,
+  });
+  const out = { appendLine: (line: string) => log.push(line), append: () => undefined } as never;
+  const ctl = {
+    state: { worldFile: path.join(d, "world.yaml") },
+    worldFile: () => path.join(d, "world.yaml"),
+  } as never;
+  registerImportAssetCommand((id, _what, f) => void registered.set(id, f), {
+    ctl,
+    worldDir: d,
+    out,
+    refreshWorldUi: () => undefined,
+    currentWorldFolder: () => d,
+  });
+  const string = "string is of a kind that does not move here: a ball joint";
+  const filled = "what is hollow collides as if it were filled: CoACD is not installed (pip install coacd)";
+  const made = (warnings: string[]) => ({ ref: "local_assets/lamp", dir: d, bbox: [1, 1, 1], warnings });
+  const inspected = { file: "lamp.usda", faces: 1, up: "Z", up_from: "", meters_per_unit: 1, unit_from: "", colors: 1 };
+  const choice = { front: "-Y", up: "Z", unit: 1, scale: 1, placement: "floor", collision: "coacd", category: "lamps" };
+  const importIt = async (warnings: string[]) => {
+    const inspect = { ...inspected, size_m: [1, 1, 1], raw_size: [1, 1, 1], warnings: [string] };
+    Object.assign(settings, { assetsRoot: "", pythonPath: fakeTools(d, { inspect, import: made(warnings) }) });
+    const seen = panels.length;
+    const done = registered.get("fwSim.importAssetFile")?.();
+    while (panels.length === seen) await new Promise((r) => setTimeout(r, 5));
+    panels[seen].say({ type: "import", choice });
+    await done;
+    return told.pop();
+  };
+  try {
+    const news = "fw sim: imported 'local_assets/lamp' (project)";
+    assert.equal(await importIt([string]), `${news} | Place in world`, "the dialog has said it");
+    assert.equal(log.at(-1), `local_assets/lamp: ${string}`);
+    assert.equal(await importIt([string, filled]), `warning | ${news}: ${filled} | Place in world`);
+
+    registerAuthoringCommands(
+      { subscriptions: [], extensionPath: d } as never,
+      ctl,
+      {} as never,
+      out,
+      (_what, f) =>
+        async (...a) =>
+          void (await f(...a)),
+      () => undefined,
+    );
+    const skipped = [{ file: "bad.glb", why: "ValueError: no triangles in it" }];
+    const kit = { presets: { "my-kit": {} }, "import-pack": { imported: [made([]), made([filled])], skipped } };
+    Object.assign(settings, { pythonPath: fakeTools(d, kit) });
+    await registered.get("fwSim.importAssetPack")?.();
+    const all = "fw sim: imported 2 models into my_kit, but not bad.glb, with 1 warning";
+    assert.deepEqual(told, [`warning | ${all} | Show log`]);
+    assert.deepEqual(log.slice(-2), [`local_assets/lamp: ${filled}`, "not bad.glb: ValueError: no triangles in it"]);
+  } finally {
+    Object.assign(ui, dialogs);
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, before);
+    fs.rmSync(d, { recursive: true, force: true });
   }
 });
 

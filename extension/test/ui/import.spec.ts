@@ -32,6 +32,7 @@ test("a front, a size and a placement become the import's choices", async ({ pag
   await page.getByRole("button", { name: "+X (2nd)" }).click();
   await expect(size).toHaveText("0.60 × 0.40 × 1.00 m"); // turned
   await page.locator("#side").selectOption("width");
+  await expect(page.locator("#meters")).toHaveValue("0.600");
   await page.locator("#meters").fill("1.2");
   await expect(size).toHaveText("1.20 × 0.80 × 2.00 m");
   await page.locator("#placement").selectOption("on_top");
@@ -49,6 +50,7 @@ test("a front, a size and a placement become the import's choices", async ({ pag
     scaleTo: "width=1.2",
     placement: "on_top",
     collision: "coacd",
+    joints: true,
     category: "seating",
     surfaceAuto: true,
     dynamic: true,
@@ -56,11 +58,114 @@ test("a front, a size and a placement become the import's choices", async ({ pag
   });
 });
 
+test("it is as large as the file says, to the last digit, unless a size is typed", async ({ page, show }) => {
+  const meters = page.locator("#meters");
+  const size = page.locator("#result");
+  const redraw = async (unit: string) => {
+    await page.locator("#unit").fill(unit);
+    await page.getByRole("button", { name: "Redraw" }).click();
+    await expect(page.locator("#facts")).toContainText(` · ${unit} m/unit`);
+  };
+  const nut: InspectResult = { ...CHAIR, size_m: [0.0236, 0.0274, 0.0133] };
+  const open = async () => {
+    const { page: server, chosen } = importPage(nut, async (_up, unit) => {
+      return { ...nut, meters_per_unit: unit, size_m: nut.size_m.map((v) => (v * unit) / 0.01) };
+    });
+    await show(server);
+    return chosen;
+  };
+  let chosen = await open();
+  await expect(meters).toHaveValue("0.013");
+  await page.locator("#side").selectOption("max");
+  await expect(meters).toHaveValue("0.027");
+  await redraw("1"); // the file has said the wrong one
+  await expect(meters).toHaveValue("2.740");
+  await expect(size).toHaveText("2.36 × 2.74 × 1.33 m");
+  await page.locator("#go").click();
+  const choice = await chosen();
+  expect([choice?.unit, choice?.scaleTo, choice?.scale]).toEqual([1, undefined, undefined]);
+
+  chosen = await open();
+  await meters.fill("0.5");
+  await redraw("1");
+  await expect(size).toHaveText("0.89 × 1.03 × 0.50 m"); // typed: it stays
+  await meters.fill("");
+  await expect(page.locator("#sizewarn")).toHaveText("Give a size");
+  await meters.blur();
+  await expect(meters).toHaveValue("1.330"); // the file's again
+  await meters.fill("0.4");
+  await page.locator("#go").click();
+  expect(await chosen()).toMatchObject({ scaleTo: "height=0.4" });
+});
+
+test("what is on joints in the file moves unless it is told not to, and weighs what the file says", async ({
+  page,
+  show,
+}) => {
+  const moves: InspectResult["moves"] = [
+    { name: "door", type: "hinge", range: [0, 110] },
+    { name: "door/handle", type: "hinge" },
+    { name: "drawer", type: "slide", range: [0, 0.4] },
+  ];
+  const open = async () => {
+    const { page: server, chosen } = importPage({ ...CHAIR, moves, mass: 38.227 }, never);
+    await show(server);
+    return chosen;
+  };
+  const collision = page.locator("#collision");
+  const chosen = await open();
+  await expect(page.locator("#facts")).toHaveText(/ · 38\.23 kg$/);
+  await expect(page.locator("#moves")).toHaveText("door (hinge), door/handle (hinge), drawer (slide)");
+  await expect(collision).toHaveValue("pieces"); // so that things fit into the drawer
+  await page.locator("#dynamic").check();
+  await expect(page.locator("#mass")).toHaveValue("38.227");
+  await page.locator("#go").click();
+  const choice = await chosen();
+  expect(choice).toMatchObject({ joints: true, collision: "pieces", dynamic: true });
+  expect(choice?.mass).toBeUndefined(); // as the file says
+
+  const still = await open();
+  await page.getByLabel("Keep its joints").uncheck();
+  await expect(collision).toHaveValue("box");
+  await page.getByLabel("Keep its joints").check();
+  await expect(collision).toHaveValue("pieces");
+  await collision.selectOption("coacd");
+  await page.getByLabel("Keep its joints").uncheck();
+  await expect(collision).toHaveValue("coacd"); // chosen by hand
+  await page.locator("#go").click();
+  expect(await still()).toMatchObject({ joints: false, collision: "coacd" });
+});
+
+test("a file that says itself what collides is believed, joints or not", async ({ page, show }) => {
+  const collision = page.locator("#collision");
+  await show(importPage({ ...CHAIR, colliders: 9, mass: 0.56 }, never).page);
+  await expect(page.locator("#facts")).toHaveText(/ · 0\.56 kg · 9 colliders of its own$/);
+  await expect(collision).toHaveValue("pieces"); // a bin stays hollow
+  await page.locator("#placement").selectOption("ground");
+  await expect(collision).toHaveValue("none");
+  await page.locator("#placement").selectOption("floor");
+  await expect(collision).toHaveValue("pieces");
+  await show(importPage({ ...CHAIR, colliders: 1, moves: [{ name: "door", type: "hinge" }] }, never).page);
+  await expect(page.locator("#facts")).toHaveText(/ · 1 collider of its own$/);
+  await page.getByLabel("Keep its joints").uncheck();
+  await expect(collision).toHaveValue("pieces");
+});
+
+test("a file without joints does not speak of any", async ({ page, show }) => {
+  await show(importPage({ ...CHAIR, moves: [], mass: null, colliders: 0 }, never).page);
+  await expect(page.locator("#facts")).toHaveText(/\(guessed\)$/);
+  await expect(page.locator("#joints")).toBeHidden();
+  await expect(page.locator("#collision")).toHaveValue("box");
+  await page.locator("#placement").selectOption("ground");
+  await page.locator("#placement").selectOption("floor");
+  await expect(page.locator("#collision")).toHaveValue("box");
+});
+
 test("what an import would leave out is said before it is done", async ({ page, show }) => {
-  const warnings = ["1 joint in it (lid_hinge), which an import leaves out", "another <thing>"];
+  const warnings = ["lid is on a ball joint: what it holds does not move", "another <thing>"];
   await show(importPage({ ...CHAIR, warnings }, never).page);
   await expect(page.getByRole("status")).toHaveText(
-    "1 joint in it (lid_hinge), which an import leaves out another <thing>",
+    "lid is on a ball joint: what it holds does not move another <thing>",
   );
   await expect(page.getByRole("status")).toBeInViewport();
 });

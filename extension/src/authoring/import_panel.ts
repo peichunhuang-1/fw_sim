@@ -139,9 +139,14 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
         <option value="wall">wall: hangs on a wall</option>
         <option value="ceiling">ceiling</option></select></label>
       <label class="field-inline">Collision <select id="collision">
-        <option value="box">box</option><option value="convex_hull">convex hull</option>
-        <option value="coacd">exact parts (CoACD)</option><option value="none">none</option></select></label>
+        <option value="box">box around it</option><option value="convex_hull">convex hull</option>
+        <option value="pieces">its pieces: a shelf stays open</option>
+        <option value="coacd">cut into pieces (CoACD)</option><option value="none">none</option></select></label>
       <label class="field-inline">Category <input id="category" type="text" value="general"></label>
+    </div>
+    <div class="row" id="moving" hidden>
+      <label class="field-inline"><input type="checkbox" id="joints" checked> Keep its joints:</label>
+      <span class="muted" id="moves"></span>
     </div>
     <div class="row">
       <label class="field-inline"><input type="checkbox" id="surface"> Detect top support surface (table, shelf)</label>

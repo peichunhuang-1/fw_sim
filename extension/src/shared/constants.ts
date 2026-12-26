@@ -43,8 +43,8 @@ export const ASSET_REF = /^[a-z0-9_-]+(\/[a-z0-9_-]+)+$/;
 /** How large the World Editor shows a model whose size is not known (m). */
 export const DEFAULT_OBJECT_BBOX: [number, number, number] = [0.8, 0.8, 0.8];
 
-/** An object's `collision` (true: coacd, false: none). */
-export const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
+/** An object's `collision` (true: coacd, false: none): what of a model collides (world/fw_world/authoring/solids.py). */
+export const COLLISION_MODES = ["pieces", "coacd", "convex_hull", "box", "none"] as const;
 
 /** robot.yaml's name, its entries' names, instance names, and world map keys (sim-protocol.md). */
 export const NAME = /^[a-z0-9_]+$/;

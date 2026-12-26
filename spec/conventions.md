@@ -189,9 +189,20 @@ model's own colours stay. What a group says of `color` and of `collision` holds 
 
 ## Collision
 
-asset.yaml `collision`: `box` (its bounding box: buildings, furniture), `convex_hull`, `coacd` (convex parts: an arch,
-a chair a robot passes under), `none` (visual only: flat ground, rugs, plants a robot drives through). An object in
-world.yaml may override it.
+asset.yaml `collision` says what a model collides as, which is always a number of convex shapes:
+
+| `collision` | what | for |
+|---|---|---|
+| `box` | one box around all of it | buildings, most furniture; what an import makes if nothing else is said |
+| `pieces` | the colliders that its file has; without any, a convex hull for each piece of geometry that hangs together | a table that chairs go under, a cabinet of boards that things are put in; what an import makes of a file with joints or with colliders of its own |
+| `convex_hull` | one hull around all of it | a sofa, a bin that nothing is put in |
+| `coacd` | the convex shapes that [CoACD](https://github.com/SarahWeiii/CoACD) cuts it into | what is hollow in one piece: an arch, a bowl |
+| `none` | nothing | flat ground, rugs, plants that a robot drives through |
+
+An import writes these shapes into the models (`fw-sim asset reimport <ref> --collision pieces` makes others), the same for
+every simulator, and `collision_boxes` in asset.yaml says where they are, for the checks of a world: a thing that stands in
+a cabinet is not in its boards. In world.yaml `collision: none` switches off those of an object. What else it says there is
+for a model file that has no colliders of its own.
 
 ## What moves
 

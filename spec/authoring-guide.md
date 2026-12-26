@@ -67,6 +67,12 @@ It is now `props/chair`, facing -y, 0.9 m tall, with a model for every backend. 
 Flat things (roads, rugs, paths): `--placement ground --layer 2` (no collision; sunk so their surface is just above
 the floor). Tables, desks, counters: `--surface-height auto`. Things that sit on others: `--placement on_top`.
 
+It collides as one box, or, if a USD file has colliders of its own, as these. What other things are to go under or into (a
+table with chairs, a shelf) wants `--collision pieces`.
+
+A USD file whose doors and drawers are on joints keeps them (`moves` in the output names them, `warnings` what could not be
+kept): the asset has parts then, see step 4. `--no-joints` if it is not to move.
+
 A whole kit: `fw-sim asset presets` lists the kits fw-sim knows (scale, categories, placement by file name), then
 `fw-sim asset import-pack kenney_furniture-kit.zip --preset kenney-furniture --world ~/worlds/lab --lib kenney_furniture`.
 

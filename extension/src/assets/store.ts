@@ -179,6 +179,18 @@ export function libraryName(dir: string): string {
   return nameOf(folder, typeof said === "string" && said ? said : sanitizeId(folder));
 }
 
+/** The lowest and the highest corner of a box, written as one list; none: it is no such list. */
+function cornersIn(box: unknown): [Vec3, Vec3][] {
+  if (!Array.isArray(box) || box.length !== 6 || !box.every(isFiniteNumber)) return [];
+  const [x0, y0, z0, x1, y1, z1] = box;
+  return [
+    [
+      [x0, y0, z0],
+      [x1, y1, z1],
+    ],
+  ];
+}
+
 /** The asset in a folder, with those in it that it is made of; undefined: it is none. */
 export function loadAsset(
   libName: string,
@@ -207,6 +219,7 @@ export function loadAsset(
     Array.isArray(rawBbox) && rawBbox.length === 3 && rawBbox.every(isFiniteNumber)
       ? [rawBbox[0], rawBbox[1], rawBbox[2]]
       : undefined;
+  const boxes = Array.isArray(raw?.collision_boxes) ? raw.collision_boxes.flatMap(cornersIn) : [];
   const front = (["-Y", "+X", "+Y", "-X"] as const).includes(raw?.front as AssetFront)
     ? (raw?.front as AssetFront)
     : "-Y";
@@ -239,6 +252,7 @@ export function loadAsset(
     static: typeof raw?.static === "boolean" ? raw.static : true,
     ...(isFiniteNumber(raw?.mass) && raw.mass > 0 ? { mass: raw.mass } : {}),
     ...(raw?.collision !== undefined ? { collision: raw.collision as CollisionMode } : {}),
+    ...(boxes.length ? { collision_boxes: boxes } : {}),
     ...(typeof raw?.license === "string" ? { license: raw.license } : {}),
     ...(isPlainObject(raw?.source)
       ? { source: raw.source }
@@ -352,9 +366,14 @@ export function assetsByRef(libs: InstalledLibrary[]): Map<string, InstalledAsse
 export function infosOf(assets: Map<string, InstalledAsset>): Map<string, AssetInfo> {
   const infos = new Map<string, AssetInfo>();
   for (const [ref, { manifest }] of assets) {
-    const { bbox, placement, surface_height: surfaceHeight, collision, layer, object, flaw } = manifest;
-    const made = { ...(object ? { object } : {}), ...(flaw ? { flaw } : {}) };
-    infos.set(ref, { bbox, placement, surfaceHeight, collision, layer, static: manifest.static, ...made });
+    const { bbox, placement, surface_height: surfaceHeight, collision, collision_boxes: collisionBoxes } = manifest;
+    const { layer, object, flaw } = manifest;
+    const more = {
+      ...(collisionBoxes ? { collisionBoxes } : {}),
+      ...(object ? { object } : {}),
+      ...(flaw ? { flaw } : {}),
+    };
+    infos.set(ref, { bbox, placement, surfaceHeight, collision, layer, static: manifest.static, ...more });
   }
   for (const [asset, info] of infos) {
     const reach = info.object && !info.bbox ? reachOf({ asset, position: [0, 0, 0] }, infos) : undefined;

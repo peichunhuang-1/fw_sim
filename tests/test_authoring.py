@@ -51,19 +51,20 @@ if HAS_AUTHORING:
         packs,
         polyhaven,
         preview,
+        solids,
         templates,
         world_tools,
     )
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
-        load,
         normalise,
         parse_scale_to,
         quantise_colors,
         srgb_to_linear,
         top_surface,
     )
+    from fw_world.authoring.model import load
 
 
 def door_glb(path: Path) -> None:
@@ -298,6 +299,31 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(raw["layer"], 1)
         self.assertIn("surface_height", raw)
 
+    def test_one_that_fails_or_is_broken_off_leaves_what_there_was(self):
+        made = Path(importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))["dir"])
+
+        def there() -> dict[str, bytes]:
+            return {str(it.relative_to(made)): it.read_bytes() if it.is_file() else b"" for it in made.rglob("*")}
+
+        before = there()
+        full = OSError("no space left on device")
+        ends = (
+            (importer, "_copy_companions", full),
+            (export, "write_mjcf", full),
+            (preview, "side_views", KeyboardInterrupt()),
+        )
+        for module, name, error in ends:
+            with self.subTest(name), unittest.mock.patch.object(module, name, side_effect=error):
+                with self.assertRaises(type(error)):
+                    importer.reimport(made, front="+X")
+                self.assertEqual(there(), before)
+                with self.assertRaises(type(error)):
+                    importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, asset_id="another"))
+                self.assertEqual([it.name for it in made.parent.iterdir()], [made.name], "one that is new is not there")
+        (made / ".new-1" / "src").mkdir(parents=True)  # as one that was killed leaves it
+        importer.reimport(made)
+        self.assertEqual(set(there()), set(before))
+
     def test_refuses_to_overwrite(self):
         importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         with self.assertRaises(FileExistsError):
@@ -320,8 +346,8 @@ class ImportTest(unittest.TestCase):
         box = trimesh.creation.box(extents=[1, 1, 1])
         rgb = np.tile([0.5, 0.5, 0.5], (len(box.faces), 1))
         rgb[0] = [1, 0, 0]  # one triangle of its own colour: 3 vertices, which MuJoCo refuses
-        out = self.tmp / "m"
-        export.write_mjcf(out, Mesh(np.asarray(box.vertices), np.asarray(box.faces), rgb), name="b", collision="box")
+        out, mesh = self.tmp / "m", Mesh(np.asarray(box.vertices), np.asarray(box.faces), rgb)
+        export.write_mjcf(out, mesh, name="b", solids=solids.of_meshes([mesh], "box"))
         mujoco.MjModel.from_xml_path(str(out / "model.xml"))
 
     def test_upgrade_rebuilds_a_v1_asset(self):
@@ -508,6 +534,18 @@ class PictureTest(unittest.TestCase):
                 self.assertEqual(self.share(out, self.RED) > 0, seen)
             preview.draw(self.scene(floor), out, extent=(1.0, 2.0, 1.0, 2.0), grid=False)
             self.assertGreater(self.share(out, self.BLUE), 0.7)  # a part of it fills the picture
+
+    def test_what_is_small_fills_a_picture_as_well(self):
+        """Such as a screw, or a chair whose file says the wrong unit: its front is to be seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            shares = []
+            for size in (0.02, 1.0, 50.0):
+                box = trimesh.creation.box(extents=[size] * 3)
+                mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(self.RED, (len(box.faces), 1)))
+                preview.side_views(Path(tmp) / "views.png", mesh)
+                shares.append(self.share(Path(tmp) / "views.png", self.RED))
+            self.assertGreater(min(shares), 0.3)
+            self.assertLess(max(shares) - min(shares), 0.05, "but for the numbers beside it")
 
     def test_a_worlds_colour_is_for_what_a_models_file_gives_none(self):
         """As in the simulators."""
@@ -831,26 +869,48 @@ class CliTest(unittest.TestCase):
         self.assertEqual((r["up"], r["up_from"], r["unit_from"]), ("Z", "given", "given"))
         self.assertEqual([round(v, 3) for v in r["size_m"]], [0.2, 0.5, 0.3])  # as it lies, half size
 
-    def test_a_usd_with_joints_is_said_to_lose_them(self):
+    def test_a_usd_with_joints_keeps_them_and_says_which_it_cannot(self):
         from pxr import Usd, UsdGeom, UsdPhysics
 
         usd = self.tmp / "chest.usda"
         stage = Usd.Stage.CreateNew(str(usd))
-        for name in ("chest", "lid"):
-            mesh = UsdGeom.Mesh.Define(stage, f"/{name}")
-            mesh.CreatePointsAttr([(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)])
-            mesh.CreateFaceVertexCountsAttr([3, 3])
-            mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 0, 1, 3])
-        UsdPhysics.FixedJoint.Define(stage, "/to_world")  # moves nothing: nothing is lost
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.SetStageUpAxis(stage, "Z")
+        for name, z in (("chest", 0.5), ("lid", 1.5), ("tag", 2.5)):
+            body = UsdGeom.Cube.Define(stage, f"/{name}")
+            body.CreateSizeAttr(1)
+            body.AddTranslateOp().Set((0, 0, z))
+            UsdPhysics.RigidBodyAPI.Apply(body.GetPrim())
+
+        def join(schema, name, first, second):
+            joint = schema.Define(stage, f"/{name}")
+            joint.CreateBody0Rel().SetTargets([f"/{first}"])
+            joint.CreateBody1Rel().SetTargets([f"/{second}"])
+            return joint
+
+        hinge = join(UsdPhysics.RevoluteJoint, "lid_hinge", "chest", "lid")
+        hinge.CreateAxisAttr("X")
+        hinge.CreateLocalPos0Attr((0, 0.5, 0.5))
+        hinge.CreateLocalPos1Attr((0, 0.5, -0.5))
+        hinge.CreateLowerLimitAttr(-100)
+        hinge.CreateUpperLimitAttr(0)
+        join(UsdPhysics.SphericalJoint, "string", "lid", "tag")
         stage.Save()
-        look = ("asset", "inspect", str(usd), "--views", str(self.tmp / "v.png"))
-        self.assertEqual(self.cli(*look)[1]["warnings"], [])
-        UsdPhysics.RevoluteJoint.Define(stage, "/lid_hinge")
-        stage.Save()
-        [said] = self.cli(*look)[1]["warnings"]
-        self.assertRegex(said, r"^1 joint in it \(lid_hinge\), which an import leaves out")
-        code, r = self.cli("asset", "import", str(usd), "--world", str(self.tmp / "w"))
-        self.assertEqual((code, r["warnings"][:1]), (0, [said]))
+        lid, lost = (
+            {"name": "lid", "type": "hinge", "range": [-100, 0]},
+            "string is of a kind that does not move here: a ball joint",
+        )
+        code, r = self.cli("asset", "inspect", str(usd), "--views", str(self.tmp / "v.png"))
+        self.assertEqual((code, r["moves"], r["warnings"]), (0, [lid], [lost]))
+        to = ("--world", str(self.tmp / "w"))
+        code, r = self.cli("asset", "import", str(usd), *to)
+        self.assertEqual((code, r["moves"], r["warnings"]), (0, [lid], [lost]), r)
+        code, r = self.cli("asset", "list", *to)
+        self.assertEqual([a["ref"] for a in r], ["local_assets/chest"], "its parts are no assets of their own")
+        code, r = self.cli("asset", "reimport", "local_assets/chest", *to, "--no-joints")
+        self.assertEqual((code, r["moves"], r["bbox"]), (0, [], [1, 1, 3]), r)
+        code, r = self.cli("asset", "reimport", "local_assets/chest", *to, "--joints")
+        self.assertEqual((code, r["moves"]), (0, [lid]), r)
 
     def test_import_then_reimport_and_views_through_the_cli(self):
         w = self.tmp / "w"

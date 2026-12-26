@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ensureAuthoringPython, mcpServerEntry, runAuthoring } from "../authoring/cli_bridge";
+import { type ImportedAsset, tellOfMany, tellOfOne } from "../authoring/tell_imported";
 import { listLibraries } from "../assets/store";
 import { type InstalledLibrary } from "../assets/types";
 import { readConfig } from "../config";
@@ -150,7 +151,7 @@ async function cmdImportAssetPack(a: AuthoringCtx): Promise<void> {
   const where = await a.whereArgs(lib);
   if (!where) return;
   const res = await a.busy(`importing the ${preset.label} kit (every model, every backend: minutes)…`, () =>
-    runAuthoring<{ imported: unknown[]; skipped: unknown[] }>(
+    runAuthoring<{ imported: ImportedAsset[]; skipped: Array<{ file: string; why: string }> }>(
       py,
       a.worldDir,
       ["asset", "import-pack", picked, "--preset", preset.label, ...where],
@@ -158,9 +159,8 @@ async function cmdImportAssetPack(a: AuthoringCtx): Promise<void> {
     ),
   );
   a.refreshAssets();
-  void ui.info(
-    `fw sim: imported ${res.imported.length} model(s) into ${lib}${res.skipped.length ? `, skipped ${res.skipped.length} (see the log)` : ""}`,
-  );
+  const not = res.skipped.map(({ file, why }) => ({ name: file, why }));
+  await tellOfMany(a.out, `fw sim: imported ${count(res.imported.length, "model")} into ${lib}`, res.imported, not);
 }
 
 /** Any installed library that has assets; undefined: none, after all. */
@@ -196,7 +196,7 @@ async function cmdUpgradeLibrary(a: AuthoringCtx, given?: InstalledLibrary): Pro
   if (!how) return;
   const py = await a.python();
   const res = await a.busy(`rebuilding the assets of ${lib.name}…`, () =>
-    runAuthoring<Record<"upgraded" | "skipped" | "failed", Array<{ asset: string; why: string }>>>(
+    runAuthoring<{ upgraded: ImportedAsset[] } & Record<"skipped" | "failed", Array<{ asset: string; why: string }>>>(
       py,
       a.worldDir,
       ["asset", "upgrade", lib.dir, ...(how === every ? ["--overwrite"] : [])],
@@ -206,17 +206,8 @@ async function cmdUpgradeLibrary(a: AuthoringCtx, given?: InstalledLibrary): Pro
   a.refreshAssets();
   const done = `fw sim: rebuilt ${count(res.upgraded.length, "asset")} of ${lib.name}`;
   // of those in the new format nothing was asked, unless all were to be rebuilt
-  const left = [...(how === every ? res.skipped : []), ...res.failed];
-  if (!left.length) {
-    void ui.info(done);
-    return;
-  }
-  for (const { asset, why } of left) a.out.appendLine(`${lib.name}/${asset} is as it was: ${why}`);
-  const names = left.slice(0, 5).map(({ asset }) => asset);
-  const rest = left.length > names.length ? ` and ${left.length - names.length} more` : "";
-  const tell = res.failed.length ? ui.warn : ui.info;
-  const pick = await tell(`${done}, but not ${names.join(", ")}${rest}`, "Show log");
-  if (pick) a.out.show(true);
+  const not = [...(how === every ? res.skipped : []), ...res.failed].map(({ asset, why }) => ({ name: asset, why }));
+  await tellOfMany(a.out, done, res.upgraded, not, res.failed.length > 0);
 }
 
 async function cmdFetchPolyHaven(a: AuthoringCtx): Promise<void> {
@@ -248,19 +239,14 @@ async function cmdFetchPolyHaven(a: AuthoringCtx): Promise<void> {
   const where = await a.whereArgs("polyhaven");
   if (!where) return;
   const res = await a.busy(`downloading and importing ${pick.label}…`, () =>
-    runAuthoring<{ ref: string; bbox: number[]; views?: string }>(
-      py,
-      a.worldDir,
-      ["asset", "fetch", pick.ref, ...where, "--placement", placement],
-      { out: a.out },
-    ),
+    runAuthoring<ImportedAsset>(py, a.worldDir, ["asset", "fetch", pick.ref, ...where, "--placement", placement], {
+      out: a.out,
+    }),
   );
   a.refreshAssets();
-  const act = await ui.info(
-    `fw sim: imported ${res.ref} (${res.bbox.map((v) => v.toFixed(2)).join(" × ")} m)`,
-    "Show its sides",
-    ...(a.ctl.state.worldFile ? ["Place in world"] : []),
-  );
+  const text = `fw sim: imported ${res.ref} (${res.bbox.map((v) => v.toFixed(2)).join(" × ")} m)`;
+  const next = ["Show its sides", ...(a.ctl.state.worldFile ? ["Place in world"] : [])];
+  const act = await tellOfOne(a.out, text, res, next);
   if (act === "Show its sides" && res.views) await a.openImage(res.views);
   if (act === "Place in world") await vscode.commands.executeCommand("fwSim.placeObject", { asset: res.ref });
 }

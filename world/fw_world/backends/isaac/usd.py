@@ -16,8 +16,9 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 from ... import kinematics as km
 from ... import rayscene as rs
 from ...core.asset_cache import content_hash, default_cache_root
-from ...core.bodies import HERE, Body, Joint, Pose, poses
+from ...core.bodies import EMPTY, HERE, Body, Joint, Pose, as_a_block, poses
 from ...core.mjcf import PLANE_THICKNESS
+from ...core.usd_shapes import select_physx, triangles
 
 APPROXIMATION = {  # an object's `collision` -> PhysX's approximation of its meshes
     True: "convexDecomposition",
@@ -108,13 +109,6 @@ def _model(stage: Usd.Stage, path: str, file: Path) -> Usd.Prim:
     return prim
 
 
-def select_physx(prim: Usd.Prim) -> None:
-    """Of a model imported from a URDF, which has a variant for each physics engine."""
-    variants = prim.GetVariantSets()
-    if "Physics" in variants.GetNames() and "physx" in variants.GetVariantSet("Physics").GetVariantNames():
-        variants.GetVariantSet("Physics").SetVariantSelection("physx")
-
-
 def urdf_to_usd(file: Path, out: Path | None = None) -> Path:
     """A URDF imported by Isaac, each time anew: the meshes it names may have changed. Its base is free."""
     from isaacsim.asset.importer.urdf import (  # pyright: ignore[reportMissingImports]  not in every Kit app
@@ -145,19 +139,37 @@ def _to_usd(file: Path) -> Path:
 
 def _add_physics(prim: Usd.Prim, spec: dict[str, Any]) -> None:
     collision = spec.get("collision", "coacd")
-    if collision not in (False, "none"):
-        if "file" in spec:
-            for part in Usd.PrimRange(prim):
-                if part.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
-                    UsdPhysics.CollisionAPI.Apply(part)
-                    approximation = APPROXIMATION.get(collision, "convexDecomposition")
-                    UsdPhysics.MeshCollisionAPI.Apply(part).CreateApproximationAttr(approximation)
-        else:
-            UsdPhysics.CollisionAPI.Apply(prim)
+    if "file" in spec:
+        _add_colliders(prim, "none" if collision is False else collision)
+    else:
+        UsdPhysics.CollisionAPI.Apply(prim).CreateCollisionEnabledAttr(collision not in (False, "none"))
     if not spec.get("static", True) and not with_api(prim, UsdPhysics.RigidBodyAPI):  # else the model has its own
         UsdPhysics.RigidBodyAPI.Apply(prim)
         if spec.get("mass") is not None:
             UsdPhysics.MassAPI.Apply(prim).CreateMassAttr(spec["mass"])
+
+
+def _add_colliders(prim: Usd.Prim, collision: Any) -> None:
+    """How a model file collides: as it says itself, else with its meshes; with collision "none" not at all."""
+    own = any(has_api(part, UsdPhysics.CollisionAPI) for part in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()))
+    if own == (collision != "none"):
+        return
+    open_instances(prim)
+    for part in Usd.PrimRange(prim):
+        if own:
+            if has_api(part, UsdPhysics.CollisionAPI):
+                UsdPhysics.CollisionAPI(part).CreateCollisionEnabledAttr(False)
+        elif part.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
+            UsdPhysics.CollisionAPI.Apply(part)
+            approximation = APPROXIMATION.get(collision, "convexDecomposition")
+            UsdPhysics.MeshCollisionAPI.Apply(part).CreateApproximationAttr(approximation)
+
+
+def open_instances(prim: Usd.Prim) -> None:
+    """Makes what a model has in instances its own: what is in one cannot be changed."""
+    while shut := [part for part in Usd.PrimRange(prim) if part.IsInstance()]:
+        for part in shut:
+            part.SetInstanceable(False)
 
 
 # -- objects that move on joints ---------------------------------------------------------------------------------------
@@ -240,6 +252,7 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
     moving, where = Moving(), poses(roots)
     prims: dict[str, Usd.Prim] = {}
     held: dict[str, list[str]] = {}  # by body: the prims of the model files that stand beside it
+    weights: dict[str, float] = {}  # by carrier: what its parts say that they weigh
     for i, body in enumerate(b for root in roots for b in root.tree()):
         whole = body.carrier is body
         under = path if whole else str(prims[body.carrier.name].GetPath())
@@ -253,6 +266,8 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
             on = part.on
             if "file" in part.spec:
                 holder = None
+                if body.moves:
+                    open_instances(shape)  # their masses are to be written
                 if body.moves and with_api(shape, UsdPhysics.RigidBodyAPI):
                     shape, holder = _beside(stage, shape, f"{path}/{_last(part.name)}_{i}_{k}"), carrier
                     on = km.compose(*where[body.name], *on)
@@ -265,11 +280,16 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
             moving.parts[part.name] = (carrier, body.on_carrier(part.on))
             if body.moves and part.spec.get("mass") is not None:
                 _set_mass(shape, part.spec["mass"])
+                weights[carrier] = weights.get(carrier, 0.0) + part.spec["mass"]
             shapes.append(str(shape.GetPath()))
         if body.moves and whole:
             UsdPhysics.RigidBodyAPI.Apply(prim)
         if body.moves and body.mass is not None:
             moving.groups.append((carrier, body.mass, shapes))
+    for body in (b for root in roots for b in root.tree() if b.moves and b.carrier is b):
+        carrier = str(prims[body.name].GetPath())
+        if body.name not in held and not colliding(prims[body.name]):
+            _weigh_as_a_block(prims[body.name], weights.get(carrier))
     for root in roots:
         _add_joints(stage, path, root, prims, moving)
         tree = list(root.tree())
@@ -319,7 +339,24 @@ def _quatf(q: np.ndarray) -> Gf.Quatf:
 
 def _set_mass(prim: Usd.Prim, mass: float) -> None:
     """PhysX adds up what the colliders of a body weigh: those of a model file share its mass."""
-    _weigh(prim.GetStage(), with_api(prim, UsdPhysics.CollisionAPI), mass)
+    _weigh(prim.GetStage(), colliding(prim), mass)
+
+
+def _weigh_as_a_block(prim: Usd.Prim, mass: float | None) -> None:
+    """A body on which nothing collides: PhysX has no other mass and inertia for it than those that it is given."""
+    cache = UsdGeom.XformCache()
+    back = np.linalg.inv(body_matrix(cache, prim))
+    shapes = [(part, shape[0]) for part in Usd.PrimRange(prim) if (shape := triangles(part)) is not None]
+    corners = [rs.transform(verts, world_matrix(cache, part) @ back) for part, verts in shapes]
+    on_it = np.concatenate(corners or [np.array([-EMPTY, EMPTY]) / 2])
+    if with_api(prim, UsdPhysics.CollisionAPI):  # they are switched off, and weigh as much as they do in MuJoCo
+        mass = mass or _by_size(prim)
+    mass, middle, inertia = as_a_block(on_it.min(axis=0), on_it.max(axis=0), mass)
+    about = UsdPhysics.MassAPI.Apply(prim)
+    about.CreateMassAttr(mass)
+    about.CreateCenterOfMassAttr(Gf.Vec3f(*middle.tolist()))
+    about.CreateDiagonalInertiaAttr(Gf.Vec3f(*inertia.tolist()))
+    about.CreatePrincipalAxesAttr(Gf.Quatf(1))
 
 
 def _add_joints(stage: Usd.Stage, path: str, root: Body, prims: dict[str, Usd.Prim], moving: Moving) -> None:
@@ -407,7 +444,7 @@ def adopt_models(stage: Usd.Stage, moving: Moving) -> None:
         one, pieces = moving.as_one(body), []
         for prim in map(stage.GetPrimAtPath, shapes):
             own = with_api(prim, UsdPhysics.RigidBodyAPI)
-            pieces += [path for path in own if path in one] if own else with_api(prim, UsdPhysics.CollisionAPI)
+            pieces += [path for path in own if path in one] if own else colliding(prim)
         _weigh(stage, pieces or [body], mass)
     for roots in moving.mechanisms:
         _collide_not(stage, roots)
@@ -428,7 +465,7 @@ def _weigh(stage: Usd.Stage, paths: list[str], mass: float) -> None:
 
 
 def _by_size(prim: Usd.Prim) -> float:
-    """What a collider weighs, or a body with all of its, by what its shapes hold (kg)."""
+    """What a collider weighs, or a body with all of its, by what they hold (kg)."""
     cache, volume = UsdGeom.XformCache(), 0.0
     for collider in map(prim.GetStage().GetPrimAtPath, with_api(prim, UsdPhysics.CollisionAPI)):
         if (shape := triangles(collider)) is not None:
@@ -561,6 +598,19 @@ def with_api(root: Usd.Prim, api: Any) -> list[str]:
     return [str(p.GetPath()) for p in Usd.PrimRange(root) if has_api(p, api)]
 
 
+def collides(prim: Usd.Prim) -> bool:
+    """Whether a prim is a collider that is not switched off."""
+    if not has_api(prim, UsdPhysics.CollisionAPI):
+        return False
+    enabled = prim.GetAttribute("physics:collisionEnabled")
+    return not (enabled and enabled.Get() is False)
+
+
+def colliding(root: Usd.Prim) -> list[str]:
+    """The paths of those among `root` and the prims below it."""
+    return [str(p.GetPath()) for p in Usd.PrimRange(root) if collides(p)]
+
+
 def scenes(stage: Usd.Stage) -> list[Usd.Prim]:
     """PhysX's: the world's, and any that a robot's model brought."""
     return [prim for prim in stage.Traverse() if prim.GetTypeName() == "PhysicsScene"]
@@ -607,44 +657,10 @@ def colliders(stage: Usd.Stage) -> list[tuple[Usd.Prim, Usd.Prim | None]]:
     """Every prim that collides, with the rigid body it is part of (None: it stands still)."""
     out: list[tuple[Usd.Prim, Usd.Prim | None]] = []
     for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-        if not has_api(prim, UsdPhysics.CollisionAPI):
-            continue
-        enabled = prim.GetAttribute("physics:collisionEnabled")
-        if enabled and enabled.Get() is False:
+        if not collides(prim):
             continue
         body = prim
         while body.IsValid() and not has_api(body, UsdPhysics.RigidBodyAPI):
             body = body.GetParent()
         out.append((prim, body if body.IsValid() else None))
     return out
-
-
-def triangles(prim: Usd.Prim) -> tuple[np.ndarray, np.ndarray] | None:
-    """A collider as rayscene's (vertices, triangles) in its own frame; None: a type that has none here."""
-
-    def number(name: str) -> float:
-        return float(prim.GetAttribute(name).Get())
-
-    def axis() -> str:
-        return str(prim.GetAttribute("axis").Get())
-
-    kind = prim.GetTypeName()
-    if kind == "Cube":
-        return rs.box((number("size") / 2.0,) * 3)
-    if kind == "Sphere":
-        return rs.sphere(number("radius"))
-    if kind == "Capsule":
-        return rs.capsule(number("radius"), number("height"), axis())
-    if kind == "Cylinder":
-        return rs.cylinder(number("radius"), number("height"), axis())
-    if kind == "Cone":
-        return rs.cone(number("radius"), number("height"), axis())
-    if kind == "Plane":
-        return rs.plane(axis())
-    if kind == "Mesh":
-        points, counts, indices = (
-            prim.GetAttribute(name).Get() for name in ("points", "faceVertexCounts", "faceVertexIndices")
-        )
-        if points and counts and indices:
-            return rs.mesh(np.asarray(points), list(counts), list(indices))
-    return None

@@ -24,6 +24,8 @@ from .. import kinematics as km
 Pose = tuple[np.ndarray, np.ndarray]  # position, quaternion xyzw
 HERE: Pose = (np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]))
 DAMPING = 1.0  # of a joint whose spec gives none: N m s/rad or N s/m
+DENSITY = 1000.0  # kg/m^3: of what does not say what it weighs
+EMPTY = np.full(3, 0.1)  # m: a body with nothing on it, between two joints, weighs what a block of this size does
 
 
 def object_quat(spec: Mapping[str, Any]) -> np.ndarray:
@@ -37,6 +39,14 @@ def object_quat(spec: Mapping[str, Any]) -> np.ndarray:
 def about(axis: np.ndarray, angle: float) -> np.ndarray:
     """The rotation (xyzw) by `angle` (rad) about a unit axis."""
     return np.array([*(math.sin(angle / 2.0) * np.asarray(axis, dtype=float)), math.cos(angle / 2.0)])
+
+
+def as_a_block(lo: Any, hi: Any, mass: float | None = None) -> tuple[float, np.ndarray, np.ndarray]:
+    """The mass, the centre and the inertia about that of a solid block between two corners: of what moves and collides as
+    nothing, by which it has none of its own in a simulator."""
+    size = np.maximum(np.subtract(hi, lo), 0.01)
+    mass = mass or DENSITY * float(np.prod(size))
+    return mass, np.add(lo, hi) / 2, mass / 12 * (np.sum(size**2) - size**2)
 
 
 OBJECT_COLOR = (0.30, 0.62, 0.82)  # of an object whose spec gives none

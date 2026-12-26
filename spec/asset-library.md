@@ -53,7 +53,7 @@ category: furniture
 model:                        # per backend; default for the rest
   default: model.glb          # glTF (Y up, as glTF says)
   isaac: model.usdc           # Z up, metres, one material per colour
-  mujoco: mujoco/model.xml    # a visual geom per colour, collision geoms (box / hull / CoACD parts)
+  mujoco: mujoco/model.xml    # a visual geom per colour, and what it collides as
   genesis: mujoco/model.xml
 bbox: [1.54, 0.82, 0.81]      # m, measured
 front: -Y
@@ -61,17 +61,19 @@ placement: floor              # floor | ground (flat: roads, rugs) | wall | on_t
 surface_height: 0.81          # m above its base that things stand on (on: desk)
 layer: 1                      # ground pieces: higher is drawn over lower
 static: true
-collision: box
+collision: box                # pieces | convex_hull | coacd | box | none (conventions.md)
 license: CC0-1.0
 source: https://kenney.nl/assets/furniture-kit
 import: { file: src/desk.glb, sha256: ..., src_up: Y, meters_per_unit: 1, front: -Y, scale_to: { height: 0.81 } }
 ```
 
-`src/` keeps the original file: `fw-sim asset reimport <ref> --front +X` rebuilds every model from it.
+`src/` keeps the original file, with the files that it refers to: `fw-sim asset reimport <ref> --front +X` rebuilds every
+model from it.
 `fw-sim asset upgrade <library>` turns a library's v1 assets into v2; with `--overwrite` it rebuilds those that were
 imported too, each from its `src/`, the ones in `parts/` as well. What an import does not work out itself (`clearance`,
-keys of your own) stays, and so do the models of an asset that no import made. `fw-sim asset draw <ref>` makes only the
-pictures anew (`thumbnail.png`, and `views.png` with its four sides).
+keys of your own) stays, and so do the models of an asset that no import made. An import that fails half way leaves the
+asset as it was. `fw-sim asset draw <ref>` makes only the pictures anew (`thumbnail.png`, and `views.png` with its four
+sides).
 
 ### What an asset is made of: `object`
 
@@ -107,7 +109,8 @@ object:
   `surface_height` and `layer` belong to one model, so they are in the asset.yaml of a part or in `object`. If there is a
   `model` beside `object`, it is not used.
 
-Two ways to make one, besides writing it: in the World Editor select what it is to be, then **Save as asset**; or
+Two ways to make one of what is in a world, besides writing it: in the World Editor select what it is to be, then **Save as
+asset**; or
 
 ```sh
 fw-sim asset save ~/worlds/lab/world.yaml wall --lib my_library --id doorway     # the wall, and the door that hangs in it
@@ -115,6 +118,29 @@ fw-sim asset save ~/worlds/lab/world.yaml wall --lib my_library --id doorway    
 
 Both take the things that are named with all that is in their frames (`parent`), copy the models into `parts/` and draw the
 pictures. The world stays as it is. The asset then needs nothing else that is installed.
+
+### A file with joints
+
+A USD file that has joints (UsdPhysics) is imported as such an asset, and moves in every simulator:
+
+```sh
+fw-sim asset inspect cabinet.usd        # moves: door (hinge, -110 to 0 deg), drawer (slide, 0 to 0.3 m)
+fw-sim asset import cabinet.usd --world ~/worlds/lab
+```
+
+- The model is what a reference to the file brings: its default prim if it names one. What is beside that, such as a ground
+  or a table to show it on, is left out, and the import says so.
+- Each rigid body is a part, named as in the file. Those that a fixed joint holds together are one. What is of no body, or
+  loose in the file, is of the part that all the others hang on.
+- A joint keeps its axis, its range, and what a drive says of a spring and damping. What the file has open starts open.
+- `collision` is `pieces` if nothing else is said, so things can be put in a drawer.
+- `mass`: what the file says; `--mass` is all of it, shared out over the parts.
+- What a world cannot have stands still, and the import says which (`warnings`): ball joints, joints that go round in a loop.
+- `--no-joints` makes one model of all of it, that does not move. `fw-sim asset reimport <ref> --joints` brings them back.
+
+`import.made` in asset.yaml tells whether `object` or a part's asset.yaml was changed by hand since. If so, `reimport` and
+`upgrade` leave the asset alone and say so; `fw-sim asset import <its src/ file> --overwrite` makes it anew without the
+changes. What is different in one world only is better said there (`parts:`).
 
 ### Version 1
 
@@ -129,7 +155,7 @@ bbox: [1.4, 0.7, 0.75]        # Approximate [x, y, z] dimensions in metres
 up_axis: Z                    # Z | Y
 static: true
 mass: 25.0                    # Optional (used when static: false)
-collision: coacd              # coacd | convex_hull | box | none (or relative mesh path override)
+collision: coacd              # pieces | convex_hull | coacd | box | none (or relative mesh path override)
 ```
 
 ## Minimal On-Demand Conversion Strategy

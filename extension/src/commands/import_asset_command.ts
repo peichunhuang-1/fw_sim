@@ -8,6 +8,7 @@ import { sanitizeId } from "../assets/store";
 import { AuthoringError, ensureAuthoringPython, runAuthoring } from "../authoring/cli_bridge";
 import { importArgs } from "../authoring/import_args";
 import { showImportPanel } from "../authoring/import_panel";
+import { type ImportedAsset, tellOfOne } from "../authoring/tell_imported";
 import { readConfig } from "../config";
 import { ASSET_MODEL_SUFFIXES, NAME, NAME_RULE } from "../shared/constants";
 import { type AssetScope } from "../shared/types";
@@ -19,7 +20,8 @@ import { type CommandRegistrar, pickLibraryScope } from "./common";
 /** Model files the authoring tools import (sized, turned, for every backend); URDF / MJCF are copied as they are. */
 const AUTHORING_SUFFIXES = [".glb", ".gltf", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz"];
 
-/** Imports through `fw-sim asset import` after the dialog: the ref, undefined when closed, null without the tools. */
+/** Imports through `fw-sim asset import` after the dialog, with what that has said of the file: undefined when closed, null
+ * without the tools. */
 async function importWithAuthoring(
   worldDir: string,
   out: vscode.OutputChannel,
@@ -28,12 +30,13 @@ async function importWithAuthoring(
   worldFolder: string | undefined,
   lib: string,
   id: string,
-): Promise<string | undefined | null> {
+): Promise<{ made: ImportedAsset; said: string[] } | undefined | null> {
   const python = await ensureAuthoringPython(worldDir, out);
   if (!python) return null;
   const viewsFile = path.join(os.tmpdir(), `fw-sim-views-${process.pid}-${id}.png`);
-  const inspect = (up?: string, unit?: number) =>
-    ui.withProgress(`fw sim: looking at ${path.basename(file)}…`, () =>
+  let said: string[] = [];
+  const inspect = async (up?: string, unit?: number) => {
+    const found = await ui.withProgress(`fw sim: looking at ${path.basename(file)}…`, () =>
       runAuthoring<InspectResult>(
         python,
         worldDir,
@@ -49,7 +52,10 @@ async function importWithAuthoring(
         { out },
       ),
     );
-  const choice = await showImportPanel(await inspect(), async (up, unit) => inspect(up, unit));
+    said = found.warnings ?? [];
+    return found;
+  };
+  const choice = await showImportPanel(await inspect(), inspect);
   if (!choice) return undefined;
   const args = importArgs(
     file,
@@ -61,17 +67,12 @@ async function importWithAuthoring(
   let overwrite = false;
   for (;;) {
     try {
-      const res = await ui.withProgress(`fw sim: importing ${id} for every backend…`, () =>
-        runAuthoring<{ ref: string; dir: string; bbox: number[]; warnings?: string[] }>(
-          python,
-          worldDir,
-          [...args, ...(overwrite ? ["--overwrite"] : [])],
-          { out },
-        ),
+      const made = await ui.withProgress(`fw sim: importing ${id} for every backend…`, () =>
+        runAuthoring<ImportedAsset>(python, worldDir, [...args, ...(overwrite ? ["--overwrite"] : [])], { out }),
       );
-      out.appendLine(`imported '${res.ref}' at ${res.dir}: ${res.bbox.map((v) => v.toFixed(2)).join(" x ")} m`);
-      for (const w of res.warnings ?? []) out.appendLine(`  warning: ${w}`);
-      return res.ref;
+      out.appendLine(`imported '${made.ref}' at ${made.dir}: ${made.bbox.map((v) => v.toFixed(2)).join(" x ")} m`);
+      if (made.moves?.length) out.appendLine(`  moves: ${made.moves.map(({ name }) => name).join(", ")}`);
+      return { made, said };
     } catch (e) {
       if (!overwrite && e instanceof AuthoringError && /exists/i.test(e.message)) {
         const yes = await ui.confirm(`${lib}/${id} already exists. Replace it?`, "Replace");
@@ -123,23 +124,21 @@ export function registerImportAssetCommand(
       validateInput: (v) => (NAME.test(sanitizeId(v)) ? undefined : NAME_RULE),
     });
     if (!assetId) return;
-    const ref = AUTHORING_SUFFIXES.includes(path.extname(file).toLowerCase())
+    const imported = AUTHORING_SUFFIXES.includes(path.extname(file).toLowerCase())
       ? await importWithAuthoring(worldDir, out, file, scope, worldFolder, sanitizeId(libraryName), sanitizeId(assetId))
       : null;
-    if (ref === undefined) return; // closed the dialog
-    let done = ref;
-    if (done === null) {
+    if (imported === undefined) return; // closed the dialog
+    let made: Pick<ImportedAsset, "ref" | "warnings"> | undefined = imported?.made;
+    if (!made) {
       const res = importSingleAsset(file, { scope, worldFolder, globalRoot, libraryName, assetId });
       out.appendLine(`imported asset '${res.ref}' (${scope}) at ${res.assetDir} as it is (no size or front set)`);
-      done = res.ref;
+      made = res;
     }
     refreshWorldUi();
-    const action = await ui.info(
-      `fw sim: imported '${done}' (${scope})`,
-      ...(ctl.state.worldFile ? ["Place in world"] : []),
-    );
+    const next = ctl.state.worldFile ? ["Place in world"] : [];
+    const action = await tellOfOne(out, `fw sim: imported '${made.ref}' (${scope})`, made, next, imported?.said);
     if (action === "Place in world") {
-      await vscode.commands.executeCommand("fwSim.placeObject", { asset: done });
+      await vscode.commands.executeCommand("fwSim.placeObject", { asset: made.ref });
     }
   });
 }

@@ -13,3 +13,6 @@ static: true
 collision: box
 license: CC0-1.0
 source: { url: https://example.com/desk }
+collision_boxes: # its top and one side
+- [-0.75, -0.4, 0.7, 0.75, 0.4, 0.75]
+- [-0.75, -0.4, 0, -0.65, 0.4, 0.7]

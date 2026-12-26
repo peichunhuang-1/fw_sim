@@ -102,6 +102,18 @@ def check_asset(raw: dict[str, Any], where: str) -> list[str]:
     return errs
 
 
+class _Dumper(yaml.SafeDumper):
+    """As a hand would write it: a list of numbers or words on one line, all else below one another."""
+
+
+def _represent_list(dumper: yaml.SafeDumper, values: list[Any]) -> yaml.Node:
+    plain = not any(isinstance(it, (list, dict)) for it in values)
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", values, flow_style=plain)
+
+
+_Dumper.add_representer(list, _represent_list)
+
+
 def write_asset(asset_dir: Path, manifest: dict[str, Any]) -> None:
     order = [
         "fw_asset",
@@ -109,6 +121,7 @@ def write_asset(asset_dir: Path, manifest: dict[str, Any]) -> None:
         "category",
         "tags",
         "model",
+        "object",
         "bbox",
         "up_axis",
         "front",
@@ -119,6 +132,7 @@ def write_asset(asset_dir: Path, manifest: dict[str, Any]) -> None:
         "static",
         "mass",
         "collision",
+        "collision_boxes",
         "license",
         "source",
         "import",
@@ -129,7 +143,8 @@ def write_asset(asset_dir: Path, manifest: dict[str, Any]) -> None:
         "# fw_sim asset (fw_asset: 2, spec/asset.schema.json). Written by fw-sim asset import: the model is Z-up, in\n"
         "# metres, its base at z = 0, centred in x/y, its front facing -Y. `fw-sim asset reimport` rebuilds it from src/.\n"
     )
-    (asset_dir / "asset.yaml").write_text(head + yaml.safe_dump(out, sort_keys=False, allow_unicode=True))
+    text = yaml.dump(out, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=120)
+    (asset_dir / "asset.yaml").write_text(head + text)
 
 
 def ensure_library(lib_dir: Path, name: str, **extra: Any) -> None:

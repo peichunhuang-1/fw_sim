@@ -51,6 +51,7 @@ export interface Box {
   thing: string; // what is put there as one: an asset with all that it is made of, else it by itself
   stands: boolean; // that is an asset that stands on something (placement floor, on_top or unset): no joint holds it
   approx: boolean; // a size guessed (file: or an asset without bbox) or a tilt ignored
+  pieces: Pick<Box, "c" | "h">[]; // the boxes around what of a model collides, turned as this one; none: this one is it
 }
 
 export interface LintOptions {
@@ -89,6 +90,11 @@ export function worldBoxes(
       const upright = rotate(pose.q, [0, 0, 1])[2] >= Math.cos(Math.PI / 180);
       const thing = pathsTo(name).find((path) => wholes.has(path)) ?? name;
       const { placement = "floor" } = assets.get(wholes.get(thing) ?? spec.asset ?? "") ?? {};
+      const pieces = (a?.collisionBoxes ?? []).map(([lo, hi]) => {
+        const half = lo.map((v, i) => ((hi[i] - v) / 2) * part.scale[i]) as Vec3;
+        const at = lo.map((v, i) => ((hi[i] + v) / 2) * part.scale[i]) as Vec3;
+        return { c: compose(pose, { p: at, q: HERE.q }).p, h: half };
+      });
       return {
         name,
         c: compose(pose, { p: middle, q: HERE.q }).p,
@@ -102,10 +108,14 @@ export function worldBoxes(
         thing,
         stands: (!!spec.asset || wholes.has(thing)) && !onJoint(thing) && ["floor", "on_top"].includes(placement),
         approx: (part.base && !known(spec)) || !upright,
+        pieces,
       };
     });
   });
 }
+
+/** What of a thing collides: the boxes around its pieces, each as one that has the rest from it. */
+const collidersOf = (b: Box): Box[] => (b.pieces.length ? b.pieces.map((piece) => ({ ...b, ...piece })) : [b]);
 
 /** How deep two boxes' footprints (yawed rectangles) overlap, m: 0 when they do not (separating axes). */
 export function footprintOverlap(a: Pick<Box, "c" | "h" | "yaw">, b: Pick<Box, "c" | "h" | "yaw">): number {
@@ -227,14 +237,13 @@ function checkPairwiseBoxes(
       const b = boxes[j];
       const maxReach = a.h[0] + a.h[1] + b.h[0] + b.h[1];
       if (Math.abs(a.c[0] - b.c[0]) > maxReach || Math.abs(a.c[1] - b.c[1]) > maxReach) continue;
-      const xy = footprintOverlap(a, b);
-      if (xy <= 0) continue;
-      const z = zOverlap(a, b);
+      const across = footprintOverlap(a, b);
+      if (across <= 0) continue;
       if (!a.collides && !b.collides) {
         const flat = a.h[2] < 0.03 && b.h[2] < 0.03;
         const ta = a.c[2] + a.h[2];
         const tb = b.c[2] + b.h[2];
-        if (flat && Math.abs(ta - tb) < 0.001 && xy > tol) {
+        if (flat && Math.abs(ta - tb) < 0.001 && across > tol) {
           out.push({
             severity: "warning",
             code: "z_fighting",
@@ -244,39 +253,47 @@ function checkPairwiseBoxes(
         }
         continue;
       }
-      if (!a.collides || !b.collides || z <= tol || xy <= tol || parts(a, b) || a.tree === b.tree) continue;
+      if (!a.collides || !b.collides || zOverlap(a, b) <= tol || across <= tol) continue;
+      if (parts(a, b) || a.tree === b.tree) continue;
       if (a.shape && b.shape && a.fixed && b.fixed) continue; // built so: walls meet like this, and nothing moves
       // which of them is to go elsewhere: what can move sooner than what is fixed, a model sooner than a shape
       const stays = (box: Box) => (box.fixed ? 2 : 0) + (box.shape ? 1 : 0);
-      const [it, other] = stays(a) <= stays(b) ? [a, b] : [b, a];
-      const sure = [
-        [it, other],
-        [other, it],
-      ].find(([inner, outer]) => surelyIn(inner, outer, tol));
-      if (!sure) {
-        const guessed = a.approx || b.approx ? "; a size is estimated" : "";
-        const how = `${fmt(xy)} m across and ${fmt(z)} m in height (their bounding boxes${guessed})`;
-        out.push({
-          severity: "warning",
-          code: "overlap",
-          message: `${a.name} and ${b.name} overlap by ${how}`,
-          objects: [a.name, b.name],
-          by: Math.min(xy, z),
-        });
-        continue;
+      const [goes, other] = stays(a) <= stays(b) ? [a, b] : [b, a];
+      for (const one of collidersOf(goes)) {
+        for (const two of collidersOf(other)) {
+          const [xy, z] = [footprintOverlap(one, two), zOverlap(one, two)];
+          if (xy <= tol || z <= tol) continue;
+          const by = Math.min(xy, z);
+          const sure = [
+            [one, two],
+            [two, one],
+          ].find(([inner, outer]) => surelyIn(inner, outer, tol));
+          if (!sure) {
+            const boxes = a.pieces.length + b.pieces.length ? "the boxes around what collides" : "their bounding boxes";
+            const guessed = a.approx || b.approx ? "; a size is estimated" : "";
+            out.push({
+              severity: "warning",
+              code: "overlap",
+              message: `${a.name} and ${b.name} overlap by ${fmt(xy)} m across and ${fmt(z)} m in height (${boxes}${guessed})`,
+              objects: [a.name, b.name],
+              by,
+            });
+            continue;
+          }
+          const [inner, outer] = sure;
+          const upright = inner.c[2] < outer.c[2] ? "lower" : "raise";
+          const away =
+            z < xy ? `${upright} it by ${fmt(by + 0.01)} m` : `move it ${fmt(by + 0.01)} m away (or turn it)`;
+          const [parentToo = ""] = [...hung(inner, outer), ...hung(outer, inner)];
+          out.push({
+            severity: "error",
+            code: "inside",
+            message: `${inner.name} goes ${fmt(by)} m into ${outer.name}: ${away}${parentToo}`,
+            objects: [inner.name, outer.name],
+            by,
+          });
+        }
       }
-      const [inner, outer] = sure;
-      const by = Math.min(xy, z);
-      const upright = inner.c[2] < outer.c[2] ? "lower" : "raise";
-      const away = z < xy ? `${upright} it by ${fmt(by + 0.01)} m` : `move it ${fmt(by + 0.01)} m away (or turn it)`;
-      const [parentToo = ""] = [...hung(inner, outer), ...hung(outer, inner)];
-      out.push({
-        severity: "error",
-        code: "inside",
-        message: `${inner.name} goes ${fmt(by)} m into ${outer.name}: ${away}${parentToo}`,
-        objects: [inner.name, outer.name],
-        by,
-      });
     }
   }
 }
@@ -329,8 +346,7 @@ function checkRobotSpawns(
       h: [robotRadius, robotRadius, robotHeight / 2],
       yaw: 0,
     };
-    for (const b of boxes) {
-      if (!b.collides) continue;
+    for (const b of boxes.filter((it) => it.collides).flatMap(collidersOf)) {
       const xy = footprintOverlap(disc, b);
       if (xy > tol && zOverlap(disc, b) > tol) {
         out.push({

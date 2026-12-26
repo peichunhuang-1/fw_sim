@@ -96,7 +96,15 @@ def fmt_assets(assets: list[dict[str, Any]]) -> str:
 
 
 def _fmt_kv(res: dict[str, Any]) -> str:
-    return "\n".join(f"{k}: {v}" for k, v in res.items())
+    said = {**res, "moves": ", ".join(map(_fmt_moves, res.get("moves", []))), "warnings": ""}
+    lines = [f"{k}: {v}" for k, v in said.items() if k in res and (v or k not in ("moves", "warnings"))]
+    return "\n".join([*lines, *(f"warning: {text}" for text in res.get("warnings", []))])
+
+
+def _fmt_moves(it: dict[str, Any]) -> str:
+    unit = " deg" if it["type"] == "hinge" else " m"
+    span = " to ".join(map(str, it["range"])) + unit if "range" in it else "without an end"
+    return f"{it['name']} ({it['type']}, {span})"
 
 
 # -------------------------------------------------------------------------------------------------- asset commands
@@ -126,6 +134,7 @@ def _asset_import(args: argparse.Namespace) -> None:
         front=args.front,
         placement=args.placement,
         collision=args.collision,
+        joints=args.joints is not False,
         static=not args.dynamic,
         mass=args.mass,
         surface_height=args.surface_height,
@@ -150,6 +159,7 @@ def _asset_reimport(args: argparse.Namespace) -> None:
         up=args.up,
         unit=args.unit,
         collision=args.collision,
+        joints=args.joints,
         placement=args.placement,
         surface_height=args.surface_height,
         layer=args.layer,
@@ -410,7 +420,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     a = sub.add_parser("asset", help="import, list and fix 3D assets")
     asub = a.add_subparsers(dest="action", required=True)
-    ins = asub.add_parser("inspect", help="size, up axis, unit and four-side views of a model file")
+    ins = asub.add_parser("inspect", help="size, up axis, unit, joints and four-side views of a model file")
     ins.add_argument("file")
     ins.add_argument("--views", help="where to write the four-side picture (default <file>_views.png)")
     ins.add_argument(
@@ -424,12 +434,20 @@ def build_parser() -> argparse.ArgumentParser:
         x.add_argument("--scale-to", help="real size: height=2.1 (or width= depth= max=, metres)")
         x.add_argument("--up", choices=["Y", "Z"], help="the file's up axis, when it does not say")
         x.add_argument("--unit", type=float, help="metres per file unit (0.01 for cm), when it does not say")
-        x.add_argument("--collision", choices=list(COLLISIONS))
+        x.add_argument(
+            "--collision",
+            choices=list(COLLISIONS),
+            help="what it collides as (default box; pieces if it has joints or its file says what collides)",
+        )
         x.add_argument("--placement", choices=list(PLACEMENTS))
         x.add_argument(
             "--surface-height", type=surface, help="m above its base that things stand on (a table top), or auto"
         )
         x.add_argument("--layer", type=int, help="ground pieces: higher draws over lower (lawn 0, pavement 1, road 2)")
+
+    def moving(x: argparse.ArgumentParser) -> None:
+        text = "whether what is on joints in the file is to move"
+        x.add_argument("--joints", action=argparse.BooleanOptionalAction, help=text)
 
     def library(x: argparse.ArgumentParser) -> None:
         x.add_argument("--lib", help="library name (default local_assets)")
@@ -444,13 +462,14 @@ def build_parser() -> argparse.ArgumentParser:
     imp.add_argument("file")
     where(imp)
     placing(imp)
+    moving(imp)
     imp.set_defaults(front="-Y", placement="floor")
     imp.add_argument("--id")
     imp.add_argument("--name")
     imp.add_argument("--category", default="general")
     imp.add_argument("--tags", help="comma-separated")
     imp.add_argument("--dynamic", action="store_true", help="it moves (pushed by robots): give --mass")
-    imp.add_argument("--mass", type=float)
+    imp.add_argument("--mass", type=float, help="kg, of all of it (default: what the file says)")
     imp.add_argument("--license")
     imp.add_argument("--source", help="where it came from (URL)")
     imp.add_argument("--overwrite", action="store_true")
@@ -459,6 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
     re_.add_argument("ref")
     re_.add_argument("--world")
     placing(re_)
+    moving(re_)
 
     vw = asub.add_parser("views", help="an installed asset's four sides (its front is the -Y panel)")
     vw.add_argument("ref")

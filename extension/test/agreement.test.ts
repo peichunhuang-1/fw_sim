@@ -164,7 +164,7 @@ const placed = {
   color: mostly([0.5, 0.5, 0.5], [1, 0, 0, 0.5]),
   static: mostly(true, false),
   mass: mostly(1, 2.5),
-  collision: mostly("box", "none", "coacd", false),
+  collision: mostly("box", "none", "pieces", "coacd", false),
 };
 const joint = some(
   {

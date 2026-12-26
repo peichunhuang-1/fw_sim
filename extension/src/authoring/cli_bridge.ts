@@ -31,7 +31,7 @@ export async function ensureAuthoringPython(worldDir: string, out: vscode.Output
   if (found) return found;
   const yes = await vscode.window.showInformationMessage(
     "fw sim: the world authoring tools (model import with size and front, world check and render) need their own " +
-      "Python environment (trimesh, usd-core, matplotlib; about 300 MB). Install it now?",
+      "Python environment (trimesh, usd-core, matplotlib: 150 MB to download, 700 MB on disk). Install it now?",
     "Install",
   );
   if (yes !== "Install") return undefined;

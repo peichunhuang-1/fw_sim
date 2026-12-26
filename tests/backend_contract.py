@@ -238,6 +238,55 @@ def write_flap(folder: str) -> dict[str, list[str]]:
     return {"mujoco": [mjcf, urdf], "genesis": [mjcf, urdf], "mock": [], "isaac": [usd, urdf]}
 
 
+def write_model(folder: str, name: str, half: tuple, hits: tuple = ()) -> dict[str, str]:
+    """A model as an import writes one, for each kind of simulator: a block that is only to be seen, stands on its origin and
+    has these halves of its sides, and boxes that are only there to collide, each by its halves and its middle."""
+    x, y, z = half
+    corners = [(a * x, b * y, c * z + z) for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)]
+    only_seen = 'contype="0" conaffinity="0" group="1" density="0"'
+    geoms = [f'<geom type="box" size="{x} {y} {z}" pos="0 0 {z}" {only_seen}/>']
+    prims = [
+        f"""def Mesh "look"
+        {{
+            point3f[] points = {corners}
+            int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]
+            int[] faceVertexIndices = [0, 1, 3, 2, 4, 6, 7, 5, 0, 4, 5, 1, 2, 3, 7, 6, 0, 2, 6, 4, 1, 5, 7, 3]
+        }}"""
+    ]
+    for i, (size, middle) in enumerate(hits):
+        geoms.append(
+            f'<geom type="box" size="{" ".join(map(str, size))}" pos="{" ".join(map(str, middle))}" group="3"/>'
+        )
+        prims.append(
+            f"""def Cube "hit_{i}" (
+            prepend apiSchemas = ["PhysicsCollisionAPI"]
+        )
+        {{
+            uniform token purpose = "guide"
+            double size = 2
+            double3 xformOp:translate = {middle}
+            float3 xformOp:scale = {size}
+            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+        }}"""
+        )
+    head = f'#usda 1.0\n(\n    defaultPrim = "{name}"\n    metersPerUnit = 1\n    upAxis = "Z"\n)\n'
+    mjcf, usd = os.path.join(folder, f"{name}.xml"), os.path.join(folder, f"{name}.usda")
+    with open(mjcf, "w") as f:
+        f.write(f'<mujoco model="{name}"><worldbody>{"".join(geoms)}</worldbody></mujoco>')
+    with open(usd, "w") as f:
+        f.write(head + f'def Xform "{name}"\n{{\n' + "\n".join(prims) + "\n}\n")
+    return {"mujoco": mjcf, "genesis": mjcf, "mock": mjcf, "isaac": usd}
+
+
+TRAY = (  # what it collides as: five boards around what is hollow, open at the top
+    ((0.2, 0.2, 0.01), (0, 0, 0.01)),
+    ((0.01, 0.2, 0.1), (-0.19, 0, 0.1)),
+    ((0.01, 0.2, 0.1), (0.19, 0, 0.1)),
+    ((0.2, 0.01, 0.1), (0, -0.19, 0.1)),
+    ((0.2, 0.01, 0.1), (0, 0.19, 0.1)),
+)
+
+
 def write_cube(folder: str) -> dict[str, str]:
     """The cube as a file for each kind of simulator: by asset.yaml's names for them."""
     for name, text in (("cube.obj", CUBE_OBJ), ("cube.xml", CUBE_MJCF), ("cube.usda", CUBE_USD)):
@@ -1037,6 +1086,15 @@ class EditContract(unittest.TestCase):
         self.b.startup(world(name="edit", **spec))
         self.addCleanup(self.b.shutdown)
 
+    def mass(self, name: str) -> float:
+        return MASS[self.name](self.b, name)
+
+    def model(self, *about) -> str:
+        """The file that this backend takes of a model (write_model)."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return write_model(folder.name, *about)[self.b.capabilities().asset_model_key]
+
     def test_add_and_remove(self):
         self.b.set_command("r1", "wheels", {"fl": 1.0})
         self.b.upsert_object("box", {"box": [1, 1, 1], "position": [5, 0, 0.5]})
@@ -1263,6 +1321,56 @@ class EditContract(unittest.TestCase):
         self.b.reset()
         run_for(4.0)
         self.assertAlmostEqual(joint("opener"), -20, delta=1, msg="after a reset, too")
+
+    def test_a_model_is_as_hollow_as_its_own_colliders(self):
+        """What it looks like is a block: it is the boxes in its file that hold a ball, whether it stands still or not."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        self.doCleanups()
+        tray = {"file": self.model("tray", (0.2, 0.2, 0.1), TRAY), "collision": "pieces"}
+        ball = {"sphere": 0.05, "static": False, "mass": 0.2}
+        objects = {
+            "tray": {**tray, "position": [2, 0, 0.5]},
+            "in_it": {**ball, "position": [2.1, 0.05, 0.59]},
+            "loose": {**tray, "position": [2, 2, 0.01], "static": False, "mass": 1.0},
+            "in_that": {**ball, "position": [2.1, 2.05, 0.1]},
+            "ghost": {**tray, "position": [2, 4, 0.5], "collision": "none"},
+            "through": {**ball, "position": [2.1, 4.05, 0.59]},
+        }
+        self.start(objects=objects)
+        self.b.reset()
+        self.assertAlmostEqual(self.mass("loose"), 1.0, places=4)
+        for _ in range(round(1.0 / DT)):
+            self.b.step(DT)
+        is_at = {name: pose.position for name, pose in self.b.export_state(0).objects.items()}
+        for name, wanted in (
+            ("in_it", [2.1, 0.05, 0.57]),
+            ("loose", [2, 2, 0]),
+            ("in_that", [2.1, 2.05, 0.07]),
+            ("through", [2.1, 4.05, 0.05]),
+        ):
+            np.testing.assert_allclose(is_at[name], wanted, atol=0.01, err_msg=name)
+
+    def test_what_collides_as_nothing_turns_by_its_size_and_its_mass(self):
+        """As a pendulum on a spring does, whose period says how hard it is to turn: be it a shape or a model."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        self.doCleanups()
+        about_the_hinge = 3 / 12 * (1.0**2 + 0.1**2) + 3 * 0.5**2
+        hinge = {"type": "hinge", "at": [-0.5, 0, 0], "start": 30, "damping": 0}
+        hinge["stiffness"] = about_the_hinge * (2 * math.pi) ** 2
+        swings = {"mass": 3.0, "joint": hinge, "collision": "none"}
+        objects = {
+            "shape": {**swings, "box": [1.0, 0.1, 1.0], "position": [2, 0, 1]},
+            "model": {**swings, "file": self.model("sign", (0.5, 0.05, 0.5)), "position": [2, 3, 1]},
+        }
+        self.start(objects=objects)
+        self.b.reset()
+        for quarter, wanted in enumerate((0, -30, 0, 30), 1):
+            for _ in range(round(0.25 / DT)):
+                self.b.step(DT)
+            for name, joint in self.b.object_joints().items():
+                self.assertAlmostEqual(joint.describe()["position"], wanted, delta=2, msg=f"{name}, {quarter}/4 s")
 
     def test_what_is_refused_changes_nothing(self):
         for edit in (

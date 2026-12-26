@@ -1,6 +1,7 @@
 // Browser entry point for the 3D Asset Import webview dialog.
 
-import { type Front, sizeAfter } from "../../authoring/import_args";
+import { type Front, sideOf, sizeAfter } from "../../authoring/import_args";
+import { roundNum } from "../../shared/format";
 import type { HostToImportMessage, ImportToHostMessage, InspectResult } from "../../shared/webview_protocol";
 import { byId } from "../dom";
 
@@ -17,6 +18,8 @@ const initial = JSON.parse(initEl.dataset.init ?? "{}") as InitialImportPayload;
 
 let info: InspectResult = initial.info;
 let front: Front = "-Y";
+let collisionChosen = false; // by hand: then it stays whatever else changes
+let sizeTyped = false; // the same; else it is as large as the file says, of which the dialog shows only so many digits
 
 const factsEl = byId<HTMLElement>("facts");
 const viewsEl = byId<HTMLImageElement>("views");
@@ -29,6 +32,7 @@ const resultEl = byId<HTMLElement>("result");
 const sizeWarnEl = byId<HTMLElement>("sizewarn");
 const placementEl = byId<HTMLSelectElement>("placement");
 const collisionEl = byId<HTMLSelectElement>("collision");
+const jointsEl = byId<HTMLInputElement>("joints");
 const categoryEl = byId<HTMLInputElement>("category");
 const surfaceEl = byId<HTMLInputElement>("surface");
 const dynamicEl = byId<HTMLInputElement>("dynamic");
@@ -41,16 +45,15 @@ function isByFactor(): boolean {
 }
 
 function sized(): { size: number[]; factor: number } {
-  return sizeAfter(
-    info.size_m,
-    front,
-    isByFactor()
-      ? { factor: Number(factorEl.value) || 0 }
-      : { side: sideEl.value, meters: Number(metersEl.value) || 0 },
-  );
+  const typed = { side: sideEl.value, meters: Number(metersEl.value) || 0 };
+  const by = isByFactor() ? { factor: Number(factorEl.value) || 0 } : sizeTyped ? typed : { factor: 1 };
+  return sizeAfter(info.size_m, front, by);
 }
 
 function update(): void {
+  if (!sizeTyped) {
+    metersEl.value = sideOf(sizeAfter(info.size_m, front, { factor: 1 }).size, sideEl.value).toFixed(3);
+  }
   for (const b of document.querySelectorAll<HTMLButtonElement>("[data-front]")) {
     b.classList.toggle("on", b.dataset.front === front);
   }
@@ -67,16 +70,31 @@ function update(): void {
   massEl.disabled = !dynamicEl.checked;
 }
 
+/** How something collides that nobody has said it of (_usual in world/fw_world/authoring/importer.py). */
+function usualCollision(): string {
+  if (placementEl.value === "ground") return "none";
+  return info.colliders || (info.moves?.length && jointsEl.checked) ? "pieces" : "box";
+}
+
 function show(r: InspectResult, image: string): void {
   info = r;
-  factsEl.textContent =
-    `${r.faces.toLocaleString()} faces · ${r.colors} colors · up ${r.up} (${r.up_from}) · ` +
-    `${r.meters_per_unit} m/unit (${r.unit_from})`;
+  factsEl.textContent = [
+    `${r.faces.toLocaleString()} faces`,
+    `${r.colors} colors`,
+    `up ${r.up} (${r.up_from})`,
+    `${r.meters_per_unit} m/unit (${r.unit_from})`,
+    ...(r.mass ? [`${roundNum(r.mass, 2)} kg`] : []),
+    ...(r.colliders ? [`${r.colliders} ${r.colliders > 1 ? "colliders" : "collider"} of its own`] : []),
+  ].join(" · ");
+  const moves = (r.moves ?? []).map(({ name, type }) => `${name} (${type})`);
+  byId("moving").hidden = !moves.length;
+  byId("moves").textContent = [...moves.slice(0, 8), ...(moves.length > 8 ? [`${moves.length - 8} more`] : [])].join(
+    ", ",
+  );
   byId("warnings").textContent = (r.warnings ?? []).join("\n");
   upEl.value = r.up;
   unitEl.value = String(r.meters_per_unit);
   if (image) viewsEl.src = image;
-  if (!metersEl.value) metersEl.value = r.size_m[2].toFixed(3);
   update();
 }
 
@@ -86,9 +104,17 @@ for (const b of document.querySelectorAll<HTMLButtonElement>("[data-front]")) {
     update();
   });
 }
-for (const el of [sideEl, metersEl, factorEl, dynamicEl]) {
+for (const el of [sideEl, factorEl, dynamicEl]) {
   el.addEventListener("input", update);
 }
+metersEl.addEventListener("input", () => {
+  sizeTyped = true;
+  update();
+});
+metersEl.addEventListener("change", () => {
+  sizeTyped = metersEl.value !== "";
+  update();
+});
 for (const r of document.querySelectorAll<HTMLInputElement>("input[name=mode]")) {
   r.addEventListener("change", update);
 }
@@ -102,9 +128,12 @@ factorEl.addEventListener("focus", () => {
   if (radio) radio.checked = true;
   update();
 });
+collisionEl.addEventListener("change", () => (collisionChosen = true));
+jointsEl.addEventListener("change", () => {
+  if (!collisionChosen) collisionEl.value = usualCollision();
+});
 placementEl.addEventListener("change", () => {
-  if (placementEl.value === "ground") collisionEl.value = "none";
-  else if (collisionEl.value === "none") collisionEl.value = "box";
+  if (placementEl.value === "ground" || collisionEl.value === "none") collisionEl.value = usualCollision();
 });
 byId<HTMLButtonElement>("redo").addEventListener("click", () => {
   errEl.textContent = "Redrawing…";
@@ -121,20 +150,22 @@ byId<HTMLButtonElement>("go").addEventListener("click", () => {
     return;
   }
   const byFactor = isByFactor();
+  const mass = Number(massEl.value);
   post({
     type: "import",
     choice: {
       front,
       up: upEl.value as "Y" | "Z",
       unit: Number(unitEl.value) || info.meters_per_unit,
-      scaleTo: byFactor ? undefined : `${sideEl.value}=${Number(metersEl.value)}`,
+      scaleTo: byFactor || !sizeTyped ? undefined : `${sideEl.value}=${Number(metersEl.value)}`,
       scale: byFactor ? Number(factorEl.value) : undefined,
       placement: placementEl.value,
       collision: collisionEl.value,
+      joints: jointsEl.checked,
       category: categoryEl.value.trim() || "general",
       surfaceAuto: surfaceEl.checked,
       dynamic: dynamicEl.checked,
-      mass: dynamicEl.checked ? Number(massEl.value) || undefined : undefined,
+      mass: dynamicEl.checked && mass && mass !== info.mass ? mass : undefined, // else what the file says
     },
   });
 });
@@ -150,3 +181,5 @@ window.addEventListener("message", (ev: MessageEvent<HostToImportMessage>) => {
 });
 
 show(info, initial.image);
+collisionEl.value = usualCollision();
+if (info.mass) massEl.value = String(info.mass);
