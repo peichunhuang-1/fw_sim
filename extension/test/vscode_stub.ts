@@ -1,6 +1,14 @@
 // A stand-in for the "vscode" module, so the extension's controller and robot list run in plain node
 // (test/e2e.ts). Settings come from FW_SIM_E2E_SETTINGS (JSON); dialogs answer nothing.
-export const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}");
+
+/** Never the extension's defaults for these: that container and those ports are of the world the developer has running,
+ * and the start of another one takes its place. */
+export const settings: Record<string, unknown> = {
+  containerName: "fw_sim_test",
+  controlPort: 28900,
+  viewPort: 28901,
+  ...JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}"),
+};
 
 /** The files the extension watches: a test says by these what became of one. */
 export const watchers: Record<"change" | "create" | "delete", (uri: { fsPath: string }) => void>[] = [];
