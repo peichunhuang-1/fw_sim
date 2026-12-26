@@ -50,17 +50,22 @@ if HAS_AUTHORING:
         normalise,
         parse_scale_to,
         quantise_colors,
+        srgb_to_linear,
         top_surface,
     )
 
 
 def door_glb(path: Path) -> None:
     """A Y-up glTF "door": 1 wide (x), 2 tall (y), 0.1 deep (z), a red knob on its +z side (glTF's front)."""
+
+    def linear(*rgb: int) -> np.ndarray:  # as a glTF has its colours; trimesh writes what it is given
+        return np.append(srgb_to_linear(np.array(rgb) / 255) * 255, 255).round().astype(np.uint8)
+
     door = trimesh.creation.box(extents=[1, 2, 0.1])
-    door.visual.face_colors = [120, 80, 40, 255]
+    door.visual.face_colors = linear(120, 80, 40)
     knob = trimesh.creation.box(extents=[0.1, 0.1, 0.1])
     knob.apply_translation([0.35, 0, 0.1])
-    knob.visual.face_colors = [220, 20, 20, 255]
+    knob.visual.face_colors = linear(220, 20, 20)
     trimesh.Scene([door, knob]).export(str(path))
 
 
@@ -130,6 +135,23 @@ class NormaliseTest(unittest.TestCase):
         self.assertAlmostEqual(float(n.lo[2]), 0.0)  # base at z = 0
         np.testing.assert_allclose((n.lo[:2] + n.hi[:2]) / 2, [0, 0], atol=1e-9)  # centred
         self.assertLess(knob_dir(n)[1], -0.05)  # glTF's +z front is now -y
+
+    def test_colours_of_a_glb_are_linear_but_for_its_pictures(self):
+        from PIL import Image
+        from trimesh.visual.material import PBRMaterial
+        from trimesh.visual.texture import TextureVisuals
+
+        box, uv = trimesh.creation.box(), np.full((8, 2), 0.5)
+        picture = Image.new("RGB", (2, 2), (200, 100, 50))
+        half = [55, 55, 55, 255]  # a linear 0.216, which is sRGB 0.5
+        for material, expected in (
+            (PBRMaterial(baseColorFactor=half), [0.5, 0.5, 0.5]),
+            (PBRMaterial(baseColorTexture=picture), [200 / 255, 100 / 255, 50 / 255]),
+            (PBRMaterial(baseColorTexture=picture, baseColorFactor=half), [100 / 255, 50 / 255, 25 / 255]),
+        ):
+            box.visual = TextureVisuals(uv=uv, material=material)
+            box.export(str(self.glb))
+            np.testing.assert_allclose(load(self.glb)[0].face_rgb, [expected] * 12, atol=0.01)
 
     def test_scale_to_height_and_front(self):
         m, _ = load(self.glb)
@@ -214,6 +236,10 @@ class ImportTest(unittest.TestCase):
         g, ginfo = load(d / "model.glb")
         self.assertEqual(ginfo.up, "Y")
         np.testing.assert_allclose(g.size, [1.05, 2.1, 0.21], atol=1e-4)
+        # and so are its colours, which are linear there: any viewer shows it as the USD is shown
+        np.testing.assert_allclose(g.face_rgb, m.face_rgb, atol=0.02)  # the USD has them in steps
+        raw = trimesh.load_scene(str(d / "model.glb")).to_geometry().visual.face_colors[:, :3] / 255
+        np.testing.assert_allclose(raw, srgb_to_linear(g.face_rgb), atol=1e-6)
 
     def test_reimport_changes_front_from_the_source(self):
         r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))

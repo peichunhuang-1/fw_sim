@@ -62,12 +62,12 @@ def write_usd(path: str | Path, mesh: Mesh) -> None:
 
 
 def write_glb(path: str | Path, mesh: Mesh) -> None:
-    """A standard glTF binary (Y up, metres, front along +Z, as glTF wants), with face colours."""
+    """A standard glTF binary (Y up, metres, front along +Z, as glTF wants), with face colours (linear, as glTF wants)."""
     import trimesh  # pyright: ignore[reportMissingImports]
 
     v = mesh.verts @ Y_TO_Z  # inverse of Y_TO_Z (a rotation): Z-up back to glTF's Y-up
-    rgba = np.hstack([np.clip(mesh.face_rgb, 0, 1), np.ones((len(mesh.faces), 1))])
-    tm = trimesh.Trimesh(v, mesh.faces, face_colors=(rgba * 255).astype(np.uint8), process=False)
+    rgba = np.hstack([srgb_to_linear(np.clip(mesh.face_rgb, 0, 1)), np.ones((len(mesh.faces), 1))])
+    tm = trimesh.Trimesh(v, mesh.faces, face_colors=(rgba * 255).round().astype(np.uint8), process=False)
     glb = tm.export(file_type="glb")
     if not isinstance(glb, bytes):
         raise TypeError(f"trimesh exported {type(glb).__name__} for a glb, not bytes")

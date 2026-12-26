@@ -63,9 +63,9 @@ def linear_to_srgb(c: Any) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------- loading
 
 
-def _trimesh_face_colors(mesh: Any) -> np.ndarray:
+def _trimesh_face_colors(mesh: Any, linear: bool) -> np.ndarray:
     """sRGB face colours in [0, 1]: a texture sampled at each face's mean uv (times its base colour), or the material
-    or vertex/face colours; grey when there is none."""
+    or vertex/face colours; grey when there is none. `linear`: the file has all but its pictures so, as glTF does."""
     from trimesh.visual.color import ColorVisuals  # pyright: ignore[reportMissingImports]
     from trimesh.visual.texture import TextureVisuals  # pyright: ignore[reportMissingImports]
 
@@ -80,6 +80,8 @@ def _trimesh_face_colors(mesh: Any) -> np.ndarray:
         factor = np.asarray(factor, dtype=float)
         if factor.max() > 1.0:
             factor = factor / 255.0
+        if linear:
+            factor = linear_to_srgb(factor)
         tex = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
         if tex is not None and v.uv is not None and len(v.uv) == len(mesh.vertices):
             img = np.asarray(tex.convert("RGB"), dtype=float) / 255.0
@@ -91,7 +93,8 @@ def _trimesh_face_colors(mesh: Any) -> np.ndarray:
             return img[py, px] * factor[:3]
         return np.tile(factor[:3], (n, 1))
     if isinstance(v, ColorVisuals) and v.kind is not None:
-        return np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
+        rgb = np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
+        return linear_to_srgb(rgb) if linear else rgb
     return np.tile(DEFAULT_RGB, (n, 1))
 
 
@@ -109,7 +112,7 @@ def _load_trimesh(path: Path) -> Mesh:
             continue
         verts.append(trimesh.transform_points(g.vertices, tf))
         faces.append(g.faces + off)
-        cols.append(_trimesh_face_colors(g))
+        cols.append(_trimesh_face_colors(g, linear=path.suffix.lower() in (".glb", ".gltf")))
         off += len(g.vertices)
     if not verts:
         raise ValueError(f"{path}: no triangles in it")
