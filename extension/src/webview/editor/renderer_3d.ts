@@ -1,109 +1,75 @@
-// The 3D preview, drawn by three.js: its depth buffer says what hides what, its controls move the eye.
+// The 3D preview, drawn by three.js: its depth buffer says what hides what, its controls move the eye. What is selected
+// has the same grips as on the plan, and arrows and rings; every other drag is the eye's.
 
 import {
   AxesHelper,
   Box3,
-  BoxGeometry,
   Color,
-  CylinderGeometry,
   DirectionalLight,
-  EdgesGeometry,
   GridHelper,
   Group,
   HemisphereLight,
-  InstancedMesh,
-  Matrix4,
+  type InstancedMesh,
   MeshLambertMaterial,
+  type Object3D,
   PerspectiveCamera,
-  Quaternion,
+  Plane,
   Raycaster,
   Scene,
-  SphereGeometry,
-  SRGBColorSpace,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
-import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { add, type Quat } from "../../shared/pose";
+import { making, moversOf } from "../../shared/handles";
 import type { Vec3 } from "../../shared/types";
-import type { ThingRef } from "../../shared/webview_protocol";
-import type { Label } from "./labels";
+import { same, type ThingRef } from "../../shared/webview_protocol";
+import { type Eye, GAP, type GripsOver, type Handle } from "./grips";
+import { Hand, type HandDeps } from "./hand";
+import type { Label, Point } from "./labels";
 import { labelOf, type Names } from "./names";
 import type { Shown } from "./shown";
-import {
-  type CanvasTheme,
-  colorOf,
-  type EditorState,
-  isPartSelected,
-  isSelected,
-  rad2deg,
-  readCanvasTheme,
-} from "./state";
+import { SIGNS } from "./signs";
+import { Cover, type Found, foundOn, meshesOf, outlines, signOf, type Solid, solidsOf, UNIT } from "./solids";
+import { type CanvasTheme, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
 
-/** What there is to draw, 1 m wide and high about the origin; a cylinder of three's own stands along y. */
-const SHAPES = {
-  box: new BoxGeometry(),
-  cylinder: new CylinderGeometry(0.5, 0.5, 1, 32).rotateX(Math.PI / 2),
-  sphere: new SphereGeometry(0.5, 32, 16),
-};
-type Shape = keyof typeof SHAPES;
-const SHAPE_NAMES = Object.keys(SHAPES) as Shape[];
-const EDGES = {
-  box: new EdgesGeometry(SHAPES.box),
-  cylinder: new EdgesGeometry(SHAPES.cylinder, 30), // degrees: its rims, not each of its 32 sides
-  sphere: new EdgesGeometry(SHAPES.sphere, 30),
-};
-const UNIT = new Box3(new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5));
 const UP = new Vector3(0, 0, 1);
+const ARROW = 90; // px, how long the arrows are
+const RING = 75; // px, the radius of the rings
 
-interface Solid {
-  /** The thing whose name is shown, one and the same for all its parts. */
-  of: ThingRef;
-  shape: Shape;
-  color: readonly number[];
-  selected: boolean;
-  /** Brings the shape to its size and place. */
-  matrix: Matrix4;
+/** What stands for a thing in the preview, as large as it is seen from there. */
+interface Sign {
+  ref: ThingRef;
+  of: Group;
 }
 
-/** `p`: where its middle is or, with `base`, the middle of its base. */
-function placed(p: Vec3, q: Quat, [x, y, z]: Vec3, base: boolean): Matrix4 {
-  const turn = new Quaternion(...q);
-  const middle = new Vector3(0, 0, base ? z / 2 : 0).applyQuaternion(turn).add(new Vector3(...p));
-  return new Matrix4().compose(middle, turn, new Vector3(x, y, Math.max(z, 0.01))); // a plane has no height
-}
-
-function solidsOf(st: EditorState, world: Shown): Solid[] {
-  return world.things().flatMap((of): Solid[] => {
-    const selected = isSelected(st, of);
-    if (of.kind === "robot") {
-      const { p, q } = world.pose(of);
-      const matrix = placed(add(p, [0, 0, 0.2]), q, [0.55, 0.42, 0.35], false);
-      return [{ of, shape: "box", color: [0.94, 0.58, 0.21], selected, matrix }];
-    }
-    return world.assembly(of).parts.map((part) => ({
-      of,
-      shape: part.spec.cylinder ? "cylinder" : part.spec.sphere ? "sphere" : "box",
-      color: colorOf(world, part.spec),
-      selected: selected && (!st.part || isPartSelected(st, part.name)),
-      matrix: placed(part.pose.p, part.pose.q, part.size, part.base),
-    }));
-  });
-}
-
-/** The edges of some solids, in one piece. */
-function outlines(solids: Solid[], material: LineMaterial): LineSegments2 {
-  const ends = solids.flatMap(({ shape, matrix }) => {
-    const at = EDGES[shape].getAttribute("position").clone().applyMatrix4(matrix);
-    return Array.from(at.array);
-  });
-  return new LineSegments2(new LineSegmentsGeometry().setPositions(ends), material);
+/** A name, and where it may stand: on the top of what it names. */
+interface Named {
+  ref: ThingRef;
+  label: Omit<Label, "over">;
+  spots: Vector3[];
 }
 
 export class Preview3d {
+  readonly eye: Eye = {
+    project: (p) => {
+      const { x, y, z } = new Vector3(...p).project(this.camera);
+      const { clientWidth: w, clientHeight: h } = this.canvas;
+      return Math.abs(z) < 1 ? [((x + 1) * w) / 2, ((1 - y) * h) / 2] : undefined;
+    },
+    scaleAt: (p) => {
+      const depth = -new Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse).z;
+      return this.canvas.clientHeight / (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360));
+    },
+    sight: (at) => {
+      const { origin, direction } = this.lookThrough(at).ray;
+      return { from: origin.toArray(), way: direction.toArray() };
+    },
+  };
+  readonly hand: Hand;
+  private readonly canvas: HTMLCanvasElement;
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera();
@@ -118,17 +84,22 @@ export class Preview3d {
   private readonly edges = new LineMaterial({ color: 0xdcebff, transparent: true, opacity: 0.45, linewidth: 1 });
   private readonly selectedEdges = new LineMaterial({ linewidth: 2 });
   /** What the last show() made of the world. */
-  private world = new Group();
-  private solid: InstancedMesh[] = [];
-  /** `spots`: where a name may stand, on the top of what it names. */
-  private spots: { of: ThingRef; label: Omit<Label, "over">; spots: Vector3[] }[] = [];
+  private drawn = new Group();
+  private meshes: InstancedMesh[] = [];
+  private cover = new Cover([]);
+  private signs: Sign[] = [];
+  private named: Named[] = [];
+  private theme: CanvasTheme = readCanvasTheme();
 
-  /** Draws on the canvas of `gl`, and writes the names above it. */
+  /** Draws on the canvas of `gl`, with the grips and the names above it. */
   constructor(
     gl: WebGL2RenderingContext,
     private readonly names: Names,
+    private readonly grips: GripsOver,
+    private readonly st: EditorState,
+    deps: HandDeps,
   ) {
-    const canvas = gl.canvas as HTMLCanvasElement;
+    const canvas = (this.canvas = gl.canvas as HTMLCanvasElement);
     this.renderer = new WebGLRenderer({ canvas, context: gl });
     this.camera.up.copy(UP);
     this.camera.position.set(-7.3, -8.8, 8.6);
@@ -149,31 +120,59 @@ export class Preview3d {
     sky.position.copy(UP);
     const sun = new DirectionalLight(0xffffff, 0.37 * Math.PI);
     sun.position.set(5, -3, 8);
-    this.scene.add(sky, sun, this.world);
+    this.scene.add(sky, sun, this.drawn);
+    this.hand = new Hand(
+      {
+        el: canvas,
+        eye: this.eye,
+        found: (world, at) => this.pick(world, at),
+        begin: (world, at, ev) => ({
+          cursor: "grabbing", // a drag is the controls'
+          ...(ev.button ? {} : { click: () => this.hand.click(world, at, ev) }),
+        }),
+        hover: () => "grab",
+      },
+      grips,
+      st,
+      deps,
+    );
+    // a press on a grip is not one of the controls': they hear of it below
+    const keep = (ev: PointerEvent) => {
+      if (ev.target === canvas && !ev.button && this.grips.of(this.hand.at(ev))) ev.stopPropagation();
+    };
+    canvas.parentElement?.addEventListener("pointerdown", keep, { capture: true });
   }
 
-  /** The world as it is now. */
-  show(st: EditorState): void {
-    const theme = readCanvasTheme();
+  // ---------------------------------------------------------------------------------------------------- drawing
+
+  /** Shows the world as it is now. */
+  show(): void {
+    const { st } = this;
+    const { world } = st;
+    const theme = (this.theme = readCanvasTheme());
     this.scene.background = new Color(theme.bg3d);
     this.selectedEdges.color.set(theme.selection);
     this.clear();
-    const { world } = st;
     const solids = world ? solidsOf(st, world) : [];
-    this.solid = SHAPE_NAMES.map((shape) => this.meshOf(shape, solids));
-    this.spots = world ? this.spotsOf(st, world, solids, theme) : [];
+    this.meshes = meshesOf(solids, this.faces);
+    this.cover = new Cover(solids);
+    this.signs = (world?.things() ?? []).flatMap((ref) => {
+      const of = world && signOf(ref, world, isSelected(st, ref) ? this.selectedEdges : undefined);
+      return of ? [{ ref, of }] : [];
+    });
+    this.named = world ? this.nameAll(world, solids) : [];
     const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
     grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
     grid.material.depthWrite = false;
     const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
     axes.position.z = 0.01;
-    this.world.add(grid, axes, ...this.solid);
+    this.drawn.add(grid, axes, ...this.meshes, ...this.signs.map(({ of }) => of));
     for (const [selected, material] of [
       [false, this.edges],
       [true, this.selectedEdges],
     ] as const) {
       const some = solids.filter((s) => s.selected === selected);
-      if (some.length) this.world.add(outlines(some, material));
+      if (some.length) this.drawn.add(outlines(some, material));
     }
     this.controls.enabled = true;
     this.render();
@@ -189,54 +188,53 @@ export class Preview3d {
     this.controls.reset();
   }
 
+  /** The eye goes along until it looks at that point, from the same side and as far off. */
+  lookAt(p: Vec3): void {
+    const by = new Vector3(...p).sub(this.controls.target);
+    this.controls.target.add(by);
+    this.camera.position.add(by);
+    this.controls.update();
+  }
+
+  /** Lets go of what the last show() made; what the signs are made of stays. */
   private clear(): void {
-    for (const it of this.world.children) {
+    for (const it of this.drawn.children) {
       if (it instanceof LineSegments2) it.geometry.dispose();
-      else (it as InstancedMesh | GridHelper | AxesHelper).dispose();
+      else if (!(it instanceof Group)) (it as InstancedMesh | GridHelper | AxesHelper).dispose();
     }
-    this.world.clear();
+    this.drawn.clear();
   }
 
-  private meshOf(shape: Shape, solids: Solid[]): InstancedMesh {
-    const some = solids.filter((s) => s.shape === shape);
-    const mesh = new InstancedMesh(SHAPES[shape], this.faces, some.length);
-    const color = new Color();
-    some.forEach(({ matrix, color: [r, g, b] }, i) => {
-      mesh.setMatrixAt(i, matrix);
-      mesh.setColorAt(i, color.setRGB(r, g, b, SRGBColorSpace));
-    });
-    mesh.userData.of = some.map((s) => s.of);
-    return mesh;
-  }
-
-  private spotsOf(st: EditorState, world: Shown, solids: Solid[], theme: CanvasTheme): typeof this.spots {
-    return [...new Set(solids.map((s) => s.of))].map((of) => {
-      const own = solids.filter((s) => s.of === of);
+  private nameAll(world: Shown, solids: Solid[]): Named[] {
+    const byThing = new Map<string, Solid[]>();
+    for (const solid of solids) {
+      const key = `${solid.ref.kind} ${solid.ref.name}`;
+      byThing.set(key, [...(byThing.get(key) ?? []), solid]);
+    }
+    const label = (ref: ThingRef) => labelOf(this.st, world, ref, this.theme);
+    const ofSigns = this.signs.map(({ ref, of }) => ({ ref, label: label(ref), spots: [of.position] }));
+    const ofSolids = [...byThing.values()].map((own): Named => {
+      const [{ ref }] = own;
       const around = new Box3();
       for (const { matrix } of own) around.union(UNIT.clone().applyMatrix4(matrix));
       const middle = around.getCenter(new Vector3()).setZ(around.max.z);
       const further = own.flatMap(({ matrix }) =>
         [-0.35, 0.35].flatMap((x) => [-0.35, 0.35].map((y) => new Vector3(x, y, 0.5).applyMatrix4(matrix))),
       );
-      return { of, label: labelOf(st, world, of, theme), spots: [middle, ...further] };
+      return { ref, label: label(ref), spots: [middle, ...further] };
     });
+    return [...ofSolids, ...ofSigns];
   }
 
-  /** Whether something else is between the eye and a point of `of`. */
-  private hidden(point: Vector3, of: ThingRef): boolean {
-    const { ray } = this.sight;
-    ray.origin.copy(this.camera.position);
-    ray.direction.subVectors(point, ray.origin).normalize();
-    this.sight.far = ray.origin.distanceTo(point) - 0.02;
-    return this.sight
-      .intersectObjects(this.solid, false)
-      .some(({ object, instanceId }) => object.userData.of[instanceId ?? -1] !== of);
+  /** How large a sign is seen from here, in metres: from far off larger than what it stands for. */
+  private sizeOf({ ref, of }: Sign): number {
+    const { size, least } = SIGNS[ref.kind] ?? { size: 1, least: 0 };
+    return Math.max(size, least / this.eye.scaleAt(of.position.toArray()));
   }
 
   private render(): void {
     if (!this.controls.enabled) return;
-    const { renderer, camera, controls } = this;
-    const canvas = renderer.domElement;
+    const { renderer, camera, controls, canvas } = this;
     const [w, h, dpr] = [canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio || 1];
     if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
       renderer.setPixelRatio(dpr);
@@ -248,18 +246,86 @@ export class Preview3d {
     camera.near = controls.getDistance() / 50;
     camera.far = 1000;
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    for (const sign of this.signs) sign.of.scale.setScalar(this.sizeOf(sign));
     renderer.render(this.scene, camera);
+    this.showGrips();
+    this.writeNames();
+  }
+
+  /** The names, above what they name. */
+  private writeNames(): void {
     this.names.clear();
-    const labels = this.spots.flatMap(({ of, label, spots }): Label[] => {
-      const inView = spots.filter((p) => {
-        const { x, y, z } = p.clone().project(camera);
-        return Math.abs(x) < 1 && Math.abs(y) < 1 && Math.abs(z) < 1;
+    const labels = this.named.flatMap(({ ref, label, spots }): Label[] => {
+      const inView = spots.flatMap((spot) => {
+        const at = this.eye.project(spot.toArray());
+        const { clientWidth: w, clientHeight: h } = this.canvas;
+        return at && at[0] > 0 && at[0] < w && at[1] > 0 && at[1] < h ? [{ spot, at }] : [];
       });
-      const at = inView.find((p) => !this.hidden(p, of)) ?? (label.first ? inView[0] : undefined);
-      if (!at) return [];
-      const { x, y } = at.clone().project(camera);
-      return [{ ...label, over: [[((x + 1) * w) / 2, ((1 - y) * h) / 2]] }];
+      const isSeen = ({ spot }: { spot: Vector3 }) => !this.cover.hides(spot, this.camera.position, ref);
+      const seen = inView.find(isSeen) ?? (label.first ? inView[0] : undefined);
+      if (!seen) return [];
+      const [x, y] = seen.at;
+      const sign = this.signs.find((it) => same(it.ref, ref));
+      const over: Point[] = [[x, sign ? y - this.sizeOf(sign) * this.eye.scaleAt(seen.spot.toArray()) : y]];
+      return [{ ...label, over, ...(label.first ? { clear: this.grips.lines } : {}) }];
     });
-    this.names.write(labels, readCanvasTheme().bg3d, 1); // what is higher up is another thing, further off
+    this.names.write(labels, this.theme.bg3d, 1); // what is higher up is another thing, further off
+  }
+
+  // -------------------------------------------------------------------------------------------------- the mouse
+
+  private lookThrough([x, y]: Point): Raycaster {
+    const { clientWidth: w, clientHeight: h } = this.canvas;
+    this.sight.far = Infinity;
+    this.sight.setFromCamera(new Vector2((2 * x) / w - 1, 1 - (2 * y) / h), this.camera);
+    return this.sight;
+  }
+
+  /** What the line of sight goes through, the nearest first. */
+  private found(some: Object3D[]): Found[] {
+    return this.sight
+      .intersectObjects(some, true)
+      .flatMap(({ object, instanceId = 0 }) => foundOn.get(object)?.[instanceId] ?? []);
+  }
+
+  /** What a click there is on; what is locked is as if it were not there. */
+  private pick(world: Shown, at: Point): Found | undefined {
+    this.lookThrough(at);
+    const all = this.found([...this.meshes, ...this.signs.map(({ of }) => of)]);
+    return all.find(({ ref }) => !world.isLocked(ref));
+  }
+
+  /** The place in the world that an event is on: of what is there, or of the ground. */
+  pointOf(ev: MouseEvent): Point {
+    const { ray } = this.lookThrough(this.hand.at(ev));
+    const [on] = this.sight.intersectObjects(this.meshes, false);
+    const { x, y } = on?.point ?? ray.intersectPlane(new Plane(UP), new Vector3()) ?? this.controls.target;
+    return [x, y];
+  }
+
+  /** What there is to take hold of, by the tool that is chosen. */
+  private showGrips(): void {
+    const { st, hand, eye, grips, theme } = this;
+    const { world, part, tool, selected } = st;
+    const refs = movable(st);
+    const [ref] = refs;
+    if (!world || !ref) return grips.show([], [], eye, theme);
+    const own = selected.length > 1 ? undefined : world.grips(ref, part, GAP / eye.scaleAt(world.pose(ref).p));
+    const { lines = [] } = own ?? {};
+    if (tool === "shape") {
+      const all = (own?.grips ?? []).map((grip): Handle => ({ grip, take: (at) => hand.pull(world, grip, at) }));
+      return grips.show(all, lines, eye, theme);
+    }
+    const ofPart = part === undefined ? undefined : world.partStand(ref, part);
+    const stand = ofPart?.stand ?? world.stand(refs);
+    if (!stand || !eye.project(stand.pose.p)) return grips.show([], lines, eye, theme);
+    const size = (tool === "move" ? ARROW : RING) / eye.scaleAt(stand.pose.p);
+    const movers = moversOf(stand, tool, size, this.camera.position.toArray());
+    const all = movers.map((grip): Handle => {
+      if (!ofPart) return { grip, take: (at) => hand.lead(world, grip, stand.pose, at) };
+      return { grip, take: (at) => hand.pull(world, making(grip, ofPart.put), at) };
+    });
+    grips.show(all, lines, eye, theme);
   }
 }

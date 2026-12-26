@@ -300,13 +300,12 @@ export class WorldEditor {
           });
           return;
         case "move":
-          await this.commit(`move ${namesOf(m.places)}`, (tree) => tree.move(m.places, m.alone));
+          await this.commit(`move ${namesOf(m.places)}`, (tree) => tree.make(m));
           return;
         case "update": {
           const entry = checkWritten(m.ref, m.entry, this.ctl.worldFile()); // before anything is paused for it
           await this.commit(`edit ${m.ref.name}`, (tree) => {
-            if (!tree.entry(m.ref)) return; // gone by now
-            tree.change([m.ref], m.stays, () => tree.set(m.ref, entry));
+            tree.make({ ...m, entry });
             return [m.ref];
           });
           return;

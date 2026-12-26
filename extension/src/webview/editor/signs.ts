@@ -1,5 +1,5 @@
 // The signs of what has no shape in world.yaml: a robot, whose model is not drawn here, and a view, which nobody sees in
-// the world. On the plan as from above, their front to the right.
+// the world. As from above, their front to the right; in 3D they are as thick as they say.
 
 import type { ThingKind } from "../../shared/webview_protocol";
 import type { Point } from "./labels";
@@ -8,6 +8,8 @@ export interface Sign {
   /** How far it goes from its middle (m), and at least (px): what is drawn goes 1. */
   size: number;
   least: number;
+  /** From where to where up from its middle, drawn like the above. */
+  thick: [from: number, to: number];
   outline: Point[];
   /** What is drawn on that. */
   mark: Point[];
@@ -28,6 +30,7 @@ export const SIGNS: { readonly [K in ThingKind]?: Sign } = {
   robot: {
     size: 0.3,
     least: 10,
+    thick: [0, 0.8], // it stands on its origin
     outline: CIRCLE,
     mark: both([[0.8, 0], [-0.45, 0.48], [-0.2, 0]]), // prettier-ignore
     fill: "#f09436",
@@ -37,6 +40,7 @@ export const SIGNS: { readonly [K in ThingKind]?: Sign } = {
   view: {
     size: 0,
     least: 12,
+    thick: [-0.4, 0.4],
     outline: both([[1, 0.62], [0.3, 0.22], [0.3, 0.55], [-1, 0.55]]), // prettier-ignore
     mark: both([[0.86, 0.36], [0.44, 0.12]]), // prettier-ignore
     fill: "#b69cf5",

@@ -54,6 +54,22 @@ test("names in each other's way go up a line; the selected one stays, and what f
   assert.deepEqual(where([at("a", { warn: "red" }), label("b", [[112, 100]])]), { a: [100, 95], b: [112, 82] }); // the "!" too
 });
 
+test("a name goes above what is not to be written across, where that is in its way", () => {
+  const named = (...clear: Point[][]) => where([label("a", [[100, 100]], { clear })]).a;
+  const arrow = (x: number): Point[] => [
+    [x, 120],
+    [x + 2, 40],
+  ];
+  assert.deepEqual(named(arrow(100)), [100, 35]); // above its tip
+  assert.deepEqual(named(arrow(140)), [100, 95]); // beside it
+  const level = (y: number): Point[] => [
+    [0, y],
+    [200, y],
+  ];
+  assert.deepEqual(named(level(70)), [100, 95]); // the top of a ring, with room for the name in it
+  assert.deepEqual(named(level(90), level(75)), [100, 70]); // out of the one's way, into the other's
+});
+
 test("whatever there is, no two names lie across each other, and each stands on or just above what it names", async () => {
   const number = (min: number, max: number) => fc.double({ min, max, noNaN: true });
   const some = fc.record({

@@ -1,29 +1,22 @@
-// The world as the page shows it: what world.yaml says and, ahead of that, what the mouse or a slider holds, with all
+// The world as the page shows it: what world.yaml says or, ahead of that, what the mouse or a slider makes of it, with all
 // of it where it is in the world. That is worked out by what writes world.yaml, too (src/editor/scene_tree.ts).
 
 import { SceneTree } from "../../editor/scene_tree";
-import { assemble, type Assembly, type AssemblyPart, objectAt, sizeOf } from "../../shared/assembly";
+import { assemble, type Assembly, type AssemblyPart, corners, objectAt, sizeOf } from "../../shared/assembly";
 import { DEFAULT_OBJECT_BBOX } from "../../shared/constants";
-import { type Grips, gripsOf } from "../../shared/handles";
+import { type Grips, gripsOf, type Held, partStand, type Stand } from "../../shared/handles";
 import { HERE, type Pose, poseOf } from "../../shared/pose";
 import type { AssetInfo, Vec3, WorldObject } from "../../shared/types";
 import { type Holder, holderOf } from "../../shared/views";
 import {
+  type Edit,
   type EditorSnapshot,
   isSolid,
   same,
-  type Staying,
   type ThingRef,
   type Written,
 } from "../../shared/webview_protocol";
 import type { Frames } from "../../world/tree";
-
-/** What something that is held makes of a thing. */
-export interface Draft {
-  ref: ThingRef;
-  change: (entry: Written) => Written;
-  stays: Staying;
-}
 
 const NOTHING: Assembly = { parts: [], joints: [], openings: [], frames: {} };
 
@@ -36,23 +29,17 @@ export class Shown {
   private readonly frames: Frames;
   private readonly made = new Map<string, Assembly>();
 
-  /** Throws if the draft cannot be. */
+  /** `held`: what is held makes this of it; throws if that cannot be. */
   constructor(
     readonly snapshot: EditorSnapshot,
-    draft?: Draft,
+    held?: Edit,
   ) {
     const { scene, models } = snapshot;
-    this.tree = new SceneTree(draft ? structuredClone(scene) : scene, new Map(Object.entries(models)));
-    if (draft) this.apply(draft);
+    this.tree = new SceneTree(held ? structuredClone(scene) : scene, new Map(Object.entries(models)));
+    if (held) this.tree.make(held);
     this.frames = this.tree.frames(true);
-  }
-
-  private apply({ ref, change, stays }: Draft): void {
-    const { tree } = this;
-    const was = tree.entry(ref);
-    if (!was) return;
-    tree.change([ref], stays, () => tree.set(ref, change(was as Written)));
-    if (isSolid(ref) && !tree.frames().assembly(ref.name).parts.length) throw new Error("nothing would be left of it");
+    if (held?.type !== "update" || !isSolid(held.ref) || !this.has(held.ref)) return;
+    if (!this.tree.frames().assembly(held.ref.name).parts.length) throw new Error("nothing would be left of it");
   }
 
   /** All that is drawn: a view of a robot that is not there is nowhere. */
@@ -146,13 +133,47 @@ export class Shown {
     }
   }
 
-  /** What there is to take hold of a thing by, or of a part of it; `gap`: how far apart (m) two of these must be. */
-  grips(ref: ThingRef, part: string | undefined, gap: number): Grips {
+  /** A thing with what is needed to change what world.yaml says of it; of a robot there is nothing to take hold of. */
+  private held(ref: ThingRef, gap: number): Held | undefined {
     const entry = this.entry(ref);
     const frame = this.frameOf(ref);
-    if (!entry || !frame || ref.kind === "robot") return { grips: [], lines: [] };
-    const held = { ref, entry: entry, frame, pose: this.pose(ref), gap };
-    return gripsOf({ ...held, assembly: this.assembly(ref), sizeOf: (o) => this.sizeOf(o) }, part);
+    if (!entry || !frame || "robot" in entry) return undefined;
+    const world = { frame, pose: this.pose(ref), assembly: this.assembly(ref) };
+    return { ref, entry, ...world, sizeOf: (o) => this.sizeOf(o), gap };
+  }
+
+  /** What there is to take hold of a thing by, or of a part of it; `gap`: how far apart (m) two of these must be. */
+  grips(ref: ThingRef, part: string | undefined, gap: number): Grips {
+    const held = this.held(ref, gap);
+    return held ? gripsOf(held, part) : { grips: [], lines: [] };
+  }
+
+  /** What some things are moved and turned by as one: where the one is, in the frame that it is given in; of several the
+   * middle of all, in the world's. */
+  stand(refs: ThingRef[]): Stand | undefined {
+    const upright = refs.length > 0 && refs.every(({ kind }) => kind === "robot");
+    const [ref, ...more] = refs;
+    if (!ref) return undefined;
+    if (!more.length) {
+      const frame = this.frameOf(ref);
+      return frame && { frame, pose: this.pose(ref), upright };
+    }
+    const points = refs.flatMap((it) => {
+      const { parts } = this.assembly(it);
+      return parts.length ? parts.flatMap(corners) : [this.pose(it).p];
+    });
+    const middle = [0, 1, 2].map((i) => {
+      const all = points.map((p) => p[i]);
+      return (Math.min(...all) + Math.max(...all)) / 2;
+    }) as Vec3;
+    const pose = { ...HERE, p: middle };
+    return { frame: pose, pose, upright };
+  }
+
+  /** The same of a part of an object, and the object with that put elsewhere. */
+  partStand(ref: ThingRef, part: string): ReturnType<typeof partStand> {
+    const held = this.held(ref, 0);
+    return held && partStand(held, part);
   }
 
   /** All that stands in the frames of some things, and in the frames of that. */

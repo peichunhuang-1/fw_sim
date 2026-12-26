@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { SceneTree } from "../src/editor/scene_tree";
-import { type Grip, type Held, gripsOf, reach, type Sight } from "../src/shared/handles";
-import { add, compose, HERE, type Pose, poseOf, relative, rotate, type Turn } from "../src/shared/pose";
+import { type Grip, type Held, gripsOf, moversOf, partStand, reach, type Sight } from "../src/shared/handles";
+import { about, add, compose, HERE, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
+import { snapValue } from "../src/shared/format";
 import {
   type AlongSpec,
   type AssetInfo,
@@ -526,4 +527,149 @@ test("rows, grids and roads have their own points, and gaps in them are pieces o
   const road = { road: { tile: "lib/road", from: [0, 0] as Vec2, to: [6, 0] as Vec2, skip: [[1, 2]] as Vec2[] } };
   assert.deepEqual(pulled(road, "point 0", [0, -2, 0]), { ...road.road, from: [-2, 0], skip: [[3, 4]] });
   assert.deepEqual(pulled(road, "point 1", [0, 2, 0]), { ...road.road, to: [8, 0] });
+});
+
+// ------------------------------------------------------------------------------------ all of it moved, or turned
+
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+const unit = (a: Vec3): Vec3 => a.map((v) => v / Math.hypot(...a)) as Vec3;
+/** The same turn: q and -q are one. */
+const sameTurn = (a: Pose, b: Pose, eps: number, what: string) =>
+  assert.ok(Math.abs(a.q.reduce((sum, v, i) => sum + v * b.q[i], 0)) > 1 - eps, what);
+const seenFrom = (eye: Vec3, p: Vec3): Sight => ({ from: eye, way: unit(minus(p, eye)) });
+/** Where it is after the pointer took a grip and went on, as src/webview/editor/hand.ts has it. */
+function led(grip: Grip<Pose>, from: Sight, to: Sight, keep = false): Pose {
+  const own = grip.taken?.(from) ?? grip;
+  const start = reach(own, from) ?? own.at;
+  return own.pull(add(own.at, minus(reach(own, to) ?? start, start)), 0, keep);
+}
+const direction = fc.tuple(whole, fc.integer({ min: -89, max: 89 })).map(([yaw, up]) => {
+  const [a, b] = [(yaw * Math.PI) / 180, (up * Math.PI) / 180];
+  return [Math.cos(a) * Math.cos(b), Math.sin(a) * Math.cos(b), Math.sin(b)] as Vec3;
+});
+const longer = (a: Vec3, by: number): Vec3 => a.map((v) => v * by) as Vec3;
+
+test("an arrow changes one number of where a thing is, a plane two, on the grid of the frame it is in: no others", async () => {
+  await check(fc.tuple(frame, frame, pull, direction), ([stand, own, by, way]) => {
+    const [around, pose] = [poseOf(stand), compose(poseOf(stand), poseOf(own))];
+    const movers = moversOf({ frame: around, pose }, "move", 0.5, add(pose.p, longer(way, 6)));
+    const along = relative({ ...around, p: [0, 0, 0] }, { ...HERE, p: by }).p;
+    for (const { id, at, pull, look, axis, line } of movers) {
+      const now = relative(around, pull(add(at, by), 0.25));
+      const should = own.position.map((v, i) =>
+        id.split(" ")[1].includes("XYZ"[i]) && Math.abs(along[i]) > 1e-9 ? snapValue(v + along[i], 0.25) : v,
+      );
+      near(now.p, should, 1e-6, id);
+      sameTurn(now, poseOf(own), 1e-12, `${id} turns nothing`);
+      if (look !== "arrow") continue;
+      const tip = add(pose.p, longer(rotate(around.q, [axis === "X" ? 1 : 0, axis === "Y" ? 1 : 0, axis === "Z" ? 1 : 0]), 0.5)); // prettier-ignore
+      near(at, tip, 1e-9, "it goes along that axis, as long as was said");
+      near(line!.flat(), [...pose.p, ...tip], 1e-9, "from the thing to its tip");
+    }
+    assert.deepEqual(movers.slice(0, 3).map(({ id }) => id).concat(movers.at(-1)!.id), ["move X", "move Y", "move Z", "move XYZ"]); // prettier-ignore
+  });
+  const from = (eye: Vec3) => moversOf({ frame: HERE, pose: HERE }, "move", 1, eye).map(({ id }) => id);
+  const planes = (eye: Vec3) => from(eye).filter((id) => /^move ..$/.test(id));
+  assert.deepEqual(planes([4, 5, 6]), ["move YZ", "move XZ", "move XY"]);
+  assert.deepEqual(planes([4, 5, 0]), ["move YZ", "move XZ"]); // the level one is seen from its edge
+  assert.deepEqual(planes([0, 0, 6]), ["move XY"]);
+});
+
+test("a ring turns a thing about its own axis as far as the pointer goes round it: one angle, a whole number", async () => {
+  let turns = 0;
+  const some = fc.nat({ max: 32 });
+  await check(fc.tuple(frame, frame, direction, some, some), ([stand, own, way, a, b]) => {
+    const [around, pose] = [poseOf(stand), compose(poseOf(stand), poseOf(own))];
+    const eye = add(pose.p, longer(way, 6));
+    const rings = moversOf({ frame: around, pose }, "turn", 0.75, eye);
+    assert.deepEqual(rings.map(({ id }) => id), ["turn X", "turn Y", "turn Z"]); // prettier-ignore
+    for (const ring of rings) {
+      const line = ring.line!;
+      for (const p of line) near([far(p, pose.p)], [0.75], 1e-9, "as large as was said");
+      const now = led(ring, seenFrom(eye, line[a]), seenFrom(eye, line[b]));
+      near(now.p, pose.p, 1e-9, "it stays where it is");
+      const axle = unit(cross(minus(line[8], pose.p), minus(line[24], pose.p)));
+      const spin = (at: Pose) => rotate(at.q, rotate(relative(pose, HERE).q, axle));
+      near(spin(now), axle, 1e-6, "it turns about the middle of the ring");
+      if (Math.abs(dot(axle, seenFrom(eye, line[a]).way)) < 0.55) continue; // from its edge: below
+      const point = compose(now, relative(pose, { ...HERE, p: line[a] })).p;
+      near(point, line[b], 0.75 * ((0.51 * Math.PI) / 180), "what was taken is under the pointer, to half a degree");
+      turns++;
+    }
+  });
+  assert.ok(turns > 1500, `${turns}`);
+
+  // each its own of the three numbers that world.yaml has
+  const pose = poseOf({ position: [1, 2, 3], rotation: [10, 20, 30] });
+  const after = (id: string, degrees: number, keep = false) => {
+    const seen = (eye: Vec3) => moversOf({ frame: HERE, pose }, "turn", 1, eye).find((it) => it.id === id)!;
+    const spoke = (i: number, line = seen([9, 9, 9]).line!) => minus(line[i], pose.p);
+    const axle = unit(cross(spoke(8), spoke(24)));
+    const eye = add(pose.p, longer(axle, 8)); // right in front of it
+    const from = seen(eye).line![16];
+    const to = add(pose.p, rotate(about(axle, degrees), minus(from, pose.p)));
+    return turnOf(led(seen(eye), seenFrom(eye, from), seenFrom(eye, to), keep).q, 6);
+  };
+  assert.deepEqual(after("turn X", 25), { rotation: [35, 20, 30] });
+  assert.deepEqual(after("turn Y", 25), { rotation: [10, 45, 30] });
+  assert.deepEqual(after("turn Z", 25.3), { rotation: [10, 20, 55] });
+  assert.deepEqual(after("turn Z", 25, true), { rotation: [10, 20, 60] }); // with Shift one in 15
+});
+
+test("a ring that is seen from its edge turns as far as the pointer goes across it", () => {
+  const pose = poseOf({ position: [0, 0, 1], yaw: 40 });
+  const eye: Vec3 = [0, -6, 1.5];
+  const ring = moversOf({ frame: HERE, pose }, "turn", 0.75, eye).find(({ id }) => id === "turn Z")!;
+  const front: Vec3 = [0, -0.75, 1];
+  near(ring.at, front, 1e-9, "its front is towards the eye");
+  for (const right of [-0.5, 0.3, 1.2]) {
+    const { q } = led(ring, seenFrom(eye, front), seenFrom(eye, add(front, [right, 0, 0])));
+    const { yaw } = turnOf(q, 3) as { yaw: number };
+    near(
+      [yaw],
+      [40 + Math.round((right / 0.75) * (180 / Math.PI))],
+      1.01,
+      "its front goes to the right, and it with that",
+    );
+  }
+});
+
+test("what only turns about the vertical has one ring, however the frame leans that it is given in", async () => {
+  await check(fc.tuple(frame, upright, direction), ([stand, own, way]) => {
+    const pose = poseOf(own);
+    const eye = add(pose.p, longer(way, 6));
+    const [ring, ...more] = moversOf({ frame: poseOf(stand), pose, upright: true }, "turn", 1, eye);
+    assert.deepEqual([ring.id, more.length], ["turn Z", 0]);
+    near(ring.line!.map((p) => p[2]), ring.line!.map(() => pose.p[2]), 1e-9, "it lies level"); // prettier-ignore
+    const to = add(pose.p, rotate(about([0, 0, 1], 20), minus(ring.line![16], pose.p)));
+    const { q } = led(ring, seenFrom(eye, ring.line![16]), seenFrom(eye, to));
+    assert.ok("yaw" in turnOf(q, 6), "it stands upright after, too");
+  });
+});
+
+test("a part is put anywhere, whatever group it is in, and the other parts stay", async () => {
+  await check(fc.tuple(group, frame, frame), ([entry, stand, to]) => {
+    const was = new Trial(IT, entry, stand);
+    for (const [path, other] of [
+      ["it/a", "it/b"],
+      ["it/b", "it/a"],
+    ]) {
+      // prettier-ignore
+      const own = partStand(was.held, path)!;
+      assert.deepEqual(own.put(own.stand.pose), was.held.entry, "where it is it is as it is written");
+      const goal = compose(own.stand.frame, poseOf(to));
+      const now = new Trial(IT, own.put(goal), stand);
+      const { pose } = partStand(now.held, path)!.stand;
+      near(pose.p, goal.p, 1e-3, path);
+      sameTurn(pose, goal, 1e-9, path);
+      const [is, before] = [now, was].map((trial) => trial.held.assembly.frames[other]);
+      near(is.p, before.p, 1e-9, other);
+      sameTurn(is, before, 1e-12, other);
+    }
+  });
+  assert.equal(partStand(new Trial(IT, { box: [1, 1, 1], position: [0, 0, 0] }, { position: [0, 0, 0] }).held, "it/no"), undefined); // prettier-ignore
 });

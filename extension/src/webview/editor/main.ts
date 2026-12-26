@@ -3,6 +3,8 @@
 import type { EditorToHostMessage, HostToEditorMessage } from "../../shared/webview_protocol";
 import { byId } from "../dom";
 import { Controls } from "./controls";
+import { GripsOver } from "./grips";
+import type { HandDeps } from "./hand";
 import { Inspector } from "./inspector";
 import { Names } from "./names";
 import { Palette } from "./palette";
@@ -22,9 +24,10 @@ const grid = byId<HTMLSelectElement>("gridSnap");
 const st = createEditorState();
 const gridStep = () => Number(grid.value) || 0;
 const names = new Names(byId<HTMLCanvasElement>("names"));
+const grips = new GripsOver(byId<HTMLDivElement>("grips"));
 type Snapshot = Extract<HostToEditorMessage, { type: "snapshot" }>;
 /** What came while the mouse held something: that is ahead of it. */
-let held: Snapshot | undefined;
+let missed: Snapshot | undefined;
 
 /** What is selected changed. */
 function selected(): void {
@@ -35,27 +38,39 @@ function selected(): void {
 }
 
 const inspector = new Inspector(byId("inspector"), st, { post, selected, moved: draw });
-const plan = new Plan(planEl, names, st, {
+const mouse: HandDeps = {
   post,
   gridStep,
   selected,
-  held: () => inspector.show(),
-  settled: (told) => {
-    const missed = held;
-    held = undefined;
-    if (missed && !told) take(missed);
+  held: () => {
+    draw();
+    inspector.show();
   },
+  settled: (told) => {
+    const last = missed;
+    missed = undefined;
+    if (last && !told) take(last);
+  },
+};
+const plan = new Plan(planEl, names, grips, st, {
+  ...mouse,
   pointed: (x, y) => (byId("hudCursor").textContent = `x ${x.toFixed(2)}  y ${y.toFixed(2)}`),
 });
+/** Made when it is first looked at; null: this VS Code has no WebGL (hardware acceleration is off, say). */
+let preview: Preview3d | null | undefined;
+/** The mouse where the world is shown now. */
+const hand = () => (st.mode === "2d" ? plan.hand : preview?.hand);
+
 const palette = new Palette(st, {
   post,
   gridStep,
-  dropPoint: (ev) => (st.mode === "2d" ? plan.pointOf(ev) : [st.view.cx, st.view.cy]),
+  dropPoint: (ev) => (st.mode === "2d" ? plan : preview)?.pointOf(ev) ?? [st.view.cx, st.view.cy],
 });
 const controls = new Controls(st, {
   post,
   changed: () => {
     controls.show();
+    if (!st.selected.length) inspector.show(); // the keys are others in 3D
     draw();
   },
   resetView: () => {
@@ -64,18 +79,15 @@ const controls = new Controls(st, {
     draw();
   },
   escape: () => {
-    if (plan.cancel() || !st.selected.length) return;
+    if (hand()?.cancel() || !st.selected.length) return;
     select(st, []);
     selected();
   },
 });
 
-/** Made when it is first looked at; null: this VS Code has no WebGL (hardware acceleration is off, say). */
-let preview: Preview3d | null | undefined;
-
 function openPreview(): Preview3d | null {
   const gl = solid.getContext("webgl2", { antialias: true });
-  return gl ? new Preview3d(gl, names) : null;
+  return gl ? new Preview3d(gl, names, grips, st, mouse) : null;
 }
 
 /** Shows the world as the page has it now. */
@@ -84,13 +96,14 @@ function draw(): void {
   if (is3d && preview === undefined) preview = openPreview();
   planEl.hidden = is3d;
   solid.hidden = !is3d || !preview;
+  byId("grips").hidden = is3d && !preview;
   noWebgl.hidden = !is3d || !!preview;
   byId("hudCursor").hidden = is3d; // a place in the plan
   byId("hudHint").hidden = !noWebgl.hidden;
   if (!is3d) {
     preview?.hide();
     plan.show();
-  } else if (preview) preview.show(st);
+  } else if (preview) preview.show();
   else names.clear();
 }
 
@@ -105,14 +118,16 @@ function take(m: Snapshot): void {
 window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
   const m = ev.data;
   if (m.type === "snapshot") {
-    if (plan.busy) held = { ...m, select: m.select ?? held?.select };
+    if (hand()?.busy) missed = { ...m, select: m.select ?? missed?.select };
     else take(m);
   } else if (m.type === "focus") {
     if (!st.world?.has(m.ref)) return;
     select(st, [m.ref]);
-    [st.view.cx, st.view.cy] = st.world.pose(m.ref).p;
+    const { p } = st.world.pose(m.ref);
+    [st.view.cx, st.view.cy] = p;
     selected();
     draw();
+    preview?.lookAt(p);
   }
 });
 

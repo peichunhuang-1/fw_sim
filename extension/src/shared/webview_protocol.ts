@@ -42,6 +42,12 @@ export type Written = WorldObject | WorldRobot | LayoutEntry | WorldView;
 /** What stands in the frame of a thing, when that is changed: all of it stays where it is; or that in the thing's own
  * frame does, and that in the frame of a part goes with the part; or none does. */
 export type Staying = "all" | "own" | "none";
+/** What the mouse or a slider holds: the page shows the world as this makes it, and says it to the host once it is let
+ * go. Another entry for a thing, as world.yaml has it; or things somewhere else, `alone`: what stands in their frames
+ * stays where it is. */
+export type Edit =
+  | { type: "update"; ref: ThingRef; entry: Written; stays: Staying }
+  | { type: "move"; places: Placement[]; alone: boolean };
 /** The commands the editor page has buttons for: the only ones it can run. */
 export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile"] as const;
 
@@ -97,10 +103,7 @@ export type EditorToHostMessage =
   | { type: "ready" }
   /** `ref`: which asset. */
   | { type: "add"; piece: PaletteKind; ref?: string; x: number; y: number }
-  /** Another entry for a thing, as world.yaml has it. */
-  | { type: "update"; ref: ThingRef; entry: Written; stays: Staying }
-  /** `alone`: what stands in their frames stays where it is. */
-  | { type: "move"; places: Placement[]; alone: boolean }
+  | Edit
   /** Seen in a paused world while it is dragged: all that moves. */
   | { type: "previewMove"; places: Placement[] }
   /** `to`: what they go with from now on; without: nothing. */

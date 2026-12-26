@@ -1,12 +1,13 @@
 // What of a thing the mouse can take hold of, worked out from what world.yaml gives it by. There are four kinds: a point;
 // a side or a corner of what has a size; a piece of a face or of a path, which can be moved and made longer; an angle or
 // a way that something has gone. The plan and the 3D preview have the same ones, and what one of them makes is an entry
-// of world.yaml like any other. No DOM, no Node.
+// of world.yaml like any other. And how a thing as a whole is moved and turned: along one axis, or about one, so that one
+// number of world.yaml changes. No DOM, no Node.
 
 import { assemble, type Assembly, extentOf, jointEnds, jointStart, objectAt, withObjectAt } from "./assembly";
 import { roundNum, snapValue } from "./format";
 import { faceOf, type Rect, THROUGH } from "./openings";
-import { about, add, compose, HERE, type Pose, quatOf, relative, rotate, times } from "./pose";
+import { about, add, compose, HERE, type Pose, poseOf, quatOf, relative, rotate, times, turnOf } from "./pose";
 import { sizedBy } from "./sizes";
 import type {
   AlongSpec,
@@ -28,13 +29,17 @@ import type { Staying, ThingRef } from "./webview_protocol";
 
 type Entry = WorldObject | LayoutEntry | WorldView;
 
-export interface Grip {
+/** `T`: what a pull on it makes. */
+export interface Grip<T = Entry> {
   /** The same one has the same id once it was pulled. */
   id: string;
   /** What it changes, in words. */
   label: string;
-  /** `more`: a point that is not there yet. */
-  look: "side" | "corner" | "point" | "more" | "angle";
+  /** `more`: a point that is not there yet. An arrow, a ring and a piece of a plane move or turn all of a thing. */
+  look: "side" | "corner" | "point" | "more" | "angle" | "arrow" | "plane" | "ring";
+  /** Of those that are more than a mark where the grip is: what is drawn, in the world, and which axis that is of. */
+  line?: Vec3[];
+  axis?: Axis;
   /** Where it is, and the ways it goes (each of length 1), in the world: along the first two of them, or the one, that
    * can be told from each other from where one looks. */
   at: Vec3;
@@ -44,9 +49,12 @@ export interface Grip {
   stays: Staying;
   /** The joint whose start it sets, by its path: a paused world shows it. */
   joint?: string;
-  /** The entry with the grip at a point of the world. `step`: of the grid (m; 0: none). `keep`: a corner keeps the
+  /** That with the grip at a point of the world. `step`: of the grid (m; 0: none). `keep`: a corner keeps the
    * proportions, an angle is one in 15 degrees. */
-  pull(to: Vec3, step: number, keep?: boolean): Entry;
+  pull(to: Vec3, step: number, keep?: boolean): T;
+  /** The same grip as it is taken along a line of sight, if that makes a difference: a ring turns by how far the pointer
+   * goes round from there. */
+  taken?(from: Sight): Grip<T>;
 }
 
 export interface Grips {
@@ -114,7 +122,7 @@ const TOLD = 0.35; // the sine of the angle by which a way must differ from the 
 
 /** Where a grip gets that is taken to a line of sight: of all it can reach the point next to that; undefined: from there
  * none of its ways is to be seen. */
-export function reach({ at, ways }: Pick<Grip, "at" | "ways">, { from, way }: Sight): Vec3 | undefined {
+export function reach({ at, ways }: { at: Vec3; ways: Vec3[] }, { from, way }: Sight): Vec3 | undefined {
   const seen = ways.map((own) => ({ own, flat: beside(own, way) })).filter(({ flat }) => Math.hypot(...flat) > TOLD);
   const [a] = seen;
   if (!a) return undefined;
@@ -132,7 +140,7 @@ export function reach({ at, ways }: Pick<Grip, "at" | "ways">, { from, way }: Si
 type Named = Pick<Grip, "id" | "label"> & Partial<Pick<Grip, "look" | "room" | "stays" | "joint">>;
 
 /** A point that a frame has as numbers, and which of them it changes. */
-function point(it: Named, frame: Pose, p: Vec3, axes: readonly Vec3[], set: (p: Vec3) => Entry): Grip {
+function point<T>(it: Named, frame: Pose, p: Vec3, axes: readonly Vec3[], set: (p: Vec3) => T): Grip<T> {
   return {
     look: "point",
     room: Infinity,
@@ -141,7 +149,8 @@ function point(it: Named, frame: Pose, p: Vec3, axes: readonly Vec3[], set: (p: 
     at: inWorld(frame, p),
     ways: axes.map((axis) => rotate(frame.q, axis)),
     pull: (to, step) => {
-      const by = minus(inFrame(frame, to), p);
+      const off = minus(inFrame(frame, to), p);
+      const by = axes.reduce<Vec3>((sum, axis) => add(sum, longer(axis, dot(off, axis))), [0, 0, 0]);
       return set(each(p, (v, i) => (Math.abs(by[i]) < 1e-9 ? v : snapValue(v + by[i], step))));
     },
   };
@@ -201,7 +210,9 @@ function sides({ frame, extent, sizes, shape, least = () => SMALLEST, set }: Siz
     };
   };
   const has = extent.map(([low, high]) => high - low > 1e-6);
-  const single = AXES.flatMap((axis, i) => (has[i] && shape !== "whole" ? [longer(axis, -1), axis] : []));
+  // its top first: what a side does the corners beside it do too, but nothing else does that
+  const all = [Z, longer(Z, -1), longer(X, -1), X, longer(Y, -1), Y];
+  const single = shape === "whole" ? [] : all.filter((signs) => has[signs.findIndex(Boolean)]);
   const corners: Vec3[] = [
     [-1, -1, 0],
     [1, -1, 0],
@@ -343,7 +354,7 @@ interface Course {
 }
 
 /** A value of a course, between its limits. */
-function along(it: Named, course: Course, now: number, limits: Vec2, set: (value: number) => Entry): Grip {
+function along<T>(it: Named, course: Course, now: number, limits: Vec2, set: (value: number) => T): Grip<T> {
   const { turns, ways, room } = course;
   return {
     look: "angle",
@@ -354,9 +365,10 @@ function along(it: Named, course: Course, now: number, limits: Vec2, set: (value
     ways,
     pull: (to, step, keep) => {
       let v = course.value(to);
-      // the same angle once round more or less, if that is nearer to where it can be
+      // the same angle, once or twice round more or less, that is the nearest to where it can be
       const off = (value: number) => Math.abs(value - clamp(value, limits));
-      if (turns) v = [v, v - 360, v + 360].reduce((best, other) => (off(other) < off(best) - 1e-9 ? other : best));
+      const same = [0, -1, 1, -2, 2].map((n) => v + 360 * n);
+      if (turns) v = same.reduce((best, other) => (off(other) < off(best) - 1e-9 ? other : best));
       const grid = turns ? (keep ? 15 : 1) : step;
       return set(clamp(snapValue(v, grid), limits));
     },
@@ -916,12 +928,162 @@ function viewGrips({ frame, pose }: Held, v: WorldView): Grips {
   const corners = pictureOf(v).map((p) => inWorld(pose, p));
   return {
     grips: [
-      { ...both, at: add(both.at, half), pull: (p, step) => both.pull(minus(p, half), step) },
+      besideIt(both, half),
       point({ id: "eye", label: "Where it is" }, frame, eye, AXES, (p) => withPoints(v, p, target)),
       point({ id: "look_at", label: "What it looks at" }, frame, target, AXES, (p) => withPoints(v, eye, p)),
     ],
     lines: [[from, to], ...corners.map((corner) => [from, corner]), [...corners, corners[0]]],
   };
+}
+
+// ------------------------------------------------------------------------------------ all of it moved, or turned
+
+/** Something that stands somewhere, in the world: what it is given in, and where it is. */
+export interface Stand {
+  frame: Pose;
+  pose: Pose;
+  /** It only turns about the vertical, however that frame leans. */
+  upright?: boolean;
+}
+
+export type Axis = "X" | "Y" | "Z";
+const NAMED: readonly Axis[] = ["X", "Y", "Z"];
+const TURNS = { X: "Turn about x (roll)", Y: "Turn about y (pitch)", Z: "Turn about z (yaw)" } as const;
+const FACING = 0.5; // the sine of the angle between a ring and the line of sight from which on the pointer goes round it
+const QUARTER = [0.22, 0.42] as const; // where the pieces of the planes are between the arrows, which are 1 long
+
+/** The same grip a little beside where it is. */
+const besideIt = <T>(grip: Grip<T>, by: Vec3): Grip<T> => ({
+  ...grip,
+  at: add(grip.at, by),
+  pull: (to, step, keep) => grip.pull(minus(to, by), step, keep),
+});
+
+/** A grip that makes something else, of what it made. */
+export const making = <T, U>(grip: Grip<T>, make: (made: T) => U): Grip<U> => ({
+  ...grip,
+  pull: (to, step, keep) => make(grip.pull(to, step, keep)),
+  taken: (from) => making(grip.taken?.(from) ?? grip, make),
+});
+
+/** Moves it along some axes of its frame, on the grid there: those of its numbers change, and no others. */
+function slider({ frame, pose }: Stand, axes: Axis[]): Grip<Pose> {
+  const { p, q } = relative(frame, pose);
+  const label = `Move along ${axes.map((axis) => axis.toLowerCase()).join(" and ")}`;
+  const ways = axes.map((axis) => AXES[NAMED.indexOf(axis)]);
+  return point({ id: `move ${axes.join("")}`, label }, frame, p, ways, (to) => compose(frame, { p: to, q }));
+}
+
+/** A ring about it, for one of the three angles that world.yaml has: it lies as the later ones leave it, and changes that
+ * angle alone, in whole degrees. */
+interface Ring {
+  centre: Vec3;
+  axle: Vec3;
+  radius: number;
+  now: number;
+  turned: (angle: number) => Pose;
+}
+
+function ringOf({ frame, pose, upright }: Stand, axis: Axis, radius: number): Ring {
+  const given = upright ? HERE : frame;
+  const { p, q } = relative(given, pose);
+  const turn = turnOf(q, 9);
+  const angles: Vec3 = "rotation" in turn ? turn.rotation : [0, 0, turn.yaw];
+  const i = NAMED.indexOf(axis);
+  const later = quatOf({ rotation: each(angles, (v, k) => (k > i ? v : 0)) });
+  return {
+    centre: pose.p,
+    axle: rotate(times(given.q, later), AXES[i]),
+    radius,
+    now: angles[i],
+    turned: (angle) => compose(given, { p, q: quatOf({ rotation: each(angles, (v, k) => (k === i ? angle : v)) }) }),
+  };
+}
+
+/** The way from the middle of a ring to the point of it next to `p`. */
+function frontOf({ centre, axle }: Ring, p: Vec3): Vec3 {
+  const to = beside(minus(p, centre), axle);
+  if (Math.hypot(...to) > 1e-6) return unit(to);
+  const [other] = [...AXES].sort((a, b) => Math.abs(dot(a, axle)) - Math.abs(dot(b, axle)));
+  return unit(beside(other, axle));
+}
+
+/** It taken where a line of sight meets it. */
+function takenAt(ring: Ring, named: Named, { from, way }: Sight): Grip<Pose> {
+  const { centre, axle, radius, now, turned } = ring;
+  const facing = dot(axle, way);
+  let course: Course;
+  if (Math.abs(facing) > FACING) {
+    const there = add(from, longer(way, dot(axle, minus(centre, from)) / facing));
+    course = round(centre, axle, longer(frontOf(ring, there), radius), now);
+  } else {
+    // seen from its edge there is no going round it: the front of it goes as far as the pointer
+    const front = frontOf(ring, from);
+    const there = add(centre, longer(front, radius));
+    const across = cross(axle, front);
+    const value = (to: Vec3) => now + ((dot(minus(to, there), across) / radius) * 180) / Math.PI;
+    course = { turns: true, room: radius, at: () => there, value, ways: [across] };
+  }
+  return along(named, course, now, [-180, 180], turned);
+}
+
+/** What moves a thing, or what turns it, `size` m large and seen from `eye`. Arrows and planes go along the axes of the
+ * frame it is given in, and each ring changes one angle: a pull never makes odd numbers of the others. */
+export function moversOf(stand: Stand, how: "move" | "turn", size: number, eye: Vec3): Grip<Pose>[] {
+  const { frame, pose, upright } = stand;
+  if (how === "turn") {
+    return NAMED.filter((axis) => axis === "Z" || !upright).map((axis): Grip<Pose> => {
+      const ring = ringOf(stand, axis, size);
+      const front = longer(frontOf(ring, eye), size);
+      // the nearer half of it: the other one is behind the thing
+      const line = Array.from({ length: 33 }, (_, i) =>
+        add(ring.centre, rotate(about(ring.axle, (i / 32 - 0.5) * 180), front)),
+      );
+      const named: Named = { id: `turn ${axis}`, label: TURNS[axis], look: "ring" };
+      const at = add(ring.centre, front);
+      const way = unit(minus(at, eye));
+      const taken = (from: Sight) => takenAt(ring, named, from);
+      return { ...taken({ from: eye, way }), at, axis, line, taken };
+    });
+  }
+  const ways = AXES.map((axis) => longer(rotate(frame.q, axis), size));
+  const arrows = NAMED.map((axis, i): Grip<Pose> => {
+    const grip = besideIt(slider(stand, [axis]), ways[i]);
+    return { ...grip, look: "arrow", axis, line: [pose.p, grip.at] };
+  });
+  const sight = unit(minus(eye, pose.p));
+  const planes = NAMED.flatMap((axis, i): Grip<Pose>[] => {
+    if (Math.abs(dot(unit(ways[i]), sight)) < TOLD) return []; // its edge is all there is to be seen of it
+    const [a, b] = [ways[(i + 1) % 3], ways[(i + 2) % 3]];
+    const spot = (u: number, v: number) => add(longer(a, u), longer(b, v));
+    const [near, far] = QUARTER;
+    const corners = [spot(near, near), spot(far, near), spot(far, far), spot(near, far)];
+    const own = slider(stand, [NAMED[(i + 1) % 3], NAMED[(i + 2) % 3]].sort());
+    const middle = (near + far) / 2;
+    const line = corners.map((corner) => add(pose.p, corner));
+    return [{ ...besideIt(own, spot(middle, middle)), look: "plane", axis, line }];
+  });
+  return [...arrows, ...planes, slider(stand, [...NAMED])];
+}
+
+/** A part of an object as something that is moved and turned by itself, its joint at 0; and the object with the part put
+ * elsewhere. */
+export function partStand(held: Held, path: string): { stand: Stand; put: (to: Pose) => Entry } | undefined {
+  const thing = held as Held & { entry: WorldObject };
+  const o = objectAt({ [held.ref.name]: thing.entry }, path);
+  if (!o || !held.assembly.frames[path]) return undefined;
+  const site = new Site(thing, path, o);
+  const { around, groups } = site;
+  const own = { ...o, position: each(o.position, (v, i) => v * groups[i]) };
+  const stand = { frame: around, pose: compose(around, poseOf(own)) };
+  const put = (to: Pose): Entry => {
+    const { p, q } = relative(around, to);
+    const position = each(o.position, (v, i) => moved(v, p[i] / groups[i] - v));
+    const { yaw: _yaw, rotation: _rotation, ...rest } = o;
+    const isSo = Math.abs(quatOf(o).reduce((sum, v, i) => sum + v * q[i], 0)) > 1 - 1e-12;
+    return site.with(isSo ? { ...o, position } : { ...rest, position, ...turnOf(q, 4) });
+  };
+  return { stand, put };
 }
 
 /** What of a thing can be taken, or, with `part`, of that part of an object. */

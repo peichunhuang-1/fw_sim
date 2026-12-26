@@ -163,15 +163,16 @@ const grips = extract((state): At[] => {
     container: () => HTMLElement;
     find: (names: string) => Node[];
   }
-  const [stage] = (state.window as unknown as { Konva?: { stages: Stage[] } }).Konva?.stages ?? [];
-  if (!stage) return [];
-  const { left, top, width, height } = stage.container().getBoundingClientRect();
-  return stage
-    .find(".grip, .rotater")
-    .filter((node) => node.isVisible())
-    .map((node) => node.getAbsolutePosition())
-    .filter(({ x, y }) => x > 0 && x < width && y > 0 && y < height) // of nothing selected it is far away
-    .map(({ x, y }): At => [left + x, top + y]);
+  const { stages = [] } = (state.window as unknown as { Konva?: { stages: Stage[] } }).Konva ?? {};
+  return stages.flatMap((stage) => {
+    const { left, top, width, height } = stage.container().getBoundingClientRect();
+    return stage
+      .find(".grip, .rotater")
+      .filter((node) => node.isVisible())
+      .map((node) => node.getAbsolutePosition())
+      .filter(({ x, y }) => x > 0 && x < width && y > 0 && y < height) // of nothing selected it is far away
+      .map(({ x, y }): At => [left + x, top + y]);
+  });
 });
 export const pull = actions(() =>
   grips.current.flatMap((from) => {
@@ -224,11 +225,18 @@ export const inInspector = actions(() => [
   ...Array.from({ length: inspector.current.pressed }, (_, i) => press(i)),
   ...inspector.current.filled.flatMap((type, i) => VALUES[type].map((value) => fill(i, value))),
 ]);
+/** The plan or the 3D preview, and what there is on what is selected in that. */
+const button = registerCustomAction("button", async (document, _window, id: string) =>
+  document.querySelector<HTMLElement>(id)?.click(),
+);
+export const modes = actions(() => ["#mode2d", "#mode3d", "#mode3d"].map((id) => button(id)));
+export const tools = actions(() => ["#toolMove", "#toolTurn", "#toolShape"].map((id) => button(id)));
 export const keys = actions(() => [
   { PressKey: { code: 68 } }, // D
   { PressKey: { code: 46 } }, // Delete
   { PressKey: { code: 90, ctrl: true } },
   { PressKey: { code: 90, ctrl: true, shift: true } },
   { PressKey: { code: 76 } }, // L
+  ...[87, 69, 82].map((code) => ({ PressKey: { code } })), // W, E, R: the tools of the 3D preview
   { PressKey: { code: 27 } }, // Escape
 ]);

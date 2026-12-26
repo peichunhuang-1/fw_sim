@@ -5,13 +5,14 @@ import { objectAt } from "../../shared/assembly";
 import { count } from "../../shared/format";
 import type { Vec3, WorldObject } from "../../shared/types";
 import {
+  type Edit,
   type EditorProblem,
   type EditorSceneState,
   type EditorSnapshot,
   same,
   type ThingRef,
 } from "../../shared/webview_protocol";
-import { type Draft, Shown } from "./shown";
+import { Shown } from "./shown";
 
 /** Where the plan is looked at: the point in its middle (m), and pixels per metre. */
 export interface View {
@@ -23,9 +24,11 @@ export interface View {
 export interface EditorState {
   /** The world as it is shown; null: not known yet. */
   world: Shown | null;
-  /** What is held: ahead of world.yaml. */
-  draft?: Draft;
+  /** What is held makes this of it: ahead of world.yaml. */
+  draft?: Edit;
   mode: "2d" | "3d";
+  /** What there is on what is selected in 3D: arrows along the axes, rings about them, or the grips of its shape. */
+  tool: "move" | "turn" | "shape";
   /** The others are lined up with the first. */
   selected: ThingRef[];
   /** What is meant of the one object that is selected ("door/leaf"); without: all of it. */
@@ -35,7 +38,13 @@ export interface EditorState {
 
 const START: View = { cx: 0, cy: 0, ppm: 48 };
 export const startView = (): View => ({ ...START });
-export const createEditorState = (): EditorState => ({ world: null, mode: "2d", selected: [], view: startView() });
+export const createEditorState = (): EditorState => ({
+  world: null,
+  mode: "2d",
+  tool: "move",
+  selected: [],
+  view: startView(),
+});
 
 export const deg2rad = (d: number): number => (d * Math.PI) / 180;
 export const rad2deg = (r: number): number => (r * 180) / Math.PI;
@@ -44,7 +53,7 @@ export const clamp = (v: number, lo: number, hi: number): number => Math.max(lo,
 // ------------------------------------------------------------------------------------- what is held, what is selected
 
 /** Shows what is held ahead of world.yaml, or nothing any more; whether that can be: if not, all stays as it is shown. */
-export function hold(st: EditorState, draft?: Draft): boolean {
+export function hold(st: EditorState, draft?: Edit): boolean {
   if (!st.world) return false;
   try {
     st.world = new Shown(st.world.snapshot, draft);
@@ -66,6 +75,21 @@ export function select(st: EditorState, refs: ThingRef[], part?: string): void {
   st.selected = refs;
   st.part = refs.length === 1 && refs[0].kind === "object" && part !== refs[0].name ? part : undefined;
 }
+
+/** What a click selects: a thing; once more what of it is under the pointer; a third time all of it again. `more`: one
+ * more thing, or one less. A click on nothing selects nothing. */
+export function click(st: EditorState, on: { ref: ThingRef; part?: string } | undefined, more: boolean): void {
+  const others = st.selected.filter((ref) => !on || !same(ref, on.ref));
+  const chosen = others.length < st.selected.length;
+  if (more) {
+    if (on) select(st, chosen ? others : [...st.selected, on.ref]);
+  } else if (!on) select(st, []);
+  else select(st, [on.ref], chosen && !others.length && on.part !== st.part ? on.part : undefined);
+}
+
+/** The selected things that the mouse can move; those that are locked it cannot. */
+export const movable = ({ world, selected }: EditorState): ThingRef[] =>
+  world && !world.snapshot.options.viewOnly ? selected.filter((ref) => world.has(ref) && !world.isLocked(ref)) : [];
 
 /** With a part selected none: the whole object would go, which is not what is marked. */
 export const canDelete = (st: EditorState): boolean => st.selected.length > 0 && !st.part;
@@ -93,6 +117,9 @@ export const countsOf = ({ objects, robots, views }: EditorSceneState): string =
     count(Object.keys(robots).length, "robot"),
     ...(Object.keys(views).length ? [count(Object.keys(views).length, "view")] : []),
   ].join(" · ");
+
+/** Of the axes, and of what goes along one or about it. */
+export const AXIS_COLORS = { X: "#d9534f", Y: "#5cb85c", Z: "#4ea1ff" } as const;
 
 type Rgb = [number, number, number]; // 0 to 1
 const MODEL: Rgb = [0.36, 0.47, 0.72];

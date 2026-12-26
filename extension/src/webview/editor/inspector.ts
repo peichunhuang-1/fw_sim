@@ -8,6 +8,7 @@ import { type Holder, holderName } from "../../shared/views";
 import {
   type ArrangeOp,
   asHolder,
+  type Edit,
   type EditorToHostMessage,
   isSolid,
   type Staying,
@@ -112,6 +113,7 @@ export class Inspector {
   private showNothing(world: Shown | null): void {
     const locked = world ? world.things().filter((ref) => world.isLocked(ref)) : [];
     const { snapshot } = world ?? {};
+    const is3d = this.st.mode === "3d";
     const key = (keys: string, what: string) =>
       `<div>${keys
         .split(" ")
@@ -125,9 +127,11 @@ export class Inspector {
         : "") +
       `<div class="empty-note">Select something on the canvas to see and change its numbers.</div>` +
       `<div class="shortcut-list">` +
-      key("Drag", "Move, with what is in its frame") +
+      (is3d
+        ? key("W", "Arrows, to move it") + key("E", "Rings, to turn it") + key("R", "Grips, to shape it")
+        : key("Drag", "Move, with what is in its frame")) +
       key("Ctrl/⌘ Drag", "Move it alone") +
-      key("Shift Drag", "Select all in a box") +
+      (is3d ? "" : key("Shift Drag", "Select all in a box")) +
       key("Shift Click", "Select one more") +
       key("Right-drag", "Move the view") +
       key("L", "Lock: every drag moves the view") +
@@ -433,29 +437,31 @@ export class Inspector {
         return Number((Math.round(v / step) * step).toFixed(4));
       };
       const usable = () => input.value !== "" && input.checkValidity();
-      const from = (start: number) => (entry: Written) => {
-        const whole = entry as WorldObject;
-        const o = objectAt({ [ref.name]: whole }, joint);
-        return o?.joint ? withObjectAt(whole, joint, { ...o, joint: { ...o.joint, start } }) : whole;
+      const from = (start: number): Edit | undefined => {
+        const written = st.world?.snapshot.scene.objects[ref.name];
+        const o = written && objectAt({ [ref.name]: written }, joint);
+        if (!written || !o?.joint) return undefined;
+        const entry = withObjectAt(written, joint, { ...o, joint: { ...o.joint, start } });
+        return { type: "update", ref, entry, stays: "none" };
       };
       input.addEventListener("input", () => {
         if (!usable()) return;
         const position = read();
         if (other) other.value = String(position);
-        hold(st, { ref, change: from(position), stays: "none" });
+        hold(st, from(position));
         deps.moved();
         previews.show({ type: "previewJoint", joint, position });
       });
       input.addEventListener("change", () => {
         previews.stop();
-        const written = st.world?.snapshot.scene.objects[ref.name];
-        if (!written || !usable()) {
+        const edit = usable() ? from(read()) : undefined;
+        if (!edit) {
           input.reportValidity();
           letGo();
           return;
         }
         st.draft = undefined; // it is shown so until world.yaml has it
-        deps.post({ type: "update", ref, entry: from(read())(written), stays: "none" });
+        deps.post(edit);
       });
       input.addEventListener("blur", letGo);
       input.addEventListener("pointerup", () => setTimeout(letGo));

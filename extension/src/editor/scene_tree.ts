@@ -34,6 +34,7 @@ import {
 import { goingWith, type Holder, holderOf, pointsOf, posed, poseOfView } from "../shared/views";
 import {
   type ArrangeOp,
+  type Edit,
   type EditorSceneState,
   isSolid,
   type Placement,
@@ -60,6 +61,7 @@ interface Given {
 }
 
 const FILE = "world.yaml"; // as a message calls it
+const ON_ITS_SIDE = 0.05; // how much of the vertical goes along the z of a frame, at most, that is
 /** Where world.yaml has each kind of thing. */
 export const SECTIONS = { object: "objects", layout: "layout", robot: "robots", view: "views" } as const;
 const KINDS = Object.keys(SECTIONS) as ThingKind[];
@@ -206,7 +208,7 @@ export class SceneTree {
   }
 
   /** Puts it there in the world. A height that is worked out stays so: it goes above or below that point; `exactly`: only
-   * if that comes to the same. */
+   * if that comes to the same, else it is written. */
   private put(ref: ThingRef, world: Pose[], exactly = false): void {
     const o = this.entry(ref);
     const frame = o && this.frameOf(ref);
@@ -232,14 +234,15 @@ export class SceneTree {
       delete o["yaw" in turn ? "rotation" : "yaw"];
       Object.assign(o, turn);
     }
-    if (o.on !== undefined || !o.autoZ) return;
     const height = () => this.frames().position(ref.name)[2];
-    if (exactly) {
-      if (Math.abs(height() - place.p[2]) > 0.001) delete o.autoZ;
-      return;
+    if (exactly && (o.on !== undefined || o.autoZ)) {
+      if (Math.abs(height() - place.p[2]) < 0.001) return;
+      delete o.autoZ;
+      delete o.on;
     }
-    const [x, y, z] = relative(frame, { p: add(frame.p, [0, 0, 1]), q: HERE.q }).p; // the vertical, as the frame has it
-    if (Math.hypot(x, y) < 1e-9 || Math.abs(z) < 0.05) return; // upright, or on its side: nothing is above or below
+    if (o.on !== undefined || !o.autoZ) return;
+    const [x, y, z] = verticalIn(frame);
+    if (Math.hypot(x, y) < 1e-9 || Math.abs(z) < ON_ITS_SIDE) return; // upright, or nothing is above or below there
     for (let i = 0, p = place.p; i < 3; i++) {
       const by = (height() - p[2]) / z;
       p = add(p, [x * by, y * by, z * by]);
@@ -305,9 +308,31 @@ export class SceneTree {
 
   /** Puts things elsewhere in the world; `alone`: without what stands in their frames. */
   move(places: Placement[], alone: boolean): void {
+    const frames = this.frames();
+    const lifted = places.filter((to) => this.isLifted(to, frames));
     this.change(places, alone ? "all" : "none", () => {
-      for (const { ref } of this.fromOutside(places.map((ref) => ({ ref })))) this.put(ref, [poseOf(ref)]);
+      const inTurn = this.fromOutside(places.map((ref) => ({ ref })));
+      for (const { ref } of inTurn) this.put(ref, [poseOf(ref)], lifted.includes(ref));
     });
+  }
+
+  /** Whether another height is meant with a place. What is moved level stands on what is there, the next one of some steps;
+   * and so does what is moved along the slope of something that leans. */
+  private isLifted(to: Placement, frames: Frames): boolean {
+    const [was] = this.where(to, frames);
+    const frame = this.frameOf(to, frames);
+    if (!was || !frame) return false;
+    const by = (a: Pose, b: Pose) => Math.abs(a.p[2] - b.p[2]) > 1e-5;
+    const level = !by(poseOf(to), was) && Math.abs(verticalIn(frame)[2]) > ON_ITS_SIDE;
+    return !level && by(relative(frame, poseOf(to)), relative(frame, was));
+  }
+
+  /** What was held, let go. */
+  make(edit: Edit): void {
+    if (edit.type === "move") this.move(edit.places, edit.alone);
+    else if (this.entry(edit.ref)) {
+      this.change([edit.ref], edit.stays, () => this.set(edit.ref, edit.entry)); // else it is gone by now
+    }
   }
 
   /** From now on things go with another one, or with none: they stay where they are. */
@@ -414,6 +439,9 @@ export class SceneTree {
     }
   }
 }
+
+/** The vertical as a frame has it. */
+const verticalIn = (frame: Pose): Vec3 => relative({ p: HERE.p, q: frame.q }, { p: [0, 0, 1], q: HERE.q }).p;
 
 const roomPose = (e: LayoutEntry): Pose =>
   "room" in e ? poseOf({ position: [e.room.at[0], e.room.at[1], 0], yaw: e.room.yaw }) : HERE;

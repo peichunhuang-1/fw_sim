@@ -130,7 +130,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .canvas-wrap { position: relative; overflow: hidden; background: var(--canvas-bg); }
   .canvas-wrap > * { position: absolute; inset: 0; }
   #solid, #names { display: block; width: 100%; height: 100%; }
-  #names { pointer-events: none; } /* the mouse is for what is below it */
+  #grips, #names { pointer-events: none; } /* the mouse is for what is below them */
   #plan.held * { cursor: inherit !important; } /* over whatever it is while it holds something */
   #noWebgl { display: grid; place-content: center; padding: 24px; text-align: center; }
   [hidden] { display: none !important; }
@@ -202,6 +202,11 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       <button id="mode2d" class="active">2D Top-Down</button>
       <button id="mode3d">3D Preview</button>
     </div>
+    <div class="seg" id="tools" role="group" aria-label="What is on what is selected" hidden>
+      <button id="toolMove" title="Arrows: move what is selected along an axis, up too (W)">Move</button>
+      <button id="toolTurn" title="Rings: turn what is selected about an axis (E)">Turn</button>
+      <button id="toolShape" title="Grips: its size, openings, joints, the points of a path or a view, as on the plan (R)">Shape</button>
+    </div>
     <div class="sep"></div>
     <label class="toolbar-label" for="gridSnap">Grid
       <select id="gridSnap" class="num">
@@ -253,6 +258,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     <div class="canvas-wrap" id="canvasWrap">
       <div id="plan"></div>
       <canvas id="solid" hidden></canvas>
+      <div id="grips"></div>
       <canvas id="names"></canvas>
       <div id="noWebgl" class="empty-note" hidden>3D Preview needs WebGL 2, which is not available here: VS Code's hardware acceleration may be off. The 2D view does without.</div>
       <div class="hud">

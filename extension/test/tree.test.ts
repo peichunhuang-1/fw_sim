@@ -7,7 +7,18 @@ import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { SceneTree } from "../src/editor/scene_tree";
 import { assemble, type Assembly, objectAt, sizeOf } from "../src/shared/assembly";
-import { compose, headingOf, HERE, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
+import {
+  add,
+  compose,
+  headingOf,
+  HERE,
+  type Pose,
+  poseOf,
+  relative,
+  rotate,
+  type Turn,
+  turnOf,
+} from "../src/shared/pose";
 import {
   DEFAULT_CAPABILITIES,
   type FollowView,
@@ -199,7 +210,7 @@ test("on a ramp a thing goes where it is put as seen from above, at the height o
     [0.2, -0.6],
     [1, 0],
   ]) {
-    tree.move([{ ...crate, position: [x, y, 0], rotation: [0, -20, 40] }], false);
+    tree.move([{ ...crate, position: [x, y, tree.pose(crate)!.p[2]], rotation: [0, -20, 40] }], false);
     const { p } = tree.pose(crate)!;
     near(p.slice(0, 2), [x, y], 1e-3);
     // 0.35 m from the ramp's middle plane, which rises along its x
@@ -209,6 +220,56 @@ test("on a ramp a thing goes where it is put as seen from above, at the height o
     assert.equal(objects.crate.autoZ, true);
     assert.equal(objects.crate.yaw ?? 0, 0); // turned as the ramp is
   }
+});
+
+test("a height that is worked out stays so, until another one is meant: then world.yaml has that", () => {
+  const box = { box: [0.5, 0.5, 0.5] };
+  const { objects, robots, views } = world({
+    objects: {
+      table: { box: [2, 1, 0.8], position: [0, 0] },
+      stairs: {
+        position: [3, 3, 0],
+        group: { a: { box: [1, 1, 0.2], position: [0, 0, 0.1] }, b: { box: [1, 1, 0.4], position: [1, 0, 0.2] } },
+      },
+      vase: { ...box, position: [0, 0], parent: "table" },
+      lamp: { ...box, position: [0.5, 0], on: "table" },
+      chair: { ...box, position: [0, 0], parent: "stairs" },
+      ramp: { box: [4, 2, 0.2], position: [0, -5, 1], rotation: [0, -20, 0] },
+      crate: { ...box, position: [0, 0], parent: "ramp" },
+      board: { box: [4, 2, 0.2], position: [0, 8, 2], rotation: [90, 0, 0] },
+      magnet: { ...box, position: [0, 0], parent: "board" },
+    },
+  });
+  const tree = new SceneTree({ objects, robots, views, layout: {} }, assets);
+  const to = (name: string, by: Vec3) => {
+    const ref = { kind: "object", name } as const;
+    const pose = tree.pose(ref)!;
+    tree.move([{ ...ref, position: add(pose.p, by), ...turnOf(pose.q, 6) }], false);
+    const { p } = tree.pose(ref)!;
+    return { by: add(p, [-pose.p[0], -pose.p[1], -pose.p[2]]), o: objects[name] };
+  };
+  // level: it stands on what is there, the next step
+  const chair = to("chair", [1, 0.1, 0]);
+  near(chair.by, [1, 0.1, 0.2], 1e-3);
+  assert.equal(chair.o.autoZ, true);
+  // up: it is there, and what stands in its frame goes along
+  near(to("table", [1, 0, 0.5]).by, [1, 0, 0.5], 1e-3);
+  assert.equal(objects.table.autoZ, undefined);
+  assert.equal(objects.table.position[2], 0.9);
+  assert.equal(objects.vase.autoZ, true);
+  near(tree.pose({ kind: "object", name: "vase" })!.p, [1, 0, 1.55], 1e-3);
+  const lamp = to("lamp", [0, 0, 0.1]);
+  near(lamp.by, [0, 0, 0.1], 1e-3);
+  assert.deepEqual([lamp.o.on, lamp.o.autoZ, lamp.o.position[2]], [undefined, undefined, 1.65]);
+  // along the slope of a ramp, which is no other height there; away from the ramp, which is one
+  const slope: Vec3 = [Math.cos((20 * Math.PI) / 180), 0, Math.sin((20 * Math.PI) / 180)];
+  near(to("crate", slope).by, slope, 1e-3);
+  assert.equal(objects.crate.autoZ, true);
+  near(to("crate", [-slope[2], 0, slope[0]]).by, [-slope[2], 0, slope[0]], 1e-3);
+  assert.deepEqual([objects.crate.autoZ, objects.crate.position], [undefined, [1, 0, 1.35]]);
+  // level, but away from the board that it is on, which stands on its edge
+  near(to("magnet", [0, -0.5, 0]).by, [0, -0.5, 0], 1e-3);
+  assert.deepEqual([objects.magnet.autoZ, objects.magnet.position], [undefined, [0, 0, 0.85]]);
 });
 
 // ------------------------------------------------------------------------------------------- any world, any edit
