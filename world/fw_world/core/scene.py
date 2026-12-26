@@ -9,9 +9,11 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+import numpy as np
+
 from .. import protocol, robot_schema, world_schema
 from ..common import is_finite_number, parse_vec3
-from .bodies import HERE, Body, Pose, placed, places
+from .bodies import HERE, Body, Pose, object_quat, placed, places
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
 StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
@@ -244,11 +246,13 @@ class Scene(ABC):
         return on if body is None else placed(self._body_pose(body.name), on)
 
     def frame_of(self, view: Mapping[str, Any]) -> Pose | None:
-        """Where now is what a view (world_schema.view_spec) goes along with: a robot's link, an object, or the world,
-        which stands still; None: there is no such."""
+        """Where the frame that a view (world_schema.view_spec) is given in is now: that of a robot's link, or one on an
+        object or in the world, which stands still; None: what it goes along with is not there."""
         if view.get("follow") is not None:
             return self.link_pose(view["follow"], view.get("link"))
-        return HERE if view.get("parent") is None else self.object_pose(view["parent"])
+        on = HERE if view.get("parent") is None else self.object_pose(view["parent"])
+        within = view.get("frame")
+        return on if on is None or within is None else placed(on, (np.array(within["position"]), object_quat(within)))
 
     def set_object_joint(self, name: str, position: float) -> dict[str, Any]:
         """Open a door: a joint brought to `position` (degrees or m), at rest. A reset puts it back to its start."""

@@ -27,7 +27,7 @@ SIZES = ((640, 360), (960, 540), (1280, 720))  # a spectator's sizes; the extens
 def view_pose(
     spec: dict[str, Any], frame: tuple[Any, Any] = HERE
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(eye, target, up, forward) in the world for a view (world_schema.view_spec), what it goes along with being at
+    """(eye, target, up, forward) in the world for a view (world_schema.view_spec), the frame it is given in being at
     `frame` (Scene.frame_of). A fixed view is fixed in that. A view that follows rides on it (mode full), on its position
     and heading (yaw: level), or on its position only (world); offset, look_at and up are in that frame. forward is the
     up a view looking straight along its up uses."""

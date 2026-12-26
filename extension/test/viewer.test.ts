@@ -96,7 +96,11 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout"] });
   streams.status = 200;
   world = new World();
-  viewers = new Viewers(world as unknown as WorldController, () => {});
+  viewers = new Viewers(
+    world as unknown as WorldController,
+    () => {},
+    async () => {},
+  );
 });
 afterEach(async () => {
   viewers.dispose();

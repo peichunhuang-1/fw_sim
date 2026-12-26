@@ -42,6 +42,7 @@ test.beforeEach(async ({ page, makeWorld, show }) => {
   await expect(page.locator("#hudCounts")).toHaveText("5 objects · 0 robots");
 });
 const inspector = (page: Page) => page.locator("#inspector");
+const wanted = (): unknown[] => host.of("wantFile").flatMap(({ kind, ref }) => (kind === "model" ? [ref] : []));
 /** What is there is lit from above: how bright it is depends on its side, which colours it has does not. */
 const hues = async (page: Page, ...p: Vec3): Promise<string> => {
   const color = await colorAt(page, ...p);
@@ -53,10 +54,10 @@ const hues = async (page: Page, ...p: Vec3): Promise<string> => {
 test("a model is drawn as its file has it, once the page has that: turned upright, with its pictures and colours", async ({
   page,
 }) => {
-  expect(host.of("wantModel")).toEqual([]); // on the plan nothing is drawn of them
+  expect(wanted()).toEqual([]); // on the plan nothing is drawn of them
   await page.locator("#mode3d").click();
   await expect.poll(() => hues(page, 2, -2, 1)).toBe("rb");
-  expect(host.of("wantModel").map(({ ref }) => ref)).toEqual(["table.glb", "block.obj", "fixlib/desk"]);
+  expect(wanted()).toEqual(["table.glb", "block.obj", "fixlib/desk"]);
   expect(await hues(page, 1.4, -2, 0.5)).toBe("b"); // the wall below it
   // where its box would have a side there is what is behind that: the ground, and the mat
   expect(await hues(page, 2.9, -2.4, 0.2)).toBe("nothing");
@@ -74,7 +75,7 @@ test("a model is drawn as its file has it, once the page has that: turned uprigh
   expect(await hues(page, 3, 3, 0.75)).toBe("gb");
   await expect
     .poll(() => shop.log.join("\n"))
-    .toMatch(/fixlib\/desk is drawn as a box, for its model cannot be read: ./);
+    .toMatch(/fixlib\/desk is shown as a box, for its model cannot be read: ./);
   expect(shop.told).toEqual([]);
 });
 
@@ -100,7 +101,7 @@ test("a file that is written anew is drawn anew, and one that is of nothing any 
   fs.writeFileSync(path.join(shop.folder, "table.glb"), glb(TABLE(CYAN)));
   editor.reload();
   await expect.poll(() => hues(page, 2, -2, 1)).toBe("gb");
-  expect(host.of("wantModel")).toHaveLength(4);
+  expect(wanted()).toHaveLength(4);
   await click(page, 2, -2, 1);
   await page.keyboard.press("Delete");
   await expect.poll(() => shop.now.objects.table).toBeUndefined();

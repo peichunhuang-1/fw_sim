@@ -10,7 +10,7 @@ import { Models } from "./models";
 import { Names } from "./names";
 import { Palette } from "./palette";
 import { Plan } from "./plan";
-import { Preview3d } from "./renderer_3d";
+import { type Look, Preview3d } from "./renderer_3d";
 import { createEditorState, select, startView, takeSnapshot } from "./state";
 
 const vscode = acquireVsCodeApi();
@@ -20,6 +20,8 @@ const wrap = byId("canvasWrap");
 const planEl = byId<HTMLDivElement>("plan");
 const solid = byId<HTMLCanvasElement>("solid");
 const noWebgl = byId("noWebgl");
+const lookEl = byId("look");
+const lookPicture = byId<HTMLCanvasElement>("lookPicture");
 const grid = byId<HTMLSelectElement>("gridSnap");
 
 const st = createEditorState();
@@ -34,8 +36,10 @@ let missed: Snapshot | undefined;
 function selected(): void {
   inspector.show();
   controls.show();
-  if (st.mode === "2d") plan.mark();
-  else draw();
+  if (st.mode === "3d") return draw();
+  plan.mark();
+  const look = looking(); // which may be what the preview is made for
+  preview?.hide(look);
 }
 
 const inspector = new Inspector(byId("inspector"), st, { post, selected, moved: draw });
@@ -93,9 +97,22 @@ const models = new Models(post, () => {
   soon = requestAnimationFrame(draw);
 });
 
+const files = { model: models.files, picture: palette.pictures };
+
 function openPreview(): Preview3d | null {
   const gl = solid.getContext("webgl2", { antialias: true });
   return gl ? new Preview3d(gl, names, grips, models, st, mouse) : null;
+}
+
+/** Puts what the view that is selected sees in the corner, if it is just one: above the plan as above the preview. */
+function looking(): Look | undefined {
+  const [of, other] = st.selected;
+  const isView = of?.kind === "view" && !other && st.world?.has(of);
+  if (isView && preview === undefined) preview = openPreview();
+  lookEl.hidden = !isView || !preview;
+  if (lookEl.hidden) return undefined;
+  byId("lookName").textContent = of.name;
+  return { of, on: lookPicture };
 }
 
 /** Shows the world as the page has it now. */
@@ -108,10 +125,11 @@ function draw(): void {
   noWebgl.hidden = !is3d || !!preview;
   byId("hudCursor").hidden = is3d; // a place in the plan
   byId("hudHint").hidden = !noWebgl.hidden;
+  const look = looking();
   if (!is3d) {
-    preview?.hide();
+    preview?.hide(look);
     plan.show();
-  } else if (preview) preview.show();
+  } else if (preview) preview.show(look);
   else names.clear();
 }
 
@@ -136,9 +154,18 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
     selected();
     draw();
     preview?.lookAt(p);
-  } else void models.take(m);
+  } else void files[m.kind].take(m);
 });
 
+// what the view sees is in the other corner once the mouse comes to it: there is something below it too
+wrap.addEventListener(
+  "pointermove",
+  ({ clientX: x, clientY: y }) => {
+    const { left, right, top, bottom } = lookEl.getBoundingClientRect();
+    if (x > left && x < right && y > top && y < bottom) lookEl.classList.toggle("left");
+  },
+  { capture: true },
+);
 wrap.addEventListener("contextmenu", (ev) => ev.preventDefault()); // the right button moves the view
 new ResizeObserver(() => (st.mode === "2d" ? plan.look() : draw())).observe(wrap);
 // another theme has other colours

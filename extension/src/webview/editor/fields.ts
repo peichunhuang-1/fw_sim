@@ -256,6 +256,8 @@ function colorField(row: ColorRow, value: unknown, { id, unset = row.unset }: Sp
   const none = button("×", drop, `${row.label}: none of its own`);
   const show = () => {
     swatch.disabled = !there.checked;
+    swatch.classList.toggle("left-out", !given);
+    swatch.title = given || typeof unset !== "string" ? "" : unset;
     none.disabled = !there.checked || !given;
   };
   there.addEventListener("change", show);

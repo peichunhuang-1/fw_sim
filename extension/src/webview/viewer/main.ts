@@ -2,8 +2,10 @@
 // Decodes H.264 access units via WebCodecs or PNG/JPEG frames via createImageBitmap,
 // handles free-camera orbit/pan/zoom, and reports frame telemetry.
 
+import { roundVec } from "../../shared/pose";
 import type { HostToViewerMessage, ViewerToHostMessage, ViewerWorldStats } from "../../shared/webview_protocol";
 import { byId } from "../dom";
+import { type FreeView, orbited, panned, zoomed } from "./mouse";
 import { Playout } from "./playout";
 
 interface ViewerPersistedState {
@@ -17,12 +19,6 @@ interface StreamConfig {
   pixelated: boolean;
 }
 
-interface FreeCamera {
-  position: [number, number, number];
-  look_at: [number, number, number];
-  fov: number;
-}
-
 const vscode = acquireVsCodeApi<ViewerPersistedState>();
 const post = (msg: ViewerToHostMessage): void => vscode.postMessage(msg);
 
@@ -32,6 +28,7 @@ if (!ctx) throw new Error("2D canvas context unavailable");
 const statusEl = byId<HTMLElement>("status");
 const statsEl = byId<HTMLElement>("stats");
 const hintEl = byId<HTMLElement>("hint");
+const saveEl = byId<HTMLElement>("save");
 
 let world: ViewerWorldStats | null = null;
 let worldAt = 0;
@@ -64,27 +61,16 @@ const HURRY_MS = 300;
 const HINT = "Drag: orbit · Right/Shift drag: pan · Wheel: zoom · Double-click: reset";
 let hinted = false;
 let hintTimer: ReturnType<typeof setTimeout> | null = null;
-let cam: FreeCamera | null = null;
+let cam: FreeView | null = null;
 let grab: { x: number; y: number; pan: boolean } | null = null;
 let lastMove = -Infinity;
 let moveTimer: ReturnType<typeof setTimeout> | null = null;
 
-type Vec3 = [number, number, number];
-const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
-const mul = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
-const vlen = (a: Vec3): number => Math.hypot(a[0], a[1], a[2]);
-const norm = (a: Vec3): Vec3 => mul(a, 1 / (vlen(a) || 1));
-const cross = (a: Vec3, b: Vec3): Vec3 => [
-  a[1] * b[2] - a[2] * b[1],
-  a[2] * b[0] - a[0] * b[2],
-  a[0] * b[1] - a[1] * b[0],
-];
-const round4 = (a: Vec3): Vec3 => [
-  Math.round(a[0] * 1e4) / 1e4,
-  Math.round(a[1] * 1e4) / 1e4,
-  Math.round(a[2] * 1e4) / 1e4,
-];
+/** Where it is, as it is told: to a tenth of a millimetre. */
+const whereIs = ({ position, look_at }: FreeView) => ({
+  position: roundVec(position, 4),
+  look_at: roundVec(look_at, 4),
+});
 
 function renderStats(): void {
   const now = performance.now();
@@ -200,42 +186,18 @@ function sendMove(): void {
   moveTimer = null;
   if (!cam) return;
   lastMove = performance.now();
-  post({ type: "move", position: round4(cam.position), look_at: round4(cam.look_at) });
+  saveEl.hidden = false;
+  post({ type: "move", ...whereIs(cam) });
 }
+saveEl.addEventListener("click", () => {
+  if (cam) post({ type: "save", ...whereIs(cam) });
+});
 
 function scheduleMove(): void {
   if (moveTimer) return;
   const wait = MOVE_MS - (performance.now() - lastMove);
   if (wait <= 0) sendMove();
   else moveTimer = setTimeout(sendMove, wait);
-}
-
-function orbit(dx: number, dy: number): void {
-  if (!cam) return;
-  const d = sub(cam.position, cam.look_at);
-  const r = vlen(d) || 1;
-  const yaw = Math.atan2(d[1], d[0]) - dx * 0.005;
-  const pitch = Math.max(-1.5, Math.min(1.5, Math.asin(Math.max(-1, Math.min(1, d[2] / r))) + dy * 0.005));
-  cam.position = add(cam.look_at, [
-    r * Math.cos(pitch) * Math.cos(yaw),
-    r * Math.cos(pitch) * Math.sin(yaw),
-    r * Math.sin(pitch),
-  ]);
-}
-
-function pan(dx: number, dy: number): void {
-  if (!cam) return;
-  const f = norm(sub(cam.look_at, cam.position));
-  let right = cross(f, [0, 0, 1]);
-  if (vlen(right) < 1e-6) right = [0, -1, 0];
-  right = norm(right);
-  const up = cross(right, f);
-  const k =
-    (vlen(sub(cam.position, cam.look_at)) * 2 * Math.tan((cam.fov * Math.PI) / 360)) /
-    Math.max(1, document.body.clientWidth);
-  const t = add(mul(right, -dx * k), mul(up, dy * k));
-  cam.position = add(cam.position, t);
-  cam.look_at = add(cam.look_at, t);
 }
 
 canvas.addEventListener("mousedown", (ev) => {
@@ -250,8 +212,7 @@ window.addEventListener("mousemove", (ev) => {
   const dy = ev.clientY - grab.y;
   grab.x = ev.clientX;
   grab.y = ev.clientY;
-  if (grab.pan) pan(dx, dy);
-  else orbit(dx, dy);
+  cam = grab.pan ? panned(cam, dx, dy, document.body.clientWidth) : orbited(cam, dx, dy);
   scheduleMove();
 });
 window.addEventListener("mouseup", () => {
@@ -263,10 +224,7 @@ canvas.addEventListener(
   (ev) => {
     if (!cam) return;
     ev.preventDefault();
-    const d = sub(cam.position, cam.look_at);
-    const r = vlen(d) || 1;
-    const r2 = Math.max(0.1, Math.min(500, r * Math.exp(ev.deltaY * 0.001)));
-    cam.position = add(cam.look_at, mul(d, r2 / r));
+    cam = zoomed(cam, ev.deltaY);
     scheduleMove();
   },
   { passive: false },
@@ -363,13 +321,8 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     case "camera": {
       const c = m.camera;
-      cam = c?.position
-        ? {
-            position: [c.position[0], c.position[1], c.position[2]],
-            look_at: [c.look_at[0], c.look_at[1], c.look_at[2]],
-            fov: c.fov,
-          }
-        : null;
+      cam = c?.position ? { position: c.position, look_at: c.look_at, up: c.up, fov: c.fov } : null;
+      saveEl.hidden = !cam || !c?.moved;
       if (!cam) grab = null;
       document.body.classList.toggle("free", Boolean(cam));
       canvas.title = cam ? HINT : "";

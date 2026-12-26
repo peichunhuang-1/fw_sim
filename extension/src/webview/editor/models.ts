@@ -18,9 +18,9 @@ import { PLYLoader } from "three/addons/loaders/PLYLoader.js";
 import { STLLoader } from "three/addons/loaders/STLLoader.js";
 import { USDLoader } from "three/addons/loaders/USDLoader.js";
 import type { DRAWN_MODEL_SUFFIXES } from "../../shared/constants";
-import { errorMessage } from "../../shared/format";
 import type { WorldObject } from "../../shared/types";
-import type { EditorToHostMessage, HostToEditorMessage } from "../../shared/webview_protocol";
+import type { EditorToHostMessage } from "../../shared/webview_protocol";
+import { Files } from "./files";
 
 type Look = Material | Material[];
 
@@ -127,51 +127,20 @@ function letGo({ pieces }: Model): void {
 
 /** The models of what is in the world, as far as they are here. */
 export class Models {
-  /** By their names in the snapshot, with the version that was asked for last. */
-  private readonly all = new Map<string, { version: string; model?: Model }>();
-  /** Those that others took the place of, or that are of nothing any more; they may still be on the screen. */
-  private gone: Model[] = [];
+  readonly files: Files<Model>;
 
   /** `changed`: there is another one. */
-  constructor(
-    private readonly post: (m: EditorToHostMessage) => void,
-    private readonly changed: () => void,
-  ) {}
+  constructor(post: (m: EditorToHostMessage) => void, changed: () => void) {
+    this.files = new Files("model", post, readModel, letGo, changed);
+  }
 
-  /** Asks for what is new of the models that the world has, and lets go of what is not of it: nothing is drawn now. */
-  keep(drawn: Record<string, string>): void {
-    for (const [ref, { model }] of this.all) {
-      if (ref in drawn) continue;
-      if (model) this.gone.push(model);
-      this.all.delete(ref);
-    }
-    this.gone.forEach(letGo);
-    this.gone = [];
-    for (const [ref, version] of Object.entries(drawn)) {
-      const had = this.all.get(ref);
-      if (had?.version === version) continue;
-      this.all.set(ref, { ...had, version }); // what was there is shown until the other is
-      this.post({ type: "wantModel", ref });
-    }
+  /** All that the world has are to be drawn. */
+  keep(there: Record<string, string>): void {
+    this.files.keep(there);
+    for (const ref of Object.keys(there)) this.files.want(ref);
   }
 
   of({ asset, file }: WorldObject): Model | undefined {
-    return this.all.get(asset ?? file ?? "")?.model;
-  }
-
-  /** One that was asked for has come. */
-  async take(m: Extract<HostToEditorMessage, { type: "model" }>): Promise<void> {
-    const { ref, version } = m;
-    let model: Model | undefined;
-    try {
-      model = await readModel(m.suffix, m.bytes);
-    } catch (e) {
-      this.post({ type: "undrawn", ref, why: errorMessage(e) });
-    }
-    const had = this.all.get(ref);
-    if (had?.version !== version) return model && letGo(model); // another one was asked for meanwhile, or none
-    if (had.model) this.gone.push(had.model);
-    this.all.set(ref, { version, model });
-    this.changed();
+    return this.files.get(asset ?? file ?? "");
   }
 }

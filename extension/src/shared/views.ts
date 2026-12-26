@@ -2,7 +2,20 @@
 // or that of the robot it follows. No vscode, no Node, no DOM.
 
 import { VIEW_ASPECT } from "./constants";
-import { about, add, HERE, type Pose, type Quat, quatOf, relative, rotate, roundVec, times, turnOf } from "./pose";
+import {
+  about,
+  add,
+  HERE,
+  minus,
+  type Pose,
+  type Quat,
+  quatOf,
+  relative,
+  rotate,
+  roundVec,
+  times,
+  turnOf,
+} from "./pose";
 import type { FixedView, FollowView, Vec3, WorldView } from "./types";
 
 /** What a thing goes with: an object or a layout entry, or a part of one ("door/leaf"); a view also with a robot. */
@@ -18,8 +31,11 @@ export function holderOf(entry: object | undefined): Holder | undefined {
 export const holderName = (to: Holder | undefined): string =>
   !to ? "" : "follow" in to ? `robot ${to.follow}` : to.parent;
 
+/** What says where a view is, and how it is turned. */
+type Sighted = Pick<FixedView, "position" | "look_at" | "up"> | Pick<FollowView, "offset" | "look_at" | "up">;
+
 /** Where it is, and what it looks at. */
-export const pointsOf = (v: WorldView): [eye: Vec3, target: Vec3] => ["follow" in v ? v.offset : v.position, v.look_at];
+export const pointsOf = (v: Sighted): [eye: Vec3, target: Vec3] => ["offset" in v ? v.offset : v.position, v.look_at];
 
 export const withPoints = (v: WorldView, eye: Vec3, look_at: Vec3): WorldView =>
   "follow" in v ? { ...v, offset: eye, look_at } : { ...v, position: eye, look_at };
@@ -49,7 +65,7 @@ export interface Aim {
   distance: number;
 }
 
-const wayOf = ([[x, y, z], [x2, y2, z2]]: [Vec3, Vec3]): Vec3 => [x2 - x, y2 - y, z2 - z];
+const wayOf = ([eye, target]: [Vec3, Vec3]): Vec3 => minus(target, eye);
 const isAlong = (way: Vec3, v: Vec3): boolean => {
   const { p: beside } = relative({ p: HERE.p, q: levelTo(way) }, { p: v, q: HERE.q });
   return Math.hypot(beside[1], beside[2]) < ALONG * Math.hypot(...v);
@@ -68,7 +84,7 @@ function turnTo(way: Vec3, up: Vec3 = [0, 0, 1]): Quat {
 }
 
 /** Where a view is in its frame, turned as its picture is: x goes to what it looks at, z is up in the picture. */
-export function poseOfView(v: WorldView): Pose {
+export function poseOfView(v: Sighted): Pose {
   const points = pointsOf(v);
   const way = wayOf(points);
   return { p: points[0], q: turnTo(way.some(Boolean) ? way : X, v.up) };

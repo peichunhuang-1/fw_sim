@@ -295,7 +295,7 @@ export class Inspector {
       open: this.open,
       unset: (o) => ({
         static: world.model(o)?.static ?? true,
-        color: colorOf(world, o),
+        color: o.asset || o.file ? "the model's own" : colorOf(world, o),
         mass: o.asset ? "the asset's" : "from size",
         collision: o.asset ? "the asset's" : "default",
       }),

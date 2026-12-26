@@ -107,9 +107,10 @@ class Views(ABC):
         return {**self.specs[name], **self.moves.get(name, {})}
 
     def camera(self, name: str) -> dict[str, Any]:
-        """Where a view is now, as world.yaml says it: in the frame of its `parent`, if it has one."""
+        """Where a view is now, as world.yaml says it: in the frame it is given in; and whether the mouse moved it
+        there."""
         s = self.spec(name)
-        return {"free": bool(s.get("free")), "position": s.get("position"), "look_at": s["look_at"], "fov": s["fov"]}
+        return {**{k: s[k] for k in ("free", "position", "look_at", "up", "fov")}, "moved": name in self.moves}
 
     def look(self, v: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         """Where spectator `v` looks from and to now, and what is up; None: what it goes along with is not there."""
@@ -144,7 +145,7 @@ class Views(ABC):
 
     def move_view(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
         """A free view moved by the viewer panel's mouse ({position, look_at}, or {reset: true}): kept until the world
-        stops or world.yaml changes the view, never written back."""
+        stops or world.yaml changes the view, as it does when the panel is told to save it."""
         move = world_schema.view_move(self.specs.get(name), name, req)
         if move is None:
             self.moves.pop(name, None)

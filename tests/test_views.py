@@ -37,8 +37,9 @@ class ViewSpec(unittest.TestCase):
             (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
         )
         self.assertIsNone(f["parent"])
-        on = world_schema.view_spec("peep", {"position": [0, 0, 1], "parent": "door/leaf"})
-        self.assertEqual(on["parent"], "door/leaf")
+        frame = {"position": [1, 0, 0], "yaw": 90}
+        on = world_schema.view_spec("peep", {"position": [0, 0, 1], "parent": "door/leaf", "frame": frame})
+        self.assertEqual((on["parent"], on["frame"]), ("door/leaf", {"position": [1.0, 0.0, 0.0], "yaw": 90.0}))
         c = world_schema.view_spec("chase", {"follow": "r1"})
         self.assertEqual(
             (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
@@ -57,6 +58,10 @@ class ViewSpec(unittest.TestCase):
             ({"follow": "r1", "zoom": 2}, "unknown key zoom"),
             ({"follow": "r1", "parent": "door"}, "parent is for a fixed view"),
             ({"position": [0, 0, 1], "parent": ""}, "views.x.parent must be an object"),
+            ({"position": [0, 0, 1], "frame": [0, 0, 1]}, "views.x.frame must be a map"),
+            ({"position": [0, 0, 1], "frame": {"position": [0, 1]}}, r"views\.x\.frame\.position must be \[x, y, z\]"),
+            ({"position": [0, 0, 1], "frame": {"yaw": "left"}}, r"views\.x\.frame\.yaw must be a number"),
+            ({"follow": "r1", "frame": {"yaw": 90}}, "frame is for a fixed view"),
         ]
         for d, says in bad:
             with self.assertRaisesRegex(ValueError, says, msg=d):
@@ -307,9 +312,8 @@ class Opening(Opened):
         reply = self.srv.handle({"cmd": "open_view", "name": "overview", "width": 640, "height": 360})
         self.assertEqual((reply["kind"], reply["transport"]), ("view", "mjpeg_http"))
         self.assertEqual((reply["width"], reply["height"]), (640, 360))
-        self.assertEqual(
-            reply["camera"], {"free": False, "position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
-        )
+        here = {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "up": [0.0, 0.0, 1.0], "fov": 70.0}
+        self.assertEqual(reply["camera"], {"free": False, **here, "moved": False})
         self.assertEqual(self.views.open_view("overview", 640, 360)["port"], reply["port"], "the same one")
         larger = self.views.open_view("overview", 1280, 720)
         self.assertEqual((larger["width"], larger["height"], len(self.views.open)), (1280, 720, 1))
@@ -421,10 +425,12 @@ class Paused(Opened):
         hinge = {"type": "hinge", "at": [-0.5, 0, 0]}
         door = {"position": [1, 0, 0], "group": {"leaf": {"box": [1, 0.1, 2], "position": [0.5, 0, 0], "joint": hinge}}}
         self.srv.handle({"cmd": "upsert_object", "name": "door", "spec": door})
-        peep = {"position": [0, -1, 0.5], "look_at": [0, 0, 0.5], "parent": "door/leaf", "free": True}
+        # in a frame on the leaf, as an opening in it is: turned the other way round
+        frame = {"position": [0.25, 0, 0.5], "yaw": 180}
+        peep = {"position": [0.25, 1, 0], "look_at": [0.25, 0, 0], "parent": "door/leaf", "frame": frame, "free": True}
         self.srv.handle({"cmd": "set_views", "views": {"peep": peep}})
         reply, view = self.open("peep", 64, 48)
-        self.assertEqual(reply["camera"]["position"], [0.0, -1.0, 0.5])
+        self.assertEqual(reply["camera"]["position"], [0.25, 1.0, 0.0])
 
         def seen() -> tuple[list[float], list[float]]:
             self.views.tick(view.asked + 1.0)
@@ -433,8 +439,9 @@ class Paused(Opened):
 
         self.srv.handle({"cmd": "set_object_joint", "name": "door/leaf", "position": 90})
         self.assertEqual(seen(), ([2.0, 0.5, 0.5], [1.0, 0.5, 0.5]), "it opened with the door")
-        moved = self.srv.handle({"cmd": "move_view", "name": "peep", "position": [0, -2, 0], "look_at": [0, 0, 0]})
-        self.assertEqual(moved["position"], [0.0, -2.0, 0.0], "in the frame it is in")
+        there = {"position": [0.25, 2, -0.5], "look_at": [0.25, 0, -0.5]}
+        moved = self.srv.handle({"cmd": "move_view", "name": "peep", **there})
+        self.assertEqual((moved["position"], moved["moved"]), ([0.25, 2.0, -0.5], True), "in the frame it is in")
         self.assertEqual(seen(), ([3.0, 0.5, 0.0], [1.0, 0.5, 0.0]))
 
     def test_where_the_mouse_moved_it_is_kept_until_world_yaml_changes_it(self):
@@ -442,12 +449,14 @@ class Paused(Opened):
         move = {"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]}
         self.srv.handle(move)
         self.srv.handle({"cmd": "close_view", "name": "orbit"})
-        self.assertEqual(self.views.open_view("orbit", 64, 48)["camera"]["position"], [0.0, 5.0, 2.0])
+        again = self.views.open_view("orbit", 64, 48)["camera"]
+        self.assertEqual((again["position"], again["moved"]), ([0.0, 5.0, 2.0], True))
         changed = {**self.VIEWS, "orbit": {"position": [5, 0, 3], "free": True}}
         reply = self.srv.handle({"cmd": "set_views", "views": changed})
-        self.assertEqual(reply["cameras"]["orbit"]["position"], [5.0, 0.0, 3.0])
+        now = reply["cameras"]["orbit"]
+        self.assertEqual((now["position"], now["moved"]), ([5.0, 0.0, 3.0], False))
         self.srv.handle(move)
-        self.srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})
+        self.assertFalse(self.srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})["moved"])
         self.assertEqual(self.views.spec("orbit")["position"], [5.0, 0.0, 3.0])
         with self.assertRaisesRegex(ValueError, "not free"):
             self.srv.handle({**move, "name": "overview"})

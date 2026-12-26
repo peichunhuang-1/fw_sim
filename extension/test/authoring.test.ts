@@ -16,6 +16,7 @@ import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
 import type { World, WorldObject, WorldView } from "../src/shared/types";
+import { compose, HERE, poseOf } from "../src/shared/pose";
 import { pointsOf } from "../src/shared/views";
 import type { EditorToHostMessage, ThingRef } from "../src/shared/webview_protocol";
 import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
@@ -427,11 +428,17 @@ views:
   fs.writeFileSync(file, text);
   const { send, lines, asked } = runningEditor(file);
   const view = (name: string): ThingRef => ({ kind: "view", name });
+  const where = (v: WorldView): string => {
+    const frame = "frame" in v && v.frame ? poseOf(v.frame) : HERE;
+    return pointsOf(v)
+      .map((p) => compose(frame, { p, q: HERE.q }).p)
+      .join(" to ");
+  };
   /** What it was asked for since, and where that puts the views. */
   const since = () =>
     asked.splice(0).map(([cmd, f]) => {
       const { views = {} } = f as { views?: Record<string, WorldView> };
-      return [cmd, ...Object.entries(views).map(([name, v]) => `${name} ${pointsOf(v).join(" to ")}`)];
+      return [cmd, ...Object.entries(views).map(([name, v]) => `${name} ${where(v)}`)];
     });
   try {
     await send({ type: "setLocked", things: [object("desk"), view("behind")], locked: true });

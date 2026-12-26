@@ -53,6 +53,15 @@ export const thePageShowsTheWorld = always(
   }).within(3, "seconds"),
 );
 
+const looked = extract((state) => {
+  const look = state.document.querySelector<HTMLElement>("#look");
+  return look && !look.hidden ? (state.document.querySelector("#lookName")?.textContent ?? "") : "";
+});
+/** What a view sees is shown while that one is selected, and only then. */
+export const aViewIsLookedThrough = always(
+  eventually(() => looked.current === (/^View · (.*)$/.exec(inspected.current)?.[1] ?? "")).within(3, "seconds"),
+);
+
 /** Places on the floor: the corners of a grid the objects are likely to be on. */
 const places = (): Point[] => {
   const c = canvas.current;

@@ -92,7 +92,7 @@ robots:                     # <instance>: { robot: <robot.yaml's name>, position
 views:                      # spectator cameras (the Views panel); they change at once, running or not:
                             #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world, or on parent: <object>
                             #     free: true too: the view's panel moves it with the mouse (drag: orbit, right or
-                            #     Shift drag: pan, wheel: zoom, double-click: back here); not written back here
+                            #     Shift drag: pan, wheel: zoom, double-click: back here, Save view: written here)
                             #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
                             #     following a robot (mode: yaw level, full rides along, world position only; offset and
                             #     look_at in its frame; smooth in s)

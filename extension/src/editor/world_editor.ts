@@ -12,13 +12,14 @@ import { bytes } from "../http_stream";
 import { type Robots } from "../robots";
 import { type AssemblyPart } from "../shared/assembly";
 import { errorMessage } from "../shared/format";
-import { type World } from "../shared/types";
+import { type Vec3, type World } from "../shared/types";
 import { type Holder, holderName } from "../shared/views";
 import { createNonce } from "../shared/webview_html";
 import {
   EDITOR_COMMANDS,
   type EditorOptions,
   type EditorToHostMessage,
+  type FileKind,
   type HostToEditorMessage,
   isSolid,
   type Placement,
@@ -35,7 +36,7 @@ import { arrayObject, backAgainst, paletteEntry } from "./editor_geometry";
 import { EditorHistory } from "./editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot, checkWritten, sceneOf } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
-import { type ModelFile, modelFiles } from "./model_files";
+import { type PageFiles, pageFiles, versionsOf } from "./page_files";
 import { SceneTree } from "./scene_tree";
 
 /** Where the editor's options are kept: VS Code's workspace state. */
@@ -55,9 +56,9 @@ export class WorldEditor {
   /** What it was shown of drags, by object, since it was last brought in line with world.yaml. */
   private readonly shown = new Set<string>();
   private options: EditorOptions;
-  /** The models that the page can have of the world it was last sent. */
-  private models = new Map<string, ModelFile>();
-  /** The last of them that it wanted is on its way: one after another, so that all else comes through between them. */
+  /** What the page can ask for since it was last sent the world. */
+  private files: PageFiles | undefined;
+  /** The last of these that it wanted is on its way: one after another, so that all else comes through between them. */
   private sending = Promise.resolve();
   private onSceneChanged: (() => void) | undefined;
   /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
@@ -107,6 +108,7 @@ export class WorldEditor {
     const panel = vscode.window.createWebviewPanel("fwSim.worldEditor", "World Editor", vscode.ViewColumn.Active, {
       enableScripts: true,
       retainContextWhenHidden: true,
+      localResourceRoots: [], // what files it shows, it asks for
     });
     this.panel = panel;
     panel.webview.html = worldEditorPage(createNonce(), panel.webview.cspSource, "fw sim World Editor");
@@ -114,7 +116,7 @@ export class WorldEditor {
     panel.onDidDispose(() => {
       this.panel = undefined;
       this.ready = false;
-      this.models.clear();
+      this.files = undefined;
     });
   }
 
@@ -140,7 +142,8 @@ export class WorldEditor {
   }
 
   private pushSnapshot(select?: ThingRef[]): void {
-    if (!this.panel || !this.ready) return;
+    const { panel } = this;
+    if (!panel || !this.ready) return;
     const worldFile = this.ctl.state.worldFile;
     if (!worldFile) return;
     this.shownKey = this.controllerKey();
@@ -149,9 +152,9 @@ export class WorldEditor {
       const { assetsRoot } = readConfig();
       const caps = this.ctl.capabilities;
       const history = this.history(worldFile);
-      this.models = modelFiles(world, assetsRoot);
-      const snapshot = buildEditorSnapshot(world, assetsRoot, {
-        drawn: Object.fromEntries([...this.models].map(([ref, { version }]) => [ref, version])),
+      this.files = pageFiles(world, assetsRoot);
+      const now = {
+        files: versionsOf(this.files),
         runtime: {
           running: this.ctl.running,
           paused: !!this.ctl.state.status?.paused,
@@ -162,8 +165,9 @@ export class WorldEditor {
         canUndo: !!history.last("undo"),
         canRedo: !!history.last("redo"),
         options: this.options,
-      });
-      this.panel.title = `World Editor: ${world.name}`;
+      };
+      const snapshot = buildEditorSnapshot(world, assetsRoot, now);
+      panel.title = `World Editor: ${world.name}`;
       void this.post({ type: "snapshot", snapshot, ...(select ? { select } : {}) });
       this.focusPending();
     } catch (e) {
@@ -171,19 +175,19 @@ export class WorldEditor {
     }
   }
 
-  private async sendModel(ref: string): Promise<void> {
-    const { file, version } = this.models.get(ref) ?? {};
-    if (!file || version === undefined) return; // out of the world meanwhile
+  private async sendFile(kind: FileKind, ref: string): Promise<void> {
+    const { file, version } = this.files?.[kind].get(ref) ?? {};
+    if (!file || version === undefined) return; // gone meanwhile
     try {
       const content = bytes(await fs.promises.readFile(file));
-      await this.post({ type: "model", ref, version, suffix: path.extname(file).toLowerCase(), bytes: content });
+      await this.post({ type: "file", kind, ref, version, suffix: path.extname(file).toLowerCase(), bytes: content });
     } catch (e) {
-      this.notDrawn(ref, errorMessage(e));
+      this.unread(kind, ref, errorMessage(e));
     }
   }
 
-  private notDrawn(ref: string, why: string): void {
-    this.out.appendLine(`world editor: ${ref} is drawn as a box, for its model cannot be read: ${why}`);
+  private unread(kind: FileKind, ref: string, why: string): void {
+    this.out.appendLine(`world editor: ${ref} is shown as a box, for its ${kind} cannot be read: ${why}`);
   }
 
   /** Pauses the world, if it runs, for an edit that it has to be told of: views change as it runs, and locks are none of
@@ -383,11 +387,11 @@ export class WorldEditor {
           await vscode.commands.executeCommand(m.command);
           this.pushSnapshot();
           return;
-        case "wantModel":
-          this.sending = this.sending.then(() => this.sendModel(m.ref));
+        case "wantFile":
+          this.sending = this.sending.then(() => this.sendFile(m.kind, m.ref));
           return;
-        case "undrawn":
-          this.notDrawn(m.ref, m.why);
+        case "unread":
+          this.unread(m.kind, m.ref, m.why);
           return;
         default: {
           const _exhaustive: never = m;
@@ -413,6 +417,11 @@ export class WorldEditor {
   /** Takes things out of the world; what stands in their frames stays where it is. */
   remove(things: ThingRef[]): Promise<void> {
     return this.commit(`delete ${namesOf(things)}`, (tree) => tree.remove(things));
+  }
+
+  /** A view stays where the mouse moved it in its panel: these points of it are the running world's. */
+  saveView(name: string, eye: Vec3, target: Vec3): Promise<void> {
+    return this.commit(`save ${name}`, (tree) => tree.putView(name, eye, target));
   }
 
   /** Things go with another one from now on, or with none: they stay where they are. */

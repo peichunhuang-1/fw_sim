@@ -110,10 +110,13 @@ interface Sees {
   up?: Vec3;
 }
 /** One that is where it is put, or goes with its parent. With free the viewer panel moves it with the mouse while the
- * world runs (move_view), and world.yaml keeps where it starts. */
+ * world runs (move_view), and world.yaml keeps where it starts until it is saved there. */
 export interface FixedView extends Sees, Placed {
   position: Vec3;
   free?: boolean;
+  /** For the simulators (expandWorld): the frame that all of this is given in, where that is in the parent, or in the
+   * world; undefined: it is just that. */
+  frame?: Pick<WorldObject, "position" | "yaw" | "rotation">;
 }
 /** One that follows a robot: `offset` and `look_at` are in the frame of that, or of a link of it. */
 export interface FollowView extends Sees, Pick<Placed, "locked"> {

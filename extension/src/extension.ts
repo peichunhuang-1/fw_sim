@@ -38,8 +38,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(out, { dispose: () => ctl.dispose() });
 
   const robots = new Robots(ctl, notifyAutoPaused);
-  const viewers = new Viewers(ctl, (s) => out.appendLine(s));
   const editor = new WorldEditor(ctl, robots, out, ctx.workspaceState);
+  const log = (line: string) => out.appendLine(line);
+  const viewers = new Viewers(ctl, log, (...where) => editor.saveView(...where));
   const views = {
     world: new WorldView(ctl),
     objects: new ObjectsView(ctl),

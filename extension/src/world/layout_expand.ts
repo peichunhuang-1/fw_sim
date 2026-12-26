@@ -5,7 +5,18 @@ import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
 import { cut, faceOf, piecesOf, type Rect, THROUGH, voidOf } from "../shared/openings";
 import { LAYOUT } from "../shared/params";
-import { compose, headingOf, HERE, type Pose, poseOf, relative, roundVec, turnOf, upright } from "../shared/pose";
+import {
+  compose,
+  headingOf,
+  HERE,
+  type Pose,
+  poseOf,
+  relative,
+  roundVec,
+  samePose,
+  turnOf,
+  upright,
+} from "../shared/pose";
 import { sizedBy } from "../shared/sizes";
 import {
   type AlongSpec,
@@ -24,7 +35,6 @@ import {
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
-import { posed, poseOfView } from "../shared/views";
 import { mitre, pointOn, type Stretch, stretchesOf, wayAt } from "../shared/ways";
 import { alone, autoZ, Frames, rise, type Things } from "./tree";
 
@@ -292,15 +302,18 @@ export function framesOf(w: Placeable, assets: Assets, lenient = false): Frames 
   return new Frames(thingsOf(w, assets, lenient), assets, where);
 }
 
+const placeOf = ({ p, q }: Pose) => ({ position: roundVec(p, 6), ...turnOf(q, 6) });
+
 /** An object given by where it is in the world. */
-function putAt(o: WorldObject, { p, q }: Pose): WorldObject {
+function putAt(o: WorldObject, pose: Pose): WorldObject {
   const { yaw: _yaw, rotation: _rotation, ...rest } = o;
-  return { ...rest, position: roundVec(p, 6), ...turnOf(q, 6) };
+  return { ...rest, ...placeOf(pose) };
 }
 
 /** The world as the simulators have it: its layout turned into objects, every height worked out, and everything where it
- * is in the world. What is held by another thing, and a view of what moves, keeps its `parent`, and is given in the frame
- * of that: the two go together there. */
+ * is in the world. What is held by another thing keeps its `parent`, and is given in the frame of that: the two go
+ * together there. So does a view of what moves; and a view's numbers stay as they are, with the `frame` they are in: the
+ * mouse moves it in that. */
 export function expandWorld(w: World, assets: Assets): World {
   const frames = framesOf(w, assets);
   const objects = Object.entries(frames.things).map(([name, o]): [string, WorldObject] => {
@@ -320,14 +333,15 @@ export function expandWorld(w: World, assets: Assets): World {
   });
   const views = Object.entries(w.views).map(([name, v]): [string, WorldView] => {
     const { locked: _locked, ...own } = v;
-    if ("follow" in own) return [name, own];
+    if ("follow" in own || !own.parent) return [name, own];
     const { parent, ...rest } = own;
-    if (!parent) return [name, rest];
     const where = `${w.file}: views.${name}`;
     const on = frames.moves(parent) ? frames.solid(parent) : undefined;
     const frame = relative(on ? frames.of(on, where) : HERE, frames.parentOf(own, where));
-    const target = compose(frame, { p: own.look_at, q: HERE.q }).p;
-    return [name, { ...posed(rest, compose(frame, poseOfView(own)), 6, target), ...(on ? { parent: on } : {}) }];
+    return [
+      name,
+      { ...rest, ...(on ? { parent: on } : {}), ...(samePose(frame, HERE) ? {} : { frame: placeOf(frame) }) },
+    ];
   });
   return {
     ...w,

@@ -285,7 +285,7 @@ const seen = {
   up: { is: "numbers", label: "Up in its picture", each: XYZ, way: true, aside: true }, // an angle says it (Direction)
 } as const satisfies Table;
 
-const FIXED: TableOf<Omit<FixedView, keyof Placed>> = {
+const FIXED: TableOf<Omit<FixedView, keyof Placed | "frame">> = {
   position: metres("Position", XYZ, { must }),
   ...seen,
   free: flag("Free: the mouse moves it in its panel"),

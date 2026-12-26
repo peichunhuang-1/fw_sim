@@ -7,7 +7,23 @@
 import { assemble, type Assembly, extentOf, jointEnds, jointStart, objectAt, withObjectAt } from "./assembly";
 import { roundNum, snapValue } from "./format";
 import { faceOf, type Rect, THROUGH } from "./openings";
-import { about, add, compose, HERE, type Pose, poseOf, quatOf, relative, rotate, times, turnOf } from "./pose";
+import {
+  about,
+  add,
+  compose,
+  dot,
+  HERE,
+  longer,
+  minus,
+  type Pose,
+  poseOf,
+  quatOf,
+  relative,
+  rotate,
+  times,
+  turnOf,
+  unit,
+} from "./pose";
 import { sizedBy } from "./sizes";
 import type {
   AlongSpec,
@@ -91,16 +107,12 @@ const AXES: readonly Vec3[] = [
 const [X, Y, Z] = AXES;
 const NAMES = ["x", "y", "z"] as const;
 
-const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const each = (a: Vec3, f: (v: number, i: number) => number): Vec3 => [f(a[0], 0), f(a[1], 1), f(a[2], 2)];
-const longer = (a: Vec3, by: number): Vec3 => each(a, (v) => v * by);
-const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a: Vec3, b: Vec3): Vec3 => [
   a[1] * b[2] - a[2] * b[1],
   a[2] * b[0] - a[0] * b[2],
   a[0] * b[1] - a[1] * b[0],
 ];
-const unit = (a: Vec3): Vec3 => longer(a, 1 / (Math.hypot(...a) || 1));
 /** `v` without what of it goes along `way` (of length 1). */
 const beside = (v: Vec3, way: Vec3): Vec3 => minus(v, longer(way, dot(v, way)));
 const inWorld = (frame: Pose, p: Vec3): Vec3 => compose(frame, { p, q: HERE.q }).p;

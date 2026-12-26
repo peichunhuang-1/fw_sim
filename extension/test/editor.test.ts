@@ -31,8 +31,8 @@ const scene = (some: Partial<EditorSceneState>): EditorSceneState => ({
   ...some,
 });
 const things = (...names: string[]): ThingRef[] => names.map((name) => ({ kind: "object", name }));
-const NOW: Pick<EditorSnapshot, "drawn" | "runtime" | "canUndo" | "canRedo" | "options"> = {
-  drawn: {},
+const NOW: Pick<EditorSnapshot, "files" | "runtime" | "canUndo" | "canRedo" | "options"> = {
+  files: { model: {}, picture: {} },
   runtime: { running: false, paused: false, backend: "mock", hotEditPose: false, hotEditTopology: "rebuild_on_pause" },
   canUndo: false,
   canRedo: false,
@@ -280,7 +280,6 @@ test("buildEditorSnapshot merges dual-scope assets with project precedence and w
     assert.equal(snap.assets[0].scope, "project");
     assert.equal(snap.canUndo, true);
     assert.equal(snap.runtime.backend, "mujoco");
-
     const html = worldEditorPage("TEST_NONCE_123", "vscode-webview://test", "Editor <Test>");
     assert.ok(html.includes('nonce="TEST_NONCE_123"'));
     assert.ok(html.includes("Editor &lt;Test&gt;"));

@@ -219,7 +219,12 @@ export class TestWorld {
   }
 
   viewers(): Viewers {
-    return new Viewers(this.ctl, (line) => void this.log.push(line));
+    const editor = this.editor();
+    return new Viewers(
+      this.ctl,
+      (line) => void this.log.push(line),
+      (...where) => editor.saveView(...where),
+    );
   }
 
   /** world.yaml as it is now. */

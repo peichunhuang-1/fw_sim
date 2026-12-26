@@ -115,6 +115,9 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .asset-list { display: flex; flex-direction: column; gap: 8px; }
+  .asset-list .palette-item { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; padding: 4px 8px 4px 4px; }
+  .palette-head:nth-child(2) { align-self: end; }
+  .picture { grid-row: 1 / 3; width: 48px; height: 48px; fill: none; stroke: var(--muted); stroke-linejoin: round; }
   .badge {
     display: inline-block; font-size: 10px; font-weight: 500; padding: 1px 4px;
     border-radius: var(--r-sm); flex-shrink: 0;
@@ -132,8 +135,14 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   #solid, #names { display: block; width: 100%; height: 100%; }
   #grips, #names { pointer-events: none; } /* the mouse is for what is below them */
   #plan.held * { cursor: inherit !important; } /* over whatever it is while it holds something */
+  #look {
+    inset: 12px 12px auto auto; width: min(320px, 35%); margin: 0; pointer-events: none;
+    border: 1px solid var(--border); border-radius: var(--r-sm); overflow: hidden; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+  #look.left { inset: 12px auto auto 12px; }
+  #look canvas { display: block; width: 100%; aspect-ratio: 16 / 9; }
+  #look figcaption { padding: 2px 8px; background: var(--panel); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
   #noWebgl { display: grid; place-content: center; padding: 24px; text-align: center; }
-  [hidden] { display: none !important; }
   .hud {
     inset: auto 12px 12px; display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
     pointer-events: none; font-size: 11px; color: var(--canvas-hud-fg);
@@ -163,7 +172,8 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     width: 100%; height: 28px; padding: 2px;
     background: var(--surface); border: 1px solid var(--input-border); border-radius: var(--r-md); cursor: pointer;
   }
-  .color-swatch:disabled { opacity: 0.4; cursor: default; }
+  .color-swatch:is(.left-out, :disabled) { opacity: 0.4; }
+  .color-swatch:disabled { cursor: default; }
   .row1, .row2, .row3 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .row2, .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -237,7 +247,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       <h3>Primitives</h3>
       <div class="palette-grid" id="primPalette">
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="box"><strong>Box</strong><span class="sub num">1 × 1 × 1 m</span></div>
-        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="cylinder"><strong>Cylinder</strong><span class="sub num">r 0.3 · h 1 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="cylinder"><strong>Cylinder</strong><span class="sub num">r 0.3, h 1 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="sphere"><strong>Sphere</strong><span class="sub num">r 0.35 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="plane"><strong>Plane</strong><span class="sub num">2 × 2 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="room" title="Four walls and a floor, with doors in the walls"><strong>Room</strong><span class="sub num">4 × 3 m</span></div>
@@ -260,6 +270,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
       <canvas id="solid" hidden></canvas>
       <div id="grips"></div>
       <canvas id="names"></canvas>
+      <figure id="look" hidden aria-label="What the selected view sees"><canvas id="lookPicture"></canvas><figcaption id="lookName"></figcaption></figure>
       <div id="noWebgl" class="empty-note" hidden>3D Preview needs WebGL 2, which is not available here: VS Code's hardware acceleration may be off. The 2D view does without.</div>
       <div class="hud">
         <span id="hudCursor" class="num">x 0.00  y 0.00</span>

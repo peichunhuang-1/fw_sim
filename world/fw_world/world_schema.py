@@ -108,13 +108,25 @@ def _parent(v: Any, where: str) -> str | None:
     return v
 
 
+def _place(o: dict[str, Any], where: str) -> dict[str, Any]:
+    """Where something is: its `position`, and the `yaw` or `rotation` (degrees) that it is given with."""
+    out: dict[str, Any] = {"position": parse_vec3(o.get("position", [0, 0, 0]), f"{where}.position")}
+    if o.get("yaw") is not None:
+        if not _number(o["yaw"]):
+            raise ValueError(f"{where}.yaw must be a number (degrees), got {o['yaw']!r}")
+        out["yaw"] = float(o["yaw"])
+    if o.get("rotation") is not None:
+        out["rotation"] = parse_vec3(o["rotation"], f"{where}.rotation")
+    return out
+
+
 def object_spec(name: str, o: Any) -> dict[str, Any]:
     """One object: a box, cylinder, sphere, plane, model file, or group of objects, and where it stands: in the world, or
     in the frame of its `parent`, another object or a part of one ("door/leaf"), with which it goes (core/bodies.py)."""
     where = f"objects.{name}"
     if not isinstance(o, dict):
         raise ValueError(f"{where} must be an object map")
-    out: dict[str, Any] = {"position": parse_vec3(o.get("position", [0, 0, 0]), f"{where}.position")}
+    out = _place(o, where)
     shape = next((s for s in ("box", *_SHAPES, "group") if s in o), None)
     if shape is None:
         raise ValueError(f"{where} must have box, cylinder, sphere, plane, file, or group")
@@ -132,12 +144,6 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         if out[shape] is None:
             raise ValueError(f"{where}.{shape} must be {what}, got {o[shape]!r}")
 
-    if o.get("yaw") is not None:
-        if not _number(o["yaw"]):
-            raise ValueError(f"{where}.yaw must be a number (degrees), got {o['yaw']!r}")
-        out["yaw"] = float(o["yaw"])
-    if o.get("rotation") is not None:
-        out["rotation"] = parse_vec3(o["rotation"], f"{where}.rotation")
     if o.get("scale") is not None:
         out["scale"] = parse_vec3(o["scale"], f"{where}.scale", True)
     if o.get("color") is not None:
@@ -224,14 +230,15 @@ VIEW_DEFAULTS = {
 
 def view_spec(name: str, v: Any) -> dict[str, Any]:
     """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at, free} in the world,
-    or in the frame of its `parent`, an object that moves or a part of one, with which it goes (free: true, the viewer
-    panel moves it with the mouse: move_view, never written back to world.yaml), or following a robot, {follow:
-    <instance>, link (default its root link), mode (full | yaw | world, default yaw), offset, look_at (in the followed
-    frame), smooth (s)}; fov (horizontal, degrees) and up (what is up in its picture, in the same frame) either way."""
+    or on its `parent`, an object that moves or a part of one, with which it goes (free: true, the viewer panel moves it
+    with the mouse: move_view); in the frame of that, or in a `frame` {position, yaw or rotation} there; or following a
+    robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw), offset, look_at (in
+    the followed frame), smooth (s)}; fov (horizontal, degrees) and up (what is up in its picture, in the same frame)
+    either way."""
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
-    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "parent": None, "follow": None, "free": False}
+    out: dict[str, Any] = {**VIEW_DEFAULTS, **dict.fromkeys(("position", "parent", "frame", "follow")), "free": False}
     for k in v:
         if k not in out:
             raise ValueError(f"views.{name}: unknown key {k} (known: {', '.join(out)})")
@@ -249,11 +256,15 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
                 raise ValueError(f"views.{name}: {k} is for a view that follows a robot (follow:), not a fixed one")
         out["position"] = parse_vec3(v["position"], f"views.{name}.position")
         out["parent"] = _parent(v.get("parent"), f"views.{name}")
+        if v.get("frame") is not None:
+            if not isinstance(v["frame"], dict):
+                raise ValueError(f"views.{name}.frame must be a map of position, and yaw or rotation")
+            out["frame"] = _place(v["frame"], f"views.{name}.frame")
         if not isinstance(v.get("free", False), bool):
             raise ValueError(f"views.{name}.free must be true or false, got {v.get('free')!r}")
         out["free"] = v.get("free", False)
         return out
-    for k in ("free", "parent"):
+    for k in ("free", "parent", "frame"):
         if k in v:
             raise ValueError(f"views.{name}: {k} is for a fixed view (position:), not one that follows a robot")
     if not isinstance(v["follow"], str) or not NAME.match(v["follow"]):

@@ -582,17 +582,20 @@ class BackendContract(unittest.TestCase):
         )
 
     def test_a_view_is_turned_as_what_it_is_on(self):
-        """At the wall's left end: that is right of it, and below for who looks with the left side up."""
+        """At the wall's left end: that is right of it, and below for who looks with the left side up. And right of it
+        again for one given in a frame that is elsewhere, and turned."""
         self.needs_rendering()
         if not self.photographs:
             self.skipTest("this backend draws a map")
         spec = {"position": [0.0, 0.0, 1.0], "look_at": [2.9, 2.0, 1.0], "fov": 60.0}
-        for up, axis in (([0.0, 0.0, 1.0], 1), ([0.0, 1.0, 0.0], 0)):
-            rgb = self.b.render_view({**spec, "up": up}, 640, 360, 5).rgb.astype(int)
+        frame = {"position": [1.0, 0.0, 0.5], "yaw": 90.0}
+        there = {"position": [0.0, 1.0, 0.5], "look_at": [2.0, -1.9, 0.5], "frame": frame}
+        for more, axis in (({"up": [0.0, 0.0, 1.0]}, 1), ({"up": [0.0, 1.0, 0.0]}, 0), (there, 1)):
+            rgb = self.b.render_view({**spec, **more}, 640, 360, 5).rgb.astype(int)
             red = rgb[..., 0] > 2 * rgb[..., 1:].max(axis=-1)
             first, second = np.split(red, 2, axis=axis)
-            self.assertLess(first.mean(), 0.02, up)
-            self.assertGreater(second.mean(), 0.3, up)
+            self.assertLess(first.mean(), 0.02, more)
+            self.assertGreater(second.mean(), 0.3, more)
 
 
 OAK = {"color": [0.6, 0.4, 0.2]}

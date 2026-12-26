@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { type MeshLambertMaterial, SRGBColorSpace, type Vector3 } from "three";
-import { modelFiles } from "../src/editor/model_files";
+import { pageFiles, versionsOf } from "../src/editor/page_files";
 import type { Vec3 } from "../src/shared/types";
 import type { EditorToHostMessage } from "../src/shared/webview_protocol";
 import { type Model, Models, readModel } from "../src/webview/editor/models";
@@ -112,7 +112,7 @@ test("what is no model, or an empty one, says so", async () => {
   await assert.rejects(read(".dae", "<COLLADA/>"), /reads no .dae files/);
 });
 
-test("a model is asked for once, and again when its file is another; the last is shown until then", async () => {
+test("a file is asked for once it is wanted, and again when it is another; the last is shown until then", async () => {
   const asked: EditorToHostMessage[] = [];
   let changed = 0;
   const models = new Models(
@@ -120,14 +120,15 @@ test("a model is asked for once, and again when its file is another; the last is
     () => changed++,
   );
   const send = (ref: string, version: string, file: Buffer) =>
-    models.take({ type: "model", ref, version, suffix: ".glb", bytes: file });
+    models.files.take({ type: "file", kind: "model", ref, version, suffix: ".glb", bytes: file });
   const of = (asset: string) => models.of({ asset, position: [0, 0, 0] });
 
   models.keep({ "lib/a": "1", "lib/b": "1" });
   models.keep({ "lib/a": "1", "lib/b": "1" });
+  models.files.want("lib/c"); // there is none
   assert.deepEqual(asked.splice(0), [
-    { type: "wantModel", ref: "lib/a" },
-    { type: "wantModel", ref: "lib/b" },
+    { type: "wantFile", kind: "model", ref: "lib/a" },
+    { type: "wantFile", kind: "model", ref: "lib/b" },
   ]);
   assert.equal(of("lib/a"), undefined);
   await send("lib/a", "1", glb([BLOCK]));
@@ -153,12 +154,12 @@ test("a model is asked for once, and again when its file is another; the last is
   // one that cannot be read is none, and the log says why
   models.keep({ "lib/a": "4" });
   await send("lib/a", "4", Buffer.from("no model"));
-  assert.equal(of("lib/a"), undefined);
+  assert.deepEqual([changed, of("lib/a")], [3, undefined]);
   const [, told] = asked;
-  assert.ok(told.type === "undrawn" && told.ref === "lib/a" && /JSON/.test(told.why), JSON.stringify(told));
+  assert.ok(told.type === "unread" && told.ref === "lib/a" && /JSON/.test(told.why), JSON.stringify(told));
 });
 
-test("the models of a world: of its groups and its layout too, one that the page can read, and only once", () => {
+test("what the page can ask for: the models of all in a world that it can read, and the pictures of the assets", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-models-"));
   try {
     const write = (name: string, text = "") => {
@@ -199,7 +200,8 @@ layout:
     );
     fs.renameSync(path.join(tmp, "libraries"), path.join(tmp, "w/libraries"));
     const world = loadWorld(file);
-    const models = modelFiles(world, path.join(tmp, "none"));
+    const now = () => pageFiles(world, path.join(tmp, "g"));
+    const { model: models } = now();
     const in_ = (name: string) => path.join(tmp, "w/libraries/lib/assets", name);
     assert.deepEqual(Object.fromEntries([...models].map(([ref, it]) => [ref, it.file])), {
       "lib/both": in_("both/a.glb"),
@@ -209,9 +211,23 @@ layout:
       "../other/chair.stl": elsewhere,
     });
     const { version } = models.get("shelf.obj")!;
-    assert.equal(modelFiles(world, path.join(tmp, "none")).get("shelf.obj")!.version, version);
+    assert.equal(now().model.get("shelf.obj")!.version, version);
     write("w/shelf.obj", "another");
-    assert.notEqual(modelFiles(world, path.join(tmp, "none")).get("shelf.obj")!.version, version);
+    assert.notEqual(now().model.get("shelf.obj")!.version, version);
+
+    // the pictures by the names that the list has the assets by; of one in both places the project's
+    const picture = (at: string, id: string) => write(`${at}/lib/assets/${id}/thumbnail.png`, at);
+    write("g/lib/assets/both/asset.yaml", "fw_asset: 2\nname: both\nmodel: a.glb\n");
+    write("g/lib/assets/both/a.glb");
+    picture("g", "both");
+    assert.deepEqual([...now().picture], []);
+    const own = picture("w/libraries", "both");
+    const { picture: pictures } = now();
+    assert.deepEqual(
+      [...pictures].map(([ref, { file }]) => [ref, file]),
+      [["lib/both", own]],
+    );
+    assert.deepEqual(versionsOf(now()).picture, { "lib/both": pictures.get("lib/both")!.version });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

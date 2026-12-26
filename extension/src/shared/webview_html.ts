@@ -53,6 +53,7 @@ export const WEBVIEW_BASE_CSS = `
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
   *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body {
     margin: 0; padding: 0; /* VS Code's own styles give the body 20px on each side */
     background: var(--bg);

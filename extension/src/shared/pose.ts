@@ -41,6 +41,10 @@ export function rotate(q: Quat, v: Vec3): Vec3 {
 }
 
 export const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+export const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const longer = (a: Vec3, by: number): Vec3 => [a[0] * by, a[1] * by, a[2] * by];
+export const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export const unit = (a: Vec3): Vec3 => longer(a, 1 / (Math.hypot(...a) || 1));
 
 /** `pose`, given in `frame`, in what `frame` is given in. */
 export const compose = (frame: Pose, pose: Pose): Pose => ({

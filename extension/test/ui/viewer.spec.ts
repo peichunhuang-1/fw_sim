@@ -1,17 +1,19 @@
 // A view's panel as a user has it: the mock world's pictures and its free camera, and H.264 the browser decodes itself.
 
+import * as fs from "node:fs";
 import * as http from "node:http";
 import type * as net from "node:net";
 import type { Page } from "@playwright/test";
+import type { FixedView } from "../../src/shared/types";
 import { drag, expect, test } from "./fixtures";
 import { freePort, mockProblem, type PageServer, type TestWorld, viewerPage } from "./host";
 
 const WORLD = `fw_world: 1
 name: views
 objects:
-  wall: { box: [0.2, 2, 1], position: [2, 0, 0.5] }
+  wall: { box: [0.2, 2, 1], position: [2, 0, 0.5], yaw: 30 }
 views:
-  orbit: { position: [5, 0, 2], look_at: [0, 0, 0], free: true }
+  orbit: { position: [5, 0, 2], look_at: [0, 0, 0], parent: wall, free: true }
   fixed: { position: [5, 0, 2], look_at: [0, 0, 0] }
 `;
 const status = (page: Page) => page.locator("#status");
@@ -85,6 +87,50 @@ test.describe("a view of the mock world", () => {
     await drag(page, [600, 400], [700, 450]);
     await page.mouse.wheel(0, 500);
     expect([free.of("move").length, fixed.of("move").length]).toEqual([moves, 0]);
+  });
+
+  test("where the mouse moved a free camera is saved to world.yaml, and then it is back there", async ({
+    page,
+    show,
+  }) => {
+    await show(viewerPage(world, "orbit"));
+    const save = page.locator("#save");
+    await expect.poll(() => colours(page)).toBeGreaterThan(3);
+    await expect(save).toBeHidden(); // it is where world.yaml has it
+    await drag(page, [600, 400], [700, 450]);
+    await expect(save).toBeVisible();
+    await page.reload(); // hidden and shown again: the world has it there still
+    await expect(save).toBeVisible();
+    expect(world.yaml).toBe(WORLD);
+    await save.click();
+    await expect(save).toBeHidden();
+    const { orbit, fixed } = world.now.views;
+    expect(orbit).toMatchObject({ look_at: [0, 0, 0], free: true });
+    const [x, y, z] = (orbit as FixedView).position;
+    expect([x < 5, y < -1, z > 2.5]).toEqual([true, true, true]);
+    expect(world.yaml).toBe(WORLD.replace("[5, 0, 2]", `[${x}, ${y}, ${z}]`));
+    expect(fixed).toMatchObject({ position: [5, 0, 2] });
+
+    await drag(page, [600, 400], [500, 400]);
+    await expect(save).toBeVisible();
+    await page.mouse.dblclick(600, 400);
+    await expect(save).toBeHidden();
+    const { camera } = await world.ctl.request<{ camera: object }>("open_view", {
+      name: "orbit",
+      width: 1280,
+      height: 720,
+    });
+    expect(camera).toMatchObject({ position: [x, y, z], moved: false });
+  });
+
+  test("one that cannot be saved says why, and is asked for again", async ({ page, show }) => {
+    await show(viewerPage(world, "orbit"));
+    await expect.poll(() => colours(page)).toBeGreaterThan(3);
+    await drag(page, [600, 400], [700, 450]);
+    fs.writeFileSync(world.file, WORLD.replace("orbit:", "other:"));
+    await page.locator("#save").click();
+    await expect.poll(() => world.told).toEqual(["error: fw sim: world.yaml has no fixed view orbit any more"]);
+    await expect(page.locator("#save")).toBeVisible();
   });
 
   test("says when the world stops, and plays again when it runs again", async ({ page, show }, info) => {

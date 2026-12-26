@@ -94,9 +94,10 @@ test("what has a parent is given in its frame: an object, a part on a joint, a r
   near(w.robots.r1.position, [3, 2, 1]);
   assert.equal(w.robots.r1.yaw, 120);
   assert.equal(w.robots.r2.yaw, 0); // it starts upright on a ramp too
-  near((w.views.over as { position: Vec3 }).position, [3, 1, 5.5]);
-  near((w.views.over as { look_at: Vec3 }).look_at, [3, 2, 0.5]);
-  assert.deepEqual(w.views.peep, { position: [0, 0, 1], look_at: [0, -1, 1], fov: 70, parent: "handle" }); // goes along
+  // a view's numbers stay as they are: where its frame is, is told with them; or what that goes along with
+  const over = { position: [0, 0, 5], look_at: [1, 0, 0], fov: 70 };
+  assert.deepEqual(w.views.over, { ...over, frame: { position: [3, 1, 0.5], yaw: 90 } });
+  assert.deepEqual(w.views.peep, { position: [0, 0, 1], look_at: [0, -1, 1], fov: 70, parent: "handle" });
   near(w.objects.row.position, [3, 2, 0.5]);
   assert.equal(w.objects.row.yaw, 180);
 });
@@ -419,7 +420,10 @@ function placesOf(s: EditorSceneState): Map<string, Pose[]> {
   for (const [name, v] of Object.entries(w.views)) {
     let frame = HERE;
     if ("follow" in v) frame = ridden(poseOf(w.robots[v.follow]), v);
-    else if (v.parent) frame = assembled(v.parent.split("/")[0]).frames[v.parent];
+    else {
+      if (v.parent) frame = assembled(v.parent.split("/")[0]).frames[v.parent];
+      if (v.frame) frame = compose(frame, poseOf(v.frame));
+    }
     const { q } = poseOfView(v);
     out.set(
       nameOf({ kind: "view", name }),
@@ -483,6 +487,24 @@ function samePlaces(
     samePlace(flat(is.get(name)), flat(should), name, looseness(tree, ref));
   }
 }
+
+test("a view is saved as the mouse moved it in its panel: the world server has it there from then on", async () => {
+  await fc.assert(
+    fc.property(scene, at, at, (s, position, look_at) => {
+      const tree = new SceneTree(structuredClone(s), assets);
+      tree.putView("v", position, look_at);
+      // what a move there changes of a view (core/views.py), wherever its frame is
+      assert.deepEqual(expanded(tree.scene).views.v, { ...expanded(s).views.v, position, look_at });
+    }),
+    { numRuns: 1000, seed: 7 },
+  );
+  const chase = { follow: "r1", mode: "yaw", offset: [-3, 0, 1], look_at: [0, 0, 0], fov: 70, smooth: 0 } as const;
+  const views = { chase } as unknown as EditorSceneState["views"];
+  const tree = new SceneTree({ objects: {}, layout: {}, robots: {}, views }, assets);
+  for (const name of ["chase", "gone"]) {
+    assert.throws(() => tree.putView(name, [0, 0, 0], [1, 0, 0]), new RegExp(`no fixed view ${name} any more`));
+  }
+});
 
 const picks = fc.array(fc.nat(), { minLength: 1, maxLength: 3 });
 const chosen = (s: EditorSceneState, some: number[]) => {

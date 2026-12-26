@@ -68,6 +68,9 @@ export interface EditorAssetSummary {
   scope: "project" | "global";
 }
 
+/** What the page shows things by: the models of what is in the world, and the pictures of the installed assets. */
+export type FileKind = "model" | "picture";
+
 /** A problem the world check found, on the object (top-level name) or robot it names. */
 export interface EditorProblem {
   severity: "error" | "warning" | "info";
@@ -87,9 +90,9 @@ export interface EditorSnapshot {
   assets: EditorAssetSummary[];
   /** What the installed assets say of their models, by all the names a world can have for them. */
   models: Record<string, AssetInfo>;
-  /** The models of what is in the world that can be drawn as they are, by the asset or the file that world.yaml names:
-   * their versions, another text once the file is another. */
-  drawn: Record<string, string>;
+  /** The files that the page can ask for, by the asset or the file that world.yaml names: their versions, another text
+   * once a file is another. Of the models there are those that can be drawn. */
+  files: Record<FileKind, Record<string, string>>;
   canUndo: boolean;
   canRedo: boolean;
   options: EditorOptions;
@@ -124,24 +127,27 @@ export type EditorToHostMessage =
   | { type: "options"; options: EditorOptions }
   | { type: "togglePause" }
   | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number] }
-  /** One of the models that can be drawn is to be, by its name in the snapshot; or it could not be, and why. */
-  | { type: "wantModel"; ref: string }
-  | { type: "undrawn"; ref: string; why: string };
+  /** One of the snapshot's files is to be shown; or it could not be, and why. */
+  | { type: "wantFile"; kind: FileKind; ref: string }
+  | { type: "unread"; kind: FileKind; ref: string; why: string };
 
 export type HostToEditorMessage =
   | { type: "snapshot"; snapshot: EditorSnapshot; select?: ThingRef[] }
   | { type: "focus"; ref: ThingRef }
-  /** What the page wanted: the file of a model, and which kind of file that is (".glb"). */
-  | { type: "model"; ref: string; version: string; suffix: string; bytes: Uint8Array };
+  /** A file that the page wanted, with how its name ends (".glb"). */
+  | { type: "file"; kind: FileKind; ref: string; version: string; suffix: string; bytes: Uint8Array };
 
 // ---------------------------------------------------------------------------------------------------- Viewer Panel
 
-/** Where a view of world.yaml's is now (open_view's camera, move_view's reply). */
+/** Where a view of world.yaml's is now (open_view's camera, move_view's reply) in the frame it is given in there, and
+ * whether the mouse moved it there. */
 export interface ViewCamera {
   free: boolean;
-  position: [number, number, number] | null;
-  look_at: [number, number, number];
+  position: Vec3 | null;
+  look_at: Vec3;
+  up: Vec3;
   fov: number;
+  moved: boolean;
 }
 
 export interface ViewerStats {
@@ -168,8 +174,10 @@ export type ViewerToHostMessage =
   | { type: "size"; width: number; height: number }
   | ({ type: "stats" } & ViewerStats)
   | { type: "error"; text: string }
-  | { type: "move"; position: number[]; look_at: number[] }
-  | { type: "move"; reset: true };
+  | { type: "move"; position: Vec3; look_at: Vec3 }
+  | { type: "move"; reset: true }
+  /** World.yaml is to have it where the mouse moved it. */
+  | { type: "save"; position: Vec3; look_at: Vec3 };
 
 export type HostToViewerMessage =
   | { type: "stream"; codec: string; width: number; height: number; pixelated: boolean }

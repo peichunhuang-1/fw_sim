@@ -31,7 +31,7 @@ import {
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
-import { goingWith, type Holder, holderOf, pointsOf, posed, poseOfView } from "../shared/views";
+import { goingWith, type Holder, holderOf, pointsOf, posed, poseOfView, withPoints } from "../shared/views";
 import {
   type ArrangeOp,
   type Edit,
@@ -248,6 +248,13 @@ export class SceneTree {
       p = add(p, [x * by, y * by, z * by]);
       moveTo(p);
     }
+  }
+
+  /** Puts a fixed view elsewhere in the frame it is given in. */
+  putView(name: string, eye: Vec3, target: Vec3): void {
+    const v = this.scene.views[name];
+    if (!v || "follow" in v) throw new WorldError(`${FILE} has no fixed view ${name} any more`);
+    this.set({ kind: "view", name }, withPoints(v, roundVec(eye, 3), roundVec(target, 3)));
   }
 
   /** Changes the scene, and leaves all of `stays` where it is in the world, whatever becomes of its parents; of these

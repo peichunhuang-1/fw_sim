@@ -5,6 +5,7 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 import type { WorldEditor } from "../../src/editor/world_editor";
 import type { AlongSpec, RoomSpec } from "../../src/shared/types";
+import { png } from "../model_files";
 import { caughtUp, drag, expect, test } from "./fixtures";
 import { freePort, mockProblem, PageServer, type TestWorld } from "./host";
 
@@ -186,6 +187,9 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   await expect(inspector(page)).toContainText("asset (fixlib/desk)");
   await expect(field(page, "Collision")).toHaveValue(""); // the asset's
   await expect(field(page, "Static")).toBeChecked(); // as its asset.yaml says
+  const color = field(page, "Colour, and how solid it is (0 to 1)");
+  await expect(color).toHaveClass(/left-out/);
+  await expect(color).toHaveAttribute("title", "the model's own");
   await page.locator("#btnApply").click();
   await field(page, "Collision").selectOption("coacd");
   await page.locator("#btnApply").click();
@@ -193,6 +197,11 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   expect(world.yaml).toContain("desk: { asset: fixlib/desk, position: [0, 0], yaw: 0, collision: coacd }");
   await page.locator("#assetSearch").fill("nothing like it");
   await expect(page.locator("#assetList")).toHaveText("No installed assets match filter.");
+  await color.fill("#00ff00");
+  await expect(color).not.toHaveClass(/left-out/);
+  await expect(color).toHaveAttribute("title", "");
+  await page.locator("#btnApply").click();
+  await expect.poll(() => world.now.objects.desk.color).toEqual([0, 1, 0]);
 });
 
 test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, show }) => {
@@ -1012,14 +1021,70 @@ test.describe("a studio with cameras", () => {
 test("a long list of assets scrolls and leaves the search above it its height", async ({ page, makeWorld, show }) => {
   const many = makeWorld(TWO_BOXES, true);
   const library = path.join(many.folder, "libraries", "fixlib", "assets");
+  fs.writeFileSync(path.join(library, "crate", "thumbnail.png"), png([0, 0, 200]));
   for (let i = 0; i < 40; i++)
     fs.cpSync(path.join(library, "crate"), path.join(library, `crate${i}`), { recursive: true });
   const other = many.editor();
-  await show(new PageServer(() => other.open()));
+  const host = await show(new PageServer(() => other.open()));
   await expect(page.locator("#assetList .palette-item")).toHaveCount(43);
+  const pictures = page.locator("#assetList img");
+  await expect.poll(() => pictures.count()).toBeGreaterThan(5);
+  await caughtUp(page, host);
+  expect(await pictures.count()).toBeLessThan(30); // those in sight, and a few more
+  await page.locator('[data-ref="fixlib/crate9"]').scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-ref="fixlib/crate9"] img')).toBeVisible();
   expect((await page.locator("#assetSearch").boundingBox())!.height).toBeGreaterThanOrEqual(28);
   await page.locator("#btnImportFile").scrollIntoViewIfNeeded();
   await expect(page.locator("#btnImportFile")).toBeInViewport();
+});
+
+test("assets are listed with their pictures, of a linked library too, which stay while the world is edited", async ({
+  page,
+  makeWorld,
+  show,
+}) => {
+  const shop = makeWorld(TWO_BOXES, true);
+  const libraries = path.join(shop.folder, "libraries");
+  fs.renameSync(path.join(libraries, "fixlib"), path.join(shop.folder, "elsewhere"));
+  fs.symlinkSync("../elsewhere", path.join(libraries, "fixlib"));
+  const pictureOf = (id: string) => path.join(shop.folder, "elsewhere", "assets", id, "thumbnail.png");
+  fs.writeFileSync(pictureOf("desk"), png([200, 0, 0]));
+  fs.writeFileSync(pictureOf("road"), "no picture");
+  const other = shop.editor();
+  const host = await show(new PageServer(() => other.open()));
+  const tile = (id: string) => page.locator("#assetList .palette-item").filter({ hasText: id }).locator(".picture");
+  /** What colour it has, or that there is none. */
+  const colorOf = (id: string) =>
+    tile(id).evaluate((it) => {
+      if (!(it instanceof HTMLImageElement)) return it.tagName;
+      const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+      context.drawImage(it, 0, 0);
+      return [...context.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    });
+  await expect.poll(() => colorOf("desk")).toEqual([200, 0, 0]);
+  expect(await colorOf("crate")).toBe("svg");
+  await expect
+    .poll(() => shop.log.join("\n"))
+    .toMatch(/fixlib\/road is shown as a box, for its picture cannot be read: ./);
+  expect(await colorOf("road")).toBe("svg");
+
+  const [canvas, desk] = [page.locator("#canvasWrap"), await tile("desk").elementHandle()];
+  await tile("desk").dragTo(canvas); // with the picture the asset is held
+  await expect(inspector(page)).toContainText("asset (fixlib/desk)");
+  await page.locator("#assetSearch").fill("nothing");
+  await expect(tile("desk")).toHaveCount(0);
+  await page.locator("#assetSearch").fill("desk");
+  await caughtUp(page, host);
+  expect(await desk.evaluate((it) => it.isConnected)).toBe(true); // the same one again
+  expect(host.of("wantFile").filter(({ kind }) => kind === "picture")).toHaveLength(2);
+
+  fs.writeFileSync(pictureOf("desk"), png([0, 200, 0]));
+  fs.utimesSync(pictureOf("desk"), 1, 1);
+  other.reload();
+  await expect.poll(() => colorOf("desk")).toEqual([0, 200, 0]);
+  fs.rmSync(pictureOf("desk"));
+  other.reload();
+  await expect.poll(() => colorOf("desk")).toBe("svg");
 });
 
 test("a size that cannot be is refused with the reason, and world.yaml stays", async ({ page }) => {

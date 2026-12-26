@@ -99,7 +99,7 @@ const SHELF: Block[] = [
 const ONE_BROWSER = 20; // some 3500 looks
 
 /** What says nothing of the world. */
-const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause", "wantModel", "undrawn"];
+const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause", "wantFile", "unread"];
 /** What an edit can be refused for. */
 const REASONS = new RegExp(
   [

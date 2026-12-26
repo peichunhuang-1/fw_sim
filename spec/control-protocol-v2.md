@@ -33,17 +33,18 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
 | `pose` | `ns`, `link?` | | `position` of a robot's link (without `link`: its base) in the world. Isaac also takes a prim's `path`, and adds its rotation |
 | `inspect` | `ns` | | Isaac only: the masses and collision shapes PhysX has for a robot |
-| `open_view` | `name`, `width?`, `height?` | | `name`, `kind` (`view`, `camera`, `depth`), `url`, `port`, `transport` (`rtsp_h264`, `h264_http`, `mjpeg_http`), `width`, `height`, `codec?`, and for a view of world.yaml `camera`: `{free, position, look_at, fov}` now, in the frame of its `parent`, if it has one. `name` is that of a view in world.yaml, or `<instance>/<camera>` |
+| `open_view` | `name`, `width?`, `height?` | | `name`, `kind` (`view`, `camera`, `depth`), `url`, `port`, `transport` (`rtsp_h264`, `h264_http`, `mjpeg_http`), `width`, `height`, `codec?`, and for a view of world.yaml `camera`: `{free, position, look_at, up, fov, moved}` now, in the frame it is given in. `name` is that of a view in world.yaml, or `<instance>/<camera>` |
 | `close_view` | `name` | | |
-| `move_view` | `name`, `position`, `look_at`; or `name`, `reset: true` | | `name` and its camera now. Moves a view that is `free` in world.yaml, until the world stops or world.yaml changes that view; it is never written back |
-| `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused. A fixed view with a `parent`, an object or a part of one (`door/leaf`), goes and turns with that |
+| `move_view` | `name`, `position`, `look_at`; or `name`, `reset: true` | | `name` and its camera now, `moved`: whether it is where the mouse put it. Moves a view that is `free` in world.yaml, until the world stops or world.yaml changes that view |
+| `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused. A fixed view with a `parent`, an object or a part of one (`door/leaf`), goes and turns with that. Its numbers are in that one's frame, or in the world's; or in a `frame`, `{position, yaw or rotation}`, there |
 
 A view that nobody has been connected to for 20 s is closed.
 
 An object whose `spec` names a `parent`, another object or a part of one (`door/leaf`), has its `position`, `yaw` and
 `rotation` in that one's frame, and is held by it: where that moves, it is one piece with it, or hangs on it by its own
 `joint`. Every other object is in the world. The extension sends a `parent` only where that moves; what world.yaml has in
-the frame of something that stands still, or that is free itself, it sends in the world, as it does robots and views.
+the frame of something that stands still, or that is free itself, it sends in the world, as it does robots. A view's
+numbers it sends as they are, with their `frame`: the mouse moves the view in that, and they can go back to world.yaml.
 Refused are a `parent` that is not there, a ring, `parent` with `static: false`, and an edit that would take from a held
 object what holds it: an object goes after all that it holds, and comes before it. To be elsewhere on its parent, a held
 object is sent again (`upsert_object`).

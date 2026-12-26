@@ -10,10 +10,12 @@ import {
   Group,
   HemisphereLight,
   type InstancedMesh,
+  Matrix4,
   MeshLambertMaterial,
   type Object3D,
   PerspectiveCamera,
   Plane,
+  Quaternion,
   Raycaster,
   Scene,
   Vector2,
@@ -23,8 +25,9 @@ import {
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
+import { VIEW_ASPECT } from "../../shared/constants";
 import { making, moversOf } from "../../shared/handles";
-import type { Vec3 } from "../../shared/types";
+import type { Vec3, WorldView } from "../../shared/types";
 import { same, type ThingRef } from "../../shared/webview_protocol";
 import { type Eye, GAP, type GripsOver, type Handle } from "./grips";
 import { Hand, type HandDeps } from "./hand";
@@ -46,9 +49,14 @@ import {
   solidsOf,
   UNIT,
 } from "./solids";
-import { type CanvasTheme, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
+import { type CanvasTheme, deg2rad, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
 
 const UP = new Vector3(0, 0, 1);
+const MARKS = 1; // the layer of what is drawn to edit the world by, and is no part of it: a view does not see it
+/** From how a camera is turned here, looking along -z with y up, to how a view is, along x with z up. */
+const AS_VIEW = new Quaternion().setFromRotationMatrix(
+  new Matrix4().makeBasis(new Vector3(0, -1, 0), UP, new Vector3(-1, 0, 0)),
+);
 const ARROW = 90; // px, how long the arrows are
 const RING = 75; // px, the radius of the rings
 
@@ -58,11 +66,23 @@ interface Sign {
   of: Group;
 }
 
+/** What a view sees, and the canvas that shows it. */
+export interface Look {
+  of: ThingRef;
+  on: HTMLCanvasElement;
+}
+
 /** A name, and where it may stand: on the top of what it names. */
 interface Named {
   ref: ThingRef;
   label: Omit<Label, "over">;
   spots: Vector3[];
+}
+
+/** How many pixels of the screen an element takes. */
+function pixelsOf({ clientWidth, clientHeight }: HTMLElement): { width: number; height: number } {
+  const dpr = window.devicePixelRatio || 1;
+  return { width: Math.floor(clientWidth * dpr), height: Math.floor(clientHeight * dpr) };
 }
 
 export class Preview3d {
@@ -86,6 +106,7 @@ export class Preview3d {
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera();
+  private readonly viewer = new PerspectiveCamera(50, VIEW_ASPECT, 0.05, 1000);
   private readonly controls: OrbitControls;
   private readonly sight = new Raycaster();
   private readonly faces = new MeshLambertMaterial(FACES);
@@ -112,6 +133,7 @@ export class Preview3d {
   ) {
     const canvas = (this.canvas = gl.canvas as HTMLCanvasElement);
     this.renderer = new WebGLRenderer({ canvas, context: gl });
+    for (const { layers } of [this.camera, this.sight]) layers.enable(MARKS);
     this.camera.up.copy(UP);
     this.camera.position.set(-7.3, -8.8, 8.6);
     this.controls = new OrbitControls(this.camera, canvas);
@@ -156,15 +178,30 @@ export class Preview3d {
 
   // ---------------------------------------------------------------------------------------------------- drawing
 
-  /** Shows the world as it is now. */
-  show(): void {
+  /** Shows the world as it is now; `look`: and what a view sees of it. */
+  show(look?: Look): void {
+    this.build();
+    if (look) this.look(look);
+    this.controls.enabled = true;
+    this.render();
+  }
+
+  /** The plan is shown instead; `look`: what a view sees is all the same. */
+  hide(look?: Look): void {
+    this.controls.enabled = false;
+    if (!look) return;
+    this.build();
+    this.look(look);
+  }
+
+  private build(): void {
     const { st } = this;
     const { world } = st;
     const theme = (this.theme = readCanvasTheme());
     this.scene.background = new Color(theme.bg3d);
     this.selectedEdges.color.set(theme.selection);
     this.clear();
-    this.models.keep(world?.snapshot.drawn ?? {});
+    this.models.keep(world?.snapshot.files.model ?? {});
     const solids = world ? solidsOf(st, world, this.models) : [];
     this.meshes = meshesOf(solids, asDrawn, this.faces);
     this.boxes = meshesOf(
@@ -183,18 +220,14 @@ export class Preview3d {
     grid.material.depthWrite = false;
     const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
     axes.position.z = 0.01;
-    this.drawn.add(grid, axes, ...this.meshes, ...this.signs.map(({ of }) => of));
     const selected = solids.filter((s) => s.selected);
     const shapes = solids.filter((s) => !s.selected && !s.model);
-    if (selected.length) this.drawn.add(outlines(selected, this.selectedEdges));
-    if (shapes.length) this.drawn.add(outlines(shapes, this.edges));
-    this.controls.enabled = true;
-    this.render();
-  }
-
-  /** The plan is shown instead. */
-  hide(): void {
-    this.controls.enabled = false;
+    const lines = [
+      ...(selected.length ? [outlines(selected, this.selectedEdges)] : []),
+      ...(shapes.length ? [outlines(shapes, this.edges)] : []),
+    ];
+    for (const { layers } of [axes, ...lines]) layers.set(MARKS);
+    this.drawn.add(grid, axes, ...this.meshes, ...this.signs.map(({ of }) => of), ...lines);
   }
 
   /** Looks at it from where it did at first. */
@@ -246,14 +279,44 @@ export class Preview3d {
     return Math.max(size, least / this.eye.scaleAt(of.position.toArray()));
   }
 
+  /** What a view sees, on that canvas: WebGL has but the one here, so it is drawn in a corner of that and copied, before
+   * anything else is drawn there. */
+  private look({ of, on }: Look): void {
+    const { renderer, viewer, canvas, st } = this;
+    if (!st.world) return;
+    const { p, q } = st.world.pose(of);
+    const { fov } = st.world.entry(of) as WorldView;
+    viewer.fov = 2 * rad2deg(Math.atan(Math.tan(deg2rad(fov) / 2) / VIEW_ASPECT)); // three's is from top to bottom
+    viewer.updateProjectionMatrix();
+    viewer.position.set(...p);
+    viewer.quaternion.set(...q).multiply(AS_VIEW);
+    for (const sign of this.signs) sign.of.scale.setScalar(SIGNS[sign.ref.kind]?.size ?? 1); // as in the world
+    const { width, height } = Object.assign(on, pixelsOf(on));
+    if (canvas.width < width || canvas.height < height) this.fit(on);
+    const ratio = renderer.getPixelRatio(); // it counts in the page's
+    const corner = [0, 0, width / ratio, height / ratio] as const;
+    renderer.setScissorTest(true);
+    renderer.setScissor(...corner);
+    renderer.setViewport(...corner);
+    renderer.render(this.scene, viewer);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, canvas.width / ratio, canvas.height / ratio);
+    on.getContext("2d")?.drawImage(canvas, 0, canvas.height - height, width, height, 0, 0, width, height);
+  }
+
+  /** What is drawn is as large as that is on the page. */
+  private fit(el: HTMLElement): void {
+    const { width, height } = pixelsOf(el);
+    if (this.canvas.width === width && this.canvas.height === height) return;
+    this.renderer.setPixelRatio(window.devicePixelRatio || 1);
+    this.renderer.setSize(el.clientWidth, el.clientHeight, false);
+  }
+
   private render(): void {
     if (!this.controls.enabled) return;
     const { renderer, camera, controls, canvas } = this;
-    const [w, h, dpr] = [canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio || 1];
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      renderer.setPixelRatio(dpr);
-      renderer.setSize(w, h, false);
-    }
+    this.fit(canvas);
+    const [w, h] = [canvas.clientWidth, canvas.clientHeight];
     camera.aspect = w / h;
     camera.fov = 2 * rad2deg(Math.atan(h / (1.9 * Math.min(w, h))));
     // as far off as the scene allows: the depth buffer tells the more finely what lies on what

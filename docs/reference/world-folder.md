@@ -43,7 +43,7 @@ views:                      # 觀眾視角：不是模擬的一部分，存檔�
 觀眾自己的相機，不是機器人的感測器：不發 ROS topic，fw 也看不到。
 
 - 固定的：`{ position: [x, y, z], look_at: [x, y, z] }`，座標是世界的。加 `parent: desk` 就從那張桌子算；父物件會動的話（推車、門板），視角跟著走、跟著轉。
-- 自由的：固定的再加 `free: true`，可以在 panel 上用滑鼠移動。移動後的位置不會寫回 `world.yaml`。
+- 自由的：固定的再加 `free: true`，可以在 panel 上用滑鼠移動。按了 panel 上的 **Save view**，移動後的位置才會寫回 `world.yaml`。
 - 跟著機器人的：`{ follow: r1, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }`。
   - `offset` 與 `look_at` 在被跟隨的座標裡，預設是機器人的根 link，`link: cam_link` 可以換成別的 link。
   - `mode: yaw` 只跟位置和航向，畫面保持水平；`full` 整個跟著 link 轉；`world` 只跟位置。
