@@ -1,9 +1,8 @@
 // The toolbar and the keys.
 
-import { count } from "../../shared/format";
 import type { EditorOptions, EditorToHostMessage } from "../../shared/webview_protocol";
 import { byId } from "../dom";
-import { canDelete, type EditorState } from "./state";
+import { canDelete, countsOf, type EditorState } from "./state";
 
 export interface ControlDeps {
   post: (m: EditorToHostMessage) => void;
@@ -103,9 +102,7 @@ export class Controls {
         : snap.options.viewOnly
           ? "Locked: drag to pan · Click to select · Scroll to zoom"
           : "Drag to move · Shift-drag to select · Right-drag to pan · Scroll to zoom";
-    const { objects, robots } = snap.scene;
-    byId("hudCounts").textContent =
-      `${count(Object.keys(objects).length, "object")} · ${count(Object.keys(robots).length, "robot")}`;
+    byId("hudCounts").textContent = countsOf(snap.scene);
     const { running, paused, backend } = snap.runtime;
     const phase = running ? (paused ? "paused" : "running") : "stopped";
     byId("rtPill").className = `rt-status ${phase}`;

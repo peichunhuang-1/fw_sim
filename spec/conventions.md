@@ -64,8 +64,8 @@ views:
   desk_cam: { position: [0, -1.2, 1.4], look_at: [0, 0, 0.7], parent: desk }
 ```
 
-- An object, a robot, a fixed view and a `layout` entry may have one: the name of an object or of a layout entry, or a
-  part of one (`door/leaf`), however deep. Not a robot (a view follows one: `follow`), not a view.
+- An object, a robot, a view and a `layout` entry may have one: the name of an object or of a layout entry, or a part of
+  one (`door/leaf`), however deep. Not a robot (a view follows one: `follow`), not a view.
 - It is a frame and nothing else. A child may be beside its parent, below it or in the air; no scale is passed on.
 - `position: [x, y]` stands the child on what the parent has right at that spot (its asset's `surface_height`, else the
   highest point there), or, beside the parent, on the level the parent stands on. In a frame that leans, the child goes
@@ -85,6 +85,28 @@ What becomes of a child while the world runs:
 | a view | looks from there | goes and turns with it |
 
 `locked: true` on any of them: the World Editor leaves it where it is, its children not. No simulator is told of it.
+
+## `views`: cameras to watch with
+
+```yaml
+views:
+  overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5] }
+  plan: { position: [0, 0, 8], look_at: [0, 0, 0], up: [0, 1, 0] } # y is up in the picture
+  chase: { follow: r1, offset: [-3, 0, 1.5], look_at: [1, 0, 0.3] } # behind the robot, looking past it
+```
+
+| Key | | Default |
+|---|---|---|
+| `position`, or `offset` for one that follows a robot | where it is, in the world, its `parent`'s frame or the robot's | `offset`: `[-3, 0, 1.5]` |
+| `look_at` | what is in the middle of its picture, in the same frame | `[0, 0, 0]` |
+| `up` | the direction that is up in its picture, in the same frame | z; x where it looks straight up or down |
+| `fov` | how wide its picture is, in degrees | 70 |
+| `free: true` | the mouse moves it in its panel; not one that follows | |
+| `follow`, `link` | the robot it goes with, and which link of it | its base |
+| `mode` | how it turns with that: `full`, `yaw` (its heading only, so that the picture stays level) or `world` (not at all) | `yaw` |
+| `smooth` | how far behind the robot it comes, in s of the simulation | 0 |
+
+They are no part of the simulation: they change as it runs, and no robot sees them.
 
 ## `openings`: doors, windows and holes in a box
 

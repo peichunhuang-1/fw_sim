@@ -7,6 +7,7 @@ import { Circle } from "konva/lib/shapes/Circle.js";
 import { Line } from "konva/lib/shapes/Line.js";
 import { Rect } from "konva/lib/shapes/Rect.js";
 import { type Grip, type Grips, reach, type Sight } from "../../shared/handles";
+import { headingOf as turnedBy, type Pose, turnOf } from "../../shared/pose";
 import type { Vec3 } from "../../shared/types";
 import type { Point } from "./labels";
 import type { CanvasTheme } from "./state";
@@ -49,6 +50,7 @@ export class GripsOnPlan {
 
   /** Shows those of what is selected now, with so many pixels to the metre. */
   show({ grips, lines }: Grips, ppm: number, theme: CanvasTheme): void {
+    this.group.setAttrs({ x: 0, y: 0, rotation: 0 });
     this.group.destroyChildren();
     this.byNode.clear();
     for (const points of lines) {
@@ -70,6 +72,12 @@ export class GripsOnPlan {
     }
   }
 
+  /** What they are on is carried elsewhere, and they with it, until they are shown anew. `by`: where the world's origin
+   * would get so. */
+  carry({ p: [x, y], q }: Pose): void {
+    this.group.setAttrs({ x, y: -y, rotation: -turnedBy(turnOf(q, 9)) });
+  }
+
   /** Whether there is room for one more to take hold of there. */
   isFree([x, y]: Point, ppm: number): boolean {
     return ![...this.byNode.values()].some(({ at }) => Math.hypot(at[0] - x, at[1] - y) * ppm < APART);
@@ -80,8 +88,8 @@ export class GripsOnPlan {
     return node ? this.byNode.get(node) : undefined;
   }
 
-  /** Where the one with this id is, if it is there. */
-  find(id: string): Grip | undefined {
+  /** The one with this id, if it is there. */
+  find(id: string | undefined): Grip | undefined {
     return [...this.byNode.values()].find((grip) => grip.id === id);
   }
 }

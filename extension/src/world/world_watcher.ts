@@ -6,7 +6,6 @@ import { WORLD_FILE } from "../shared/constants";
 import { errorMessage } from "../shared/format";
 import { type World } from "../shared/types";
 import { type CommandRunner, notifyAutoPaused } from "../ui/dialogs";
-import { type ViewsView } from "../views/views_view";
 import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "./auto_pause";
 import { loadWorld } from "./io";
@@ -18,19 +17,17 @@ export interface WorldWatcherDeps {
   ctx: vscode.ExtensionContext;
   ctl: WorldController;
   robots: Robots;
-  viewsView: ViewsView;
-  onWorldChanged?: () => void;
+  onWorldChanged: () => void;
   out: vscode.OutputChannel;
   run: CommandRunner;
 }
 
 export function setupWorldWatcher(deps: WorldWatcherDeps): void {
-  const { ctx, ctl, robots, viewsView, onWorldChanged, out, run } = deps;
+  const { ctx, ctl, robots, onWorldChanged, out, run } = deps;
 
   /** Applies world.yaml edits: views apply immediately; scene changes auto-pause with warning and apply right away. */
   const applyWorld = async (): Promise<void> => {
-    viewsView.reload();
-    onWorldChanged?.();
+    onWorldChanged();
     if (!ctl.running || !ctl.state.worldFile) return;
     let w: World;
     let views: World["views"];

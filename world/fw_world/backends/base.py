@@ -51,13 +51,9 @@ def quat_xyzw_to_wxyz(q: Any) -> list[float]:
 
 
 def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
-    """(eye, target, up) of a view (world_schema.view_spec), whose own `up` counts; None: what it goes along with is not
-    there."""
+    """(eye, target, up) of a view (world_schema.view_spec); None: what it goes along with is not there."""
     frame = backend.frame_of(spec)
-    if frame is None:
-        return None
-    eye, target, up, forward = view_pose(spec, frame)
-    return safe_look(eye, target, spec.get("up", up), forward)
+    return None if frame is None else safe_look(*view_pose(spec, frame))
 
 
 # How many rays of a scan and triangles of moving bodies together warp still casts on the CPU, in 0.1 to 0.6 ms. A GPU

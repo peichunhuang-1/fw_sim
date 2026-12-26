@@ -115,17 +115,121 @@
     },
     "views": {
       "type": "object",
+      "description": "spectator cameras: no part of the simulation, they change at once, running or not",
       "additionalProperties": {
-        "type": "object",
-        "description": "a fixed one: { position, look_at, fov?, free?, parent?, locked? }; one that follows a robot: { follow, link?, mode?, offset?, look_at?, smooth?, fov? }",
-        "properties": {
-          "parent": {
-            "$ref": "#/$defs/parent"
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "where it is put, in the frame of its parent",
+            "required": [
+              "position"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "look_at": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 170,
+                "default": 70,
+                "description": "degrees, horizontally"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3",
+                "description": "what is up in its picture, in the same frame, not [0, 0, 0]; left out: z, or x where it looks straight up or down"
+              },
+              "free": {
+                "type": "boolean",
+                "default": false,
+                "description": "its panel moves it with the mouse; world.yaml keeps where it starts"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
+              }
+            }
           },
-          "locked": {
-            "$ref": "#/$defs/locked"
+          {
+            "type": "object",
+            "description": "follows a robot",
+            "required": [
+              "follow"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "follow": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+$",
+                "description": "the robot's name in the world"
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  -3,
+                  0,
+                  1.5
+                ],
+                "description": "where it is, in the robot's frame"
+              },
+              "look_at": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  0,
+                  0,
+                  0
+                ],
+                "description": "in the robot's frame"
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 170,
+                "default": 70,
+                "description": "degrees, horizontally"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3",
+                "description": "what is up in its picture, in the same frame, not [0, 0, 0]; left out: z, or x where it looks straight up or down"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "yaw",
+                  "world"
+                ],
+                "default": "yaw",
+                "description": "full: it turns as the robot does; yaw: with its heading, level; world: not at all"
+              },
+              "smooth": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0,
+                "description": "seconds it comes after the robot by"
+              },
+              "link": {
+                "type": "string",
+                "minLength": 1,
+                "description": "a link of the robot's to follow; else its base"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
+              }
+            }
           }
-        }
+        ]
       }
     },
     "layout": {

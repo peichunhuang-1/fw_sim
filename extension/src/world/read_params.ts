@@ -14,7 +14,7 @@ export interface Reading {
   object?: (o: unknown, where: string) => WorldObject;
 }
 
-const UNITS: Record<string, string> = { m: "metres", "°": "degrees" };
+const UNITS: Record<string, string> = { m: "metres", "°": "degrees", s: "seconds" };
 
 const fits = (v: unknown, { min, above, max, whole }: Limits): v is number =>
   isFiniteNumber(v) &&
@@ -54,8 +54,12 @@ function wanted(row: Row, of: Entry): string {
       return `one of ${row.of.join(", ")}`;
     case "color":
       return words("[r, g, b]", row.alpha && "or [r, g, b, a]", "in [0, 1]", row.none && "or false for none");
+    case "text":
+      return "text";
     case "asset":
       return `"<library>/<asset_id>"`;
+    case "robot":
+      return "the name of a robot in the world";
     case "object":
       return "an object ({ box, cylinder, sphere, plane, asset, file, or group })";
     case "table": {
@@ -85,8 +89,9 @@ function valueOf(row: Row, v: unknown, where: string, of: Entry, how: Reading): 
       if (fits(v, row)) return v;
       break;
     case "numbers":
-      if (Array.isArray(v) && v.length === row.each.length && v.every((x) => fits(x, row))) return v;
-      break;
+      if (!Array.isArray(v) || v.length !== row.each.length || !v.every((x) => fits(x, row))) break;
+      if (row.way && !v.some(Boolean)) throw new WorldError(`${where} must not be [${v.join(", ")}]`);
+      return v;
     case "flag":
       if (typeof v === "boolean") return v;
       break;
@@ -99,8 +104,14 @@ function valueOf(row: Row, v: unknown, where: string, of: Entry, how: Reading): 
       if (long && v.every((x) => fits(x, { min: 0, max: 1 }))) return v;
       break;
     }
+    case "text":
+      if (typeof v === "string" && v) return v;
+      break;
     case "asset":
       if (typeof v === "string" && ASSET_REF.test(v)) return v;
+      break;
+    case "robot":
+      if (typeof v === "string" && NAME.test(v)) return v;
       break;
     case "object":
       // where it is repeated is said elsewhere: of its own position only the height counts, worked out if it is left out

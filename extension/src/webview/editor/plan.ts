@@ -4,7 +4,6 @@
 
 import Konva from "konva/lib/Core.js";
 import type { Shape } from "konva/lib/Shape.js";
-import { Circle } from "konva/lib/shapes/Circle.js";
 import { Line } from "konva/lib/shapes/Line.js";
 import { Rect } from "konva/lib/shapes/Rect.js";
 import { Transformer } from "konva/lib/shapes/Transformer.js";
@@ -15,6 +14,7 @@ import {
   about,
   add,
   headingOf,
+  HERE,
   type Pose,
   relative,
   rotate,
@@ -37,6 +37,7 @@ import type { Label, Point } from "./labels";
 import { labelOf, type Names } from "./names";
 import { Previews } from "./previews";
 import type { Shown } from "./shown";
+import { SIGNS } from "./signs";
 import {
   type CanvasTheme,
   clamp,
@@ -60,7 +61,7 @@ interface Item {
   ref: ThingRef;
   /** Where it is now: ahead of world.yaml while it is dragged. */
   pose: Pose;
-  // from where it is, along its heading (m):
+  // from where it is, along its heading (m; of a sign: as that is drawn):
   outline: Point[];
   xs: Span;
   ys: Span;
@@ -68,7 +69,7 @@ interface Item {
   hinges: Point[];
   /** All that is drawn of it, given like the above. */
   nodes: Shape[];
-  /** Of these its parts, by name; a robot's sign has its own. */
+  /** Of these its parts, by name; a sign has that of what it stands for. */
   parts: Map<Shape, string>;
   /** And its openings: to the mouse they are the thing itself. */
   gaps: Shape[];
@@ -104,8 +105,6 @@ export interface PlanDeps {
 
 const STILL = 3; // px: a press that goes no further is a click
 const NEAR = 12; // px, of the band along an outline where the pointer is on it: thin and small things can be hit
-const ROBOT = 0.3; // m, the radius of a robot's sign
-const ROBOT_PX = 10; // and at least
 const TURN = 24; // px, from the frame of what is selected to the handle that turns it
 const SIDES = [90, 0, 270, 180]; // where that handle is, the first the best: along its x, where its heading goes
 
@@ -217,14 +216,15 @@ export class Plan {
       if (part) item.parts.set(node, part);
     };
     const listening = !world.isLocked(ref);
-    if (ref.kind === "robot") {
-      const around = Array.from({ length: 24 }, (_, i) => deg2rad(i * 15));
-      item.outline = around.map((a): Point => [ROBOT * Math.cos(a), ROBOT * Math.sin(a)]);
-      item.xs = item.ys = [-ROBOT, ROBOT];
-      // a sign, not a shape: above all shapes
-      draw(new Circle({ radius: ROBOT, fill: "#f09436", hitStrokeWidth: 0, listening }), Infinity, ref.name);
-      const arrow = [0.8, 0, -0.45, 0.48, -0.2, 0, -0.45, -0.48].map((v) => v * ROBOT);
-      draw(new Line({ points: arrow, closed: true, fill: "#1a120a", listening: false }), Infinity);
+    const sign = SIGNS[ref.kind];
+    if (sign) {
+      item.outline = sign.outline;
+      item.xs = spanOf(sign.outline.map(([x]) => x));
+      item.ys = spanOf(sign.outline.map(([, y]) => y));
+      const of = (points: Point[], fill: string) => ({ points: flat(points), closed: true, fill });
+      // above all shapes
+      draw(new Line({ ...of(sign.outline, sign.fill), hitStrokeWidth: 0, listening }), Infinity, ref.name);
+      draw(new Line({ ...of(sign.mark, sign.ink), listening: false }), Infinity);
     }
     const gaps = gapsOf(assembly).map(seen);
     for (const { part, own, shape, heights } of solids) {
@@ -267,15 +267,16 @@ export class Plan {
   private place(item: Item, pose: Pose): void {
     item.pose = pose;
     const [x, y] = pose.p;
-    const scale = this.signScale(item);
+    const scale = this.scaleOf(item);
     const at = { x, y: -y, rotation: -heading(pose), scaleX: scale, scaleY: scale };
     for (const node of [...item.nodes, ...item.marks]) node.setAttrs(at);
     this.writeSoon();
   }
 
-  /** From far off a robot's sign is larger than the robot. */
-  private signScale({ ref }: Item): number {
-    return ref.kind === "robot" ? Math.max(1, ROBOT_PX / (ROBOT * this.st.view.ppm)) : 1;
+  /** What is 1 in its drawing, in metres: from far off a sign is larger than what it stands for. */
+  private scaleOf({ ref }: Item): number {
+    const sign = SIGNS[ref.kind];
+    return sign ? Math.max(sign.size, sign.least / this.st.view.ppm) : 1;
   }
 
   /** Marks what is selected. */
@@ -302,7 +303,7 @@ export class Plan {
           continue;
         }
         const marked = chosen && part !== undefined && (st.part ? isPartSelected(st, part) : part === name);
-        if (part === undefined && item.ref.kind === "robot") continue; // the arrow
+        if (part === undefined && SIGNS[item.ref.kind]) continue; // what is drawn on a sign
         node.setAttrs({
           stroke: marked ? theme.selection : part ? (bad ?? theme.stroke) : chosen ? theme.selection : theme.frontBar,
           strokeWidth: marked ? 2.5 : part ? (bad ? 2 : 1.2) : 2,
@@ -357,7 +358,8 @@ export class Plan {
     const only = item && selected.length === 1 ? world?.grips(item.ref, part, GAP / ppm) : undefined;
     this.grips.show(only ?? { grips: [], lines: [] }, ppm, this.theme);
     const free = (angle: number): boolean => {
-      const { pose, xs, ys } = item;
+      const { pose } = item;
+      const [xs, ys] = [item.xs, item.ys].map((ends) => ends.map((v) => v * this.scaleOf(item)));
       const [along, up] = [Math.sin(deg2rad(angle)), Math.cos(deg2rad(angle))]; // Konva's: 0 is up, 90 to the right
       const middle = (xs[0] + xs[1]) / 2 + along * ((xs[1] - xs[0]) / 2 + TURN / ppm);
       const out: Vec3 = [middle, (ys[0] + ys[1]) / 2 + up * ((ys[1] - ys[0]) / 2 + TURN / ppm), 0];
@@ -379,7 +381,7 @@ export class Plan {
     }
     const [width, height] = [container.clientWidth, container.clientHeight];
     stage.setAttrs({ width, height, scaleX: ppm, scaleY: ppm, x: width / 2 - cx * ppm, y: height / 2 + cy * ppm });
-    for (const item of this.items) if (item.ref.kind === "robot") this.place(item, item.pose);
+    for (const item of this.items) if (SIGNS[item.ref.kind]) this.place(item, item.pose);
     if (ppm !== this.grippedAt) this.lookAtGrips();
     stage.batchDraw();
     this.writeSoon();
@@ -461,7 +463,7 @@ export class Plan {
   /** Its outline where it is now, in the world. */
   private outlineOf(item: Item): Point[] {
     const turn = deg2rad(heading(item.pose));
-    const [c, s] = [Math.cos(turn), Math.sin(turn)].map((v) => v * this.signScale(item));
+    const [c, s] = [Math.cos(turn), Math.sin(turn)].map((v) => v * this.scaleOf(item));
     const [px, py] = item.pose.p;
     const points: Point[] = item.outline.length ? item.outline : [[0, 0]];
     return points.map(([x, y]) => [px + c * x - s * y, py + s * x + c * y]);
@@ -525,7 +527,8 @@ export class Plan {
     const click = chosen ? choose([item.ref], others.length || part === st.part ? undefined : part) : undefined;
     if (viewOnly) return { ...this.pan(at), click: click ?? choose([item.ref]) };
     if (!chosen) choose([item.ref])();
-    return { ...this.drag(world, item, at), click };
+    const own = st.selected.length === 1 && this.grips.find(SIGNS[item.ref.kind]?.grip);
+    return { ...(own ? this.pull(world, own, at) : this.drag(world, item, at)), click };
   }
 
   private move(ev: MouseEvent): void {
@@ -663,17 +666,17 @@ export class Plan {
     const inWorld = runtime.paused && solid.length > 0; // a world that runs has its own say on where things are
     const now = (): EditorToHostMessage => ({ type: "previewMove", places: solid.map(placement) });
     let alone = false;
-    const put = (to: (pose: Pose) => Pose): void =>
+    const put = (to: (pose: Pose) => Pose): void => {
       start.forEach((pose, item) => this.place(item, alone && !taken.includes(item) ? pose : to(pose)));
+      this.grips.carry(to(HERE));
+    };
     const back = (): void => {
       put((pose) => pose);
-      this.grips.group.visible(true);
       if (inWorld) this.previews.showNow(now());
     };
     return {
       cursor,
       follow: (at, ev) => {
-        this.grips.group.visible(false); // until it is somewhere
         alone = ev.ctrlKey || ev.metaKey || !options.childrenFollow;
         put(way(at, ev));
         if (inWorld) this.previews.show(now());
@@ -685,7 +688,6 @@ export class Plan {
         }
         const places = taken.filter((item) => alone || first.some((ref) => same(ref, item.ref))).map(placement);
         this.previews.stop();
-        this.grips.group.visible(true);
         this.deps.post({ type: "move", places, alone });
         return true;
       },

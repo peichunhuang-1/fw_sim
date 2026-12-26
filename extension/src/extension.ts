@@ -53,23 +53,23 @@ export function activate(ctx: vscode.ExtensionContext) {
   const sidebar = new SidebarView(ctl, views);
   const sidebarTree = vscode.window.createTreeView(SIDEBAR, {
     treeDataProvider: sidebar,
-    dragAndDropController: new FrameDrag(SIDEBAR, (things, parent) =>
-      run("change what it goes with", () => editor.setParent(things, parent))(),
+    dragAndDropController: new FrameDrag(SIDEBAR, (things, to) =>
+      run("change what it goes with", () => editor.setParent(things, to))(),
     ),
     showCollapseAll: true,
   });
   const problems = new WorldProblems();
-  const refreshWorldUi = () => {
+  const refreshLists = () => {
     problems.update(ctl.state.worldFile, ctl.state.backend);
     views.objects.reload();
     views.assets.reload();
+    views.views.reload();
+  };
+  const refreshWorldUi = () => {
+    refreshLists();
     editor.reload();
   };
-  editor.setChangeHook(() => {
-    problems.update(ctl.state.worldFile, ctl.state.backend);
-    views.objects.reload();
-    views.assets.reload();
-  });
+  editor.setChangeHook(refreshLists);
   ctx.subscriptions.push(
     sidebarTree,
     sidebar,
@@ -129,7 +129,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     ctx,
     ctl,
     robots,
-    viewsView: views.views,
     onWorldChanged: refreshWorldUi,
     out,
     run,
@@ -137,7 +136,7 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
-  registerViewCommands(ctx, ctl, views.views, viewers, out, run);
+  registerViewCommands(ctx, ctl, views.views, viewers, editor, out, run);
   registerAssetCommands(ctx, ctl, refreshWorldUi, editor, out, run);
   registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
   registerRepoCommands(ctx, ctl, robots, views.repos, run);

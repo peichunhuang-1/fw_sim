@@ -6,7 +6,8 @@ import { assemble, type Assembly, type AssemblyPart, objectAt, sizeOf } from "..
 import { DEFAULT_OBJECT_BBOX } from "../../shared/constants";
 import { type Grips, gripsOf } from "../../shared/handles";
 import { HERE, type Pose, poseOf } from "../../shared/pose";
-import type { AssetInfo, LayoutEntry, Vec3, WorldObject } from "../../shared/types";
+import type { AssetInfo, Vec3, WorldObject } from "../../shared/types";
+import { type Holder, holderOf } from "../../shared/views";
 import {
   type EditorSnapshot,
   isSolid,
@@ -54,10 +55,10 @@ export class Shown {
     if (isSolid(ref) && !tree.frames().assembly(ref.name).parts.length) throw new Error("nothing would be left of it");
   }
 
-  /** All that is drawn. */
+  /** All that is drawn: a view of a robot that is not there is nowhere. */
   things(): ThingRef[] {
-    const all = this.tree.all();
-    return (["layout", "object", "robot"] as const).flatMap((kind) => all.filter((ref) => ref.kind === kind));
+    const all = this.tree.all().filter((ref) => ref.kind !== "view" || this.frameOf(ref));
+    return (["layout", "object", "robot", "view"] as const).flatMap((kind) => all.filter((ref) => ref.kind === kind));
   }
 
   /** What world.yaml says of a thing. */
@@ -74,9 +75,9 @@ export class Shown {
     return !!entry && "locked" in entry && !!entry.locked;
   }
 
-  parentOf(ref: ThingRef): string | undefined {
-    const entry = this.entry(ref);
-    return entry && "parent" in entry ? entry.parent : undefined;
+  /** What it goes with. */
+  holderOf(ref: ThingRef): Holder | undefined {
+    return holderOf(this.entry(ref));
   }
 
   /** Where a thing is in the world, its joint at 0. What does not work out is where it is written: the problems of the
@@ -127,11 +128,10 @@ export class Shown {
     return this.snapshot.models[o.asset ?? ""];
   }
 
-  /** The frame a parent's name stands for ("desk", "door/leaf"), in the world; without one the world's own. */
-  frame(path: string | undefined): Pose {
-    if (!path) return HERE;
+  /** The frame it is given in, in the world; undefined: a view follows a robot that is not there. */
+  private frameOf(ref: ThingRef): Pose | undefined {
     try {
-      return this.frames.of(path, path);
+      return this.tree.frameOf(ref, this.frames);
     } catch {
       return HERE;
     }
@@ -149,9 +149,9 @@ export class Shown {
   /** What there is to take hold of a thing by, or of a part of it; `gap`: how far apart (m) two of these must be. */
   grips(ref: ThingRef, part: string | undefined, gap: number): Grips {
     const entry = this.entry(ref);
-    if (!entry || !isSolid(ref)) return { grips: [], lines: [] };
-    const frame = this.frame(this.parentOf(ref));
-    const held = { ref, entry: entry as WorldObject | LayoutEntry, frame, pose: this.pose(ref), gap };
+    const frame = this.frameOf(ref);
+    if (!entry || !frame || ref.kind === "robot") return { grips: [], lines: [] };
+    const held = { ref, entry: entry, frame, pose: this.pose(ref), gap };
     return gripsOf({ ...held, assembly: this.assembly(ref), sizeOf: (o) => this.sizeOf(o) }, part);
   }
 

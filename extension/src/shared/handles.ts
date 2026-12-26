@@ -20,11 +20,13 @@ import type {
   Vec3,
   WorldJoint,
   WorldObject,
+  WorldView,
 } from "./types";
+import { pictureOf, pointsOf, withPoints } from "./views";
 import { nearestOn, pointOn, type Stretch, stretchesOf, wayAt } from "./ways";
 import type { Staying, ThingRef } from "./webview_protocol";
 
-type Entry = WorldObject | LayoutEntry;
+type Entry = WorldObject | LayoutEntry | WorldView;
 
 export interface Grip {
   /** The same one has the same id once it was pulled. */
@@ -50,7 +52,7 @@ export interface Grip {
 export interface Grips {
   /** Those that matter the most first: where two are on one another the first one is shown. */
   grips: Grip[];
-  /** What they go along, to be seen: paths, and how far joints go. */
+  /** What they go along, to be seen: paths, how far joints go, what a view sees. */
   lines: Vec3[][];
 }
 
@@ -849,8 +851,8 @@ function roomGrips({ entry, pose }: Held, s: RoomSpec): Grips {
     return Math.max(SMALLEST, Math.ceil(Math.max(...ends) * 1000 - 1e-6) / 1000);
   };
   const set = (next: RoomSpec, by: Vec3 = [0, 0, 0]): Entry => {
-    const { position = [0, 0, 0], autoZ } = entry as WorldObject;
-    const own = rotate(quatOf(entry), rotate(about(Z, s.yaw), by)); // of its parent's frame
+    const { position = [0, 0, 0], autoZ, ...turn } = entry as WorldObject;
+    const own = rotate(quatOf(turn), rotate(about(Z, s.yaw), by)); // of its parent's frame
     const there = each(position, (v, i) => (i === 2 && autoZ ? v : moved(v, own[i])));
     return { ...(entry as { room: RoomSpec }), room: next, ...(by.some(Boolean) ? { position: there } : {}) };
   };
@@ -901,9 +903,31 @@ function roomGrips({ entry, pose }: Held, s: RoomSpec): Grips {
   return { grips: [...cut, ...walls], lines: [] };
 }
 
+// ------------------------------------------------------------------------------------------------------- a view
+
+/** Where it is and what it looks at, each by itself, and in the middle both: that one first, for where the two are on one
+ * another, as from above those of a view straight down, it stays one. */
+function viewGrips({ frame, pose }: Held, v: WorldView): Grips {
+  const [eye, target] = pointsOf(v);
+  const way = minus(target, eye);
+  const both = point({ id: "both", label: "All of the view" }, frame, eye, AXES, (p) => withPoints(v, p, add(p, way)));
+  const half = rotate(frame.q, longer(way, 0.5));
+  const [from, to] = [eye, target].map((p) => inWorld(frame, p));
+  const corners = pictureOf(v).map((p) => inWorld(pose, p));
+  return {
+    grips: [
+      { ...both, at: add(both.at, half), pull: (p, step) => both.pull(minus(p, half), step) },
+      point({ id: "eye", label: "Where it is" }, frame, eye, AXES, (p) => withPoints(v, p, target)),
+      point({ id: "look_at", label: "What it looks at" }, frame, target, AXES, (p) => withPoints(v, eye, p)),
+    ],
+    lines: [[from, to], ...corners.map((corner) => [from, corner]), [...corners, corners[0]]],
+  };
+}
+
 /** What of a thing can be taken, or, with `part`, of that part of an object. */
 export function gripsOf(held: Held, part?: string): Grips {
   const { ref, entry } = held;
+  if (ref.kind === "view") return viewGrips(held, entry as WorldView);
   if (ref.kind === "object") return objectGrips(held as Held & { entry: WorldObject }, part ?? ref.name);
   if ("along" in entry) return alongGrips(held, entry.along);
   if ("road" in entry) return roadGrips(held, entry.road);

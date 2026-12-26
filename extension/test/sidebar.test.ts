@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import type * as vscode from "vscode";
+import type { Holder } from "../src/shared/views";
 import type { ThingRef } from "../src/shared/webview_protocol";
 import { FrameDrag } from "../src/views/frame_drag";
 import { type ObjectItem, ObjectsView } from "../src/views/objects_view";
@@ -34,6 +35,8 @@ robots:
 views:
   overview: { position: [-4, -4, 3], look_at: [0, 0, 0] }
   desk_cam: { position: [0, -1.2, 1.4], look_at: [0, 0, 0.7], parent: desk }
+  chase: { follow: r2, offset: [-3, 0, 1.5], locked: true }
+  ahead: { follow: r1, offset: [1, 0, 0.5], look_at: [2, 0, 0.5] } # r1 goes with nothing here: neither is in the list
 `;
 
 function objects(yaml: string): ObjectItem[] {
@@ -50,7 +53,7 @@ function objects(yaml: string): ObjectItem[] {
 }
 const all = (items: ObjectItem[]): ObjectItem[] => items.flatMap((i) => [i, ...all(i.children)]);
 
-test("the Objects tree: each thing is in the one whose frame it is in, wherever world.yaml has it", () => {
+test("the Objects tree: each thing is below the one that it goes with, wherever world.yaml has it", () => {
   const lines = (items: ObjectItem[], depth = 0): string[] =>
     items.flatMap((i) => [
       `${"  ".repeat(depth)}${String(i.label)} (${(i.iconPath as unknown as ThemeIcon).id}): ${String(i.description)}`,
@@ -61,7 +64,8 @@ test("the Objects tree: each thing is in the one whose frame it is in, wherever 
     "desk (symbol-struct): box 1.5×0.8×0.7 · (0, 0, 0.35) · 90°",
     "  screen (symbol-struct): box 0.6×0.1×0.4 · (0, 0.2)",
     "  r2 (robot): robot rover · (0, 0, 0.35)",
-    "  desk_cam (device-camera-video): view fixed at (0, -1.2, 1.4)",
+    "    chase (device-camera-video): locked · view · (-3, 0, 1.5)",
+    "  desk_cam (device-camera-video): view · (0, -1.2, 1.4)",
     "door (layers): group (2) · (2, 0, 0)",
     "  frame (symbol-struct): part · box 1.2×0.1×0.1 · (0, 0, 2.05)",
     "  leaf (symbol-struct): part · box 1×0.05×2 · (0, 0, 1)",
@@ -89,6 +93,23 @@ test("what has something in its frame is open, what has only parts is not", () =
   const idOfDoor = (items: ObjectItem[]) => items.find((i) => i.path === "door")?.id;
   assert.notEqual(idOfDoor(alone), idOfDoor(onLeaf));
   assert.equal(idOfDoor(alone), idOfDoor(lines("box: { box: [1, 1, 1] }")));
+  // a thing and a robot of one name are two: what goes with one is not below the other
+  const twins = `fw_world: 1
+objects: { r1: { box: [1, 1, 1] } }
+robots: { r1: { robot: rover, parent: r1 } }
+views: { on_box: { position: [0, 0, 2], look_at: [1, 0, 2], parent: r1 }, on_robot: { follow: r1 } }
+`;
+  const below = (item: ObjectItem): unknown => [item.ref?.kind, item.label, item.children.map(below)];
+  assert.deepEqual(objects(twins).map(below), [
+    [
+      "object",
+      "r1",
+      [
+        ["robot", "r1", [["view", "on_robot", []]]],
+        ["view", "on_box", []],
+      ],
+    ],
+  ]);
   const ids = all(objects(WORLD)).map((i) => i.id);
   assert.equal(new Set(ids).size, ids.length);
 });
@@ -96,9 +117,9 @@ test("what has something in its frame is open, what has only parts is not", () =
 test("a drag onto a thing or a part puts it in that frame, one onto the header of Objects in none", async () => {
   const items = all(objects(WORLD));
   const of = (name: string) => items.find((i) => i.label === name)!;
-  const did: [string[], string | undefined][] = [];
-  const drag = new FrameDrag("fwSim.sidebar", async (things, parent) => {
-    did.push([things.map(({ kind, name }) => `${kind} ${name}`), parent]);
+  const did: [string[], Holder | undefined][] = [];
+  const drag = new FrameDrag("fwSim.sidebar", async (things, to) => {
+    did.push([things.map(({ kind, name }) => `${kind} ${name}`), to]);
   });
   const section = (key: string) => new SectionItem({ key, label: key, icon: "x" } as SectionItem["spec"]);
   const move = async (item: unknown, target: unknown) => {
@@ -107,16 +128,20 @@ test("a drag onto a thing or a part puts it in that frame, one onto the header o
     await drag.handleDrop(target as ObjectItem, data);
     return did.splice(0);
   };
-  assert.deepEqual(await move(of("sign"), of("desk")), [[["object sign"], "desk"]]);
-  assert.deepEqual(await move(of("posts"), of("leaf")), [[["layout posts"], "door/leaf"]]);
+  assert.deepEqual(await move(of("sign"), of("desk")), [[["object sign"], { parent: "desk" }]]);
+  assert.deepEqual(await move(of("posts"), of("leaf")), [[["layout posts"], { parent: "door/leaf" }]]);
   const elsewhere = { label: "r1", ref: { kind: "robot", name: "r1" } satisfies ThingRef }; // in the Robots section
-  assert.deepEqual(await move(elsewhere, of("posts")), [[["robot r1"], "posts"]]);
+  assert.deepEqual(await move(elsewhere, of("posts")), [[["robot r1"], { parent: "posts" }]]);
   assert.deepEqual(await move(of("screen"), section("objects")), [[["object screen"], undefined]]);
-  // onto a robot, which nothing can be in the frame of: world.yaml's check says so
-  assert.deepEqual(await move(of("lamp"), of("r2")), [[["object lamp"], "r2"]]);
+  // onto a robot: a view follows it then; of anything else the editor says that it cannot
+  const view = { label: "top", ref: { kind: "view", name: "top" } satisfies ThingRef }; // in the Views section
+  for (const robot of [elsewhere, of("r2")]) {
+    assert.deepEqual(await move(view, robot), [[["view top"], { follow: robot.label }]]);
+  }
+  assert.deepEqual(await move(of("chase"), of("leaf")), [[["view chase"], { parent: "door/leaf" }]]);
   // a part is no thing of its own; and these are no frames
   assert.deepEqual(await move(of("leaf"), of("desk")), []);
-  for (const target of [section("robots"), new TreeItem("folder"), undefined]) {
+  for (const target of [view, of("desk_cam"), section("robots"), new TreeItem("folder"), undefined]) {
     assert.deepEqual(await move(of("sign"), target), []);
   }
   assert.deepEqual(drag.dropMimeTypes, ["application/vnd.code.tree.fwsim.sidebar"]);
@@ -140,6 +165,7 @@ test("each line has the buttons and the menu for what it is and how it is", () =
   assert.deepEqual(of("floor"), [see, "unlockObject inline", remove, "unlockObject 1_frame"]);
   assert.deepEqual(of("posts"), [see, remove, lock]);
   assert.deepEqual(of("r2"), [see, detach, lock]);
-  assert.deepEqual(of("desk_cam"), [detach, lock]);
+  assert.deepEqual(of("desk_cam"), [see, detach, lock]);
+  assert.deepEqual(of("chase"), [see, "unlockObject inline", detach, "unlockObject 1_frame"]);
   assert.deepEqual(of("leaf"), []);
 });

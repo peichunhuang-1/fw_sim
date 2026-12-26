@@ -3,16 +3,20 @@
 
 import { type AssemblyPart, corners, extentOf, outline } from "../shared/assembly";
 import { WorldError } from "../shared/errors";
+import { VIEW_FOV } from "../shared/constants";
 import { roundNum } from "../shared/format";
 import { type Pose } from "../shared/pose";
 import { type LayoutEntry, type RoomSpec, type Vec2, type Vec3, type WorldObject } from "../shared/types";
-import { type PaletteKind } from "../shared/webview_protocol";
+import { type PaletteKind, type ThingKind, type Written } from "../shared/webview_protocol";
 import { type SceneTree } from "./scene_tree";
 
-type Piece = { kind: "object"; entry: WorldObject } | { kind: "layout"; entry: LayoutEntry };
-
 /** What the palette places at a point of the floor. */
-export function paletteEntry(piece: PaletteKind, x: number, y: number, asset?: string): Piece {
+export function paletteEntry(
+  piece: PaletteKind,
+  x: number,
+  y: number,
+  asset?: string,
+): { kind: ThingKind; entry: Written } {
   const at = (z: number): Vec3 => [roundNum(x), roundNum(y), z];
   switch (piece) {
     case "asset":
@@ -42,6 +46,12 @@ export function paletteEntry(piece: PaletteKind, x: number, y: number, asset?: s
       const object: WorldObject = { box: [1, 0.1, 2.5], position: [0, 0, 0], autoZ: true, color: [0.92, 0.9, 0.86] };
       return { kind: "layout", entry: { along: { object, path, closed: true, stretch: true }, position: at(0) } };
     }
+    case "view":
+      // as somebody who stands there sees it
+      return {
+        kind: "view",
+        entry: { position: at(1.6), look_at: [roundNum(x + 3), roundNum(y), 0.8], fov: VIEW_FOV },
+      };
   }
 }
 

@@ -339,19 +339,24 @@ suite("fw sim in VS Code", () => {
     ch.panel.dispose();
     assert.deepStrictEqual(await closedInWorld(), []);
 
-    // Edit (the item's pencil): one change after another, until Escape
-    const answers = ["Mode: yaw", "full", "Field of view: 70°", undefined];
-    api.ui.pick = async () => answers.shift();
-    api.ui.ask = async () => "90";
-    await vscode.commands.executeCommand(
-      "fwSim.editView",
-      api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1"),
+    // Edit (the item's pencil): in the World Editor; its page is up once the tab has the world's name
+    const chase = () => api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1");
+    await vscode.commands.executeCommand("fwSim.editView", chase());
+    const tabs = () => vscode.window.tabGroups.all.flatMap((group) => group.tabs);
+    const editor = await until(
+      "the World Editor",
+      () => tabs().find((t) => t.label.startsWith("World Editor: ")),
+      (t) => !!t,
+      30_000,
     );
-    assert.match(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1: \{ follow: r1, mode: full,.*fov: 90/);
+    await api.editor.setParent([chase().ref]);
+    const edited = fs.readFileSync(path.join(ws, "world.yaml"), "utf8");
+    assert.match(edited, /chase_r1: \{ position: \[-3, 0, 1\.5\], look_at: \[0, 0, 0\]/, "r1 stands at the origin");
+    assert.ok(labels(api.views.views.getChildren()).includes("chase_r1 = fixed at (-3, 0, 1.5)"), "listed at once");
+    await vscode.window.tabGroups.close(editor!);
 
     // Remove (the item's trash button): out of world.yaml and the list
-    const item = api.views.views.getChildren().find((i: { view: string }) => i.view === "chase_r1");
-    await vscode.commands.executeCommand("fwSim.removeView", item);
+    await vscode.commands.executeCommand("fwSim.removeView", chase());
     assert.doesNotMatch(fs.readFileSync(path.join(ws, "world.yaml"), "utf8"), /chase_r1:/);
     assert.ok(!labels(api.views.views.getChildren()).some((l) => l.startsWith("chase_r1")));
   });

@@ -29,14 +29,14 @@ def view_pose(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """(eye, target, up, forward) in the world for a view (world_schema.view_spec), what it goes along with being at
     `frame` (Scene.frame_of). A fixed view is fixed in that. A view that follows rides on it (mode full), on its position
-    and heading (yaw: level), or on its position only (world); offset and look_at are in that frame. forward is the up a
-    view looking straight along its up uses."""
+    and heading (yaw: level), or on its position only (world); offset, look_at and up are in that frame. forward is the
+    up a view looking straight along its up uses."""
     p, q = np.asarray(frame[0], float), np.asarray(frame[1], float)
     follows = spec.get("follow") is not None
     if follows and spec["mode"] != "full":
         q = km.yaw_quat(km.yaw_of(q)) if spec["mode"] == "yaw" else HERE[1]
     eye = spec["offset"] if follows else spec["position"]
-    up, forward = km.rotate(q, [0.0, 0.0, 1.0]), km.rotate(q, [1.0, 0.0, 0.0])
+    up, forward = km.rotate(q, spec.get("up", [0.0, 0.0, 1.0])), km.rotate(q, [1.0, 0.0, 0.0])
     return p + km.rotate(q, eye), p + km.rotate(q, spec["look_at"]), up, forward
 
 

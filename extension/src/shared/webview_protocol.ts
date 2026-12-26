@@ -13,11 +13,12 @@ import type {
   WorldRobot,
   WorldView,
 } from "./types";
+import type { Holder } from "./views";
 
 // ---------------------------------------------------------------------------------------------------- World Editor
 
 /** What the palette places. */
-export type PaletteKind = "box" | "cylinder" | "sphere" | "plane" | "room" | "walls" | "asset";
+export type PaletteKind = "box" | "cylinder" | "sphere" | "plane" | "room" | "walls" | "view" | "asset";
 export type ArrangeOp = "alignX" | "alignY" | "distributeX" | "distributeY";
 /** What is placed in a world, by its section of world.yaml. */
 export type ThingKind = "object" | "layout" | "robot" | "view";
@@ -28,6 +29,9 @@ export interface ThingRef {
 export const same = (a: ThingRef, b: ThingRef): boolean => a.kind === b.kind && a.name === b.name;
 /** An object or a layout entry: it has a size, and others can stand in its frame. */
 export const isSolid = ({ kind }: ThingRef): boolean => kind === "object" || kind === "layout";
+/** What a thing that goes with this one says it goes with; undefined: nothing goes with a view. */
+export const asHolder = (ref: ThingRef): Holder | undefined =>
+  isSolid(ref) ? { parent: ref.name } : ref.kind === "robot" ? { follow: ref.name } : undefined;
 /** Where a thing is, or is put, in the world. */
 export type Placement = ThingRef & Turn & { position: Vec3 };
 
@@ -99,7 +103,8 @@ export type EditorToHostMessage =
   | { type: "move"; places: Placement[]; alone: boolean }
   /** Seen in a paused world while it is dragged: all that moves. */
   | { type: "previewMove"; places: Placement[] }
-  | { type: "setParent"; things: ThingRef[]; parent?: string }
+  /** `to`: what they go with from now on; without: nothing. */
+  | { type: "setParent"; things: ThingRef[]; to?: Holder }
   | { type: "setLocked"; things: ThingRef[]; locked: boolean }
   /** A joint ("door/leaf") in a paused world, in degrees or m, while where it starts is dragged. */
   | { type: "previewJoint"; joint: string; position: number }

@@ -24,6 +24,7 @@ import {
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
+import { posed, poseOfView } from "../shared/views";
 import { mitre, pointOn, type Stretch, stretchesOf, wayAt } from "../shared/ways";
 import { alone, autoZ, Frames, rise, type Things } from "./tree";
 
@@ -318,14 +319,15 @@ export function expandWorld(w: World, assets: Assets): World {
     return [ns, { ...rest, position: roundVec(p, 6), yaw: headingOf(turnOf(q, 6)) }];
   });
   const views = Object.entries(w.views).map(([name, v]): [string, WorldView] => {
-    if ("follow" in v) return [name, v];
-    const { parent, locked: _locked, ...rest } = v;
+    const { locked: _locked, ...own } = v;
+    if ("follow" in own) return [name, own];
+    const { parent, ...rest } = own;
     if (!parent) return [name, rest];
     const where = `${w.file}: views.${name}`;
     const on = frames.moves(parent) ? frames.solid(parent) : undefined;
-    const frame = relative(on ? frames.of(on, where) : HERE, frames.parentOf(v, where));
-    const at = (p: Vec3): Vec3 => roundVec(compose(frame, { p, q: HERE.q }).p, 6);
-    return [name, { ...rest, position: at(v.position), look_at: at(v.look_at), ...(on ? { parent: on } : {}) }];
+    const frame = relative(on ? frames.of(on, where) : HERE, frames.parentOf(own, where));
+    const target = compose(frame, { p: own.look_at, q: HERE.q }).p;
+    return [name, { ...posed(rest, compose(frame, poseOfView(own)), 6, target), ...(on ? { parent: on } : {}) }];
   });
   return {
     ...w,

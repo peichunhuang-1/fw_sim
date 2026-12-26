@@ -18,15 +18,22 @@ import {
   SHAPES,
   type Table,
   type TableRow,
+  type TextRow,
   TURN,
+  VIEW,
+  VIEW_KINDS,
 } from "../../shared/params";
-import type { LayoutEntry, Vec3, WorldObject, WorldRobot } from "../../shared/types";
+import type { LayoutEntry, Vec3, WorldObject, WorldRobot, WorldView } from "../../shared/types";
+import { quatOf } from "../../shared/pose";
+import { aimOf, pointsOf, posed, withPoints } from "../../shared/views";
+import { roundNum } from "../../shared/format";
 import { hexToRgb, rgbToHex } from "./state";
 
 /** What fields need to know of the page they are on. */
 export interface Around {
-  /** The installed assets, by the names that a world has for them. */
+  /** The installed assets, by the names that a world has for them, and the world's robots. */
   assets: string[];
+  robots: string[];
   /** Which lists the user opened or shut, by where they are. */
   open: Map<string, boolean>;
   /** What an object is where it says nothing itself, by key: a value, or words for it. */
@@ -207,13 +214,26 @@ function choiceField(row: ChoiceRow, value: unknown, { id, unset = row.unset ?? 
   const offered = row.of.filter((it) => typeof it === "string" || it === value);
   const option = (says: string, textContent: string, defaultSelected: boolean) =>
     make("option", { value: says, textContent, defaultSelected });
-  const none = row.must ? [] : [option("", String(unset), value === undefined)];
-  const select = make("select", { id }, ...none, ...offered.map((it) => option(String(it), String(it), it === value)));
-  return { el: labelled(row.label, id, select), read: () => offered.find((it) => String(it) === select.value) };
+  const { must, dflt } = row;
+  const none = must || dflt !== undefined ? [] : [option("", String(unset), value === undefined)];
+  const now = value ?? dflt;
+  const select = make("select", { id }, ...none, ...offered.map((it) => option(String(it), String(it), it === now)));
+  const read = () => {
+    const chosen = offered.find((it) => String(it) === select.value);
+    return chosen === dflt ? undefined : chosen;
+  };
+  return { el: labelled(row.label, id, select), read: keeping(read, value) };
 }
 
-function assetField(label: string, value: unknown, { id }: Spot, { assets }: Around): Field {
-  const names = [...new Set([...(typeof value === "string" ? [value] : []), ...assets])].sort();
+function textField(row: TextRow, value: unknown, { id, unset = row.unset ?? "" }: Spot): Field {
+  const defaultValue = typeof value === "string" ? value : "";
+  const input = make("input", { id, type: "text", defaultValue, placeholder: String(unset), spellcheck: false });
+  return { el: labelled(row.label, id, input), read: () => input.value.trim() || undefined };
+}
+
+/** One of several things that have names. */
+function nameField(label: string, value: unknown, { id }: Spot, all: string[]): Field {
+  const names = [...new Set([...(typeof value === "string" ? [value] : []), ...all])].sort();
   const options = names.map((name) => make("option", { textContent: name, defaultSelected: name === value }));
   const select = make("select", { id }, ...options);
   return { el: wide(labelled(label, id, select)), read: () => select.value };
@@ -346,8 +366,12 @@ function fieldOf(row: Row, value: unknown, spot: Spot, around: Around): Field {
       return choiceField(row, value, spot);
     case "color":
       return colorField(row, value, spot);
+    case "text":
+      return textField(row, value, spot);
     case "asset":
-      return assetField(row.label, value, spot, around);
+      return nameField(row.label, value, spot, around.assets);
+    case "robot":
+      return nameField(row.label, value, spot, around.robots);
     case "object": {
       // where it is repeated is said by the rest: of its own position there is only the height
       const { el, read } = objectFields(value as WorldObject, spot.id, around, { height: AUTOMATIC, across: false });
@@ -507,4 +531,47 @@ export function layoutFields(e: LayoutEntry, id: string, around: Around, place: 
 /** A robot stands upright, at the height it is given. */
 export function robotFields(r: WorldRobot, id: string): Field<WorldRobot> {
   return withPlace([placeField(r, id, {}), turnField(r, id, true)], () => ({ ...r }));
+}
+
+/** Which way a view looks and how its picture is turned, as angles. What it looks at says the most of that, so each shows
+ * what is typed for the other; `now`: the view as it is written beside this, `target`: the inputs of what it looks at. */
+function aimField(id: string, now: () => WorldView, target: HTMLInputElement[]): Field<Vec3 | undefined> {
+  const angles = [0, 1, 2].map((i) => numberInput(`${id}-aim-${i}`, undefined, undefined, 5));
+  let { up } = now();
+  const show = () => {
+    const aim = aimOf({ ...now(), up });
+    angles.forEach((input, i) => (input.value = String(roundNum([aim.up, aim.yaw, aim.roll][i], 2))));
+  };
+  const typed = () => {
+    if (angles.some((it) => it.value === "")) return; // half typed
+    const [above, yaw, roll] = angles.map((it) => Number(it.value));
+    const v = now();
+    const looks = posed({ ...v, up }, { p: pointsOf(v)[0], q: quatOf({ rotation: [roll, -above, yaw] }) }, 3);
+    ({ up } = looks);
+    looks.look_at.forEach((it, i) => (target[i].value = String(it)));
+  };
+  for (const input of angles) input.addEventListener("input", typed);
+  show();
+  const row = rowOf(angles, ["Up (°)", "Yaw (°)", "Roll (°)"]);
+  const el = wide(labelled("Direction [up, yaw, roll] (°)", angles[0].id, row));
+  return { el, read: () => up, beside: show };
+}
+
+export function viewFields(v: WorldView, id: string, around: Around): Field<WorldView> {
+  const kind = VIEW_KINDS.find((it) => it in v)!;
+  const { el, read } = tableFields(VIEW[kind], { ...v }, id, around);
+  const inputs = (key: string) => [0, 1, 2].map((i) => el.querySelector<HTMLInputElement>(`#${id}-${key}-${i}`)!);
+  const [eye, target] = [inputs("follow" in v ? "offset" : "position"), inputs("look_at")];
+  const said = (all: HTMLInputElement[]) => all.map((it) => Number(it.value || it.placeholder)) as Vec3;
+  const aim = aimField(id, () => withPoints(v, said(eye), said(target)), target);
+  for (const input of [...eye, ...target]) input.addEventListener("input", () => aim.beside?.({}));
+  target[0].closest(".field")!.after(aim.el);
+  return {
+    el,
+    read: () => {
+      const { up: _up, ...rest } = read() as unknown as WorldView;
+      const up = aim.read();
+      return { ...rest, ...(up ? { up } : {}) };
+    },
+  };
 }

@@ -24,6 +24,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     --canvas-label: #dce6f5;
     --canvas-label-sel: #ffe599;
     --canvas-robot-label: #ffd099;
+    --canvas-view-label: #d3c2ff;
     --canvas-stroke: #d8e4f5;
     --canvas-selection: #ffd166;
     --canvas-selection-soft: #ffe9a8;
@@ -41,6 +42,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     --canvas-label: #1c2430;
     --canvas-label-sel: #8a5600;
     --canvas-robot-label: #9a4a00;
+    --canvas-view-label: #5b3fb5;
     --canvas-stroke: #324259;
     --canvas-selection: #c97d00;
     --canvas-selection-soft: #e09f24;
@@ -165,6 +167,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .row1, .row2, .row3 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .row2, .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  :is(.row3, .joint-row) ::-webkit-inner-spin-button { appearance: none; } /* its place, for -120.25 */
   .fields { display: grid; gap: 12px 8px; align-items: end; }
   .fields > .wide { grid-column: 1 / -1; }
   .fields > .inline { min-height: 28px; }
@@ -234,6 +237,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="plane"><strong>Plane</strong><span class="sub num">2 × 2 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="room" title="Four walls and a floor, with doors in the walls"><strong>Room</strong><span class="sub num">4 × 3 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="walls" title="Walls along a path of any shape, with openings in them"><strong>Walls</strong><span class="sub num">along a path</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="view" title="A camera to watch the world with, in a panel of its own; no part of the simulation"><strong>View</strong><span class="sub num">a camera</span></div>
       </div>
 
       <div class="section-divider"></div>

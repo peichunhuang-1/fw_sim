@@ -2,10 +2,12 @@
 // Every dynamic string is HTML-escaped.
 
 import { type AssemblyJoint, extentOf, jointEnds, objectAt, withObjectAt } from "../../shared/assembly";
-import { count, escapeHtml, roundNum } from "../../shared/format";
-import type { LayoutEntry, WorldObject, WorldRobot } from "../../shared/types";
+import { escapeHtml, roundNum } from "../../shared/format";
+import type { LayoutEntry, WorldObject, WorldRobot, WorldView } from "../../shared/types";
+import { type Holder, holderName } from "../../shared/views";
 import {
   type ArrangeOp,
+  asHolder,
   type EditorToHostMessage,
   isSolid,
   type Staying,
@@ -13,10 +15,10 @@ import {
   type Written,
 } from "../../shared/webview_protocol";
 import { byId } from "../dom";
-import { type Around, type Field, layoutFields, objectFields, robotFields, Unread } from "./fields";
+import { type Around, type Field, layoutFields, objectFields, robotFields, Unread, viewFields } from "./fields";
 import { Previews } from "./previews";
 import type { Shown } from "./shown";
-import { colorOf, type EditorState, hold, isPartSelected, select } from "./state";
+import { colorOf, countsOf, type EditorState, hold, isPartSelected, problemsOf, select } from "./state";
 
 export interface InspectorDeps {
   post: (m: EditorToHostMessage) => void;
@@ -39,8 +41,12 @@ function numbers(label: string, step: number, inputs: { id: string; name: string
 }
 const numberIn = (id: string): number => Number(byId<HTMLInputElement>(id).value);
 
+/** The thing whose frame that is. */
+const topOf = (to: Holder | undefined): string => holderName(to).split("/")[0];
+
 /** What a thing is, in a few words. */
 function typeOf(world: Shown, ref: ThingRef): string {
+  if (ref.kind === "view") return "camera, no part of the simulation";
   const entry = world.entry(ref) as WorldRobot | LayoutEntry | WorldObject;
   if ("robot" in entry) return entry.robot;
   if (ref.kind === "layout") {
@@ -69,8 +75,9 @@ export class Inspector {
   private key(): string {
     const { world, selected, part } = this.st;
     if (!world || !selected.length) return "";
-    const { problems } = world.snapshot;
-    const of = selected.map((ref) => [world.entry(ref), world.height(ref), world.isHeld(ref), problems[ref.name]]);
+    const of = selected.map((ref) => {
+      return [world.entry(ref), world.height(ref), world.isHeld(ref), problemsOf(world, ref)];
+    });
     return JSON.stringify([selected, part, of]);
   }
 
@@ -114,9 +121,7 @@ export class Inspector {
       `<h3>Inspector</h3>` +
       (snapshot
         ? `<div class="summary-card"><div class="summary-title">${escapeHtml(snapshot.worldName)}</div>` +
-          `<div class="summary-meta num">fw_world ${snapshot.version} · ` +
-          `${count(Object.keys(snapshot.scene.objects).length, "object")} · ` +
-          `${count(Object.keys(snapshot.scene.robots).length, "robot")}</div></div>`
+          `<div class="summary-meta num">fw_world ${snapshot.version} · ${countsOf(snapshot.scene)}</div></div>`
         : "") +
       `<div class="empty-note">Select something on the canvas to see and change its numbers.</div>` +
       `<div class="shortcut-list">` +
@@ -147,9 +152,8 @@ export class Inspector {
 
   /** In whose frame some things stand, and whether the mouse moves them. */
   private belonging(world: Shown, refs: ThingRef[]): string {
-    const parents = [...new Set(refs.map((ref) => world.parentOf(ref) ?? ""))];
-    const own = new Set([...refs, ...world.below(refs)].filter(isSolid).map((ref) => ref.name));
-    const names = world.parents().filter((path) => !own.has(path.split("/")[0]));
+    const parents = [...new Set(refs.map((ref) => holderName(world.holderOf(ref))))];
+    const names = [...this.holders(world, refs).keys()];
     const [now] = parents;
     if (now && parents.length === 1 && !names.includes(now)) names.push(now);
     const option = (value: string, text: string) =>
@@ -165,12 +169,25 @@ export class Inspector {
     );
   }
 
-  private bindBelonging(refs: ThingRef[]): void {
+  /** What some things can go with, by the names that they are chosen by: a view also with a robot. */
+  private holders(world: Shown, refs: ThingRef[]): Map<string, Holder> {
+    const own = new Set([...refs, ...world.below(refs)].filter(isSolid).map((ref) => ref.name));
+    const parents = world.parents().map((parent) => ({ parent }));
+    const robots = Object.keys(world.snapshot.scene.robots).map((follow) => ({ follow }));
+    const all: Holder[] = [
+      ...parents.filter((it) => !own.has(topOf(it))),
+      ...(refs.every(({ kind }) => kind === "view") ? robots : []),
+    ];
+    return new Map(all.map((it) => [holderName(it), it]));
+  }
+
+  private bindBelonging(world: Shown, refs: ThingRef[]): void {
     const { post } = this.deps;
     const parent = byId<HTMLSelectElement>("selParent");
-    parent.addEventListener("change", () =>
-      post({ type: "setParent", things: refs, ...(parent.value ? { parent: parent.value } : {}) }),
-    );
+    parent.addEventListener("change", () => {
+      const to = this.holders(world, refs).get(parent.value);
+      post({ type: "setParent", things: refs, ...(to ? { to } : {}) });
+    });
     this.onClick("btnDetach", () => post({ type: "setParent", things: refs }));
     const locked = byId<HTMLInputElement>("inpLocked");
     locked.addEventListener("change", () => post({ type: "setLocked", things: refs, locked: locked.checked }));
@@ -200,7 +217,7 @@ export class Inspector {
           arrange("distributeY", "Space Y", "Their middles as far from each other along y")
         : "") +
       `</div>`;
-    this.bindBelonging(refs);
+    this.bindBelonging(world, refs);
     this.onEach("one", (i) => {
       select(st, [refs[Number(i)]]);
       deps.selected();
@@ -216,7 +233,8 @@ export class Inspector {
   /** What it is, what is wrong with it, and what is in its frame. */
   private about(world: Shown, ref: ThingRef): string {
     const { parent, on, autoZ, joint } = world.entry(ref) as WorldObject;
-    const inIt = world.below([ref]).filter((it) => world.parentOf(it)?.split("/")[0] === ref.name);
+    const own = topOf(asHolder(ref));
+    const inIt = world.below([ref]).filter((it) => topOf(world.holderOf(it)) === own);
     const height = on ? `on top of ${on}` : autoZ ? `automatic (${parent ? "what is below it" : "placement"})` : "";
     const lines = [
       `Type: <strong>${escapeHtml(typeOf(world, ref))}</strong>`,
@@ -230,7 +248,7 @@ export class Inspector {
         : []),
       ...(inIt.length ? [`In its frame: ${escapeHtml(inIt.map((it) => it.name).join(", "))}`] : []),
     ];
-    const problems = (world.snapshot.problems[ref.name] ?? []).map(
+    const problems = problemsOf(world, ref).map(
       (p) =>
         `<div class="problem-item ${escapeHtml(p.severity)}">${escapeHtml(p.code)}: ${escapeHtml(p.message)}</div>`,
     );
@@ -260,16 +278,16 @@ export class Inspector {
       this.bindParts(ref);
       this.bindJoints(ref);
     }
-    if (!part) this.bindBelonging([ref]);
+    if (!part) this.bindBelonging(world, [ref]);
     if (!part && isSolid(ref)) this.bindArrangement(world, ref);
   }
 
   /** What world.yaml says of a thing, or, if one of its parts is meant, of that: read, it is all of the thing. */
   private fieldsOf(world: Shown, ref: ThingRef): Field<Written> {
     const entry = world.entry(ref) as Written;
-    if (ref.kind === "robot") return robotFields(entry as WorldRobot, "f");
     const around: Around = {
       assets: world.snapshot.assets.map((asset) => asset.ref),
+      robots: Object.keys(world.snapshot.scene.robots),
       open: this.open,
       unset: (o) => ({
         static: world.model(o)?.static ?? true,
@@ -288,8 +306,12 @@ export class Inspector {
       const { el, read } = objectFields(objectAt({ [ref.name]: whole }, part)!, "f", around, place);
       return { el, read: () => withObjectAt(whole, part, read()) };
     };
-    const fields =
-      ref.kind === "layout" ? layoutFields(entry as LayoutEntry, "f", around, place) : ofObject(entry as WorldObject);
+    const fields: Field<Written> = {
+      object: () => ofObject(entry as WorldObject),
+      layout: () => layoutFields(entry as LayoutEntry, "f", around, place),
+      robot: () => robotFields(entry as WorldRobot, "f"),
+      view: () => viewFields(entry as WorldView, "f", around),
+    }[ref.kind]();
     return fields;
   }
 

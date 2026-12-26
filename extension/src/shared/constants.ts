@@ -132,4 +132,6 @@ export const PHYSICS_DT = 0.002;
 /** A follow view rides on its frame (full), on its position and heading, level (yaw), or on its position only (world). */
 export const VIEW_MODES = ["full", "yaw", "world"] as const;
 export const VIEW_FOV = 70;
+/** How much wider than high a view's picture is, whatever its size. */
+export const VIEW_ASPECT = 16 / 9;
 export const FOLLOW_OFFSET: [number, number, number] = [-3, 0, 1.5];

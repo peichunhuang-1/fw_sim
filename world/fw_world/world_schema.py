@@ -213,6 +213,7 @@ def world_spec(d: Any) -> dict[str, Any]:
 VIEW_MODES = ("full", "yaw", "world")  # a follow view rides on its frame, on its position and heading, on its position
 VIEW_DEFAULTS = {
     "look_at": [0.0, 0.0, 0.0],
+    "up": [0.0, 0.0, 1.0],
     "link": None,
     "mode": "yaw",
     "offset": [-3.0, 0.0, 1.5],
@@ -226,7 +227,7 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
     or in the frame of its `parent`, an object that moves or a part of one, with which it goes (free: true, the viewer
     panel moves it with the mouse: move_view, never written back to world.yaml), or following a robot, {follow:
     <instance>, link (default its root link), mode (full | yaw | world, default yaw), offset, look_at (in the followed
-    frame), smooth (s)}; fov (horizontal, degrees) either way."""
+    frame), smooth (s)}; fov (horizontal, degrees) and up (what is up in its picture, in the same frame) either way."""
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
@@ -234,7 +235,10 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
     for k in v:
         if k not in out:
             raise ValueError(f"views.{name}: unknown key {k} (known: {', '.join(out)})")
-    out["look_at"] = parse_vec3(v.get("look_at", VIEW_DEFAULTS["look_at"]), f"views.{name}.look_at")
+    for k in ("look_at", "up"):
+        out[k] = parse_vec3(v.get(k, VIEW_DEFAULTS[k]), f"views.{name}.{k}")
+    if not any(out["up"]):
+        raise ValueError(f"views.{name}.up must not be [0, 0, 0]")
     out["fov"] = v.get("fov", VIEW_DEFAULTS["fov"])
     if not _number(out["fov"]) or not 1 <= out["fov"] <= 170:
         raise ValueError(f"views.{name}.fov must be degrees in [1, 170], got {out['fov']!r}")

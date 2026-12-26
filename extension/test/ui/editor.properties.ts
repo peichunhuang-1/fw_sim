@@ -18,6 +18,7 @@ interface Host {
   objects: string[];
   layout: string[];
   robots: string[];
+  views: string[];
 }
 
 const host = extract((state) => ((state.window as unknown as { test?: Host }).test ?? null) as never) as {
@@ -38,11 +39,16 @@ export const thePageShowsTheWorld = always(
   eventually(() => {
     const h = host.current;
     if (!h) return true;
-    const [objects, robots] = [h.objects.length, h.robots.length];
-    const [, kind, name] = /^(Object|Layout|Robot) · (.*)$/.exec(inspected.current) ?? [];
+    const count = (all: string[], what: string) => `${all.length} ${what}${all.length === 1 ? "" : "s"}`;
+    const all = [
+      count(h.objects, "object"),
+      count(h.robots, "robot"),
+      ...(h.views.length ? [count(h.views, "view")] : []),
+    ];
+    const [, kind, name] = /^(Object|Layout|Robot|View) · (.*)$/.exec(inspected.current) ?? [];
     return (
-      counts.current === `${objects} object${objects === 1 ? "" : "s"} · ${robots} robot${robots === 1 ? "" : "s"}` &&
-      (!kind || !!{ Object: h.objects, Layout: h.layout, Robot: h.robots }[kind]?.includes(name))
+      counts.current === all.join(" · ") &&
+      (!kind || !!{ Object: h.objects, Layout: h.layout, Robot: h.robots, View: h.views }[kind]?.includes(name))
     );
   }).within(3, "seconds"),
 );
@@ -57,6 +63,7 @@ const places = (): Point[] => {
     ...[at(0.5, 2.1), at(1, -3.5), at(3, -1.5), at(0, -3.5)], // a lamp on the desk, a wall, a row, a plank on the wall
     ...[at(-4.5, -3), at(-4.5, -1.7), at(-4.9, -1.93)], // a wall, a door in it, the leaf there
     ...[at(4.8, 0.95), at(4.2, -2.5), at(6, 0.95)], // a room's wall, a fence, a sign in the room's door
+    ...[at(-5.5, -3.8), at(-1.5, -2), at(0.6, 1.6), at(-1.7, 0.5)], // views: a fixed one, one behind a robot, two on things
   ];
 };
 

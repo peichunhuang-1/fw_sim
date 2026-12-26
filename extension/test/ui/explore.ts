@@ -7,12 +7,16 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { chromium } from "@playwright/test";
 import { assetInfos } from "../../src/assets/store";
 import { sceneOf } from "../../src/editor/editor_model";
 import { SceneTree } from "../../src/editor/scene_tree";
-import type { Pose } from "../../src/shared/pose";
-import type { EditorToHostMessage, Staying, ThingRef } from "../../src/shared/webview_protocol";
+import { compose, HERE } from "../../src/shared/pose";
+import type { Vec3, WorldView } from "../../src/shared/types";
+import { holderOf, pointsOf } from "../../src/shared/views";
+import { asHolder, type EditorToHostMessage, type Staying, type ThingRef } from "../../src/shared/webview_protocol";
+import type { WorldStatus } from "../../src/world_client";
 import { parseWorld } from "../../src/world/io";
 import { inStep, objectKey } from "../../src/world/world_sync";
 import { freePort, mockProblem, PageServer, TestWorld } from "./host";
@@ -69,6 +73,15 @@ layout:
 robots:
   r1: { robot: rover, position: [0, -2, 0], yaw: 0 }
   r2: { robot: rover, position: [0, 0, 0.5], yaw: 0, parent: a }
+views:
+  top: { position: [0, 0, 8], look_at: [0, 0, 0] }
+  wide: { position: [-5.5, -3.8, 3], look_at: [-2, 0, 0.5], free: true }
+  on_desk: { position: [0.6, -0.4, 1.5], look_at: [0, 0, 0.7], up: [0, 1, 1], parent: desk }
+  in_cart: { position: [0, 0, 1], look_at: [1, 0, 0.6], parent: cart }
+  on_leaf: { position: [0, -1, 0.4], look_at: [0, 0, 0], parent: door/leaf }
+  chase: { follow: r1, offset: [-1.5, 0, 1], look_at: [1, 0, 0] }
+  aboard: { follow: r2, mode: full, offset: [0.3, 0.5, 0.3], look_at: [2, 0.5, 0.3], smooth: 0 }
+  lost: { follow: r9 }
 `;
 
 /** Seconds one browser is used for, before another begins with the world as it was. After 6000 to 10000 looks at a page,
@@ -81,7 +94,8 @@ const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand",
 /** What an edit can be refused for. */
 const REASONS = new RegExp(
   [
-    ...["must be", "must have", "above 0", "needs 2 or more", "give the step", "stands on", "given by itself"],
+    ...["must be", "must not be", "must have", "above 0", "needs 2 or more", "give the step", "stands on"],
+    "given by itself",
     // what is stretched along a path, and what is cut out of a box or a wall
     ...["give every", "cannot be stretched", "only roll it", "goes along the path", "are called so"],
     ...["leave nothing", "does not fit"],
@@ -139,8 +153,9 @@ class Explored {
         broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
       }
       const names = (all: object = {}) => Object.keys(all);
-      const { objects, layout, robots } = world.now;
-      server.test({ broken, edits, objects: names(objects), layout: names(layout), robots: names(robots) });
+      const { objects, layout, robots, views } = world.now;
+      const all = { objects: names(objects), layout: names(layout), robots: names(robots), views: names(views) };
+      server.test({ broken, edits, ...all });
       server.forget();
     });
   }
@@ -179,25 +194,29 @@ class Explored {
     const may = new Set(
       about.things.flatMap((ref) => [nameOf(ref), ...(about.stays === "all" ? [] : along(ref).flatMap(all))]),
     );
-    for (const [name, { pose }] of is) {
-      const there = was.get(name)?.pose;
-      if (!there || may.has(name)) continue;
-      const off = Math.hypot(...pose.p.map((v, i) => v - there.p[i]));
-      if (off > 2e-3) this.broken.push(`${JSON.stringify(m)} put ${name} ${off} m further\n${before}\n${now}`);
+    for (const [name, { at }] of is) {
+      const there = was.get(name)?.at ?? [];
+      if (may.has(name)) continue;
+      const off = Math.max(0, ...there.map((p, i) => Math.hypot(...p.map((v, axis) => v - (at[i]?.[axis] ?? NaN)))));
+      if (!(off <= 2e-3)) this.broken.push(`${JSON.stringify(m)} put ${name} ${off} m further\n${before}\n${now}`);
     }
   }
 
-  /** Where the things of a world are, and what stands in the frame of each. */
-  private placesOf(text: string): Map<string, { pose: Pose; children: (ThingRef & { inPart: boolean })[] }> {
+  /** Where the things of a world are, and what a view looks at, and what goes with each; one that follows a robot that is
+   * not there is nowhere. */
+  private placesOf(text: string): Map<string, { at: Vec3[]; children: (ThingRef & { inPart: boolean })[] }> {
     const w = parseWorld(text, this.world.file);
     const tree = new SceneTree(sceneOf(w), assetInfos(w.folder, path.join(w.folder, "no-global-libraries")));
-    const { objects, layout, robots } = tree.scene;
-    const refs = Object.entries({ object: objects, layout, robot: robots }).flatMap(([kind, all]) =>
-      Object.keys(all).map((name) => ({ kind: kind as ThingRef["kind"], name })),
-    );
+    const frames = tree.frames();
+    const placeOf = (ref: ThingRef): Vec3[] => {
+      const frame = tree.frameOf(ref, frames);
+      if (!frame) return [];
+      if (ref.kind !== "view") return [tree.pose(ref, frames)!.p];
+      return pointsOf(tree.entry(ref) as WorldView).map((p) => compose(frame, { p, q: HERE.q }).p);
+    };
     const childrenOf = (ref: ThingRef) =>
-      tree.children(ref).map((it) => ({ ...it, inPart: tree.entry(it)?.parent !== ref.name }));
-    return new Map(refs.map((ref) => [nameOf(ref), { pose: tree.pose(ref)!, children: childrenOf(ref) }]));
+      tree.children(ref).map((it) => ({ ...it, inPart: !isDeepStrictEqual(holderOf(tree.entry(it)), asHolder(ref)) }));
+    return new Map(tree.all().map((ref) => [nameOf(ref), { at: placeOf(ref), children: childrenOf(ref) }]));
   }
 
   /** Whether the world that ran along has come to be what world.yaml says. */
@@ -208,7 +227,11 @@ class Explored {
     const edits = refused.filter((text) => !/^(update_object_pose|set_object_joint): /.test(text));
     this.broken.push(...edits.map((text) => `the world refused: ${text}`));
     const compiled = ctl.compile(now, path.join(folder, "assets", "robots"));
-    const status = await ctl.request("status");
+    const status = await ctl.request<WorldStatus>("status");
+    const [has, views] = [status.views as Record<string, object>, compiled.ir.views];
+    const isSo = ([name, v]: [string, object]) => isDeepStrictEqual({ ...has[name], ...v }, has[name]); // it has defaults
+    if (Object.keys(has).length !== Object.keys(views).length || !Object.entries(views).every(isSo))
+      this.broken.push(`the world's views are ${JSON.stringify(has)}, not ${JSON.stringify(views)}`);
     if (inStep(compiled, status)) return;
     const should = compiled.ir.objects;
     const is = status.objects ?? {};

@@ -102,11 +102,29 @@ export interface WorldRobot extends Placed {
 
 export type ViewMode = (typeof VIEW_MODES)[number];
 
-/** A spectator camera of the world's (the Views panel; world/fw_world/views.py). A fixed one with free: the viewer
- *  panel moves it with the mouse while the world runs (move_view), and world.yaml keeps its starting pose. */
-export type WorldView =
-  | ({ position: Vec3; look_at: Vec3; fov: number; free?: boolean } & Placed)
-  | { follow: string; link?: string; mode: ViewMode; offset: Vec3; look_at: Vec3; smooth: number; fov: number };
+/** What a view of either kind sees: a point, how wide it looks (horizontally, degrees), and which way is up in its
+ * picture: z of the frame it is given in, or x of that where it looks along z. */
+interface Sees {
+  look_at: Vec3;
+  fov: number;
+  up?: Vec3;
+}
+/** One that is where it is put, or goes with its parent. With free the viewer panel moves it with the mouse while the
+ * world runs (move_view), and world.yaml keeps where it starts. */
+export interface FixedView extends Sees, Placed {
+  position: Vec3;
+  free?: boolean;
+}
+/** One that follows a robot: `offset` and `look_at` are in the frame of that, or of a link of it. */
+export interface FollowView extends Sees, Pick<Placed, "locked"> {
+  follow: string;
+  link?: string;
+  mode: ViewMode;
+  offset: Vec3;
+  smooth: number; // s it comes after the robot by
+}
+/** A spectator camera of the world's (the Views panel; world/fw_world/core/views.py). */
+export type WorldView = FixedView | FollowView;
 
 /** What stands at each spot in a layout entry: an asset (with its own yaw), or any object as a template. */
 export interface LayoutItem {

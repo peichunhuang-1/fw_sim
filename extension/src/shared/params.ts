@@ -3,14 +3,17 @@
 // the World Editor makes its fields from them (src/webview/editor/fields.ts), and spec/world.schema.json is held against
 // them (test/params.test.ts). A new kind of thing is a new table; what of it can be dragged is in handles.ts.
 
-import { COLLISION_MODES } from "./constants";
+import { COLLISION_MODES, FOLLOW_OFFSET, VIEW_FOV, VIEW_MODES } from "./constants";
 import { doorInRoom, firstJoint, gapAlong, openingAlong, openingInBox, pointAfter } from "./fresh";
 import { THROUGH } from "./openings";
 import type {
   AlongSpec,
   DoorSpec,
+  FixedView,
+  FollowView,
   GridSpec,
   Opening,
+  Placed,
   RoadSpec,
   RoomSpec,
   Vec2,
@@ -52,15 +55,23 @@ interface Measured extends Named, Limits {
   step?: number;
 }
 export type NumberRow = Measured & { is: "number"; dflt?: number };
-/** Several numbers in a list, each with a name. */
-export type NumbersRow = Measured & { is: "numbers"; each: readonly string[]; dflt?: readonly number[] };
+/** Several numbers in a list, each with a name; `way`: they say a direction, so not all of them are 0. */
+export type NumbersRow = Measured & { is: "numbers"; each: readonly string[]; dflt?: readonly number[]; way?: boolean };
 export type FlagRow = Named & { is: "flag" };
-/** `unset`: what it is, in words, when it is left out. */
-export type ChoiceRow = Named & { is: "choice"; of: readonly (string | boolean)[]; unset?: string };
+/** What it is when it is left out: `dflt`, one of these, or `unset`, in words. */
+export type ChoiceRow = Named & {
+  is: "choice";
+  of: readonly (string | boolean)[];
+  dflt?: string;
+  unset?: string;
+};
+export type TextRow = Named & { is: "text"; unset?: string };
 /** `alpha`: a fourth number too, how solid it is; `none`: false stands for none at all; `unset`: what it is drawn in when
  * it is left out. */
 export type ColorRow = Named & { is: "color"; alpha?: boolean; none?: boolean; unset?: Vec3 };
 export type AssetRow = Named & { is: "asset" };
+/** One of the world's robots, by its name. */
+export type RobotRow = Named & { is: "robot" };
 /** Any object, as what is repeated. */
 export type ObjectRow = Named & { is: "object" };
 /** `short`: a list of its numbers, or its one number, stands for it too. */
@@ -71,7 +82,18 @@ export type ListRow = Named & Growing & { is: "list"; one: string; of: Row; leas
 export type MapRow = Named & Growing & { is: "map"; one: string; of: Table };
 
 export type Row =
-  NumberRow | NumbersRow | FlagRow | ChoiceRow | ColorRow | AssetRow | ObjectRow | TableRow | ListRow | MapRow;
+  | NumberRow
+  | NumbersRow
+  | FlagRow
+  | ChoiceRow
+  | TextRow
+  | ColorRow
+  | AssetRow
+  | RobotRow
+  | ObjectRow
+  | TableRow
+  | ListRow
+  | MapRow;
 export type Table = Readonly<Record<string, Row>>;
 /** The table of T: a row for each of its keys. */
 type TableOf<T> = { readonly [K in keyof Required<T>]: Row };
@@ -133,7 +155,7 @@ const along = byKind("°", "m");
 export const JOINT: TableOf<WorldJoint> = {
   type: { is: "choice", label: "Moves on a", of: ["hinge", "slide"], must },
   at: metres("Pivot", XYZ, { dflt: [0, 0, 0] }),
-  axis: { is: "numbers", label: "Axis", each: XYZ, step: 1, dflt: [0, 0, 1] },
+  axis: { is: "numbers", label: "Axis", each: XYZ, way: true, step: 1, dflt: [0, 0, 1] },
   range: { is: "numbers", label: "Range", each: ["lowest", "highest"], unit: along },
   start: { is: "number", label: "Starts at", unit: along, aside: true }, // it has a slider
   damping: { is: "number", label: "Damping", unit: byKind("N m s/rad", "N s/m"), min: 0, dflt: 1 },
@@ -254,3 +276,31 @@ const ROOM = {
 export const LAYOUT = { road: ROAD, along: ALONG, room: ROOM, grid: GRID } as const satisfies Record<string, Table>;
 export type LayoutKind = keyof typeof LAYOUT;
 export const LAYOUT_KINDS = Object.keys(LAYOUT) as LayoutKind[];
+
+// ------------------------------------------------------------------------------------------------------- views
+
+const seen = {
+  look_at: metres("Looks at", XYZ, { dflt: [0, 0, 0] }),
+  fov: { is: "number", label: "Field of view", unit: "°", min: 1, max: 170, step: 5, dflt: VIEW_FOV },
+  up: { is: "numbers", label: "Up in its picture", each: XYZ, way: true, aside: true }, // an angle says it (Direction)
+} as const satisfies Table;
+
+const FIXED: TableOf<Omit<FixedView, keyof Placed>> = {
+  position: metres("Position", XYZ, { must }),
+  ...seen,
+  free: flag("Free: the mouse moves it in its panel"),
+};
+
+const FOLLOWING: TableOf<Omit<FollowView, keyof Placed>> = {
+  follow: { is: "robot", label: "Follows", must, aside: true }, // what it goes with is chosen as a parent is
+  offset: metres("Position", XYZ, { dflt: FOLLOW_OFFSET }),
+  ...seen,
+  mode: { is: "choice", label: "Turns with the robot", of: VIEW_MODES, dflt: "yaw" },
+  smooth: { is: "number", label: "Comes after it by", unit: "s", min: 0, step: 0.1, dflt: 0 },
+  link: { is: "text", label: "On its link", unset: "its base" },
+};
+
+/** What a view can be, by the key that says so. */
+export const VIEW = { position: FIXED, follow: FOLLOWING } as const satisfies Record<string, Table>;
+export type ViewKind = keyof typeof VIEW;
+export const VIEW_KINDS = Object.keys(VIEW) as ViewKind[];

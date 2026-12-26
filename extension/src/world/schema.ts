@@ -4,7 +4,6 @@
 import * as path from "node:path";
 import { jointEnds } from "../shared/assembly";
 import {
-  FOLLOW_OFFSET,
   FW_WORLD,
   FW_WORLD_SUPPORTED,
   GEO_ORIGIN,
@@ -12,17 +11,14 @@ import {
   NAME_RULE,
   PHYSICS_DT,
   ROBOT_NAME_RULE,
-  VIEW_FOV,
-  VIEW_MODES,
 } from "../shared/constants";
 import { WorldError } from "../shared/errors";
 import { piecesOf } from "../shared/openings";
-import { OBJECT, SHAPES, TURN } from "../shared/params";
+import { OBJECT, SHAPES, TURN, VIEW, VIEW_KINDS } from "../shared/params";
 import {
   type LayoutEntry,
   type Placed,
   type Vec3,
-  type ViewMode,
   type World,
   type WorldJoint,
   type WorldLibraryDecl,
@@ -33,7 +29,7 @@ import {
 import { type Turn } from "../shared/pose";
 import { formatValue, isFiniteNumber, isPlainObject, parseVec3, validateNameMap } from "../shared/validation";
 import { checkLayoutEntry } from "./layout_schema";
-import { pick } from "./read_params";
+import { pick, read } from "./read_params";
 import { checkTree } from "./tree";
 
 const KEYS = [
@@ -49,7 +45,6 @@ const KEYS = [
   "views",
   "layout",
 ];
-const FOLLOW_ONLY = ["link", "mode", "offset", "smooth"];
 const OBJECT_SHAPE_KEYS = [...Object.keys(SHAPES), "file", "group"];
 const OBJECT_KEYS = [...OBJECT_SHAPE_KEYS, ...Object.keys(OBJECT), "position", "on"];
 const PLACED_KEYS = ["parent", "locked"];
@@ -82,8 +77,7 @@ function checkShape(o: Record<string, unknown>, where: string): Partial<WorldObj
 
 /** What holds between the numbers of a joint. */
 function checkJoint(j: WorldJoint, where: string): void {
-  const { type, axis, range, start, stiffness, rest } = j;
-  if (axis?.every((x) => x === 0)) throw new WorldError(`${where}.axis must not be [0, 0, 0]`);
+  const { type, range, start, stiffness, rest } = j;
   if (range && range[0] >= range[1]) {
     throw new WorldError(`${where}.range must be [lowest, highest], got ${formatValue(range)}`);
   }
@@ -199,74 +193,21 @@ function checkLibraries(d: Record<string, unknown>, file: string): Record<string
 }
 
 function checkView(v: unknown, where: string): WorldView {
-  if (!isPlainObject(v) || "position" in v === "follow" in v) {
+  const [kind, ...more] = isPlainObject(v) ? VIEW_KINDS.filter((key) => key in v) : [];
+  if (!isPlainObject(v) || !kind || more.length) {
     throw new WorldError(
       `${where} must be { position: [x, y, z], look_at: [x, y, z], free?: true } (fixed, or free: moved with the mouse) or { follow: <instance>, ... } (following a robot)`,
     );
   }
-  for (const k of Object.keys(v)) {
-    if (!["position", "follow", "free", "look_at", "fov", ...PLACED_KEYS, ...FOLLOW_ONLY].includes(k)) {
-      throw new WorldError(
-        `${where}: unknown key ${k} (known: position, follow, free, look_at, fov, ${[...PLACED_KEYS, ...FOLLOW_ONLY].join(", ")})`,
-      );
-    }
+  const { parent: _parent, locked: _locked, ...own } = v;
+  const placed = checkPlaced(v, where);
+  const others = Object.fromEntries(VIEW_KINDS.filter((it) => it !== kind).flatMap((it) => Object.entries(VIEW[it])));
+  const other = Object.keys(own).find((key) => !(key in VIEW[kind]) && key in others);
+  if (other ?? (placed.parent && kind === "follow")) {
+    throw new WorldError(`${where}: ${other ?? "parent"} is not for a view that has ${kind}`);
   }
-  const fov = v.fov ?? VIEW_FOV;
-  if (!isFiniteNumber(fov) || fov < 1 || fov > 170) {
-    throw new WorldError(`${where}.fov must be degrees in [1, 170], got ${formatValue(fov)}`);
-  }
-  const look_at = vec(v.look_at ?? [0, 0, 0], `${where}.look_at`);
-  if ("position" in v) {
-    const extra = FOLLOW_ONLY.filter((k) => k in v);
-    if (extra.length) {
-      throw new WorldError(
-        `${where}: ${extra.join(", ")} is for a view that follows a robot (follow:), not a fixed one`,
-      );
-    }
-    if (v.free !== undefined && typeof v.free !== "boolean") {
-      throw new WorldError(`${where}.free must be true or false, got ${formatValue(v.free)}`);
-    }
-    const placed = checkPlaced(v, where);
-    return {
-      position: vec(v.position, `${where}.position`),
-      look_at,
-      fov,
-      ...(v.free ? { free: true } : {}),
-      ...placed,
-    };
-  }
-  const placed = PLACED_KEYS.filter((k) => k in v);
-  if (placed.length) {
-    throw new WorldError(
-      `${where}: ${placed.join(", ")} is for a fixed view (position:), not one that follows a robot`,
-    );
-  }
-  if ("free" in v) {
-    throw new WorldError(`${where}: free is for a fixed view (position:), not one that follows a robot`);
-  }
-  if (typeof v.follow !== "string" || !NAME.test(v.follow)) {
-    throw new WorldError(`${where}.follow must be an instance's name, got ${formatValue(v.follow)}`);
-  }
-  if (v.link !== undefined && (typeof v.link !== "string" || !v.link)) {
-    throw new WorldError(`${where}.link must be a link's name, got ${formatValue(v.link)}`);
-  }
-  const mode = v.mode ?? "yaw";
-  if (!VIEW_MODES.includes(mode as ViewMode)) {
-    throw new WorldError(`${where}.mode must be one of ${VIEW_MODES.join(", ")}, got ${formatValue(mode)}`);
-  }
-  const smooth = v.smooth ?? 0;
-  if (!isFiniteNumber(smooth) || smooth < 0) {
-    throw new WorldError(`${where}.smooth must be seconds of at least 0, got ${formatValue(smooth)}`);
-  }
-  return {
-    follow: v.follow,
-    ...(v.link !== undefined ? { link: v.link } : {}),
-    mode: mode as ViewMode,
-    offset: vec(v.offset ?? FOLLOW_OFFSET, `${where}.offset`),
-    look_at,
-    smooth,
-    fov,
-  };
+  const { free, ...rest } = read<WorldView & { free?: boolean }>(VIEW[kind], own, where, { fill: true });
+  return { ...rest, ...(free ? { free } : {}), ...placed };
 }
 
 function checkRobot(r: unknown, where: string): WorldRobot {

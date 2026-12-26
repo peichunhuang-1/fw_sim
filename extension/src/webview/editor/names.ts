@@ -11,12 +11,12 @@ import { type CanvasTheme, type EditorState, isSelected, problemColor } from "./
 export function labelOf(st: EditorState, world: Shown, ref: ThingRef, theme: CanvasTheme): Omit<Label, "over"> {
   const first = isSelected(st, ref);
   const warn = problemColor(world, ref);
-  const [text, own, font] =
-    ref.kind === "robot"
-      ? [`${ref.name} (${(world.entry(ref) as WorldRobot).robot})`, theme.robotLabel, "bold 11px sans-serif"]
-      : ref.kind === "layout"
-        ? [`layout.${ref.name}`, theme.axisText, "italic 10px sans-serif"]
-        : [ref.name, theme.label, "11px sans-serif"];
+  const [text, own, font] = {
+    robot: () => [`${ref.name} (${(world.entry(ref) as WorldRobot).robot})`, theme.robotLabel, "bold 11px sans-serif"],
+    view: () => [ref.name, theme.viewLabel, "11px sans-serif"],
+    layout: () => [`layout.${ref.name}`, theme.axisText, "italic 10px sans-serif"],
+    object: () => [ref.name, theme.label, "11px sans-serif"],
+  }[ref.kind]();
   const color = first ? theme.labelSelected : world.isLocked(ref) ? theme.axisText : own;
   return { text, color, font, first, ...(warn ? { warn } : {}) };
 }

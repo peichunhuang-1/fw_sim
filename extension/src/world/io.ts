@@ -10,6 +10,7 @@ import {
   isNode,
   isScalar,
   type Node,
+  type Pair,
   parse,
   parseDocument,
   visit,
@@ -94,7 +95,8 @@ views:                      # spectator cameras (the Views panel); they change a
                             #     Shift drag: pan, wheel: zoom, double-click: back here); not written back here
                             #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
                             #     following a robot (mode: yaw level, full rides along, world position only; offset and
-                            #     look_at in its frame; smooth in s); fov: <horizontal degrees> on either (70)
+                            #     look_at in its frame; smooth in s)
+                            #   on either: fov: <horizontal degrees> (70), up: [x, y, z] (what is up in its picture: z)
   overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5] }
 `;
 }
@@ -189,7 +191,8 @@ type Entries = Record<string, unknown>;
 const isEntries = (v: unknown): v is Entries => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Writes to a section what differs between `before` and `after`: an entry that is the same stays as it is written, and
- * so does every key of one that is not. What is only called otherwise stays in its place. */
+ * so does every key of one that is not. What is only called otherwise stays in its place, and what is new gets the one
+ * that it has in `after`. */
 export function changeSection(
   doc: Document,
   key: "robots" | "objects" | "layout" | "views",
@@ -197,19 +200,21 @@ export function changeSection(
   after: Entries,
 ): void {
   const named = (all: Entries) => Object.keys(all).filter((k) => all[k] !== undefined);
+  const nameOf = ({ key }: Pair) => (isScalar(key) ? key.value : key) as string;
   const put = (map: YAMLMap, before: Entries, next: Entries) => {
     const [names, now] = [named(before), named(next)];
     const was = { ...before };
     names.forEach((k, i) => {
       if (next[k] !== undefined) return;
       const other = names.length === now.length && !names.includes(now[i]) ? now[i] : undefined;
-      const pair = map.items.find(({ key }) => (isScalar(key) ? key.value : key) === k);
+      const pair = map.items.find((it) => nameOf(it) === k);
       if (!pair || !other) return void map.delete(k);
       pair.key = doc.createNode(other);
       was[other] = was[k];
     });
-    for (const [k, value] of Object.entries(next)) {
-      if (value === undefined || isDeepStrictEqual(was[k], value)) continue;
+    for (const [i, k] of now.entries()) {
+      const value = next[k];
+      if (isDeepStrictEqual(was[k], value)) continue;
       const written = map.get(k, true);
       if (isMap(written) && isEntries(was[k]) && isEntries(value)) {
         put(written, was[k], value);
@@ -218,7 +223,9 @@ export function changeSection(
       const node = doc.createNode(value) as Node;
       if (isCollection(node)) node.flow = true;
       if (isNode(written)) node.comment = written.comment;
-      map.set(k, node);
+      const after = map.items.findIndex((it) => now.indexOf(nameOf(it)) > i);
+      if (map.has(k) || after < 0) map.set(k, node);
+      else map.items.splice(after, 0, doc.createPair(k, node));
     }
   };
   if (Object.keys(before).length || Object.keys(after).length) put(section(doc, key), before, after);

@@ -5,7 +5,17 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
-import { type Limits, LAYOUT, LAYOUT_KINDS, OBJECT, type Row, SHAPES, type Table } from "../src/shared/params";
+import {
+  type Limits,
+  LAYOUT,
+  LAYOUT_KINDS,
+  OBJECT,
+  type Row,
+  SHAPES,
+  type Table,
+  VIEW,
+  VIEW_KINDS,
+} from "../src/shared/params";
 
 type Schema = Record<string, unknown>;
 const file = path.resolve(__dirname, "../../../spec/world.schema.json");
@@ -46,14 +56,18 @@ function schemaOf(row: Row): Schema {
       return { type: "boolean" };
     case "choice": {
       const names = { type: "string", enum: row.of.filter((it) => typeof it === "string") };
-      return names.enum.length < row.of.length ? { oneOf: [{ type: "boolean" }, names] } : names;
+      return { ...(names.enum.length < row.of.length ? { oneOf: [{ type: "boolean" }, names] } : names), ...dflt };
     }
+    case "text":
+      return { type: "string", minLength: 1 };
     case "color": {
       const color = numbers({ min: 0, max: 1 }, 3, row.alpha ? 4 : 3);
       return row.none ? { oneOf: [{ const: false }, color] } : color;
     }
     case "asset":
       return { type: "string", pattern: "^[a-z0-9_-]+/[a-z0-9_-]+$" };
+    case "robot":
+      return { type: "string", pattern: "^[a-z0-9_]+$" };
     case "object":
       return OBJECT_SCHEMA;
     case "table": {
@@ -102,4 +116,18 @@ test("the schema has the kinds of layout entries that the tables have, with the 
     const { anyOf: _either, ...given } = properties[kind];
     assert.deepEqual(plain(given), table(LAYOUT[kind]), kind);
   }
+});
+
+test("the schema has the kinds of views that the tables have, with the same keys and limits", () => {
+  const { views } = all.properties as { views: { additionalProperties: { oneOf: Schema[] } } };
+  const kinds = views.additionalProperties.oneOf as { required: string[]; properties: Record<string, Schema> }[];
+  assert.deepEqual(
+    kinds.map(({ required }) => required),
+    VIEW_KINDS.map((kind) => [kind]),
+  );
+  VIEW_KINDS.forEach((kind, i) => {
+    const { parent, locked, ...properties } = kinds[i].properties;
+    assert.deepEqual([!!parent, !!locked], [kind === "position", true]);
+    assert.deepEqual(plain({ ...kinds[i], properties }), table(VIEW[kind]), kind);
+  });
 });

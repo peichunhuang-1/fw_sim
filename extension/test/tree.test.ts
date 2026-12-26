@@ -3,18 +3,21 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isDeepStrictEqual } from "node:util";
 import * as fc from "fast-check";
 import { SceneTree } from "../src/editor/scene_tree";
 import { assemble, type Assembly, objectAt, sizeOf } from "../src/shared/assembly";
 import { compose, headingOf, HERE, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
 import {
   DEFAULT_CAPABILITIES,
+  type FollowView,
   type Vec3,
   type World,
   type WorldIR,
   type WorldObject,
   type WorldView,
 } from "../src/shared/types";
+import { type Holder, holderOf, pointsOf, poseOfView } from "../src/shared/views";
 import { type EditorSceneState, type Placement, type ThingKind, type ThingRef } from "../src/shared/webview_protocol";
 import { forYaml, layoutForYaml } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
@@ -178,7 +181,7 @@ test("nothing is given by itself or by what is not there, and what says so names
   );
   assert.throws(
     () => world({ views: { v: { follow: "r1", parent: "a" } }, robots, objects: { a: box } }),
-    /views\.v: parent is for/,
+    /views\.v: parent is not for a view that has follow/,
   );
 });
 
@@ -251,6 +254,11 @@ const NAMES = ["a", "b", "c", "d", "e", "f"];
 /** Which of those before it, or none, and whether a part of it. */
 const under = fc.option(fc.record({ up: fc.nat(), part: fc.boolean() }), { nil: undefined });
 
+/** What a view looks at, and what is up in its picture. */
+const looked = fc.oneof(
+  fc.record({ look_at: at }),
+  fc.record({ look_at: at, up: fc.constantFrom<Vec3>([0, 1, 0], [1, 2, 3]) }),
+);
 /** A world with things in one another's frames, of every kind; its objects are not in the order they hang in. */
 const scene: fc.Arbitrary<EditorSceneState> = fc
   .record({
@@ -258,7 +266,8 @@ const scene: fc.Arbitrary<EditorSceneState> = fc
     row: fc.option(fc.tuple(at, turn, height, under, fc.boolean()), { nil: undefined }),
     room: fc.option(fc.tuple(at, turn, height, under), { nil: undefined }),
     robot: fc.tuple(at, fc.integer({ min: -180, max: 180 }), under),
-    view: fc.tuple(at, at, under),
+    view: fc.tuple(at, looked, under),
+    chase: fc.tuple(at, looked, fc.constantFrom("yaw" as const, "full" as const, "world" as const)),
     order: fc.boolean(),
   })
   .map((r) => {
@@ -300,7 +309,9 @@ const scene: fc.Arbitrary<EditorSceneState> = fc
       paths.push(["room", "room/door_e_1"]);
     }
     state.robots.r1 = { robot: "rover", position: r.robot[0], yaw: r.robot[1], ...parent(r.robot[2]) };
-    state.views.v = { position: r.view[0], look_at: r.view[1], fov: 60, ...parent(r.view[2]) };
+    state.views.v = { position: r.view[0], ...r.view[1], fov: 60, ...parent(r.view[2]) };
+    const [offset, sees, mode] = r.chase;
+    state.views.w = { follow: "r1", mode, offset, ...sees, fov: 60, smooth: 0 };
     if (r.order) state.objects = Object.fromEntries(Object.entries(state.objects).reverse());
     return state;
   });
@@ -327,7 +338,8 @@ function expanded(s: EditorSceneState): World {
   return expandWorld(checkWorld(JSON.parse(JSON.stringify(yaml)), "/tmp/w/world.yaml"), assets); // it is a world
 }
 
-/** Where all of a world is, by what the simulators are told: the solids by their parts. */
+/** Where all of a world is, by what the simulators are told: the solids by their parts, and the views by their two points,
+ * each turned as the picture is. */
 function placesOf(s: EditorSceneState): Map<string, Pose[]> {
   const w = expanded(s);
   const size = (o: WorldObject) => sizeOf(o, (model) => assets.get(model.asset ?? "")?.bbox ?? [0, 0, 0]);
@@ -344,32 +356,54 @@ function placesOf(s: EditorSceneState): Map<string, Pose[]> {
   }
   for (const [name, r] of Object.entries(w.robots)) out.set(nameOf({ kind: "robot", name }), [poseOf(r)]);
   for (const [name, v] of Object.entries(w.views)) {
-    const { position, look_at, parent } = v as Extract<WorldView, { position: Vec3 }>;
-    const frame = parent ? assembled(parent.split("/")[0]).frames[parent] : HERE;
+    let frame = HERE;
+    if ("follow" in v) frame = ridden(poseOf(w.robots[v.follow]), v);
+    else if (v.parent) frame = assembled(v.parent.split("/")[0]).frames[v.parent];
+    const { q } = poseOfView(v);
     out.set(
       nameOf({ kind: "view", name }),
-      [position, look_at].map((p) => ({ p: compose(frame, { p, q: HERE.q }).p, q: HERE.q })),
+      pointsOf(v).map((p) => compose(frame, { p, q })),
     );
   }
   return out;
 }
 
-/** 2 mm and a hundredth of a degree: what is written has 0.1 mm at best, and parts are some metres from their origins. */
-function samePlace(is: Pose[] | undefined, was: Pose[] | undefined, what: string): void {
+/** The frame of a view that follows a robot which is there. */
+const ridden = (robot: Pose, { mode }: FollowView): Pose => (mode === "world" ? { p: robot.p, q: HERE.q } : robot);
+
+/** 2 mm and a hundredth of a degree: what is written has 0.1 mm at best, and parts are some metres from their origins.
+ * `loose`: or as far (sine) as that is turned by less. */
+function samePlace(is: Pose[] | undefined, was: Pose[] | undefined, what: string, loose = 0): void {
   assert.equal(is?.length, was?.length, what);
   is?.forEach((pose, i) => {
     const there = was![i];
     const off = Math.hypot(...pose.p.map((v, k) => v - there.p[k]));
     const turned = 1 - Math.abs(pose.q.reduce((sum, v, k) => sum + v * there.q[k], 0));
-    assert.ok(off < 2e-3 && turned < 4e-9, `${what}: ${JSON.stringify(pose)} was ${JSON.stringify(there)}`);
+    const same = off < 2e-3 && turned < 4e-9 + loose ** 2 / 8;
+    assert.ok(same, `${what}: ${JSON.stringify(pose)} was ${JSON.stringify(there)}`);
   });
 }
 
+/** By how much (sine) the last digits of the two points of a view, 1 mm, turn its picture: the closer what is up is to the
+ * line of sight, the more. */
+function looseness(tree: SceneTree, ref: ThingRef): number {
+  if (ref.kind !== "view") return 0;
+  const v = tree.entry(ref) as WorldView;
+  const [[x, y, z], [x2, y2, z2]] = pointsOf(v);
+  const [a, b, c] = [x2 - x, y2 - y, z2 - z];
+  const beside = ([i, j, k]: Vec3) => Math.hypot(b * k - c * j, c * i - a * k, a * j - b * i) / Math.hypot(i, j, k);
+  const far = Math.hypot(a, b, c) || 1;
+  return 2e-3 / ([v.up ?? ([0, 0, 1] as Vec3), [1, 0, 0] as Vec3].map(beside).find((off) => off > 1e-3 * far) ?? far);
+}
 /** How far up the frame a thing is given in still points: 1 upright, 0 on its side. */
 const upOf = (tree: SceneTree, ref: ThingRef): number =>
   rotate(tree.frames().parentOf(tree.entry(ref)!, ref.name).q, [0, 0, 1])[2];
-/** A robot in a frame that lies on its side: no yaw there is its heading. */
-const isLost = (tree: SceneTree, ref: ThingRef): boolean => ref.kind === "robot" && Math.abs(upOf(tree, ref)) < 0.05;
+/** A robot in a frame that lies on its side: no yaw there is its heading; and a view that turns with such a one. */
+const isLost = (tree: SceneTree, ref: ThingRef): boolean => {
+  const { follow, mode } = (tree.entry(ref) ?? {}) as Partial<FollowView>;
+  if (follow) return mode !== "world" && isLost(tree, { kind: "robot", name: follow });
+  return ref.kind === "robot" && Math.abs(upOf(tree, ref)) < 0.05;
+};
 
 /** Those of `some` are where they were; `went`: or where they were brought. */
 function samePlaces(
@@ -380,11 +414,12 @@ function samePlaces(
 ): void {
   const is = placesOf(tree.scene);
   for (const ref of some) {
+    if (ref.kind === "view" && isLost(tree, ref)) continue;
     const flat = (poses?: Pose[]) =>
       isLost(tree, ref) ? poses?.map(({ p }): Pose => ({ p, q: [0, 0, 0, 1] })) : poses;
     const name = nameOf(ref);
     const should = was.get(name)?.map((pose) => went?.(pose, ref) ?? pose);
-    samePlace(flat(is.get(name)), flat(should), name);
+    samePlace(flat(is.get(name)), flat(should), name, looseness(tree, ref));
   }
 }
 
@@ -497,18 +532,21 @@ test("one of several that are numbered goes: what stands in the frame of another
 test("another parent, or none, leaves everything where it is, and a ring is refused", async () => {
   await check([picks, fc.option(fc.nat(), { nil: undefined })], (s, some, to) => {
     const things = chosen(s, some);
-    const solids = refsOf(s).filter(({ kind }) => kind === "object" || kind === "layout");
-    const parent = to === undefined ? undefined : solids[to % solids.length].name;
+    const holders = refsOf(s)
+      .filter(({ kind }) => kind !== "view")
+      .map(({ kind, name }): Holder => (kind === "robot" ? { follow: name } : { parent: name }));
+    const holder = to === undefined ? undefined : holders[to % holders.length];
     const before = placesOf(s);
     const tree = new SceneTree(s, assets);
     try {
-      tree.hang(things, parent);
+      tree.hang(things, holder);
     } catch (e) {
-      assert.match(String(e), /it would be given by itself/);
+      const others = holder && "follow" in holder && things.some(({ kind }) => kind !== "view");
+      assert.match(String(e), others ? /cannot go with the robot r1: only a view can/ : /it would be given by itself/);
       return;
     }
     samePlaces(tree, before, refsOf(s));
-    const hung = things.filter((ref) => tree.entry(ref)?.parent === parent);
+    const hung = things.filter((ref) => isDeepStrictEqual(holderOf(tree.entry(ref)), holder));
     assert.ok(hung.length); // of things that are in one another the outermost
   });
 });
@@ -531,9 +569,10 @@ test("what is taken away leaves all the rest where it is, in the frame that was 
 test("a move takes along what stands in its frame, or leaves it where it is, and nothing else moves", async () => {
   await check([fc.nat(), at, turn, fc.boolean()], (s, n, position, turned, alone) => {
     const [ref] = chosen(s, [n]);
-    if (ref.kind === "view") return;
     const tree = new SceneTree(s, assets);
     const from = tree.pose(ref)!;
+    const robot = () => tree.pose({ kind: "robot", name: "r1" })!;
+    const rode = robot();
     const before = placesOf(s);
     const parents = new Map(refsOf(s).map((r) => [nameOf(r), tree.children(r)]));
     const within = (r: ThingRef): ThingRef[] => (parents.get(nameOf(r)) ?? []).flatMap((c) => [c, ...within(c)]);
@@ -544,7 +583,15 @@ test("a move takes along what stands in its frame, or leaves it where it is, and
     const up = upOf(tree, ref);
     // straight above an edge of what leans there may be no place: on it is beside it, and beside it is under it
     if (!auto || up > 1 - 1e-9) near(to.p.slice(0, auto ? 2 : 3), position.slice(0, auto ? 2 : 3), 2e-3);
-    if (!isLost(tree, ref)) samePlace([{ ...to, p: position }], [{ ...poseOf(place), p: position }], "its turn");
+    if (!isLost(tree, ref)) {
+      const [is, should] = [to, poseOf(place)].map(({ q }) => ({ p: position, q }));
+      samePlace([is], [should], "its turn", looseness(tree, ref));
+    }
+    if (ref.kind === "view") {
+      const [eye, target] = before.get(nameOf(ref))!.map(({ p }) => p);
+      const ahead: Vec3 = [Math.hypot(...eye.map((v, i) => v - target[i])) || 1, 0, 0]; // it looks as far as it did
+      near(placesOf(s).get(nameOf(ref))![1].p, compose(poseOf(place), { p: ahead, q: HERE.q }).p, 2e-3);
+    }
     const along = alone ? [] : within(ref);
     const goes = (r: ThingRef) => along.some((a) => nameOf(a) === nameOf(r));
     samePlaces(
@@ -558,9 +605,11 @@ test("a move takes along what stands in its frame, or leaves it where it is, and
       tree,
       before,
       along.filter(({ kind }) => kind !== "robot"),
-      ({ p, q }, { kind }) => {
-        const there = compose(to, relative(from, { p, q }));
-        return kind === "view" ? { p: there.p, q } : there; // a view's two are points
+      (pose, { kind, name }) => {
+        const view = kind === "view" ? s.views[name] : undefined;
+        // one that follows a robot goes with that, however that went along
+        const [was, is] = view && "follow" in view ? [rode, robot()].map((r) => ridden(r, view)) : [from, to];
+        return compose(is, relative(was, pose));
       },
     );
   });
@@ -586,6 +635,7 @@ test("a copy has all that stands in its frame, half a metre further, under names
       placesOf(s).get(nameOf(copy)),
       before.get(nameOf(ref))!.map(({ p, q }) => ({ p: [p[0] + 0.5, p[1] + 0.5, p[2]], q })),
       "the copy",
+      looseness(tree, copy),
     );
   });
 });

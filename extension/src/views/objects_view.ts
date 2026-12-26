@@ -1,6 +1,6 @@
-// "Objects" sidebar tree: what is placed in world.yaml, each thing below the one whose frame it is in (its parent:),
-// and a group's parts below the group. Robots and views are here only in the frame of something: they have sections of
-// their own. A thing dragged onto another one goes with it from then on (frame_drag.ts).
+// "Objects" sidebar tree: what is placed in world.yaml, each thing below the one that it goes with (its parent:, or the
+// robot that a view follows), and a group's parts below the group. Robots and views that go with nothing here are not
+// in it: they have sections of their own. A thing dragged onto another one goes with it from then on (frame_drag.ts).
 
 import * as vscode from "vscode";
 import {
@@ -11,10 +11,10 @@ import {
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
-import { type ThingKind, type ThingRef } from "../shared/webview_protocol";
+import { type Holder, holderName, holderOf, pointsOf } from "../shared/views";
+import { asHolder, isSolid, type ThingKind, type ThingRef } from "../shared/webview_protocol";
 import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
-import { describeView } from "../world/schema";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
 
 const LAYOUT_KINDS = ["road", "along", "room", "grid"] as const;
@@ -51,7 +51,7 @@ export class ObjectItem extends BaseTreeItem<ObjectItem> {
   /** The things below it, however deep. */
   private readonly things: string[];
 
-  /** `ref`: of a thing. `path`: what a thing in its frame has as its parent ("desk", "door/leaf"). */
+  /** `ref`: of a thing. `path`: what it is called, from the thing that it is a part of ("desk", "door/leaf"). */
   constructor(
     label: string,
     opts: Partial<vscode.TreeItem>,
@@ -66,6 +66,11 @@ export class ObjectItem extends BaseTreeItem<ObjectItem> {
     // VS Code leaves a line of the same id as open or shut as it was: what is new below it would not be seen
     this.id = ["fwSim", ref?.kind ?? "part", path, ...things].join(" ");
   }
+
+  /** What a thing that goes with it says it goes with; undefined: nothing can. */
+  get holder(): Holder | undefined {
+    return this.ref ? asHolder(this.ref) : { parent: this.path };
+  }
 }
 
 type Scene = Pick<World, "objects" | "layout" | "robots" | "views">;
@@ -75,9 +80,11 @@ interface Thing {
 }
 
 const byName = ([a]: [string, unknown], [b]: [string, unknown]): number => a.localeCompare(b);
-const isWithin = (path: string | undefined, of: string): boolean => path === of || !!path?.startsWith(`${of}/`);
+/** Whether that is it, or something in it. */
+const isWithin = (it: Holder | undefined, of: Holder | undefined): boolean =>
+  !!it && !!of && `${holderName(it)}/`.startsWith(`${holderName(of)}/`);
 
-/** The tree of a world's objects, by its `parent:`s. */
+/** The tree of a world's objects, by what each thing goes with. */
 class Objects {
   private readonly things: Thing[];
 
@@ -87,20 +94,20 @@ class Objects {
         .sort(byName)
         .map(([name, entry]) => ({ ref: { kind, name }, entry }));
     const { objects, layout, robots, views } = scene;
-    const fixed = views as Record<string, Placed>; // one that follows a robot has neither a parent nor a lock
-    this.things = [...of("object", objects), ...of("layout", layout), ...of("robot", robots), ...of("view", fixed)];
+    this.things = [...of("object", objects), ...of("layout", layout), ...of("robot", robots), ...of("view", views)];
   }
 
   roots(): ObjectItem[] {
-    return this.things
-      .filter(({ ref, entry }) => !entry.parent && (ref.kind === "object" || ref.kind === "layout"))
-      .map((thing) => this.item(thing));
+    return this.things.filter(({ ref, entry }) => !entry.parent && isSolid(ref)).map((thing) => this.item(thing));
   }
 
-  /** What is in the frame of `path`, or of something in it that has no item of its own. */
-  private inFrame(path: string, parts: ObjectItem[]): ObjectItem[] {
+  /** What goes with that, or with something in it that has no item of its own. */
+  private goingWith(holder: Holder | undefined, parts: ObjectItem[]): ObjectItem[] {
     return this.things
-      .filter(({ entry: { parent } }) => isWithin(parent, path) && !parts.some((part) => isWithin(parent, part.path)))
+      .filter(({ entry }) => {
+        const own = holderOf(entry);
+        return isWithin(own, holder) && !parts.some((part) => isWithin(own, part.holder));
+      })
       .map((thing) => this.item(thing));
   }
 
@@ -108,7 +115,8 @@ class Objects {
     const { name, kind } = ref;
     const object = this.scene.objects[name];
     const [icon, what] = describe(ref, entry);
-    const frame = entry.parent ? `in the frame of ${entry.parent}` : "in the world's frame";
+    const holder = holderOf(entry);
+    const frame = holder ? `in the frame of ${holderName(holder)}` : "in the world's frame";
     const parts = kind === "object" && object.group ? this.parts(object.group, name) : [];
     const locked = entry.locked ? "locked" : "unlocked";
     const description = [...(entry.locked ? ["locked"] : []), what].join(" · "); // first: a narrow list cuts the rest off
@@ -118,14 +126,10 @@ class Objects {
         description,
         tooltip: `${name}: ${description}\n${frame}${object?.collision ? `\ncollision: ${String(object.collision)}` : ""}`,
         iconPath: new vscode.ThemeIcon(icon),
-        contextValue: `fwSim.thing.${kind}.${entry.parent ? "attached" : "free"}.${locked}`,
-        ...(kind === "view"
-          ? {}
-          : {
-              command: { command: "fwSim.focusObjectInEditor", title: "Focus in World Editor", arguments: [{ ref }] },
-            }),
+        contextValue: `fwSim.thing.${kind}.${holder ? "attached" : "free"}.${locked}`,
+        command: { command: "fwSim.focusObjectInEditor", title: "Focus in World Editor", arguments: [{ ref }] },
       },
-      kind === "robot" || kind === "view" ? [] : [...parts, ...this.inFrame(name, parts)],
+      [...parts, ...this.goingWith(asHolder(ref), parts)],
       ref,
       name,
     );
@@ -146,7 +150,7 @@ class Objects {
             iconPath: new vscode.ThemeIcon(shapeIcon(o)),
             contextValue: "fwSim.part",
           },
-          [...parts, ...this.inFrame(at, parts)],
+          [...parts, ...this.goingWith({ parent: at }, parts)],
           undefined,
           at,
         );
@@ -168,7 +172,8 @@ function describe({ kind }: ThingRef, entry: Placed): [icon: string, text: strin
     const r = entry as WorldRobot;
     return ["robot", [`robot ${r.robot}`, ...placeText(r)].join(" · ")];
   }
-  return ["device-camera-video", `view ${describeView({ ...(entry as WorldView), parent: undefined })}`]; // it is below that
+  const [position] = pointsOf(entry as WorldView);
+  return ["device-camera-video", ["view", ...placeText({ position })].join(" · ")];
 }
 
 export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {

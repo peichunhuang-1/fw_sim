@@ -216,7 +216,7 @@
       },
       {
         "command": "fwSim.focusObjectInEditor",
-        "title": "Focus Object in World Editor",
+        "title": "Focus in World Editor",
         "category": "fw sim",
         "icon": "$(target)"
       },
@@ -258,7 +258,7 @@
       },
       {
         "command": "fwSim.editView",
-        "title": "Edit the view…",
+        "title": "Edit the view in the World Editor",
         "category": "fw sim",
         "icon": "$(edit)"
       },
@@ -681,7 +681,7 @@
         },
         {
           "command": "fwSim.focusObjectInEditor",
-          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout|robot)\\./",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\./",
           "group": "inline@1"
         },
         {

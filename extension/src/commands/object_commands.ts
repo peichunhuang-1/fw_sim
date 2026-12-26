@@ -192,7 +192,7 @@ export function registerObjectCommands(
 
     const obj = await promptObjectGeometry(kind, name, position, selectedAsset, filePath);
     if (!obj) return;
-    await editor.place(name, obj);
+    await editor.place({ kind: "object", name }, obj);
     out.appendLine(`placed object '${name}' into ${worldFile}`);
   });
 
@@ -208,7 +208,7 @@ export function registerObjectCommands(
 
   // of an item of the Objects list, from its menu
   const things = (arg: unknown): ThingRef[] => [refOf(arg) ?? []].flat();
-  cmd("fwSim.detachObject", "detach", (arg?: unknown) => editor.setParent(things(arg), undefined));
+  cmd("fwSim.detachObject", "detach", (arg?: unknown) => editor.setParent(things(arg)));
   cmd("fwSim.lockObject", "lock", (arg?: unknown) => editor.setLocked(things(arg), true));
   cmd("fwSim.unlockObject", "unlock", (arg?: unknown) => editor.setLocked(things(arg), false));
 }

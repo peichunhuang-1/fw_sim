@@ -7,8 +7,17 @@ import * as fc from "fast-check";
 import { SceneTree } from "../src/editor/scene_tree";
 import { type Grip, type Held, gripsOf, reach, type Sight } from "../src/shared/handles";
 import { add, compose, HERE, type Pose, poseOf, relative, rotate, type Turn } from "../src/shared/pose";
-import { type AlongSpec, type AssetInfo, type Vec2, type Vec3, type WorldObject } from "../src/shared/types";
-import { type EditorSceneState, type ThingRef } from "../src/shared/webview_protocol";
+import {
+  type AlongSpec,
+  type AssetInfo,
+  type FixedView,
+  type Vec2,
+  type Vec3,
+  type WorldObject,
+  type WorldView,
+} from "../src/shared/types";
+import { pointsOf } from "../src/shared/views";
+import { type EditorSceneState, isSolid, type ThingRef } from "../src/shared/webview_protocol";
 import { extentOf, jointStart, sizeOf } from "../src/shared/assembly";
 
 const assets = new Map<string, AssetInfo>([
@@ -41,8 +50,10 @@ class Trial {
       ref: this.ref,
       entry: this.tree.entry(this.ref) as Held["entry"],
       frame: poseOf(this.frame),
-      pose: frames.placed(this.ref.name),
-      assembly: frames.assembly(this.ref.name),
+      pose: this.tree.pose(this.ref)!,
+      assembly: isSolid(this.ref)
+        ? frames.assembly(this.ref.name)
+        : { parts: [], joints: [], openings: [], frames: {} },
       sizeOf: (o) => sizeOf(o, (model) => assets.get(model.asset ?? "")?.bbox ?? [0, 0, 0]),
       gap: 0.25,
     };
@@ -450,6 +461,48 @@ test("a grip goes where it is seen under the mouse: along its ways, those that c
     "hatch",
   );
   assert.equal(reach({ at: [1, 0, 1], ways: [[0, 0, 1]] }, above), undefined);
+});
+
+test("a view's two points are pulled each by itself, and in the middle both; what it sees is drawn from the one to the other", async () => {
+  const seen = fc.record({ position: spot, look_at: spot, fov: fc.integer({ min: 20, max: 120 }) });
+  await check(fc.tuple(seen, frame, pull), ([v, stand, by]) => {
+    const was = new Trial({ kind: "view", name: "it" }, v, stand);
+    const points = (trial: Trial) =>
+      pointsOf(trial.held.entry as WorldView).map((p) => compose(trial.held.frame, { p, q: HERE.q }).p);
+    const [eye, target] = points(was);
+    const grips = was.grips();
+    const [moved, stays] = [(p: Vec3) => add(p, by), (p: Vec3) => p];
+    for (const [id, [first, second]] of Object.entries({
+      eye: [moved, stays],
+      look_at: [stays, moved],
+      both: [moved, moved],
+    })) {
+      const now = points(was.pulled(grips.get(id)!, by));
+      near(now[0], first(eye), 2e-3, `${id}: where it is`);
+      near(now[1], second(target), 2e-3, `${id}: what it looks at`);
+    }
+    near(
+      grips.get("both")!.at,
+      eye.map((v, i) => (v + target[i]) / 2),
+      1e-9,
+      "the middle",
+    );
+    if (far(eye, target) < 0.1) return;
+    const [sight, ...edges] = gripsOf(was.held).lines;
+    near(sight[0], eye, 1e-9, "from");
+    near(sight[1], target, 1e-9, "to");
+    const way = minus(target, eye);
+    const across = edges.slice(0, 4).map(([from, corner]) => (near(from, eye, 1e-9, "an edge"), minus(corner, target)));
+    for (const off of across) near([dot(off, way)], [0], 1e-6, "its picture is as far off as what it looks at");
+    const [left, right, , low] = across;
+    const wide = 2 * far(eye, target) * Math.tan((v.fov * Math.PI) / 360);
+    near([far(left, right), far(left, low)], [wide, (wide * 9) / 16], 1e-6, "its picture");
+  });
+  // on the grid of its frame, only what was moved
+  const v: FixedView = { position: [0.1, 0.2, 1.6], look_at: [3, 0.2, 0], fov: 70 };
+  const was = new Trial({ kind: "view", name: "it" }, v, { position: [1, 0, 0], yaw: 90 });
+  const pulled = was.pulled(was.grips().get("look_at")!, [0, 0.4, 0], 0.25).held.entry;
+  assert.deepEqual(pulled, { ...v, look_at: [3.5, 0.2, 0], parent: "stand" });
 });
 
 test("rows, grids and roads have their own points, and gaps in them are pieces of their path", () => {

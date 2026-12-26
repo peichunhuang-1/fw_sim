@@ -15,11 +15,13 @@ import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/impor
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import type { World, WorldObject } from "../src/shared/types";
+import type { World, WorldObject, WorldView } from "../src/shared/types";
+import { pointsOf } from "../src/shared/views";
 import type { EditorToHostMessage, ThingRef } from "../src/shared/webview_protocol";
 import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
 import { worldKey } from "../src/world/wire";
 import { setupWorldWatcher } from "../src/world/world_watcher";
 import { settings, watchers } from "./vscode_stub";
@@ -224,6 +226,32 @@ function stoppedEditor(world: { file: string }) {
   return { send, lines };
 }
 
+/** The World Editor on a world that runs: `asked` is what the world was asked for, and with what. */
+function runningEditor(file: string) {
+  const asked: [cmd: string, fields: object][] = [];
+  const state = { worldFile: file, status: { paused: false }, backend: "mock", applied: worldKey(loadWorld(file)) };
+  const ctl = {
+    running: true,
+    capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
+    state,
+    worldFile: () => file,
+    on: () => undefined,
+    log: () => undefined,
+    expand: (w: World) => expandWorld(w, new Map()),
+    inTurn: (turn: () => unknown) => turn(),
+    noteApplied: (w: World) => void (state.applied = worldKey(w)),
+    request: async (cmd: string, fields: object = {}) => {
+      await new Promise((r) => setTimeout(r, 5));
+      asked.push([cmd, fields]);
+      if (cmd === "pause") state.status.paused = true;
+    },
+  };
+  const lines: string[] = [];
+  const robots = { apply: async () => (asked.push(["apply", {}]), []) };
+  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
+  return { send: sending(editor), lines, asked };
+}
+
 test("World Editor: Repeat in a row, then Undo, gives the object back and takes the layout entry away", async () => {
   const d = tmp();
   const file = path.join(d, "world.yaml");
@@ -344,7 +372,7 @@ test("World Editor: what world.yaml refuses, and what changes nothing, is no ste
     await update("box_1", box); // Apply, nothing touched
     await update("gone", box); // Apply on what Delete took away
     for (const type of ["duplicate", "delete"] as const) await send({ type, things: [object("gone")] });
-    await send({ type: "setParent", things: [object("gone")], parent: "box" });
+    await send({ type: "setParent", things: [object("gone")], to: { parent: "box" } });
     await send({ type: "backAgainst", ref: object("gone"), alone: false });
     assert.equal(now(), good);
     await send({ type: "undo" });
@@ -360,26 +388,7 @@ test("World Editor: edits made while the world is being paused for the first one
   const d = tmp();
   const file = path.join(d, "world.yaml");
   fs.writeFileSync(file, "fw_world: 1\nname: w\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n");
-  const asked: string[] = [];
-  const state = { worldFile: file, status: { paused: false }, backend: "mock" };
-  const ctl = {
-    running: true,
-    capabilities: { hot_edit_pose: false, hot_edit_topology: "in_place" },
-    state,
-    worldFile: () => file,
-    on: () => undefined,
-    log: () => undefined,
-    noteApplied: () => undefined,
-    request: async (cmd: string) => {
-      await new Promise((r) => setTimeout(r, 5));
-      asked.push(cmd);
-      state.status.paused = true;
-    },
-  };
-  const lines: string[] = [];
-  const robots = { apply: async () => [] };
-  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
-  const send = sending(editor);
+  const { send, lines, asked } = runningEditor(file);
   try {
     await Promise.all([
       send({ type: "move", places: [{ ...object("a"), position: [2, 0, 0.5], yaw: 0 }], alone: false }),
@@ -395,7 +404,58 @@ test("World Editor: edits made while the world is being paused for the first one
       assert.deepEqual(Object.keys(loadWorld(file).objects), left);
     }
     assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
-    assert.deepEqual([...new Set(asked)], ["pause"]);
+    assert.equal(asked.find(([cmd]) => cmd !== "pause")?.[0], "apply"); // nothing before it was paused
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("World Editor: a running world gets views and locks as it runs, and is paused for what it simulates", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  const text = `fw_world: 1
+name: w
+objects:
+  desk: { box: [1, 1, 1], position: [0, 0, 0.5] }
+robots:
+  r1: { robot: rover, position: [2, 0, 0], yaw: 90 }
+views:
+  over: { position: [0, 0, 2], look_at: [1.5, 0, 0], parent: desk }
+  behind: { follow: r1, offset: [-2, 0, 1], look_at: [1, 0, 0] }
+`;
+  fs.writeFileSync(file, text);
+  const { send, lines, asked } = runningEditor(file);
+  const view = (name: string): ThingRef => ({ kind: "view", name });
+  /** What it was asked for since, and where that puts the views. */
+  const since = () =>
+    asked.splice(0).map(([cmd, f]) => {
+      const { views = {} } = f as { views?: Record<string, WorldView> };
+      return [cmd, ...Object.entries(views).map(([name, v]) => `${name} ${pointsOf(v).join(" to ")}`)];
+    });
+  try {
+    await send({ type: "setLocked", things: [object("desk"), view("behind")], locked: true });
+    assert.deepEqual(since(), []);
+    await send({ type: "undo" });
+    assert.deepEqual([since(), fs.readFileSync(file, "utf8")], [[], text]);
+
+    await send({ type: "move", places: [{ ...view("over"), position: [0, 1, 2.5], yaw: 90 }], alone: false });
+    const [behind, over] = ["behind -2,0,1 to 1,0,0", "over 0,1,2.5 to 0,3.5,2.5"]; // as far off as it was, level
+    assert.deepEqual(since(), [["set_views", over, behind]]);
+    await send({ type: "add", piece: "view", x: 5, y: 0 });
+    assert.deepEqual(since(), [["set_views", over, behind, "view 5,0,1.6 to 8,0,0.8"]]);
+    await send({ type: "setParent", things: [view("view")], to: { follow: "r1" } });
+    assert.deepEqual(since(), [["set_views", over, behind, "view 0,-3,1.6 to 0,-6,0.8"]]);
+    await send({ type: "delete", things: [view("view")] });
+    assert.deepEqual(since(), [["set_views", over, behind]]);
+    for (let step = 0; step < 4; step++) await send({ type: "undo" });
+    assert.equal(fs.readFileSync(file, "utf8"), text);
+    assert.deepEqual(since().at(-1), ["set_views", "over 0,0,2.5 to 1.5,0,0.5", behind]);
+
+    // what a view stands still on goes elsewhere, and it along
+    await send({ type: "move", places: [{ ...object("desk"), position: [3, 0, 0.5], yaw: 0 }], alone: false });
+    const along = ["set_views", "over 3,0,2.5 to 4.5,0,0.5", behind];
+    assert.deepEqual(since(), [["pause"], along, ["update_object_pose"]]);
     assert.deepEqual(lines, []);
   } finally {
     fs.rmSync(d, { recursive: true, force: true });
@@ -588,7 +648,7 @@ test("world.yaml written over, replaced by a new file, or gone for a moment: app
     ctx: { subscriptions: [] },
     ctl,
     robots,
-    viewsView: { reload: () => undefined },
+    onWorldChanged: () => undefined,
     out: { appendLine: () => undefined },
     run: (_what: string, f: () => Promise<void>) => f,
   } as never);

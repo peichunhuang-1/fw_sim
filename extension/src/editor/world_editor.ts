@@ -3,13 +3,15 @@
 // auto-pause on edit, and live in-place simulator pose previews.
 
 import * as fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
 import { assetInfos } from "../assets/store";
 import { readConfig } from "../config";
 import { type Robots } from "../robots";
 import { type AssemblyPart } from "../shared/assembly";
 import { errorMessage } from "../shared/format";
-import { type World, type WorldObject } from "../shared/types";
+import { type World } from "../shared/types";
+import { type Holder, holderName } from "../shared/views";
 import { createNonce } from "../shared/webview_html";
 import {
   EDITOR_COMMANDS,
@@ -19,6 +21,7 @@ import {
   isSolid,
   type Placement,
   type ThingRef,
+  type Written,
 } from "../shared/webview_protocol";
 import { notifyAutoPaused, ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
@@ -30,7 +33,7 @@ import { arrayObject, backAgainst, paletteEntry } from "./editor_geometry";
 import { EditorHistory } from "./editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot, checkWritten, sceneOf } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
-import { nextUniqueName, SceneTree } from "./scene_tree";
+import { SceneTree } from "./scene_tree";
 
 /** Where the editor's options are kept: VS Code's workspace state. */
 type Store = Pick<vscode.Memento, "get" | "update">;
@@ -156,21 +159,27 @@ export class WorldEditor {
     }
   }
 
+  /** Pauses the world, if it runs, for an edit that it has to be told of: views change as it runs, and locks are none of
+   * its business. Whether it did. */
+  private async pauseFor(what: string, before: World, after: World): Promise<boolean> {
+    return worldKey(before) !== worldKey(after) && ensurePausedForEdit(this.ctl, what, notifyAutoPaused);
+  }
+
   /** One edit of the scene: the world paused, world.yaml written, and the world brought in line with it. The things
-   * `mutate` returns are selected then. An edit that is the `editorOnly`'s to know of pauses nothing. */
-  private async commit(
-    actionLabel: string,
-    mutate: (tree: SceneTree) => ThingRef[] | void,
-    editorOnly = false,
-  ): Promise<void> {
+   * `mutate` returns are selected then. */
+  private async commit(actionLabel: string, mutate: (tree: SceneTree) => ThingRef[] | void): Promise<void> {
     const worldFile = this.ctl.worldFile();
     this.toShow.clear();
-    if (!editorOnly) await ensurePausedForEdit(this.ctl, actionLabel, notifyAutoPaused);
-    // from the file as it is now to the file as it will be without a pause between: another edit may be under way
-    const text = fs.readFileSync(worldFile, "utf8");
-    const before = parseWorld(text, worldFile);
-    const tree = new SceneTree(sceneOf(before), assetInfos(before.folder, readConfig().assetsRoot));
-    const select = mutate(tree)?.filter((ref) => tree.entry(ref));
+    const edit = () => {
+      const text = fs.readFileSync(worldFile, "utf8");
+      const before = parseWorld(text, worldFile);
+      const tree = new SceneTree(sceneOf(before), assetInfos(before.folder, readConfig().assetsRoot));
+      return { text, before, tree, select: mutate(tree)?.filter((ref) => tree.entry(ref)) };
+    };
+    let made = edit();
+    // from the file as it is then to the file as it will be, without a pause between: another edit may be under way
+    if (await this.pauseFor(actionLabel, made.before, { ...made.before, ...made.tree.scene })) made = edit();
+    const { text, before, tree, select } = made;
     const written = applySceneStateToWorldFile(worldFile, tree.scene);
     const after = fs.readFileSync(worldFile, "utf8");
     if (after === text) return this.pushSnapshot(select); // Apply with nothing changed: no step for Undo
@@ -184,11 +193,13 @@ export class WorldEditor {
   private async bringInLine(before: World, written: World): Promise<void> {
     const shown = [...this.shown];
     this.shown.clear();
-    if (!this.ctl.running || (worldKey(before) === worldKey(written) && !shown.length)) return;
-    const root = readConfig().assetsRoot;
+    if (!this.ctl.running) return;
+    const [was, is] = [before, written].map((world) => this.ctl.expand(world, readConfig().assetsRoot));
+    if (!isDeepStrictEqual(was.views, is.views)) await this.ctl.request("set_views", { views: is.views });
+    if (worldKey(before) === worldKey(written) && !shown.length) return;
     const inStep = this.ctl.capabilities.hot_edit_pose && this.ctl.state.applied === worldKey(before);
     // objects that are only somewhere else are moved there, those a drag only showed elsewhere too: nothing is built again
-    const moved = inStep && movedObjects(this.ctl.expand(before, root), this.ctl.expand(written, root), shown);
+    const moved = inStep && movedObjects(was, is, shown);
     const move = async (): Promise<boolean> => {
       if (!this.isPausedWorld()) return false; // resumed before this had its turn
       for (const { name, ...pose } of moved || []) await this.ctl.request("update_object_pose", { name, ...pose });
@@ -245,16 +256,25 @@ export class WorldEditor {
   private async handleUndoRedo(way: "undo" | "redo"): Promise<void> {
     const worldFile = this.ctl.worldFile();
     const history = this.history(worldFile);
-    if (!history.last(way)) return;
-    await ensurePausedForEdit(this.ctl, way, notifyAutoPaused);
-    const step = history.last(way);
+    const ends = () => {
+      const step = history.last(way);
+      return step && (way === "undo" ? [step.after, step.before] : [step.before, step.after]);
+    };
+    const worlds = (texts: string[]) => texts.map((text) => parseWorld(text, worldFile));
+    const first = ends();
+    if (!first) return;
+    const [was, is] = worlds(first);
+    await this.pauseFor(way, was, is);
+    const step = ends();
     if (!step) return; // another one took it meanwhile
-    const [from, to] = way === "undo" ? [step.after, step.before] : [step.before, step.after];
+    const [from, to] = step;
     const before = loadWorld(worldFile);
     if (fs.readFileSync(worldFile, "utf8") === from) writeWorldFile(worldFile, to);
     // edited since by hand or from the sidebar: that stays, and only what this step changed is changed back
-    else
-      applySceneStateToWorldFile(worldFile, sceneOf(parseWorld(to, worldFile)), sceneOf(parseWorld(from, worldFile)));
+    else {
+      const [changed, back] = worlds(step).map(sceneOf);
+      applySceneStateToWorldFile(worldFile, back, changed);
+    }
     history.gone(way);
     await this.bringInLine(before, loadWorld(worldFile));
     this.onSceneChanged?.();
@@ -274,10 +294,9 @@ export class WorldEditor {
         case "add":
           await this.commit(`place ${m.ref ?? m.piece}`, (tree) => {
             const { kind, entry } = paletteEntry(m.piece, m.x, m.y, m.ref);
-            const base = m.ref?.split("/").pop() ?? m.piece;
-            const name = nextUniqueName(base, { ...tree.scene.objects, ...tree.scene.layout });
-            tree.set({ kind, name }, entry);
-            return [{ kind, name }];
+            const ref = { kind, name: tree.nameFor(kind, m.ref?.split("/").pop() ?? m.piece) };
+            tree.set(ref, entry);
+            return [ref];
           });
           return;
         case "move":
@@ -293,7 +312,7 @@ export class WorldEditor {
           return;
         }
         case "setParent":
-          await this.setParent(m.things, m.parent);
+          await this.setParent(m.things, m.to);
           return;
         case "setLocked":
           await this.setLocked(m.things, m.locked);
@@ -351,11 +370,11 @@ export class WorldEditor {
     }
   }
 
-  /** Puts an object of this name in the world. */
-  place(name: string, object: WorldObject): Promise<void> {
-    return this.commit(`place ${name}`, ({ scene }) => {
-      scene.objects[name] = object;
-      return [{ kind: "object", name }];
+  /** Puts a new thing in the world. */
+  place(ref: ThingRef, entry: Written): Promise<void> {
+    return this.commit(`place ${ref.name}`, (tree) => {
+      tree.set(ref, entry);
+      return [ref];
     });
   }
 
@@ -364,15 +383,15 @@ export class WorldEditor {
     return this.commit(`delete ${namesOf(things)}`, (tree) => tree.remove(things));
   }
 
-  /** Gives things a parent, or none: they stay where they are. */
-  setParent(things: ThingRef[], parent: string | undefined): Promise<void> {
-    const what = parent ? `put ${namesOf(things)} in the frame of ${parent}` : `detach ${namesOf(things)}`;
-    return this.commit(what, (tree) => tree.hang(things, parent));
+  /** Things go with another one from now on, or with none: they stay where they are. */
+  setParent(things: ThingRef[], to?: Holder): Promise<void> {
+    const what = to ? `put ${namesOf(things)} in the frame of ${holderName(to)}` : `detach ${namesOf(things)}`;
+    return this.commit(what, (tree) => tree.hang(things, to));
   }
 
   /** The editor moves them no more, or again. */
   setLocked(things: ThingRef[], locked: boolean): Promise<void> {
-    return this.commit(`${locked ? "" : "un"}lock ${namesOf(things)}`, (tree) => tree.lock(things, locked), true);
+    return this.commit(`${locked ? "" : "un"}lock ${namesOf(things)}`, (tree) => tree.lock(things, locked));
   }
 
   dispose(): void {

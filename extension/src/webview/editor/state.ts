@@ -2,8 +2,15 @@
 // thing here, whatever its section of world.yaml.
 
 import { objectAt } from "../../shared/assembly";
+import { count } from "../../shared/format";
 import type { Vec3, WorldObject } from "../../shared/types";
-import { type EditorSnapshot, same, type ThingRef } from "../../shared/webview_protocol";
+import {
+  type EditorProblem,
+  type EditorSceneState,
+  type EditorSnapshot,
+  same,
+  type ThingRef,
+} from "../../shared/webview_protocol";
 import { type Draft, Shown } from "./shown";
 
 /** Where the plan is looked at: the point in its middle (m), and pixels per metre. */
@@ -79,6 +86,14 @@ export function takeSnapshot(st: EditorState, snapshot: EditorSnapshot, selected
 
 // ---------------------------------------------------------------------------------------------------- the colours
 
+/** "3 objects · 1 robot · 2 views" */
+export const countsOf = ({ objects, robots, views }: EditorSceneState): string =>
+  [
+    count(Object.keys(objects).length, "object"),
+    count(Object.keys(robots).length, "robot"),
+    ...(Object.keys(views).length ? [count(Object.keys(views).length, "view")] : []),
+  ].join(" · ");
+
 type Rgb = [number, number, number]; // 0 to 1
 const MODEL: Rgb = [0.36, 0.47, 0.72];
 const GROUND: Rgb = [0.29, 0.31, 0.35];
@@ -113,6 +128,7 @@ export interface CanvasTheme {
   label: string;
   labelSelected: string;
   robotLabel: string;
+  viewLabel: string;
   stroke: string;
   selection: string;
   selectionSoft: string;
@@ -131,6 +147,7 @@ export function readCanvasTheme(): CanvasTheme {
     label: v("--canvas-label", "#dce6f5"),
     labelSelected: v("--canvas-label-sel", "#ffe599"),
     robotLabel: v("--canvas-robot-label", "#ffd099"),
+    viewLabel: v("--canvas-view-label", "#d3c2ff"),
     stroke: v("--canvas-stroke", "#d8e4f5"),
     selection: v("--canvas-selection", "#ffd166"),
     selectionSoft: v("--canvas-selection-soft", "#ffe9a8"),
@@ -138,8 +155,12 @@ export function readCanvasTheme(): CanvasTheme {
   };
 }
 
+/** What the check found about a thing. It says nothing of views, and one can be called as something else is. */
+export const problemsOf = ({ snapshot }: Shown, { kind, name }: ThingRef): EditorProblem[] =>
+  kind === "view" ? [] : (snapshot.problems[name] ?? []);
+
 /** The colour of the worst a check found about a thing: an error's, a warning's, or none. */
-export function problemColor({ snapshot }: Shown, { name }: ThingRef): string | undefined {
-  const all = (snapshot.problems[name] ?? []).map((p) => p.severity);
+export function problemColor(world: Shown, ref: ThingRef): string | undefined {
+  const all = problemsOf(world, ref).map((p) => p.severity);
   return all.includes("error") ? "#f14c4c" : all.includes("warning") ? "#e5a33a" : undefined;
 }

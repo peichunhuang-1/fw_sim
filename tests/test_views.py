@@ -100,6 +100,14 @@ class Pose(unittest.TestCase):
         eye, target, up, fwd = v.view_pose(spec, ([5, 0, 0], q))
         np.testing.assert_allclose([eye, target, up, fwd], [[6, -2, 0], [5, 0, 3], [0, -1, 0], [1, 0, 0]], atol=1e-9)
 
+    def test_up_is_in_its_frame(self):
+        spec = world_schema.view_spec("x", {"position": [0, 0, 9], "up": [0, 1, 0]})  # a map: straight down, y up
+        np.testing.assert_allclose(v.safe_look(*v.view_pose(spec))[2], [0, 1, 0])
+        _, _, up, _ = v.view_pose(spec, ([5, 0, 0], quat_z(90)))
+        np.testing.assert_allclose(up, [-1, 0, 0], atol=1e-9)
+        with self.assertRaisesRegex(ValueError, r"views\.x\.up must not be \[0, 0, 0\]"):
+            world_schema.view_spec("x", {"position": [0, 0, 9], "up": [0, 0, 0]})
+
     def test_yaw_follows_the_heading_and_stays_level(self):
         # a robot at (10, 0, 0) heading +y (90 deg), pitched 30 deg nose down
         q = km.quat_mul(quat_z(90), quat_axis([0, 1, 0], 30))

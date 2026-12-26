@@ -25,9 +25,12 @@ async function dragOver(page: Page, from: [number, number], to: [number, number]
   await drag(page, await at(page, ...from), await at(page, ...to));
   if (key) await page.keyboard.up(key);
 }
-/** What the canvas looks like, once all that is to be drawn is. */
+/** Waits until all that is to be drawn is: the pointer finds only that. */
+const drawn = (page: Page) =>
+  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+/** What the canvas looks like. */
 async function picture(page: Page): Promise<string> {
-  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await drawn(page);
   return (await page.locator("#canvasWrap").screenshot()).toString("base64");
 }
 
@@ -864,6 +867,145 @@ test.describe("a house", () => {
     await caughtUp(page, host);
     await dragOver(page, [2.1, 0], [3.1, 0]);
     await expect.poll(() => houses.now.layout!.room).toMatchObject({ room: { size: [5, 3] }, position: [0.5, 0, 0] });
+  });
+});
+
+const STUDIO = `# the lab
+fw_world: 1
+name: lab
+objects:
+  cart: { box: [1, 1, 1], position: [3, 3, 0.5], static: false }
+robots:
+  r1: { robot: rover, position: [0, -2, 0], yaw: 90 }
+views:
+  front: { position: [-3, 0, 2], look_at: [0, 0, 0.5] } # the first one
+  behind: { follow: r1, offset: [-2, 0, 1], look_at: [1, 0, 0] }
+  top: { position: [3, 0, 5], look_at: [3, 0, 0] }
+`;
+
+test.describe("a studio with cameras", () => {
+  let studio: TestWorld;
+  let host: PageServer;
+  test.beforeEach(async ({ page, makeWorld, show }) => {
+    studio = makeWorld(STUDIO);
+    const other = studio.editor();
+    host = await show(new PageServer(() => other.open()));
+    await expect(page.locator("#hudCounts")).toHaveText("1 object · 1 robot · 3 views");
+  });
+  test.afterEach(() => expect(studio.told).toEqual([]));
+  const line = (name: string) => studio.yaml.split("\n").find((text) => text.startsWith(`  ${name}:`));
+  const undo = async (page: Page) => {
+    await caughtUp(page, host);
+    await page.locator("#btnUndo").click();
+    await expect.poll(() => studio.yaml).toBe(STUDIO);
+    await caughtUp(page, host);
+  };
+
+  test("a view is pulled by where it is, by what it looks at, or whole, and is turned like all else", async ({
+    page,
+  }) => {
+    await dragOver(page, [-3, 0], [-3, 1]); // not selected before
+    await expect
+      .poll(() => line("front"))
+      .toBe("  front: { position: [-3, 1, 2], look_at: [0, 0, 0.5] } # the first one");
+    await expect(inspector(page)).toContainText("View · front");
+    await undo(page);
+    await drawn(page);
+    await page.mouse.move(...(await at(page, 0, 0)));
+    await expect(page.locator("#plan")).toHaveAttribute("title", "What it looks at");
+    await dragOver(page, [0, 0], [0.1, 0.9]);
+    await expect.poll(() => line("front")).toContain("position: [-3, 0, 2], look_at: [0, 1, 0.5] }"); // on the grid
+    await undo(page);
+    await dragOver(page, [-1.5, 0], [-1, 1]); // between the two
+    await expect.poll(() => line("front")).toContain("position: [-2.5, 1, 2], look_at: [0.5, 1, 0.5] }");
+    await undo(page);
+    await dragOver(page, [-3 + 0.75, 0], [-3, 1]); // 24 px beside its sign, which goes 12 px from its middle
+    await expect.poll(() => line("front")).toContain("position: [-3, 0, 2], look_at: [-3, 3, 0.5] }");
+    await undo(page);
+    // straight down it stays so: its two points are one from above; and what it turns is its picture
+    await dragOver(page, [3, 0], [3, 1]);
+    await expect.poll(() => line("top")).toBe("  top: { position: [3, 1, 5], look_at: [3, 1, 0] }");
+    await undo(page);
+    await dragOver(page, [3.75, 0], [3, 1]);
+    await expect.poll(() => line("top")).toBe("  top: { position: [3, 0, 5], look_at: [3, 0, 0], up: [0, 1, 0] }");
+    await caughtUp(page, host);
+    await expect(field(page, "Yaw (°)")).toHaveValue("90");
+    await dragOver(page, [3, 0.75], [4, 0]);
+    await expect.poll(() => studio.yaml).toBe(STUDIO); // up is as it is by itself
+  });
+
+  test("a view that follows a robot is in its frame: they go together, or not, and it stays where it is", async ({
+    page,
+  }) => {
+    await dragOver(page, [0, -2], [1, -2]);
+    await expect.poll(() => line("r1")).toContain("position: [1, -2, 0]");
+    expect(line("behind")).toBe("  behind: { follow: r1, offset: [-2, 0, 1], look_at: [1, 0, 0] }");
+    await caughtUp(page, host);
+    await expect(inspector(page)).toContainText("In its frame: behind");
+    await undo(page);
+    await dragOver(page, [0, -2], [1, -2], "Control");
+    await expect.poll(() => line("behind")).toContain("offset: [-2, 1, 1], look_at: [1, 1, 0]");
+    await undo(page);
+    await select(page, 0, -4);
+    await expect(inspector(page)).toContainText("View · behind");
+    const parent = page.getByLabel("Parent: what it goes with");
+    expect(await parent.locator("option").allTextContents()).toEqual(["none (the world)", "cart", "robot r1"]);
+    await expect(parent).toHaveValue("robot r1");
+    await page.locator("#btnDetach").click();
+    const alone = "  behind: { position: [0, -4, 1], look_at: [0, -1, 0] }";
+    await expect.poll(() => line("behind")).toBe(alone);
+    await caughtUp(page, host);
+    await parent.selectOption("cart"); // which goes, and the view with it
+    await expect
+      .poll(() => line("behind"))
+      .toBe("  behind: { position: [-3, -7, 0.5], look_at: [-3, -4, -0.5], parent: cart }");
+    await caughtUp(page, host);
+    await parent.selectOption("robot r1");
+    await expect.poll(() => line("behind")).toContain("follow: r1, mode: yaw, offset: [-2, 0, 1], look_at: [1, 0, 0]");
+    await caughtUp(page, host);
+    // no other kind of thing goes with a robot, and what follows one that is taken away stays where it is
+    await select(page, 3, 3);
+    expect(await parent.locator("option").allTextContents()).toEqual(["none (the world)"]);
+    await select(page, 0, -2);
+    await page.keyboard.press("Delete");
+    await expect.poll(() => line("behind")).toBe(alone);
+    await expect(page.locator("#hudCounts")).toHaveText("1 object · 0 robots · 3 views");
+  });
+
+  test("its fields: what it looks at and its angles say the same, and a new one comes from the palette", async ({
+    page,
+  }) => {
+    await select(page, -3, 0);
+    await expect(field(page, "Up (°)")).toHaveValue("-26.57");
+    await field(page, "Looks at Z (m)").fill("2");
+    await expect(field(page, "Up (°)")).toHaveValue("0");
+    await field(page, "Yaw (°)").fill("90");
+    await expect(field(page, "Looks at X (m)")).toHaveValue("-3");
+    await expect(field(page, "Looks at Y (m)")).toHaveValue("3");
+    await field(page, "Roll (°)").fill("90"); // its left is up now
+    await field(page, "Field of view (°)").fill("50");
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(() => line("front"))
+      .toBe("  front: { position: [-3, 0, 2], look_at: [-3, 3, 2], fov: 50, up: [1, 0, 0] } # the first one");
+    await undo(page);
+    await field(page, "Free: the mouse moves it in its panel").check();
+    await page.locator("#btnApply").click();
+    await expect.poll(() => line("front")).toContain("look_at: [0, 0, 0.5], free: true }");
+    await caughtUp(page, host);
+    await page.getByLabel("Locked").check();
+    await expect.poll(() => line("front")).toContain("free: true, locked: true }");
+    await caughtUp(page, host);
+    await dragOver(page, [-3, 0], [-3, 1]); // it is locked: the view of the plan goes
+    await page.locator("#btnResetView").click();
+    expect(line("front")).toContain("position: [-3, 0, 2]");
+    await page.locator("#primPalette .palette-item").filter({ hasText: "View" }).click();
+    await expect(inspector(page)).toContainText("View · view");
+    await expect.poll(() => line("view")).toBe("  view: { position: [0, 0, 1.6], look_at: [3, 0, 0.8], fov: 70 }");
+    await expect(page.locator("#hudCounts")).toHaveText("1 object · 1 robot · 4 views");
+    await page.keyboard.press("d");
+    await expect(inspector(page)).toContainText("View · view_1");
+    expect(studio.now.views.view_1).toMatchObject({ position: [0.5, 0.5, 1.6], look_at: [3.5, 0.5, 0.8] });
   });
 });
 
