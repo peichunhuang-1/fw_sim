@@ -8,6 +8,7 @@ import {
   isCollection,
   isMap,
   isNode,
+  isScalar,
   type Node,
   parse,
   parseDocument,
@@ -188,15 +189,25 @@ type Entries = Record<string, unknown>;
 const isEntries = (v: unknown): v is Entries => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Writes to a section what differs between `before` and `after`: an entry that is the same stays as it is written, and
- * so does every key of one that is not. */
+ * so does every key of one that is not. What is only called otherwise stays in its place. */
 export function changeSection(
   doc: Document,
   key: "robots" | "objects" | "layout" | "views",
   before: Entries,
   after: Entries,
 ): void {
-  const put = (map: YAMLMap, was: Entries, next: Entries) => {
-    for (const k of Object.keys(was)) if (next[k] === undefined) map.delete(k);
+  const named = (all: Entries) => Object.keys(all).filter((k) => all[k] !== undefined);
+  const put = (map: YAMLMap, before: Entries, next: Entries) => {
+    const [names, now] = [named(before), named(next)];
+    const was = { ...before };
+    names.forEach((k, i) => {
+      if (next[k] !== undefined) return;
+      const other = names.length === now.length && !names.includes(now[i]) ? now[i] : undefined;
+      const pair = map.items.find(({ key }) => (isScalar(key) ? key.value : key) === k);
+      if (!pair || !other) return void map.delete(k);
+      pair.key = doc.createNode(other);
+      was[other] = was[k];
+    });
     for (const [k, value] of Object.entries(next)) {
       if (value === undefined || isDeepStrictEqual(was[k], value)) continue;
       const written = map.get(k, true);

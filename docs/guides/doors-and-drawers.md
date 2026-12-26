@@ -4,9 +4,37 @@
 
 四個後端都支援。每個鍵的意思和預設值見 [spec/conventions.md 的 What moves](../../spec/conventions.md#what-moves)；為什麼這樣設計見[會動的東西](../concepts/moving-objects.md)。
 
-## 門
+## 牆上的門和窗
 
-門框和門板放在同一個 `group`，門板加 `joint`：
+牆是一個方塊，門和窗是它的開口（`openings`）。門板以開口為父物件，用關節掛在那裡：
+
+```yaml
+objects:
+  wall:
+    box: [4, 0.1, 2.7]
+    position: [0, 2]
+    openings:
+      door: { at: [1, -0.3], size: [1, 2.1] }
+      window: { at: [-1, 0.2], size: [1.2, 1] }
+  leaf:
+    parent: wall/door
+    box: [0.98, 0.04, 2.08]
+    position: [0, 0]
+    mass: 15
+    joint: { type: hinge, at: [-0.49, 0, 0], range: [0, 110] }
+```
+
+- `at` 是開口的中心，從方塊的中心量：[沿著牆, 往上]。門要開到地面，第二個數字就是「開口高度的一半 − 牆高的一半」，這裡是 1.05 − 1.35 = −0.3。
+- 門板的 `position: [0, 0]` 是開口的正中間，站在下緣上。移動牆或開口，門板跟著走。
+- 門板和牆不會互相碰撞，擋住它的只有 `range`。
+- `layout: room` 的門也是這種父物件：`parent: studio/door_s_1` 是南牆從座標小的那一端數來的第一個。
+- 任何方塊都能有開口：樓板上的樓梯口、桌面上的線孔。開口穿過最薄的方向，要穿過別的方向就寫 `through: x`（或 y、z）。
+
+在 World Editor 裡：選牆，按右側的 **Add an opening**，再拉它的把手。
+
+## 自成一組的門
+
+不靠牆的門，把門框和門板放在同一個 `group`，門板加 `joint`：
 
 ```yaml
 objects:
@@ -87,7 +115,7 @@ objects:
 
 ## 調整一開始的角度
 
-1. 開 World Editor，點門所在的群組。右側每個關節有一個滑桿和一個數字框：鉸鏈是度，滑軌是公尺。
+1. 開 World Editor，點門。右側每個關節有一個滑桿和一個數字框：鉸鏈是度，滑軌是公尺。平面圖上也有圓圈可以拉：起始角度，和 `range` 的兩端。
 2. 拖滑桿，畫布上的門跟著轉。世界開著而且暫停時，模擬器裡的門也跟著轉。
 3. 放開後，角度寫進 `world.yaml` 的 `start`。一次 Undo 就能還原。
 

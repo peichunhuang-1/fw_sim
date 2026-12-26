@@ -16,13 +16,12 @@ import {
   promoteToGlobal,
   uninstallLibrary,
 } from "../src/assets/installer";
-import { collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } from "../src/assets/store";
+import { assetInfos, collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } from "../src/assets/store";
 import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { type World } from "../src/shared/types";
 import { defaultWorldText, loadWorld, setEntry } from "../src/world/io";
 import { checkWorld } from "../src/world/schema";
-import { assetInfos } from "../src/world/layout_expand";
 import { wire } from "../src/world/wire";
 import { type SyncableWorld, syncWorldToRunning } from "../src/world/world_sync";
 
@@ -82,11 +81,12 @@ test("checkWorld reads joints, and says what is no joint", () => {
   const closer = { ...hinge, friction: 0.5, stiffness: 20, rest: -10 };
   assert.deepEqual(door(closer).joint, closer);
   for (const [joint, why] of [
-    ["hinge", /type: hinge or slide/],
+    ["hinge", /joint must be \{ type, /],
+    [{ type: "ball" }, /type must be one of hinge, slide/],
     [{ type: "hinge", limits: [0, 1] }, /unknown key limits/],
     [{ type: "hinge", range: [0, 270] }, /within -180 and 180/],
     [{ type: "slide", range: [0, 0.4], start: 0.5 }, /within its range/],
-    [{ type: "slide", friction: -1 }, /friction must be at least 0/],
+    [{ type: "slide", friction: -1 }, /friction must be a number of at least 0/],
     [{ type: "slide", rest: 0.1 }, /it needs stiffness/],
   ] as const) {
     assert.throws(() => door(joint), why);

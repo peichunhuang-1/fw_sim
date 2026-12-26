@@ -1,6 +1,6 @@
 // What the World Editor does to things that are in one another's frames: each edit says where something is in the world,
 // and world.yaml gets that in the frame of its parent. One way for objects, robots, layout entries and views alike.
-// Zero vscode dependencies.
+// No vscode, no Node: the page shows with it what the mouse holds, before world.yaml has it.
 
 import { extentOf } from "../shared/assembly";
 import { roundNum } from "../shared/format";
@@ -21,35 +21,55 @@ import {
   yawIn,
 } from "../shared/pose";
 import {
+  type AssetInfo,
   type LayoutEntry,
   type Placed,
   type Vec3,
-  type World,
   type WorldObject,
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
 import {
   type ArrangeOp,
+  type EditorSceneState,
   isSolid,
   type Placement,
   same,
+  type Staying,
   type ThingKind,
   type ThingRef,
+  type Written,
 } from "../shared/webview_protocol";
 import { framesOf } from "../world/layout_expand";
-import { type AssetInfo } from "../world/lint";
-import { checkTree } from "../world/schema";
-import { type Frames } from "../world/tree";
+import { checkTree, type Frames } from "../world/tree";
 
-/** What the World Editor edits of a world, as world.yaml has it. */
-export type EditorSceneState = Required<Pick<World, "objects" | "robots" | "layout" | "views">>;
 type Entry = Placed & Partial<Pick<WorldObject, "position" | "yaw" | "rotation" | "autoZ" | "on">>;
 
 const FILE = "world.yaml"; // as a message calls it
-const SECTIONS = { object: "objects", layout: "layout", robot: "robots", view: "views" } as const;
+/** Where world.yaml has each kind of thing. */
+export const SECTIONS = { object: "objects", layout: "layout", robot: "robots", view: "views" } as const;
 const KINDS = Object.keys(SECTIONS) as ThingKind[];
 const topOf = (path: string): string => path.split("/")[0];
+
+/** What a part of a thing is called once that was changed: if parts have come or gone (the doors along a wall are
+ * numbered), what is exactly where it was in the thing; undefined: it is gone. */
+function nowCalled(path: string, was: Record<string, Pose>, is: Record<string, Pose>): string | undefined {
+  if (Object.keys(was).length === Object.keys(is).length && Object.keys(is).every((name) => name in was)) return path;
+  const place = (frames: Record<string, Pose>, name: string) => relative(frames[topOf(path)], frames[name]);
+  const at = (frames: Record<string, Pose>, there: Pose) =>
+    Object.keys(frames).filter((name) => samePose(place(frames, name), there));
+  const here = at(is, place(was, path));
+  if (here.length) return here.includes(path) ? path : here[0];
+  // it is somewhere else; where another one was it is that one, and this one is gone
+  return path in is && !at(was, place(is, path)).length ? path : undefined;
+}
+
+/** Of a part that is gone the innermost of what it was in that is left; one that is called as it was is another. */
+const nearest = (path: string, parts: Record<string, Pose>): string | undefined =>
+  path
+    .split("/")
+    .map((_, i, all) => all.slice(0, all.length - 1 - i).join("/"))
+    .find((name) => name in parts);
 
 /** Generates a valid unique object name like `box_1`, `chair_2`, etc. */
 export function nextUniqueName(base: string, existing: Record<string, unknown>): string {
@@ -72,9 +92,9 @@ export class SceneTree {
     private readonly assets: Map<string, AssetInfo>,
   ) {}
 
-  /** The scene as it is now, worked out. */
-  frames(): Frames {
-    return framesOf({ ...this.scene, file: FILE }, this.assets);
+  /** The scene as it is now, worked out; `lenient`: without what of the layout does not work out. */
+  frames(lenient = false): Frames {
+    return framesOf({ ...this.scene, file: FILE }, this.assets, lenient);
   }
 
   private sectionOf(kind: ThingKind): Record<string, Entry> {
@@ -85,7 +105,11 @@ export class SceneTree {
     return this.sectionOf(ref.kind)[ref.name];
   }
 
-  private all(): ThingRef[] {
+  set(ref: ThingRef, entry: Written): void {
+    this.sectionOf(ref.kind)[ref.name] = entry as Entry;
+  }
+
+  all(): ThingRef[] {
     return KINDS.flatMap((kind) => Object.keys(this.sectionOf(kind)).map((name) => ({ kind, name })));
   }
 
@@ -109,7 +133,7 @@ export class SceneTree {
   }
 
   /** Of some things those that are in no other of them, however deep, and no name twice. */
-  private outermost(refs: ThingRef[]): ThingRef[] {
+  outermost(refs: ThingRef[]): ThingRef[] {
     const there = refs.filter((ref, i) => this.entry(ref) && refs.findIndex((r) => same(r, ref)) === i);
     return there.filter((ref) => !this.ancestors(ref).some((up) => there.some((r) => same(r, up))));
   }
@@ -124,8 +148,8 @@ export class SceneTree {
     return [upright(compose(frame, poseOf(o as WorldRobot)))];
   }
 
-  pose(ref: ThingRef): Pose | undefined {
-    return this.where(ref)[0];
+  pose(ref: ThingRef, frames = this.frames()): Pose | undefined {
+    return this.where(ref, frames)[0];
   }
 
   /** Puts it there in the world. A height that is worked out stays so: it goes above or below that point; `exactly`: only
@@ -171,13 +195,14 @@ export class SceneTree {
     }
   }
 
-  /** Changes the scene, and leaves all of `stays` where it is in the world, whatever becomes of its parents. */
-  private keeping(stays: ThingRef[], change: () => void): void {
+  /** Changes the scene, and leaves all of `stays` where it is in the world, whatever becomes of its parents; of these
+   * only what `change` returns, if it does. */
+  private keeping(stays: ThingRef[], change: () => ThingRef[] | void): void {
     const frames = this.frames();
     const were = stays.map((ref) => ({ ref, world: this.where(ref, frames) }));
-    change();
+    const some = change() ?? stays;
     checkTree(this.scene, FILE);
-    for (const { ref, world } of this.fromOutside(were)) {
+    for (const { ref, world } of this.fromOutside(were.filter((it) => some.includes(it.ref)))) {
       if (this.where(ref).some((pose, i) => !samePose(pose, world[i]))) this.put(ref, world, true);
     }
   }
@@ -188,15 +213,42 @@ export class SceneTree {
     return [...some].sort((a, b) => depth(a) - depth(b));
   }
 
-  /** Changes some things themselves; `alone`: what stands in their frames stays where it is. */
-  change(refs: ThingRef[], alone: boolean, change: () => void): void {
-    const children = refs.flatMap((ref) => this.children(ref));
-    this.keeping(alone ? children.filter((ref) => !refs.some((r) => same(r, ref))) : [], change);
+  /** Changes some things themselves; `stays`: what of all that stands in their frames is where it was then. What stood in
+   * the frame of a part that is gone is in that of the nearest one left, where it was. */
+  change(refs: ThingRef[], stays: Staying, change: () => void): void {
+    const tops = refs.filter(isSolid).map(({ name }) => name);
+    const partsOf = () => {
+      const frames = this.frames();
+      return new Map(tops.map((name) => [name, frames.things[name] ? frames.assembly(name).frames : {}]));
+    };
+    const was = partsOf();
+    const others = this.all().filter((ref) => !refs.some((r) => same(r, ref)));
+    const given = others.flatMap((ref) => {
+      const { parent, on } = this.entry(ref) ?? {};
+      const path = parent ?? on ?? "";
+      return tops.includes(topOf(path)) ? [{ ref, path, key: parent ? ("parent" as const) : ("on" as const) }] : [];
+    });
+    const putBack = given.map(({ ref }) => ref);
+    this.keeping(putBack, () => {
+      change();
+      const is = partsOf();
+      return given
+        .filter(({ ref, path, key }) => {
+          const top = topOf(path);
+          const parts = is.get(top) ?? {};
+          const now = nowCalled(path, was.get(top) ?? {}, parts);
+          const o = this.entry(ref);
+          if (now && o) o[key] = now;
+          else this.setParent(ref, key === "parent" ? nearest(path, parts) : undefined);
+          return !now || (key === "parent" && (stays === "all" || (stays === "own" && now === top)));
+        })
+        .map(({ ref }) => ref);
+    });
   }
 
   /** Puts things elsewhere in the world; `alone`: without what stands in their frames. */
   move(places: Placement[], alone: boolean): void {
-    this.change(places, alone, () => {
+    this.change(places, alone ? "all" : "none", () => {
       for (const { ref } of this.fromOutside(places.map((ref) => ({ ref })))) this.put(ref, [poseOf(ref)]);
     });
   }

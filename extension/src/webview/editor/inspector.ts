@@ -1,36 +1,22 @@
-// The right-hand pane: what is selected, its numbers as world.yaml has them, and what can be done with it.
+// The right-hand pane: what is selected, what world.yaml says of it, and what can be done with it.
 // Every dynamic string is HTML-escaped.
 
-import { type AssemblyJoint, extentOf, jointEnds } from "../../shared/assembly";
-import { COLLISION_MODES } from "../../shared/constants";
+import { type AssemblyJoint, extentOf, jointEnds, objectAt, withObjectAt } from "../../shared/assembly";
 import { count, escapeHtml, roundNum } from "../../shared/format";
-import { poseOf, relative } from "../../shared/pose";
-import type { LayoutEntry, Vec3, WorldObject, WorldRobot } from "../../shared/types";
+import type { LayoutEntry, WorldObject, WorldRobot } from "../../shared/types";
 import {
   type ArrangeOp,
-  type EditorSnapshot,
   type EditorToHostMessage,
   isSolid,
+  type Staying,
   type ThingRef,
+  type Written,
 } from "../../shared/webview_protocol";
 import { byId } from "../dom";
+import { type Around, type Field, layoutFields, objectFields, robotFields, Unread } from "./fields";
 import { Previews } from "./previews";
-import {
-  assemblyOf,
-  below,
-  colorOf,
-  type EditorState,
-  entryOf,
-  frameOf,
-  framesIn,
-  hexToRgb,
-  holdJoint,
-  isLocked,
-  isPartSelected,
-  rgbToHex,
-  select,
-  thingsOf,
-} from "./state";
+import type { Shown } from "./shown";
+import { colorOf, type EditorState, hold, isPartSelected, select } from "./state";
 
 export interface InspectorDeps {
   post: (m: EditorToHostMessage) => void;
@@ -43,136 +29,66 @@ export interface InspectorDeps {
 const KIND = { object: "Object", layout: "Layout", robot: "Robot", view: "View" } as const;
 const SLIDE_SPAN = 1; // m: how far a slide's slider goes to each side when the slide has no range
 
-/** A labelled field of one number input, or of several beside each other, each with a name of its own. */
-function numbers(
-  label: string,
-  attrs: string,
-  inputs: { id: string; name?: string; value: number | string; attrs?: string }[],
-  after = "",
-): string {
-  const html = inputs
-    .map(
-      (i) =>
-        `<input id="${i.id}" type="number" ${i.attrs ?? attrs} value="${i.value}"` +
-        `${i.name ? ` aria-label="${escapeHtml(i.name)}"` : ""}>`,
-    )
-    .join("");
-  const row = inputs.length > 1 ? `<div class="row${inputs.length}">${html}</div>` : html;
-  return `<div class="field"><label for="${inputs[0].id}">${escapeHtml(label)}</label>${row}${after}</div>`;
-}
-
-const AXES = ["X", "Y", "Z"] as const;
-const numberIn = (id: string): number => Number(byId<HTMLInputElement>(id).value);
-const three = (prefix: string): Vec3 => [numberIn(`${prefix}X`), numberIn(`${prefix}Y`), numberIn(`${prefix}Z`)];
-
-/** What world.yaml says of a thing. */
-const writtenOf = (snap: EditorSnapshot, { kind, name }: ThingRef): WorldObject | WorldRobot | LayoutEntry =>
-  kind === "object"
-    ? snap.written.objects[name]
-    : kind === "robot"
-      ? snap.written.robots[name]
-      : snap.written.layout[name];
-
-/** Where a thing is in its parent's frame, with the height that world.yaml leaves out. */
-function positionOf(snap: EditorSnapshot, ref: ThingRef): Vec3 {
-  const o = writtenOf(snap, ref) as WorldObject;
-  const [x, y, z] = o.position ?? [0, 0, 0];
-  const there = entryOf(snap, ref);
-  if (!there || !(o.autoZ || o.on)) return [x, y, z];
-  return [x, y, roundNum(relative(frameOf(snap, o.parent), poseOf(there)).p[2])];
-}
-
-function placeFields(snap: EditorSnapshot, ref: ThingRef): string {
-  const { yaw = 0, rotation } = writtenOf(snap, ref) as WorldObject;
-  const at = positionOf(snap, ref);
-  const field = (label: string, prefix: string, name: string, step: number, values: Vec3): string =>
-    numbers(
-      `${label} [X, Y, Z] (${name})`,
-      `step="${step}"`,
-      AXES.map((a, i) => ({ id: `${prefix}${a}`, name: `${label} ${a} (${name})`, value: values[i] })),
-    );
-  return (
-    field("Position", "inp", "m", 0.1, at) +
-    (rotation
-      ? field("Rotation", "rot", "°", 5, rotation)
-      : numbers("Yaw (°)", `step="5"`, [{ id: "inpYaw", value: yaw }]))
+/** A labelled field of several number inputs beside each other, each with a name of its own. */
+function numbers(label: string, step: number, inputs: { id: string; name: string; value: number }[]): string {
+  const html = inputs.map(
+    ({ id, name, value }) => `<input id="${id}" type="number" step="${step}" value="${value}" aria-label="${name}">`,
   );
+  const row = `<div class="row${inputs.length}">${html.join("")}</div>`;
+  return `<div class="field"><label for="${inputs[0].id}">${label}</label>${row}</div>`;
 }
+const numberIn = (id: string): number => Number(byId<HTMLInputElement>(id).value);
 
-/** The entry of `ref` with what its placeFields say now. */
-function placed<T extends WorldObject | WorldRobot | LayoutEntry>(snap: EditorSnapshot, ref: ThingRef): T {
-  const next = structuredClone(writtenOf(snap, ref)) as WorldObject;
-  const was = positionOf(snap, ref);
-  const position = three("inp");
-  if (position.some((v, i) => v !== was[i])) next.position = position;
-  if (position[2] !== was[2]) {
-    delete next.autoZ;
-    delete next.on;
+/** What a thing is, in a few words. */
+function typeOf(world: Shown, ref: ThingRef): string {
+  const entry = world.entry(ref) as WorldRobot | LayoutEntry | WorldObject;
+  if ("robot" in entry) return entry.robot;
+  if (ref.kind === "layout") {
+    const kind = ["road", "along", "room", "grid"].find((it) => it in entry);
+    return `${kind}, ${world.assembly(ref).parts.length} parts`;
   }
-  if (next.rotation) next.rotation = three("rot");
-  else {
-    const yaw = numberIn("inpYaw");
-    if (yaw !== 0 || next.yaw !== undefined) next.yaw = yaw;
-  }
-  return next as unknown as T;
-}
-
-function sizeFields(o: WorldObject): string {
-  const field = (label: string, step: number, names: string[], values: number[]): string =>
-    numbers(
-      label,
-      `step="${step}" min="0.01"`,
-      values.map((value, i) => ({ id: `dim${i}`, name: names[i], value })),
-    );
-  const xyz = (what: string, unit = "") => AXES.map((a) => `${what} ${a}${unit}`);
-  if (o.box) return field("Box size [X, Y, Z] (m)", 0.1, xyz("Size", " (m)"), o.box);
-  if (o.cylinder) {
-    const { radius, height } = o.cylinder;
-    return field("Cylinder [radius, height] (m)", 0.05, ["Radius (m)", "Height (m)"], [radius, height]);
-  }
-  if (o.sphere) return field("Sphere radius (m)", 0.05, [], [o.sphere.radius]);
-  if (o.plane) return field("Plane size [X, Y] (m)", 0.2, xyz("Size", " (m)"), o.plane);
-  return field("Scale [X, Y, Z]", 0.1, xyz("Scale"), o.scale ?? [1, 1, 1]);
-}
-
-/** Gives `next` the size its sizeFields say now. */
-function resize(next: WorldObject): void {
-  const dim = (i: number) => numberIn(`dim${i}`);
-  if (next.box) next.box = [dim(0), dim(1), dim(2)];
-  else if (next.cylinder) next.cylinder = { radius: dim(0), height: dim(1) };
-  else if (next.sphere) next.sphere = { radius: dim(0) };
-  else if (next.plane) next.plane = [dim(0), dim(1)];
-  else if ([0, 1, 2].some((i) => dim(i) !== 1)) next.scale = [dim(0), dim(1), dim(2)];
-  else delete next.scale;
-}
-
-function typeOf(o: WorldObject): string {
+  const o = entry as WorldObject;
   const shape = (["box", "cylinder", "sphere", "plane", "file"] as const).find((kind) => o[kind] !== undefined);
   return `${o.asset ? `asset (${o.asset})` : (shape ?? "group")}${o.joint ? ` on a ${o.joint.type}` : ""}`;
 }
 
 export class Inspector {
+  /** Which lists are open, whatever is selected. */
+  private readonly open = new Map<string, boolean>();
+  /** What it shows, as text. */
+  private shown = "";
+  /** Something was added or taken away in it: it does not show the world as that is. */
+  private ahead = false;
+
   constructor(
     private readonly el: HTMLElement,
     private readonly st: EditorState,
     private readonly deps: InspectorDeps,
   ) {}
 
-  /** What it shows now, as text: it need not be written again for as long as that is the same. */
-  key(): string {
-    const { snapshot: snap, selected, part } = this.st;
-    if (!snap || !selected.length) return "";
-    const of = selected.map((ref) => [entryOf(snap, ref), writtenOf(snap, ref), snap.problems[ref.name]]);
+  private key(): string {
+    const { world, selected, part } = this.st;
+    if (!world || !selected.length) return "";
+    const { problems } = world.snapshot;
+    const of = selected.map((ref) => [world.entry(ref), world.height(ref), world.isHeld(ref), problems[ref.name]]);
     return JSON.stringify([selected, part, of]);
   }
 
+  /** Shows the world as it is now, but does not take away what is being typed for what looks the same. */
+  refresh(): void {
+    if (this.ahead || !this.el.contains(document.activeElement) || this.key() !== this.shown) this.show();
+  }
+
   show(): void {
-    const { snapshot: snap, selected } = this.st;
+    const { world, selected } = this.st;
     const [ref] = selected;
-    if (!snap || !ref) this.showNothing(snap);
-    else if (selected.length > 1) this.showSeveral(snap, selected);
-    else if (ref.kind === "object") this.showObject(snap, ref);
-    else this.showOther(snap, ref);
+    const focused = this.el.contains(document.activeElement) ? document.activeElement?.id : "";
+    this.shown = this.key();
+    this.ahead = false;
+    if (!world || !ref) this.showNothing(world);
+    else if (selected.length > 1) this.showSeveral(world, selected);
+    else this.showOne(world, ref);
+    if (focused) document.getElementById(focused)?.focus();
   }
 
   private onClick(id: string, f: () => void): void {
@@ -186,8 +102,9 @@ export class Inspector {
     }
   }
 
-  private showNothing(snap: EditorSnapshot | null): void {
-    const locked = snap ? thingsOf(snap).filter((ref) => isLocked(snap, ref)) : [];
+  private showNothing(world: Shown | null): void {
+    const locked = world ? world.things().filter((ref) => world.isLocked(ref)) : [];
+    const { snapshot } = world ?? {};
     const key = (keys: string, what: string) =>
       `<div>${keys
         .split(" ")
@@ -195,10 +112,11 @@ export class Inspector {
         .join(" ")} ${what}</div>`;
     this.el.innerHTML =
       `<h3>Inspector</h3>` +
-      (snap
-        ? `<div class="summary-card"><div class="summary-title">${escapeHtml(snap.worldName)}</div>` +
-          `<div class="summary-meta num">fw_world ${snap.version} · ${count(Object.keys(snap.objects).length, "object")} · ` +
-          `${count(Object.keys(snap.robots).length, "robot")}</div></div>`
+      (snapshot
+        ? `<div class="summary-card"><div class="summary-title">${escapeHtml(snapshot.worldName)}</div>` +
+          `<div class="summary-meta num">fw_world ${snapshot.version} · ` +
+          `${count(Object.keys(snapshot.scene.objects).length, "object")} · ` +
+          `${count(Object.keys(snapshot.scene.robots).length, "robot")}</div></div>`
         : "") +
       `<div class="empty-note">Select something on the canvas to see and change its numbers.</div>` +
       `<div class="shortcut-list">` +
@@ -228,11 +146,10 @@ export class Inspector {
   }
 
   /** In whose frame some things stand, and whether the mouse moves them. */
-  private belonging(snap: EditorSnapshot, refs: ThingRef[]): string {
-    const entries = refs.map((ref) => entryOf(snap, ref));
-    const parents = [...new Set(entries.map((o) => o?.parent ?? ""))];
-    const own = new Set([...refs, ...below(snap, refs)].filter(isSolid).map((ref) => ref.name));
-    const names = framesIn(snap).filter((path) => !own.has(path.split("/")[0]));
+  private belonging(world: Shown, refs: ThingRef[]): string {
+    const parents = [...new Set(refs.map((ref) => world.parentOf(ref) ?? ""))];
+    const own = new Set([...refs, ...world.below(refs)].filter(isSolid).map((ref) => ref.name));
+    const names = world.parents().filter((path) => !own.has(path.split("/")[0]));
     const [now] = parents;
     if (now && parents.length === 1 && !names.includes(now)) names.push(now);
     const option = (value: string, text: string) =>
@@ -244,7 +161,7 @@ export class Inspector {
       `<button id="btnDetach" class="btn" title="It has no parent any more, and stays where it is"` +
       `${parents.some(Boolean) ? "" : " disabled"}>Detach</button></div></div>` +
       `<label class="inline" title="The mouse does not move it: a press on it is one on the empty floor">` +
-      `<input id="inpLocked" type="checkbox"${entries.every((o) => o?.locked) ? " checked" : ""}> Locked</label>`
+      `<input id="inpLocked" type="checkbox"${refs.every((ref) => world.isLocked(ref)) ? " checked" : ""}> Locked</label>`
     );
   }
 
@@ -259,7 +176,7 @@ export class Inspector {
     locked.addEventListener("change", () => post({ type: "setLocked", things: refs, locked: locked.checked }));
   }
 
-  private showSeveral(snap: EditorSnapshot, refs: ThingRef[]): void {
+  private showSeveral(world: Shown, refs: ThingRef[]): void {
     const { st, deps } = this;
     const arrange = (op: ArrangeOp, text: string, title: string) =>
       `<button class="btn" data-arrange="${op}" title="${title}">${text}</button>`;
@@ -274,7 +191,7 @@ export class Inspector {
         )
         .join("") +
       `</div>` +
-      this.belonging(snap, refs) +
+      this.belonging(world, refs) +
       `<div class="section-divider"></div><h3>Arrange</h3><div class="row2">` +
       arrange("alignX", "Align X", "Their middles on the x of the first one's") +
       arrange("alignY", "Align Y", "Their middles on the y of the first one's") +
@@ -289,33 +206,31 @@ export class Inspector {
       deps.selected();
     });
     this.onEach("arrange", (op) =>
-      deps.post({
-        type: "arrange",
-        op: op as ArrangeOp,
-        things: refs,
-        alone: !st.snapshot?.options.childrenFollow,
-      }),
+      deps.post({ type: "arrange", op: op as ArrangeOp, things: refs, alone: this.alone(world) }),
     );
   }
 
-  /** What is wrong with it, and what is in its frame. */
-  private about(snap: EditorSnapshot, ref: ThingRef, type: string): string {
-    const o = writtenOf(snap, ref) as WorldObject;
-    const inIt = below(snap, [ref]).filter((it) => entryOf(snap, it)?.parent?.split("/")[0] === ref.name);
-    const height = o.on
-      ? `on top of ${o.on}`
-      : o.autoZ
-        ? `automatic (${o.parent ? "what is below it" : "placement"})`
-        : "";
+  /** By the toolbar's switch: what stands in the frame of what is changed here stays where it is. */
+  private readonly alone = ({ snapshot }: Shown): boolean => !snapshot.options.childrenFollow;
+
+  /** What it is, what is wrong with it, and what is in its frame. */
+  private about(world: Shown, ref: ThingRef): string {
+    const { parent, on, autoZ, joint } = world.entry(ref) as WorldObject;
+    const inIt = world.below([ref]).filter((it) => world.parentOf(it)?.split("/")[0] === ref.name);
+    const height = on ? `on top of ${on}` : autoZ ? `automatic (${parent ? "what is below it" : "placement"})` : "";
     const lines = [
-      `Type: <strong>${escapeHtml(type)}</strong>`,
+      `Type: <strong>${escapeHtml(typeOf(world, ref))}</strong>`,
       ...(height ? [`Height: ${escapeHtml(height)}`] : []),
-      ...(snap.held.includes(ref.name)
-        ? [`Held by ${escapeHtml(o.parent ?? "")}: goes with it as the world runs`]
+      ...(world.isHeld(ref)
+        ? [
+            joint
+              ? `On ${escapeHtml(parent ?? "")} by its joint: the two do not collide`
+              : `Held by ${escapeHtml(parent ?? "")}: goes with it as the world runs`,
+          ]
         : []),
       ...(inIt.length ? [`In its frame: ${escapeHtml(inIt.map((it) => it.name).join(", "))}`] : []),
     ];
-    const problems = (snap.problems[ref.name] ?? []).map(
+    const problems = (world.snapshot.problems[ref.name] ?? []).map(
       (p) =>
         `<div class="problem-item ${escapeHtml(p.severity)}">${escapeHtml(p.code)}: ${escapeHtml(p.message)}</div>`,
     );
@@ -326,117 +241,109 @@ export class Inspector {
     );
   }
 
-  private backAgainst(snap: EditorSnapshot, ref: ThingRef): string {
-    const title = "Puts its back against the nearest side of what is beside it";
-    return `<button id="btnBack" class="btn" title="${title}"${isLocked(snap, ref) ? " disabled" : ""}>Back against the nearest side</button>`;
+  private showOne(world: Shown, ref: ThingRef): void {
+    const { part } = this.st;
+    const fields = this.fieldsOf(world, ref);
+    const stays = this.alone(world) ? "all" : "none";
+    this.el.innerHTML =
+      this.about(world, ref) +
+      (ref.kind === "object" ? this.partsAndJoints(world, ref) : "") +
+      (part ? `<h3>Part · ${escapeHtml(part.slice(ref.name.length + 1))}</h3>` : this.belonging(world, [ref])) +
+      `<form id="entry" novalidate><div id="fields"></div><button id="btnApply" class="btn primary">Apply</button></form>` +
+      (part || !isSolid(ref) ? "" : this.arrangement(world, ref));
+    byId("fields").replaceWith(fields.el);
+    byId("entry").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      this.commit(ref, fields.read, stays);
+    });
+    if (ref.kind === "object") {
+      this.bindParts(ref);
+      this.bindJoints(ref);
+    }
+    if (!part) this.bindBelonging([ref]);
+    if (!part && isSolid(ref)) this.bindArrangement(world, ref);
   }
 
-  private bindBackAgainst(ref: ThingRef): void {
-    this.onClick("btnBack", () =>
-      this.deps.post({ type: "backAgainst", ref, alone: !this.st.snapshot?.options.childrenFollow }),
+  /** What world.yaml says of a thing, or, if one of its parts is meant, of that: read, it is all of the thing. */
+  private fieldsOf(world: Shown, ref: ThingRef): Field<Written> {
+    const entry = world.entry(ref) as Written;
+    if (ref.kind === "robot") return robotFields(entry as WorldRobot, "f");
+    const around: Around = {
+      assets: world.snapshot.assets.map((asset) => asset.ref),
+      open: this.open,
+      unset: (o) => ({
+        static: world.model(o)?.static ?? true,
+        color: colorOf(world, o),
+        mass: o.asset ? "the asset's" : "from size",
+        collision: o.asset ? "the asset's" : "default",
+      }),
+      changed: () => {
+        this.ahead = true;
+        this.commit(ref, fields.read, this.alone(world) ? "all" : "none");
+      },
+    };
+    const { part = ref.name } = this.st;
+    const place = { height: roundNum(world.height(ref, part)) };
+    const ofObject = (whole: WorldObject): Field<Written> => {
+      const { el, read } = objectFields(objectAt({ [ref.name]: whole }, part)!, "f", around, place);
+      return { el, read: () => withObjectAt(whole, part, read()) };
+    };
+    const fields =
+      ref.kind === "layout" ? layoutFields(entry as LayoutEntry, "f", around, place) : ofObject(entry as WorldObject);
+    return fields;
+  }
+
+  /** World.yaml gets what the fields say, if that can be read. */
+  private commit(ref: ThingRef, read: () => Written, stays: Staying): void {
+    try {
+      this.deps.post({ type: "update", ref, entry: read(), stays });
+    } catch (e) {
+      if (!(e instanceof Unread)) throw e;
+      for (let el = e.input.closest("details"); el; el = el.parentElement?.closest("details") ?? null) el.open = true;
+      e.input.reportValidity();
+    }
+  }
+
+  /** What can be done with a thing by what is around it, and with an object that there are to be more of. */
+  private arrangement(world: Shown, ref: ThingRef): string {
+    const { parts, frames } = world.assembly(ref);
+    const [from, to] = frames[ref.name] ? extentOf(parts, frames[ref.name]).xs : [0, 0];
+    const step = Math.max(0.5, Math.round((to - from) * 10 + 2) / 10); // copies a little apart
+    return (
+      `<div class="section-divider"></div><h3>Arrange</h3>` +
+      `<button id="btnBack" class="btn" title="Puts its back against the nearest side of what is beside it"` +
+      `${world.isLocked(ref) ? " disabled" : ""}>Back against the nearest side</button>` +
+      (ref.kind === "object"
+        ? numbers("Repeat in a row (copies, step X, step Y)", 0.1, [
+            { id: "arrN", name: "Copies", value: 4 },
+            { id: "arrDx", name: "Step X (m)", value: step },
+            { id: "arrDy", name: "Step Y (m)", value: 0 },
+          ]) +
+          `<button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button>`
+        : "") +
+      `<div class="empty-note">Shift+click other things to line them up or space them evenly.</div>`
     );
   }
 
-  private apply(ref: ThingRef, entry: WorldObject | WorldRobot | LayoutEntry): void {
-    this.deps.post({ type: "update", ref, entry, alone: !this.st.snapshot?.options.childrenFollow });
-  }
-
-  /** A robot, or a layout entry. */
-  private showOther(snap: EditorSnapshot, ref: ThingRef): void {
-    const entry = writtenOf(snap, ref);
-    const type =
-      "robot" in entry
-        ? entry.robot
-        : `${["road", "along", "room", "grid"].find((kind) => kind in entry)}, ${assemblyOf(snap, ref).parts.length} parts`;
-    this.el.innerHTML =
-      this.about(snap, ref, type) +
-      this.belonging(snap, [ref]) +
-      placeFields(snap, ref) +
-      `<button id="btnApply" class="btn primary">Apply</button>` +
-      (ref.kind === "layout" ? this.backAgainst(snap, ref) : "");
-    this.bindBelonging([ref]);
-    this.onClick("btnApply", () => this.apply(ref, placed(snap, ref)));
-    if (ref.kind === "layout") this.bindBackAgainst(ref);
-  }
-
-  private showObject(snap: EditorSnapshot, ref: ThingRef): void {
-    const { name } = ref;
-    const o = snap.written.objects[name];
-    // what the object does not say is its asset's to say (asset.yaml), and is left unsaid by Apply
-    const collision = o.collision === false ? "none" : o.collision === true ? "coacd" : (o.collision ?? "");
-    const collisionOptions = [["", o.asset ? "the asset's" : "default"], ...COLLISION_MODES.map((c) => [c, c])]
-      .map(([v, text]) => `<option value="${v}"${v === collision ? " selected" : ""}>${text}</option>`)
-      .join("");
-    const staticByDefault = snap.assets.find((a) => a.ref === o.asset)?.static ?? true;
-    const isStatic = !o.joint && (o.static ?? staticByDefault); // on a joint it moves, and says nothing of static
-    const color = rgbToHex(colorOf(snap, o));
-    const { parts, frames } = assemblyOf(snap, ref);
-    const [from, to] = extentOf(parts, frames[name]).xs;
-    const step = Math.max(0.5, Math.round((to - from) * 10 + 2) / 10); // copies a little apart
-    this.el.innerHTML =
-      this.about(snap, ref, typeOf(o)) +
-      this.partsAndJoints(snap, name) +
-      this.belonging(snap, [ref]) +
-      placeFields(snap, ref) +
-      sizeFields(o) +
-      `<div class="row2">` +
-      `<div class="field"><label for="inpColor">Color</label><input id="inpColor" class="color-swatch" type="color" value="${color}"></div>` +
-      `<div class="field"><label for="inpCollision">Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
-      `</div><div class="row2">` +
-      `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}${o.joint ? " disabled" : ""}> Static</label>` +
-      `<div class="field"><label for="inpMass">Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
-      `placeholder="${o.asset ? "the asset's" : "from size"}" value="${o.mass ?? ""}"${isStatic ? " disabled" : ""}></div>` +
-      `</div><button id="btnApply" class="btn primary">Apply changes</button>` +
-      `<div class="section-divider"></div><h3>Arrange</h3>` +
-      this.backAgainst(snap, ref) +
-      numbers(
-        "Repeat in a row (copies, step X, step Y)",
-        `step="0.1"`,
-        [
-          { id: "arrN", name: "Copies", value: 4, attrs: `min="2" step="1"` },
-          { id: "arrDx", name: "Step X (m)", value: step },
-          { id: "arrDy", name: "Step Y (m)", value: 0 },
-        ],
-        `<button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button>`,
-      ) +
-      `<div class="empty-note">Shift+click other things to line them up or space them evenly.</div>`;
-
-    this.bindParts(name);
-    this.bindJoints(name);
-    this.bindBelonging([ref]);
-    this.bindBackAgainst(ref);
+  private bindArrangement(world: Shown, ref: ThingRef): void {
+    const { post } = this.deps;
+    this.onClick("btnBack", () => post({ type: "backAgainst", ref, alone: this.alone(world) }));
+    if (ref.kind !== "object") return;
+    byId<HTMLInputElement>("arrN").step = "1";
     this.onClick("btnArray", () =>
-      this.deps.post({
+      post({
         type: "arrayObject",
-        name,
+        name: ref.name,
         count: numberIn("arrN"),
         step: [numberIn("arrDx") || 0, numberIn("arrDy") || 0],
       }),
     );
-    const inpStatic = byId<HTMLInputElement>("inpStatic");
-    const inpMass = byId<HTMLInputElement>("inpMass");
-    inpStatic.addEventListener("change", () => (inpMass.disabled = inpStatic.checked));
-    this.onClick("btnApply", () => {
-      const next = placed<WorldObject>(snap, ref);
-      resize(next);
-      // only a colour picked here: a model without one keeps its own, and [0.5, 0.5, 0.5] is no exact #rrggbb
-      const picked = byId<HTMLInputElement>("inpColor").value;
-      if (picked !== color) next.color = hexToRgb(picked);
-      const mode = byId<HTMLSelectElement>("inpCollision").value;
-      if (mode) next.collision = mode as WorldObject["collision"];
-      else delete next.collision;
-      if (o.joint || inpStatic.checked === staticByDefault) delete next.static;
-      else next.static = inpStatic.checked;
-      const mass = Number(inpMass.value);
-      if (!inpStatic.checked && mass > 0) next.mass = mass;
-      else delete next.mass;
-      this.apply(ref, next);
-    });
   }
 
   /** An object's parts, to choose one, and for each joint in it where it starts: a slider and its number. */
-  private partsAndJoints(snap: EditorSnapshot, name: string): string {
-    const { joints, frames } = assemblyOf(snap, { kind: "object", name });
+  private partsAndJoints(world: Shown, ref: ThingRef): string {
+    const { name } = ref;
+    const { joints, frames } = world.assembly(ref);
     const { st } = this;
     const row = (path: string): string => {
       const joint = joints.find((j) => j.name === path);
@@ -464,8 +371,9 @@ export class Inspector {
       );
     };
     // the groups in between too: a drawer with its knob is on one joint
+    const whole = { [name]: world.entry(ref) as WorldObject };
     const paths = Object.keys(frames)
-      .filter((path) => path !== name)
+      .filter((path) => path !== name && objectAt(whole, path))
       .sort();
     const list = paths.length
       ? `<div class="field"><span class="label">Parts (or click one on the canvas)</span><div class="parts">${paths.map(row).join("")}</div></div>`
@@ -473,19 +381,26 @@ export class Inspector {
     return list + joints.map(control).join("");
   }
 
-  private bindParts(name: string): void {
+  private bindParts(ref: ThingRef): void {
     this.onEach("part", (part) => {
-      select(this.st, [{ kind: "object", name }], this.st.part === part ? undefined : part);
+      select(this.st, [ref], this.st.part === part ? undefined : part);
       this.deps.selected();
       [...this.el.querySelectorAll<HTMLElement>("[data-part]")].find((b) => b.dataset.part === part)?.focus();
     });
   }
 
-  /** The joints follow their sliders on the canvas and in a paused world; let go, world.yaml has it. */
-  private bindJoints(name: string): void {
+  /** The joints follow their sliders on the canvas and in a paused world; let go, world.yaml has it. What hangs on them
+   * goes along. */
+  private bindJoints(ref: ThingRef): void {
     const { st, deps } = this;
     const inputs = [...this.el.querySelectorAll<HTMLInputElement>("input[data-joint]")];
     const previews = new Previews(deps.post);
+    /** Held, and let go where it was: that is no change. */
+    const letGo = (): void => {
+      if (!st.draft) return;
+      hold(st);
+      deps.moved();
+    };
     for (const input of inputs) {
       const joint = input.dataset.joint ?? "";
       const other = inputs.find((i) => i !== input && i.dataset.joint === joint);
@@ -496,23 +411,32 @@ export class Inspector {
         return Number((Math.round(v / step) * step).toFixed(4));
       };
       const usable = () => input.value !== "" && input.checkValidity();
+      const from = (start: number) => (entry: Written) => {
+        const whole = entry as WorldObject;
+        const o = objectAt({ [ref.name]: whole }, joint);
+        return o?.joint ? withObjectAt(whole, joint, { ...o, joint: { ...o.joint, start } }) : whole;
+      };
       input.addEventListener("input", () => {
         if (!usable()) return;
         const position = read();
         if (other) other.value = String(position);
-        holdJoint(st, joint, position);
+        hold(st, { ref, change: from(position), stays: "none" });
         deps.moved();
         previews.show({ type: "previewJoint", joint, position });
       });
       input.addEventListener("change", () => {
-        st.joint = undefined;
         previews.stop();
-        if (usable()) deps.post({ type: "commitJoint", name, joint, position: read() });
-        else input.reportValidity();
+        const written = st.world?.snapshot.scene.objects[ref.name];
+        if (!written || !usable()) {
+          input.reportValidity();
+          letGo();
+          return;
+        }
+        st.draft = undefined; // it is shown so until world.yaml has it
+        deps.post({ type: "update", ref, entry: from(read())(written), stays: "none" });
       });
-      // held, and let go where it was: that is no change
-      input.addEventListener("blur", () => (st.joint = undefined));
-      input.addEventListener("pointerup", () => setTimeout(() => (st.joint = undefined)));
+      input.addEventListener("blur", letGo);
+      input.addEventListener("pointerup", () => setTimeout(letGo));
     }
   }
 }

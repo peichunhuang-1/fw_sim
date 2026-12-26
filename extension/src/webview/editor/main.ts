@@ -8,7 +8,7 @@ import { Names } from "./names";
 import { Palette } from "./palette";
 import { Plan } from "./plan";
 import { Preview3d } from "./renderer_3d";
-import { createEditorState, entryOf, select, startView, takeSnapshot } from "./state";
+import { createEditorState, select, startView, takeSnapshot } from "./state";
 
 const vscode = acquireVsCodeApi();
 const post = (m: EditorToHostMessage): void => vscode.postMessage(m);
@@ -18,7 +18,6 @@ const planEl = byId<HTMLDivElement>("plan");
 const solid = byId<HTMLCanvasElement>("solid");
 const noWebgl = byId("noWebgl");
 const grid = byId<HTMLSelectElement>("gridSnap");
-const inspectorEl = byId("inspector");
 
 const st = createEditorState();
 const gridStep = () => Number(grid.value) || 0;
@@ -35,11 +34,12 @@ function selected(): void {
   else draw();
 }
 
-const inspector = new Inspector(inspectorEl, st, { post, selected, moved: draw });
+const inspector = new Inspector(byId("inspector"), st, { post, selected, moved: draw });
 const plan = new Plan(planEl, names, st, {
   post,
   gridStep,
   selected,
+  held: () => inspector.show(),
   settled: (told) => {
     const missed = held;
     held = undefined;
@@ -95,12 +95,10 @@ function draw(): void {
 }
 
 function take(m: Snapshot): void {
-  const before = inspector.key();
   takeSnapshot(st, m.snapshot, m.select);
   controls.show();
   palette.show();
-  // a snapshot that leaves what the inspector shows as it was does not take away what is being typed
-  if (!inspectorEl.contains(document.activeElement) || inspector.key() !== before) inspector.show();
+  inspector.refresh();
   draw();
 }
 
@@ -110,10 +108,9 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
     if (plan.busy) held = { ...m, select: m.select ?? held?.select };
     else take(m);
   } else if (m.type === "focus") {
-    const o = entryOf(st.snapshot, m.ref);
-    if (!o) return;
+    if (!st.world?.has(m.ref)) return;
     select(st, [m.ref]);
-    [st.view.cx, st.view.cy] = o.position;
+    [st.view.cx, st.view.cy] = st.world.pose(m.ref).p;
     selected();
     draw();
   }

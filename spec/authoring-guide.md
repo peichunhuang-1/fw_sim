@@ -13,8 +13,8 @@ size, placement), **Import an Asset Kit** (a Kenney zip with its preset), **Get 
 Asset Library**, **Check World** (also on every save, into the Problems panel), **Draw World as a Picture**,
 **Load-Test World**, and **Set Up the fw-sim MCP Server** (writes `.mcp.json` so an AI assistant gets the tools). The
 World Editor draws layout entries, marks objects with problems, shows each asset's front (a bar on its -Y edge), gives
-things a `parent` they go with, and has Back against the nearest side, Align and Space (shift+click) and Repeat in a row
-(which writes a `layout: along:` entry).
+things a `parent` they go with, has grips for sizes, openings, paths and joints and a field for each key of world.yaml, and
+Back against the nearest side, Align and Space (shift+click) and Repeat in a row (which writes a `layout: along:` entry).
 
 ## The rules in five lines (spec/conventions.md)
 
@@ -86,12 +86,21 @@ layout:
   road: { road: { from: [-36, 0], to: [36, 0], tile: city/road_straight } }
 objects:
   screen: { asset: kenney_furniture/computer_screen, position: [0, 0.2], parent: desks/r1_c1 } # in that desk's frame
+  lab_leaf: # in the first door from the low end of the south wall
+    parent: lab/door_s_1
+    box: [0.98, 0.04, 2.08]
+    position: [0, 0]
+    joint: { type: hinge, at: [-0.49, 0, 0], range: [0, 110] }
 ```
 
 What belongs to another thing gets that as its `parent`: what stands on a desk, what hangs on a wall, a handle on a door's
 leaf, the furniture of a room. Then one number moves all of it.
 
-A door, a window or a drawer is a group whose moving part has a `joint` (`fw-sim spec conventions`, What moves).
+A door or a window in a wall is an opening in a box, or a `doors:` entry of a room; its leaf has the opening as its
+`parent` and hangs there on a `joint`. A drawer is a part of a cupboard's group with a `joint`
+(`fw-sim spec conventions`: `openings`, What moves).
+
+A room that is no rectangle, a corridor, a fence: `along:` with `closed`, `stretch` and `openings` (spec/layout.md).
 
 Placing against a wall: a room `size: [8, 6]` at the origin has its inside from x -4..4, y -3..3. A desk (bbox
 1.54 × 0.82) against the east wall (x = 4), facing into the room (-x, yaw -90): at yaw -90 its depth (0.82) runs
@@ -103,6 +112,7 @@ along x, so x = 4 - 0.82/2 = 3.59.
 fw-sim world check ~/worlds/lab/world.yaml
 #   error   inside         desk goes 0.04 m into lab/wall_e: move it 0.05 m away (or turn it)
 #   warning floating       screen: its base is at z 0.9 with nothing under it: set z to 0, or to the top of what it stands on
+#   warning outside        wall/door: it goes 0.3 m beyond wall: its at is its middle, from the middle of the box
 #   warning left_behind    views.cart_cam: cart moves while the world runs, and the view does not go with it: ...
 ```
 

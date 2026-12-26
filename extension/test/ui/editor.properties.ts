@@ -55,7 +55,8 @@ const places = (): Point[] => {
   return [
     ...[at(-2, 0), at(2, 1), at(0, 2), at(0, -2), at(0, 0), at(1, 1), at(-3, 2), at(-1.05, 0)],
     ...[at(0.5, 2.1), at(1, -3.5), at(3, -1.5), at(0, -3.5)], // a lamp on the desk, a wall, a row, a plank on the wall
-    ...[at(-1.5, 0.5), at(-2, 0.5), at(2.5, 1.5)], // where the handles of what is selected may be
+    ...[at(-4.5, -3), at(-4.5, -1.7), at(-4.9, -1.93)], // a wall, a door in it, the leaf there
+    ...[at(4.8, 0.95), at(4.2, -2.5), at(6, 0.95)], // a room's wall, a fence, a sign in the room's door
   ];
 };
 
@@ -72,24 +73,20 @@ export const click = clicks.filter((action) => {
   const inside = (v: Range, low: number, high: number) => typeof v === "number" && v >= low && v <= high;
   return !lists.current.some((l) => inside(x, l.left, l.right) && inside(y, l.top, l.bottom));
 });
-/** What a list would do: another choice, and the page told of it. */
-const choose = registerCustomAction("choose", async (document, _window, id: string, value: string) => {
-  const list = document.querySelector<HTMLSelectElement>(id);
+/** What a list would do: another choice, and the page told of it; and applied, if it is one of a thing's fields. */
+const choose = registerCustomAction("choose", async (document, _window, i: number, value: string) => {
+  const list = document.querySelectorAll<HTMLSelectElement>("#gridSnap, #inspector select")[i];
   if (!list) return;
   list.value = value;
-  list.dispatchEvent(new Event("change", { bubbles: true }));
+  for (const type of ["input", "change"]) list.dispatchEvent(new Event(type, { bubbles: true }));
+  list.form?.requestSubmit();
 });
 const offered = extract((state) =>
-  ["#gridSnap", "#inpCollision", "#selParent"].map((id) => ({
-    id,
-    values: [...(state.document.querySelector<HTMLSelectElement>(id)?.options ?? [])]
-      .filter((o) => !o.disabled)
-      .map((o) => o.value),
-  })),
+  [...state.document.querySelectorAll<HTMLSelectElement>("#gridSnap, #inspector select")].map((list) =>
+    [...list.options].filter((o) => !o.disabled).map((o) => o.value),
+  ),
 );
-export const choices = actions(() =>
-  offered.current.flatMap(({ id, values }) => values.map((value) => choose(id, value))),
-);
+export const choices = actions(() => offered.current.flatMap((values, i) => values.map((value) => choose(i, value))));
 /** A joint's slider moved in one go, to `part` of its way, and let go or not yet. */
 const slide = registerCustomAction("slide", async (document, _window, id: string, part: number, letGo: boolean) => {
   const slider = document.querySelector<HTMLInputElement>(id);
@@ -149,8 +146,39 @@ export const dragOtherwise = actions(() =>
     mouse(from, to, { escape: true }),
   ]),
 );
-/** By the side, the corner and the handle beside it that a thing of 1 m has, if it is one. */
+/** Where there is something to take hold of what is selected by, on the page: that Konva draws, and knows. */
+const grips = extract((state): At[] => {
+  interface Node {
+    isVisible: () => boolean;
+    getAbsolutePosition: () => { x: number; y: number };
+  }
+  interface Stage {
+    container: () => HTMLElement;
+    find: (names: string) => Node[];
+  }
+  const [stage] = (state.window as unknown as { Konva?: { stages: Stage[] } }).Konva?.stages ?? [];
+  if (!stage) return [];
+  const { left, top, width, height } = stage.container().getBoundingClientRect();
+  return stage
+    .find(".grip, .rotater")
+    .filter((node) => node.isVisible())
+    .map((node) => node.getAbsolutePosition())
+    .filter(({ x, y }) => x > 0 && x < width && y > 0 && y < height) // of nothing selected it is far away
+    .map(({ x, y }): At => [left + x, top + y]);
+});
 export const pull = actions(() =>
+  grips.current.flatMap((from) => {
+    const by = (dx: number, dy: number): At => [from[0] + dx, from[1] + dy];
+    return [
+      ...[by(48, 0), by(-31, 0), by(0, 40), by(5, -29), by(-200, 170)].map((to) => mouse(from, to, {})),
+      mouse(from, by(30, -40), { ctrlKey: true }),
+      mouse(from, by(-40, -30), { shiftKey: true }),
+      mouse(from, by(24, 24), { escape: true }),
+    ];
+  }),
+);
+/** A thing is selected, and pulled at once where one of 1 m has its sides and corners. */
+export const selectAndPull = actions(() =>
   pairs().flatMap(({ from: [x, y], to }) =>
     [
       [24, 0],
@@ -163,25 +191,31 @@ export const pull = actions(() =>
 );
 
 /** What the inspector has: its buttons are few among all of the page, and what is selected is soon another thing. */
+const PRESSED = "#inspector button, #inspector input[type=checkbox]";
+const FILLED = "#inspector input[type=number], #inspector input[type=text]";
 const inspector = extract((state) => ({
-  buttons: state.document.querySelectorAll("#inspector button").length,
-  numbers: state.document.querySelectorAll("#inspector input[type=number]").length,
+  pressed: state.document.querySelectorAll(PRESSED).length,
+  filled: [...state.document.querySelectorAll<HTMLInputElement>(FILLED)].map((input) => input.type),
 }));
-const press = registerCustomAction("press", async (document, _window, i: number) =>
-  document.querySelectorAll<HTMLButtonElement>("#inspector button")[i]?.click(),
-);
+const press = registerCustomAction("press", async (document, _window, i: number) => {
+  const it = document.querySelectorAll<HTMLButtonElement | HTMLInputElement>(PRESSED)[i];
+  it?.click();
+  if (it?.type === "checkbox") it.form?.requestSubmit();
+});
 const fill = registerCustomAction("fill", async (document, _window, i: number, value: string) => {
-  const input = document.querySelectorAll<HTMLInputElement>("#inspector input[type=number]")[i];
+  const input = document.querySelectorAll<HTMLInputElement>(FILLED)[i];
   if (!input) return;
   input.value = value;
   for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
-  document.querySelector<HTMLButtonElement>("#btnApply")?.click();
+  input.form?.requestSubmit();
 });
+const VALUES: Record<string, string[]> = {
+  number: ["1", "0.35", "-2.5", "30", "0", ""],
+  text: ["door", "hatch", "2", "a/b", ""],
+};
 export const inInspector = actions(() => [
-  ...Array.from({ length: inspector.current.buttons }, (_, i) => press(i)),
-  ...Array.from({ length: inspector.current.numbers }, (_, i) =>
-    ["1", "0.35", "-2.5", "30", "0", ""].map((value) => fill(i, value)),
-  ).flat(),
+  ...Array.from({ length: inspector.current.pressed }, (_, i) => press(i)),
+  ...inspector.current.filled.flatMap((type, i) => VALUES[type].map((value) => fill(i, value))),
 ]);
 export const keys = actions(() => [
   { PressKey: { code: 68 } }, // D

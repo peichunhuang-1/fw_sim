@@ -1,7 +1,8 @@
-// What can be placed: the primitives and the installed assets, with a click, a key, or by dragging one onto the floor.
+// What can be placed: shapes, rooms and walls, and the installed assets, with a click, a key, or by dragging one onto the
+// floor.
 
 import { escapeHtml, snapValue } from "../../shared/format";
-import type { EditorToHostMessage, PrimitivePaletteKind } from "../../shared/webview_protocol";
+import type { EditorToHostMessage, PaletteKind } from "../../shared/webview_protocol";
 import { byId, onActivate } from "../dom";
 import type { EditorState } from "./state";
 
@@ -12,7 +13,7 @@ export interface PaletteDeps {
   dropPoint: (ev: MouseEvent) => [number, number];
 }
 
-type Piece = Pick<Extract<EditorToHostMessage, { type: "addObject" }>, "kind" | "ref">;
+type Piece = Pick<Extract<EditorToHostMessage, { type: "add" }>, "piece" | "ref">;
 const DRAGGED = "application/x-fw-sim";
 
 export class Palette {
@@ -24,7 +25,7 @@ export class Palette {
     private readonly deps: PaletteDeps,
   ) {
     for (const el of document.querySelectorAll<HTMLElement>("#primPalette .palette-item")) {
-      this.offer(el, { kind: el.dataset.kind as PrimitivePaletteKind });
+      this.offer(el, { piece: el.dataset.kind as PaletteKind });
     }
     this.search.addEventListener("input", () => this.show());
     const canvas = byId("canvasWrap");
@@ -38,7 +39,7 @@ export class Palette {
 
   private place(piece: Piece, [x, y]: [number, number]): void {
     const step = this.deps.gridStep();
-    this.deps.post({ type: "addObject", ...piece, x: snapValue(x, step), y: snapValue(y, step) });
+    this.deps.post({ type: "add", ...piece, x: snapValue(x, step), y: snapValue(y, step) });
   }
 
   private offer(el: HTMLElement, piece: Piece): void {
@@ -49,9 +50,10 @@ export class Palette {
   /** The assets that match what is searched for. */
   show(): void {
     const { list, st } = this;
-    if (!st.snapshot) return;
+    if (!st.world) return;
     const q = this.search.value.trim().toLowerCase();
-    const found = st.snapshot.assets.filter((a) => [a.ref, a.category].some((text) => text.toLowerCase().includes(q)));
+    const { assets } = st.world.snapshot;
+    const found = assets.filter((a) => [a.ref, a.category].some((text) => text.toLowerCase().includes(q)));
     list.replaceChildren(
       ...found.map((a) => {
         const div = document.createElement("div");
@@ -60,7 +62,7 @@ export class Palette {
           `<div class="palette-head"><strong>${escapeHtml(a.id)}</strong>` +
           `<span class="badge ${a.scope === "global" ? "global" : "project"}">${escapeHtml(a.scope)}</span></div>` +
           `<span class="sub">${escapeHtml(a.library)} · ${escapeHtml(a.category)}</span>`;
-        this.offer(div, { kind: "asset", ref: a.ref });
+        this.offer(div, { piece: "asset", ref: a.ref });
         return div;
       }),
     );

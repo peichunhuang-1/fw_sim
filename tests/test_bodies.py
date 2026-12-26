@@ -140,21 +140,43 @@ class Parents(unittest.TestCase):
         open_ = placed_parts(roots, {"door/leaf": math.pi / 2})
         np.testing.assert_allclose(open_["handle"][0], [-0.5, 0, 0], atol=1e-9)
 
-    def test_in_the_frame_of_what_stands_still_it_is_a_thing_of_its_own(self):
+    def test_in_the_frame_of_what_stands_still_it_is_a_thing_of_its_own_unless_on_a_joint(self):
         roots = bodies(
-            desk={"position": [1, 0, 0], "yaw": 90, "group": {"top": BOX}},
+            desk={"position": [1, 0, 0], "yaw": 90, "group": {"top": BOX, "side": BOX}},
             screen={**BOX, "position": [1, 0, 0], "parent": "desk/top"},
-            lid={**BOX, "parent": "screen", "joint": HINGE},
+            lid={**BOX, "position": [0, 1, 0], "parent": "screen", "joint": HINGE},
+            button={**BOX, "parent": "lid"},
         )
+        lid = ("lid", "hinge", ["lid"], [("button", "fixed", ["button"], [])])
         self.assertEqual(
             [outline(b) for b in roots],
             [
                 ("desk/top", "fixed", ["desk/top"], []),
-                ("screen", "fixed", ["screen"], []),
-                ("lid/", "fixed", [], [("lid", "hinge", ["lid"], [])]),
+                ("desk/side", "fixed", ["desk/side"], []),
+                ("screen", "fixed", ["screen"], [lid]),
             ],
         )
         np.testing.assert_allclose(placed_parts(roots)["screen"][0], [1, 1, 0], atol=1e-9)
+        np.testing.assert_allclose(placed_parts(roots)["button"][0], [0, 1, 0], atol=1e-9)
+
+    def test_a_joint_on_a_part_that_stands_still_is_on_that_part_and_on_a_group_on_all_of_it(self):
+        room = {"group": {"n": BOX, "s": {"group": {"left": BOX, "right": BOX}}, "cat": {**BOX, "static": False}}}
+        door = {**BOX, "joint": HINGE}
+        wall = (
+            "room/s/",
+            "fixed",
+            ["room/s/left", "room/s/right"],
+            [("a", "hinge", ["a"], []), ("b", "hinge", ["b"], [])],
+        )
+        cat = ("room/cat", "free", ["room/cat"], [])
+        some = {"room": room, "a": {**door, "parent": "room/s"}, "b": {**door, "parent": "room/s"}}
+        self.assertEqual([outline(b) for b in bodies(**some)], [("room/n", "fixed", ["room/n"], []), wall, cat])
+        whole = ["room/n", "room/s/left", "room/s/right"]
+        leaves = [(name, "hinge", [name], []) for name in "abc"]
+        self.assertEqual(
+            [outline(b) for b in bodies(**some, c={**door, "parent": "room"})],
+            [("room/", "fixed", whole, leaves), cat],
+        )
 
     def test_a_parent_that_is_not_there_is_refused(self):
         for objects, why in (

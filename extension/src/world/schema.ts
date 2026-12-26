@@ -2,9 +2,8 @@
 // Zero vscode dependencies so unit tests and worldc run it directly.
 
 import * as path from "node:path";
+import { jointEnds } from "../shared/assembly";
 import {
-  ASSET_REF,
-  COLLISION_MODES,
   FOLLOW_OFFSET,
   FW_WORLD,
   FW_WORLD_SUPPORTED,
@@ -17,8 +16,9 @@ import {
   VIEW_MODES,
 } from "../shared/constants";
 import { WorldError } from "../shared/errors";
+import { piecesOf } from "../shared/openings";
+import { OBJECT, SHAPES, TURN } from "../shared/params";
 import {
-  type CollisionMode,
   type LayoutEntry,
   type Placed,
   type Vec3,
@@ -30,8 +30,11 @@ import {
   type WorldRobot,
   type WorldView,
 } from "../shared/types";
+import { type Turn } from "../shared/pose";
 import { formatValue, isFiniteNumber, isPlainObject, parseVec3, validateNameMap } from "../shared/validation";
 import { checkLayoutEntry } from "./layout_schema";
+import { pick } from "./read_params";
+import { checkTree } from "./tree";
 
 const KEYS = [
   "fw_world",
@@ -47,176 +50,68 @@ const KEYS = [
   "layout",
 ];
 const FOLLOW_ONLY = ["link", "mode", "offset", "smooth"];
-const OBJECT_SHAPE_KEYS = ["box", "cylinder", "sphere", "plane", "asset", "file", "group"] as const;
-const OBJECT_KEYS = [
-  ...OBJECT_SHAPE_KEYS,
-  "position",
-  "yaw",
-  "rotation",
-  "scale",
-  "color",
-  "static",
-  "mass",
-  "collision",
-  "joint",
-  "on",
-];
+const OBJECT_SHAPE_KEYS = [...Object.keys(SHAPES), "file", "group"];
+const OBJECT_KEYS = [...OBJECT_SHAPE_KEYS, ...Object.keys(OBJECT), "position", "on"];
 const PLACED_KEYS = ["parent", "locked"];
 const PATH = /^[a-z][a-z0-9_]*(\/[a-z][a-z0-9_]*)*$/; // of an object, or of a part in one
-const JOINT_KEYS = ["type", "axis", "at", "range", "start", "damping", "friction", "stiffness", "rest"];
 
 const worldErr = (msg: string) => new WorldError(msg);
 const vec = (v: unknown, where: string, positive = false): Vec3 => parseVec3(v, where, worldErr, positive);
 const names = <T>(d: Record<string, unknown>, key: string, file: string, rule: string): Record<string, T> =>
   validateNameMap<T>(d, key, file, rule, worldErr);
 
-function checkColor(v: unknown, where: string): [number, number, number] | [number, number, number, number] {
-  if (
-    !Array.isArray(v) ||
-    (v.length !== 3 && v.length !== 4) ||
-    !v.every((x) => isFiniteNumber(x) && x >= 0 && x <= 1)
-  ) {
-    throw new WorldError(`${where} must be [r, g, b] or [r, g, b, a] in [0, 1], got ${formatValue(v)}`);
-  }
-  return v.length === 3 ? [v[0], v[1], v[2]] : [v[0], v[1], v[2], v[3]];
-}
-
-function checkCylinder(c: unknown, where: string): { radius: number; height: number } {
-  if (Array.isArray(c) && c.length === 2 && isFiniteNumber(c[0]) && c[0] > 0 && isFiniteNumber(c[1]) && c[1] > 0) {
-    return { radius: c[0], height: c[1] };
-  }
-  if (isPlainObject(c) && isFiniteNumber(c.radius) && c.radius > 0 && isFiniteNumber(c.height) && c.height > 0) {
-    return { radius: c.radius, height: c.height };
-  }
-  throw new WorldError(`${where}.cylinder must be { radius, height } (> 0), got ${formatValue(c)}`);
-}
-
-function checkSphere(s: unknown, where: string): { radius: number } {
-  if (isFiniteNumber(s) && s > 0) return { radius: s };
-  if (isPlainObject(s) && isFiniteNumber(s.radius) && s.radius > 0) return { radius: s.radius };
-  throw new WorldError(`${where}.sphere must be a positive radius or { radius }, got ${formatValue(s)}`);
-}
-
-function checkObjectShape(o: Record<string, unknown>, out: WorldObject, where: string): void {
-  if ("box" in o) {
-    out.box = vec(o.box, `${where}.box`, true);
-  } else if ("cylinder" in o) {
-    out.cylinder = checkCylinder(o.cylinder, where);
-  } else if ("sphere" in o) {
-    out.sphere = checkSphere(o.sphere, where);
-  } else if ("plane" in o) {
-    const p = o.plane;
-    if (!Array.isArray(p) || p.length !== 2 || !p.every((x) => isFiniteNumber(x) && x > 0)) {
-      throw new WorldError(`${where}.plane must be [x, y] (> 0) in metres, got ${formatValue(p)}`);
-    }
-    out.plane = [p[0], p[1]];
-  } else if ("asset" in o) {
-    if (typeof o.asset !== "string" || !ASSET_REF.test(o.asset)) {
-      throw new WorldError(`${where}.asset must be "<library>/<asset_id>", got ${formatValue(o.asset)}`);
-    }
-    out.asset = o.asset;
-  } else if ("file" in o) {
+/** What an object is, by the one key that says it. */
+function checkShape(o: Record<string, unknown>, where: string): Partial<WorldObject> {
+  if ("file" in o) {
     if (typeof o.file !== "string" || !o.file.trim()) {
       throw new WorldError(`${where}.file must be a non-empty model file path, got ${formatValue(o.file)}`);
     }
-    out.file = o.file;
-  } else if ("group" in o) {
-    if (!isPlainObject(o.group)) {
-      throw new WorldError(`${where}.group must be a map of child objects`);
+    return { file: o.file };
+  }
+  if ("group" in o) {
+    if (!isPlainObject(o.group)) throw new WorldError(`${where}.group must be a map of child objects`);
+    const group: Record<string, WorldObject> = {};
+    for (const [name, part] of Object.entries(o.group)) {
+      if (!NAME.test(name)) throw new WorldError(`${where}.group.${name}: ${NAME_RULE}`);
+      group[name] = checkObject(part, `${where}.group.${name}`);
     }
-    const children: Record<string, WorldObject> = {};
-    for (const [childName, childSpec] of Object.entries(o.group)) {
-      if (!NAME.test(childName)) throw new WorldError(`${where}.group.${childName}: ${NAME_RULE}`);
-      children[childName] = checkObject(childSpec, `${where}.group.${childName}`);
-    }
-    out.group = children;
+    return { group };
+  }
+  return pick(SHAPES, o, where);
+}
+
+/** What holds between the numbers of a joint. */
+function checkJoint(j: WorldJoint, where: string): void {
+  const { type, axis, range, start, stiffness, rest } = j;
+  if (axis?.every((x) => x === 0)) throw new WorldError(`${where}.axis must not be [0, 0, 0]`);
+  if (range && range[0] >= range[1]) {
+    throw new WorldError(`${where}.range must be [lowest, highest], got ${formatValue(range)}`);
+  }
+  if (type === "hinge" && range && (range[0] < -180 || range[1] > 180)) {
+    throw new WorldError(`${where}.range of a hinge must be within -180 and 180 degrees, got ${formatValue(range)}`);
+  }
+  const [lowest, highest] = jointEnds(j);
+  if (start !== undefined && (start < lowest || start > highest)) {
+    throw new WorldError(`${where}.start must be a number within its range, got ${start}`);
+  }
+  if (rest !== undefined && !stiffness) {
+    throw new WorldError(`${where}.rest is where a spring pulls it: it needs stiffness`);
   }
 }
 
-function checkJoint(j: unknown, where: string): WorldJoint {
-  if (!isPlainObject(j) || (j.type !== "hinge" && j.type !== "slide")) {
-    throw new WorldError(`${where} must be a map with type: hinge or slide, got ${formatValue(j)}`);
-  }
-  for (const k of Object.keys(j)) {
-    if (!JOINT_KEYS.includes(k)) throw new WorldError(`${where}: unknown key ${k} (known: ${JOINT_KEYS.join(", ")})`);
-  }
-  const out: WorldJoint = { type: j.type };
-  if (j.axis !== undefined) out.axis = vec(j.axis, `${where}.axis`);
-  if (out.axis?.every((x) => x === 0)) throw new WorldError(`${where}.axis must not be [0, 0, 0]`);
-  if (j.at !== undefined) out.at = vec(j.at, `${where}.at`);
-  let [lowest, highest] = j.type === "hinge" ? [-180, 180] : [-Infinity, Infinity];
-  if (j.range !== undefined) {
-    const r = j.range;
-    if (!Array.isArray(r) || r.length !== 2 || !r.every(isFiniteNumber) || r[0] >= r[1]) {
-      throw new WorldError(`${where}.range must be [lowest, highest], got ${formatValue(r)}`);
-    }
-    if (r[0] < lowest || r[1] > highest) {
-      throw new WorldError(`${where}.range of a hinge must be within -180 and 180 degrees, got ${formatValue(r)}`);
-    }
-    [lowest, highest] = out.range = [r[0], r[1]];
-  }
-  if (j.start !== undefined) {
-    if (!isFiniteNumber(j.start) || j.start < lowest || j.start > highest) {
-      throw new WorldError(`${where}.start must be a number within its range, got ${formatValue(j.start)}`);
-    }
-    out.start = j.start;
-  }
-  for (const k of ["damping", "friction", "stiffness"] as const) {
-    const v = j[k];
-    if (v === undefined) continue;
-    if (!isFiniteNumber(v) || v < 0) throw new WorldError(`${where}.${k} must be at least 0, got ${formatValue(v)}`);
-    out[k] = v;
-  }
-  if (j.rest !== undefined) {
-    if (!isFiniteNumber(j.rest)) throw new WorldError(`${where}.rest must be a number, got ${formatValue(j.rest)}`);
-    if (!out.stiffness) throw new WorldError(`${where}.rest is where a spring pulls it: it needs stiffness`);
-    out.rest = j.rest;
-  }
-  return out;
-}
-
-function checkTurn(o: Record<string, unknown>, where: string): Pick<WorldObject, "yaw" | "rotation"> {
-  if (o.yaw !== undefined && !isFiniteNumber(o.yaw)) {
-    throw new WorldError(`${where}.yaw must be degrees, got ${formatValue(o.yaw)}`);
-  }
-  return {
-    ...(o.yaw !== undefined ? { yaw: o.yaw } : {}),
-    ...(o.rotation !== undefined ? { rotation: vec(o.rotation, `${where}.rotation`) } : {}),
-  };
-}
-
-function checkObjectOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
-  Object.assign(out, checkTurn(o, where));
-  if (o.scale !== undefined) out.scale = vec(o.scale, `${where}.scale`, true);
-  if (o.color !== undefined) out.color = checkColor(o.color, `${where}.color`);
-  if (o.static !== undefined) {
-    if (typeof o.static !== "boolean") {
-      throw new WorldError(`${where}.static must be true or false, got ${formatValue(o.static)}`);
-    }
-    out.static = o.static;
-  }
-  if (o.mass !== undefined) {
-    if (!isFiniteNumber(o.mass) || o.mass <= 0) {
-      throw new WorldError(`${where}.mass must be a positive number (kg), got ${formatValue(o.mass)}`);
-    }
-    out.mass = o.mass;
-  }
-  if (o.collision !== undefined) {
-    if (
-      typeof o.collision !== "boolean" &&
-      !COLLISION_MODES.includes(o.collision as (typeof COLLISION_MODES)[number])
-    ) {
-      throw new WorldError(
-        `${where}.collision must be a boolean or one of ${COLLISION_MODES.join(", ")}, got ${formatValue(o.collision)}`,
-      );
-    }
-    out.collision = o.collision as CollisionMode;
-  }
-  if (o.joint !== undefined) {
-    out.joint = checkJoint(o.joint, `${where}.joint`);
+/** The rest that an object can say of itself, and what holds between that and its shape. */
+function checkOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
+  Object.assign(out, pick(OBJECT, o, where));
+  if (out.joint) {
+    checkJoint(out.joint, `${where}.joint`);
     if (out.static !== undefined) {
       throw new WorldError(`${where}: static is not for an object with a joint, which moves by it`);
     }
+  }
+  if (out.openings) {
+    if (!out.box) throw new WorldError(`${where}: openings are for a box`);
+    if (!piecesOf(out.box, out.openings).length)
+      throw new WorldError(`${where}: its openings leave nothing of the box`);
   }
 }
 
@@ -270,8 +165,8 @@ export function checkObject(o: unknown, where: string, top = false): WorldObject
     }
     out.on = o.on;
   }
-  checkObjectShape(o, out, where);
-  checkObjectOptions(o, out, where);
+  Object.assign(out, checkShape(o, where));
+  checkOptions(o, out, where);
   return out;
 }
 
@@ -374,29 +269,42 @@ function checkView(v: unknown, where: string): WorldView {
   };
 }
 
-/** What things are given by, `parent` and `on`, is there, and none is given by itself, however far around. */
-export function checkTree(w: Required<Pick<World, "objects" | "layout" | "robots" | "views">>, file: string): void {
-  type Given = Placed & { on?: string };
-  const things: Record<string, Given> = { ...w.objects, ...w.layout };
-  const next = (o: Given): string | undefined => (o.parent ?? o.on)?.split("/")[0];
-  for (const section of ["objects", "layout", "robots", "views"] as const) {
-    for (const [name, o] of Object.entries(w[section] as Record<string, Given>)) {
-      const where = `${file}: ${section}.${name}.${o.parent ? "parent" : "on"}`;
-      const way = [name];
-      for (let at = next(o); at; at = next(things[at])) {
-        if (!(at in things)) {
-          const robot = at in w.robots ? " (a robot is no parent; a view follows one: follow)" : "";
-          throw new WorldError(`${where}: there is no object or layout entry ${at}${robot}`);
-        }
-        if (section !== "robots" && section !== "views" && at === name) {
-          throw new WorldError(`${where}: it would be given by itself: ${[...way, name].join(" → ")}`);
-        }
-        if (way.includes(at, 1)) break; // the ring is another's, which says so
-        way.push(at);
-      }
-    }
+function checkRobot(r: unknown, where: string): WorldRobot {
+  if (!isPlainObject(r) || typeof r.robot !== "string" || !NAME.test(r.robot)) {
+    throw new WorldError(`${where} must be { robot: <its robot.yaml's name>, position: [x, y, z], yaw: <degrees> }`);
   }
+  const yaw = r.yaw ?? 0;
+  if (!isFiniteNumber(yaw)) {
+    throw new WorldError(`${where}.yaw must be a number of degrees, got ${formatValue(yaw)}`);
+  }
+  const position = vec(r.position ?? [0, 0, 0], `${where}.position`);
+  return { robot: r.robot, position, yaw, ...checkPlaced(r, where) };
 }
+
+const checkLayout = (v: unknown, where: string): LayoutEntry =>
+  checkLayoutEntry(v, where, checkObject, (o, at) => ({
+    ...("position" in o ? checkPosition(o.position, at) : {}),
+    ...pick<Turn>(TURN, o, at),
+    ...checkPlaced(o, at),
+  }));
+
+const ENTRIES = {
+  objects: (o: unknown, where: string) => checkObject(o, where, true),
+  layout: checkLayout,
+  robots: checkRobot,
+  views: checkView,
+};
+type Section = keyof typeof ENTRIES;
+type EntryOf<S extends Section> = ReturnType<(typeof ENTRIES)[S]>;
+
+/** What a section of world.yaml says under a name, checked by itself: nothing here knows of the rest of the world. */
+export const checkEntry = <S extends Section>(section: S, name: string, v: unknown, file: string): EntryOf<S> =>
+  ENTRIES[section](v, `${file}: ${section}.${name}`) as EntryOf<S>;
+
+const checkSection = <S extends Section>(d: Record<string, unknown>, section: S, file: string, rule = NAME_RULE) => {
+  const all = Object.entries(names<unknown>(d, section, file, rule));
+  return Object.fromEntries(all.map(([name, v]) => [name, checkEntry(section, name, v, file)]));
+};
 
 /** world.yaml's content, checked; `file` names it in the messages and is where it lives. */
 export function checkWorld(d: unknown, file: string): World {
@@ -444,41 +352,12 @@ export function checkWorld(d: unknown, file: string): World {
     );
   }
   const libraries = checkLibraries(d, file);
-  const objects: Record<string, WorldObject> = {};
-  for (const [n, o] of Object.entries(names<unknown>(d, "objects", file, NAME_RULE))) {
-    objects[n] = checkObject(o, `${file}: objects.${n}`, true);
-  }
-  const robots: Record<string, WorldRobot> = {};
-  for (const [ns, r] of Object.entries(names<Record<string, unknown>>(d, "robots", file, ROBOT_NAME_RULE))) {
-    if (!isPlainObject(r) || typeof r.robot !== "string" || !NAME.test(r.robot)) {
-      throw new WorldError(
-        `${file}: robots.${ns} must be { robot: <its robot.yaml's name>, position: [x, y, z], yaw: <degrees> }`,
-      );
-    }
-    const yaw = r.yaw ?? 0;
-    if (!isFiniteNumber(yaw)) {
-      throw new WorldError(`${file}: robots.${ns}.yaw must be a number of degrees, got ${formatValue(yaw)}`);
-    }
-    robots[ns] = {
-      robot: r.robot,
-      position: vec(r.position ?? [0, 0, 0], `${file}: robots.${ns}.position`),
-      yaw,
-      ...checkPlaced(r, `${file}: robots.${ns}`),
-    };
-  }
-  const views: Record<string, WorldView> = {};
-  for (const [n, v] of Object.entries(names<Record<string, unknown>>(d, "views", file, NAME_RULE))) {
-    views[n] = checkView(v, `${file}: views.${n}`);
-  }
-  const layout: Record<string, LayoutEntry> = {};
-  for (const [n, v] of Object.entries(names<unknown>(d, "layout", file, NAME_RULE))) {
-    if (n in objects) throw new WorldError(`${file}: layout.${n} and objects.${n}: one name for each`);
-    layout[n] = checkLayoutEntry(v, `${file}: layout.${n}`, checkObject, (o, where) => ({
-      ...("position" in o ? checkPosition(o.position, where) : {}),
-      ...checkTurn(o, where),
-      ...checkPlaced(o, where),
-    }));
-  }
+  const objects = checkSection(d, "objects", file);
+  const robots = checkSection(d, "robots", file, ROBOT_NAME_RULE);
+  const views = checkSection(d, "views", file);
+  const layout = checkSection(d, "layout", file);
+  const twice = Object.keys(layout).find((n) => n in objects);
+  if (twice) throw new WorldError(`${file}: layout.${twice} and objects.${twice}: one name for each`);
   checkTree({ objects, layout, robots, views }, file);
   return {
     file: path.resolve(file),

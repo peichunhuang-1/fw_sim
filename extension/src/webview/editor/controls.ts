@@ -63,7 +63,7 @@ export class Controls {
   }
 
   private toggle(option: keyof EditorOptions): void {
-    const { snapshot } = this.st;
+    const snapshot = this.st.world?.snapshot;
     if (!snapshot) return;
     snapshot.options = { ...snapshot.options, [option]: !snapshot.options[option] };
     this.deps.post({ type: "options", options: snapshot.options });
@@ -90,7 +90,7 @@ export class Controls {
   show(): void {
     const { st, buttons, modes, switches } = this;
     for (const [mode, button] of Object.entries(modes)) button.classList.toggle("active", st.mode === mode);
-    const snap = st.snapshot;
+    const snap = st.world?.snapshot;
     if (!snap) return;
     buttons.undo.disabled = !snap.canUndo;
     buttons.redo.disabled = !snap.canRedo;
@@ -103,8 +103,9 @@ export class Controls {
         : snap.options.viewOnly
           ? "Locked: drag to pan · Click to select · Scroll to zoom"
           : "Drag to move · Shift-drag to select · Right-drag to pan · Scroll to zoom";
+    const { objects, robots } = snap.scene;
     byId("hudCounts").textContent =
-      `${count(Object.keys(snap.objects).length, "object")} · ${count(Object.keys(snap.robots).length, "robot")}`;
+      `${count(Object.keys(objects).length, "object")} · ${count(Object.keys(robots).length, "robot")}`;
     const { running, paused, backend } = snap.runtime;
     const phase = running ? (paused ? "paused" : "running") : "stopped";
     byId("rtPill").className = `rt-status ${phase}`;

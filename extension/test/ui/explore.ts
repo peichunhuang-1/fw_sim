@@ -8,12 +8,12 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { chromium } from "@playwright/test";
+import { assetInfos } from "../../src/assets/store";
 import { sceneOf } from "../../src/editor/editor_model";
 import { SceneTree } from "../../src/editor/scene_tree";
 import type { Pose } from "../../src/shared/pose";
-import type { EditorToHostMessage, ThingRef } from "../../src/shared/webview_protocol";
+import type { EditorToHostMessage, Staying, ThingRef } from "../../src/shared/webview_protocol";
 import { parseWorld } from "../../src/world/io";
-import { assetInfos } from "../../src/world/layout_expand";
 import { inStep, objectKey } from "../../src/world/world_sync";
 import { freePort, mockProblem, PageServer, TestWorld } from "./host";
 
@@ -27,7 +27,7 @@ objects:
   bell: { sphere: { radius: 0.1 }, position: [0.3, -0.2, 0], parent: door/leaf }
   cart: { box: [0.8, 0.6, 0.4], position: [3, 3, 0.2], static: false }
   crate: { box: [0.4, 0.4, 0.4], position: [0, 0], yaw: 20, parent: cart }
-  wall: { box: [3, 0.2, 2], position: [0, -3.5, 1], locked: true }
+  wall: { box: [3, 0.2, 2], position: [0, -3.5, 1], locked: true, openings: { hole: { at: [1, 0], size: [0.4, 0.4] } } }
   plank: { box: [1, 0.3, 0.1], position: [0, 0, 1.3], rotation: [0, 20, 30], parent: wall }
   door:
     position: [-3, 2, 0]
@@ -38,7 +38,31 @@ objects:
         position: [0.5, 0, 1]
         joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110] }
       bolt: { box: [0.2, 0.1, 0.1], position: [0, 0.3, 1], joint: { type: slide, axis: [1, 0, 0] } }
+  side:
+    box: [2.4, 0.1, 2]
+    position: [-4.5, -2, 1]
+    yaw: 90
+    openings:
+      gate: { at: [0.3, -0.25], size: [0.9, 1.5] }
+      window: { at: [-0.7, 0.2], size: [0.6, 0.6] }
+  leaf:
+    parent: side/gate
+    box: [0.9, 0.05, 1.5]
+    position: [0, 0, 0]
+    joint: { type: hinge, at: [-0.45, 0, 0], range: [0, 90], start: 60 }
+  sign: { box: [0.4, 0.05, 0.2], position: [0, 0, 1.2], parent: hall/door_s_1 }
+  post: { cylinder: { radius: 0.1, height: 1 }, position: [0.2, 0.3], parent: fence/gap }
 layout:
+  hall:
+    room: { size: [3, 3], doors: [{ wall: s, at: 0.5 }, { wall: e, at: -0.6, width: 0.7, height: 1.8 }] }
+    position: [5.5, 2.5, 0]
+  fence:
+    along:
+      object: { box: [1, 0.1, 0.8] }
+      path: [[0, 0], [2, 0], [2, 1.5]]
+      stretch: true
+      openings: { gap: { at: [1.2, 0], size: [0.6, 0.8] } }
+    position: [3.5, -2.5, 0]
   row:
     along: { object: { box: [0.3, 0.3, 0.6], position: [0, 0, 0.3] }, path: [[0, 0], [2, 0]], every: 1 }
     position: [2, -1.5, 0]
@@ -55,19 +79,26 @@ const ONE_BROWSER = 20; // some 3500 looks
 /** What says nothing of the world. */
 const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause"];
 /** What an edit can be refused for. */
-const REASONS = /must be|must have|above 0|needs 2 or more|give the step|stands on|given by itself/;
+const REASONS = new RegExp(
+  [
+    ...["must be", "must have", "above 0", "needs 2 or more", "give the step", "stands on", "given by itself"],
+    // what is stretched along a path, and what is cut out of a box or a wall
+    ...["give every", "cannot be stretched", "only roll it", "goes along the path", "are called so"],
+    ...["leave nothing", "does not fit"],
+  ].join("|"),
+);
 
 const nameOf = ({ kind, name }: ThingRef): string => `${kind} ${name}`;
 
-/** What an edit is about, and whether it leaves alone what stands in the frames of that; of the others (a new one, a
+/** What an edit is about, and what of all that stands in the frames of that it leaves alone; of the others (a new one, a
  * copy, another parent, a lock, one less, a row of what was one) nothing goes elsewhere. */
-function aboutWhat(m: EditorToHostMessage): { things: ThingRef[]; alone: boolean } {
-  if (m.type === "move") return { things: m.places, alone: m.alone };
-  if (m.type === "update" || m.type === "backAgainst") return { things: [m.ref], alone: m.alone };
-  if (m.type === "arrange") return { things: m.things, alone: m.alone };
-  if (m.type === "resize") return { things: [m.place], alone: true };
-  if (m.type === "commitJoint") return { things: [{ kind: "object", name: m.name }], alone: false };
-  return { things: [], alone: true };
+function aboutWhat(m: EditorToHostMessage): { things: ThingRef[]; stays: Staying } {
+  const stays = "alone" in m && !m.alone ? "none" : "all";
+  if (m.type === "move") return { things: m.places, stays };
+  if (m.type === "update") return { things: [m.ref], stays: m.stays };
+  if (m.type === "backAgainst") return { things: [m.ref], stays };
+  if (m.type === "arrange") return { things: m.things, stays };
+  return { things: [], stays };
 }
 
 /** A world in the editor, and what is looked at of it at this end. */
@@ -78,6 +109,7 @@ class Explored {
   /** How many of each kind of edit gave another world.yaml; of all of them. */
   readonly made: Record<string, number> = {};
   edits = 0;
+  private over = false;
   /** world.yaml's texts as undo and redo go through them, and where it is among them. */
   private texts = [this.world.yaml];
   private at = 0;
@@ -96,7 +128,7 @@ class Explored {
   }
 
   private heard(m: EditorToHostMessage): void {
-    if (ASIDE.includes(m.type)) return;
+    if (this.over || ASIDE.includes(m.type)) return;
     this.edits++;
     // the panel has dealt with it by the next turn, if the world does not run
     setImmediate(() => {
@@ -141,7 +173,12 @@ class Explored {
     const about = aboutWhat(m);
     const [was, is] = [before, now].map((text) => this.placesOf(text));
     const all = (ref: ThingRef): string[] => [nameOf(ref), ...(was.get(nameOf(ref))?.children ?? []).flatMap(all)];
-    const may = new Set(about.things.flatMap((ref) => (about.alone ? [nameOf(ref)] : all(ref))));
+    /** What goes with it: all that is in its frame, or only what is in the frame of a part of it. */
+    const along = (ref: ThingRef): ThingRef[] =>
+      (was.get(nameOf(ref))?.children ?? []).filter((it) => about.stays === "none" || it.inPart);
+    const may = new Set(
+      about.things.flatMap((ref) => [nameOf(ref), ...(about.stays === "all" ? [] : along(ref).flatMap(all))]),
+    );
     for (const [name, { pose }] of is) {
       const there = was.get(name)?.pose;
       if (!there || may.has(name)) continue;
@@ -151,14 +188,16 @@ class Explored {
   }
 
   /** Where the things of a world are, and what stands in the frame of each. */
-  private placesOf(text: string): Map<string, { pose: Pose; children: ThingRef[] }> {
+  private placesOf(text: string): Map<string, { pose: Pose; children: (ThingRef & { inPart: boolean })[] }> {
     const w = parseWorld(text, this.world.file);
     const tree = new SceneTree(sceneOf(w), assetInfos(w.folder, path.join(w.folder, "no-global-libraries")));
     const { objects, layout, robots } = tree.scene;
     const refs = Object.entries({ object: objects, layout, robot: robots }).flatMap(([kind, all]) =>
       Object.keys(all).map((name) => ({ kind: kind as ThingRef["kind"], name })),
     );
-    return new Map(refs.map((ref) => [nameOf(ref), { pose: tree.pose(ref)!, children: tree.children(ref) }]));
+    const childrenOf = (ref: ThingRef) =>
+      tree.children(ref).map((it) => ({ ...it, inPart: tree.entry(it)?.parent !== ref.name }));
+    return new Map(refs.map((ref) => [nameOf(ref), { pose: tree.pose(ref)!, children: childrenOf(ref) }]));
   }
 
   /** Whether the world that ran along has come to be what world.yaml says. */
@@ -181,7 +220,9 @@ class Explored {
   }
 
   async close(): Promise<void> {
+    this.over = true; // the browser is gone: what is still on its way from it counts no more
     this.server.close();
+    await new Promise((r) => setImmediate(r)); // what has come is looked at first
     if (this.runs) await this.checkWorld();
     await this.world.close();
   }

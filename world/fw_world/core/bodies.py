@@ -3,9 +3,10 @@
 An object is fixed to the world, free (`static: false`) or on a joint (`joint`). A group that is free or on a joint is
 one body with all that is in it; what has a joint in there hangs on that body. What has a joint anywhere else hangs on
 the fixed things of its group. An object with a `parent` is given in the frame of that one, or of a part of it
-("door/leaf"). When that moves, it goes with it: fixed on it, or on it by its own joint. All that hangs together so, a
-mechanism, does not collide with itself: a door leaf in its frame and a drawer in its cupboard touch all the time, and
-it is the joint's range that stops them.
+("door/leaf"): a joint of its own is on that, moving or not, and without one it goes with what moves, fixed on it. All
+that hangs together so, a mechanism, does not collide with itself: a door leaf in its wall and a drawer in its cupboard
+touch all the time, and it is the joint's range that stops them. What only stands in the frame of a thing that stands
+still, a chair in its room, is a thing of its own.
 """
 
 from __future__ import annotations
@@ -189,6 +190,7 @@ def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
     """The bodies that hang on no other, of checked objects (world_schema.object_spec)."""
     roots: list[Body] = []
     frames: dict[str, tuple[Pose, Body | None]] = {}  # of each object and all in it: its home, and what it is part of
+    jointed_on = {spec["parent"] for spec in objects.values() if "joint" in spec and "parent" in spec}
 
     def fixed(name: str, home: Pose) -> Body:
         roots.append(Body(name, home))
@@ -208,7 +210,7 @@ def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
         elif loose:
             body = Body(name, home, free=True)
             roots.append(body)
-        elif group is not None and body is None and any("joint" in child for child in group.values()):
+        elif group is not None and body is None and (name in jointed_on or any("joint" in o for o in group.values())):
             body = fixed(f"{name}/", home)
         elif group is None and body is None:
             body = fixed(name, home)
@@ -228,7 +230,7 @@ def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
 
     for name, spec in parents_first(objects).items():
         frame, on = frames[spec["parent"]] if "parent" in spec else (HERE, None)
-        walk(name, spec, frame, np.ones(3), on if on and on.moves else None)
+        walk(name, spec, frame, np.ones(3), on if on and ("joint" in spec or on.moves) else None)
     return roots
 
 

@@ -6,18 +6,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { importSingleAsset } from "../src/assets/installer";
-import { arrayObject, backAgainst, createPaletteObject, pullObject, resizeObject } from "../src/editor/editor_geometry";
+import { arrayObject, backAgainst, paletteEntry } from "../src/editor/editor_geometry";
 import { EditorHistory } from "../src/editor/editor_history";
-import { applySceneStateToWorldFile, buildEditorSnapshot, sceneOf } from "../src/editor/editor_model";
+import { applySceneStateToWorldFile, buildEditorSnapshot, checkWritten, sceneOf } from "../src/editor/editor_model";
 import { worldEditorPage } from "../src/editor/editor_page";
-import { type EditorSceneState, nextUniqueName, SceneTree } from "../src/editor/scene_tree";
-import { assemble, sizeOf } from "../src/shared/assembly";
+import { nextUniqueName, SceneTree, SECTIONS } from "../src/editor/scene_tree";
+import { assemble, extentOf, sizeOf } from "../src/shared/assembly";
 import { snapValue } from "../src/shared/format";
-import { poseOf } from "../src/shared/pose";
-import { DEFAULT_CAPABILITIES, type WorldObject } from "../src/shared/types";
-import { type EditorSnapshot, type ThingRef } from "../src/shared/webview_protocol";
+import { HERE, poseOf } from "../src/shared/pose";
+import { type AssetInfo, DEFAULT_CAPABILITIES, type Vec3, type WorldObject } from "../src/shared/types";
+import {
+  type EditorSceneState,
+  type EditorSnapshot,
+  type PaletteKind,
+  type ThingRef,
+} from "../src/shared/webview_protocol";
 import { defaultWorldText, loadWorld } from "../src/world/io";
-import { type AssetInfo } from "../src/world/lint";
 
 const scene = (some: Partial<EditorSceneState>): EditorSceneState => ({
   objects: {},
@@ -61,57 +65,45 @@ test("a new name is free, a place goes on the grid, and a size is that of the sh
   assert.deepEqual(size({ asset: "props/desk", scale: [2, 1, 1] }), [2.8, 0.7, 0.75]);
 });
 
-test("a size that is pulled: a box side by side, what is round stays round, a model keeps its proportions", () => {
-  const pulled = (o: Partial<WorldObject>, size: [number, number], was: [number, number]) => {
-    const all: WorldObject = { position: [0, 0, 0], ...o };
-    resizeObject(all, size, was);
-    const { position: _p, ...rest } = all;
-    return rest;
-  };
-  assert.deepEqual(pulled({ box: [1, 2, 3] }, [1.5, 2], [1, 2]), { box: [1.5, 2, 3] });
-  assert.deepEqual(pulled({ box: [1, 2, 3], scale: [2, 1, 1] }, [3, 1], [2, 2]), {
-    box: [1.5, 1, 3],
-    scale: [2, 1, 1],
-  });
-  assert.deepEqual(pulled({ plane: [2, 2] }, [3, 1], [2, 2]), { plane: [3, 1] });
-  assert.deepEqual(pulled({ cylinder: { radius: 0.5, height: 1 } }, [2, 2], [1, 1]), {
-    cylinder: { radius: 1, height: 1 },
-  });
-  assert.deepEqual(pulled({ sphere: { radius: 0.5 } }, [0.5, 0.5], [1, 1]), { sphere: { radius: 0.25 } });
-  assert.deepEqual(pulled({ asset: "lib/chair" }, [1, 2], [0.5, 1]), { asset: "lib/chair", scale: [2, 2, 2] });
-  // a hinge at its left edge is there still; what is scaled has its joint scaled with it
-  const joint = { type: "hinge", at: [-0.5, 0, 1] } as const;
-  const hinged = (at: [number, number, number]) => ({ ...joint, at });
-  assert.deepEqual(pulled({ box: [1, 0.1, 2], joint: hinged([-0.5, 0, 1]) }, [1.2, 0.1], [1, 0.1]), {
-    box: [1.2, 0.1, 2],
-    joint: hinged([-0.6, 0, 1]),
-  });
-  assert.deepEqual(pulled({ asset: "lib/door", joint: hinged([-0.5, 0, 1]) }, [2, 2], [1, 1]).joint, joint);
-  assert.throws(() => pulled({ box: [1, 1, 1] }, [0, 1], [1, 1]), /above 0/);
+test("what the palette places stands on the floor where it was put, and is what world.yaml can say", () => {
+  const shapes: [PaletteKind, number][] = [
+    ["box", 0.5],
+    ["cylinder", 0.5],
+    ["sphere", 0.35],
+    ["plane", 0.02],
+    ["asset", 0],
+    ["room", 0],
+    ["walls", 0],
+  ];
+  const bbox: AssetInfo = { bbox: [0.5, 0.5, 1], placement: "floor" };
+  for (const [piece, z] of shapes) {
+    const placed = paletteEntry(piece, 1.25, -2, piece === "asset" ? "lib/chair" : undefined);
+    const { kind } = placed;
+    const ref: ThingRef = { kind, name: "it" };
+    const entry = checkWritten(ref, placed.entry, "world.yaml"); // as it comes back from there
+    assert.deepEqual(checkWritten(ref, entry, "world.yaml"), entry, piece);
+    const tree = new SceneTree(scene({ [SECTIONS[kind]]: { it: entry } }), new Map([["lib/chair", bbox]]));
+    assert.deepEqual(tree.pose(ref)?.p, [1.25, -2, z], piece);
+    const { zs } = extentOf(tree.frames().assembly("it").parts, HERE);
+    assert.ok(Math.abs(zs[0] - (piece === "plane" ? 0.02 : 0)) < 0.011, `${piece}: ${zs[0]}`);
+  }
 });
 
-test("an object that is pulled stands as high as it did, and what is in its frame stays where it is", () => {
-  const s = scene({
-    objects: {
-      ball: { sphere: { radius: 0.5 }, position: [1, 0, 0.7] }, // 0.2 above the floor
-      desk: { box: [2, 1, 0.8], position: [0, 0, 0.4], yaw: 90 },
-      cup: { cylinder: { radius: 0.05, height: 0.1 }, position: [0.5, 0, 0.45], parent: "desk" },
-      chair: { asset: "lib/chair", position: [4, 0, 0], autoZ: true },
-    },
-  });
-  const infos = new Map<string, AssetInfo>([["lib/chair", { bbox: [0.5, 0.5, 1], placement: "floor", static: true }]]);
-  const tree = new SceneTree(s, infos);
-  const pull = (name: string, position: [number, number, number], size: [number, number], yaw = 0) =>
-    pullObject(tree, { kind: "object", name, position, yaw }, size);
-  pull("ball", [1.25, 0.25, 0.7], [1.5, 1.5]);
-  assert.deepEqual(s.objects.ball, { sphere: { radius: 0.75 }, position: [1.25, 0.25, 0.95] });
-  const cup = tree.pose({ kind: "object", name: "cup" })?.p;
-  pull("desk", [0, 0.5, 0.4], [3, 1], 90);
-  assert.deepEqual([s.objects.desk.box, s.objects.desk.position], [[3, 1, 0.8], [0, 0.5, 0.4]]); // prettier-ignore
-  assert.deepEqual(s.objects.cup.position, [0, 0, 0.45]); // in its frame, which went half a metre
-  assert.deepEqual(tree.pose({ kind: "object", name: "cup" })?.p.map((v) => snapValue(v, 0)), cup?.map((v) => snapValue(v, 0))); // prettier-ignore
-  pull("chair", [4, 0, 0], [1, 1]);
-  assert.deepEqual([s.objects.chair.scale, s.objects.chair.autoZ], [[2, 2, 2], true]);
+test("what the page says of a thing is refused as if world.yaml said it, with the key that is wrong", () => {
+  const refused = (kind: ThingRef["kind"], entry: object, says: RegExp) =>
+    assert.throws(() => checkWritten({ kind, name: "it" }, entry as WorldObject, "world.yaml"), says);
+  const box = { box: [1, 1, 1], position: [0, 0, 0] };
+  refused("object", { ...box, box: [1, null, 1] }, /world\.yaml: objects\.it\.box must be .*above 0.*got \[1,null,1\]/);
+  refused("object", { ...box, position: [null, 0, 0], autoZ: true }, /objects\.it\.position must be/);
+  refused("object", { cylinder: { height: 1 }, position: [0, 0, 0] }, /objects\.it\.cylinder\.radius must be/);
+  refused(
+    "layout",
+    { room: { size: [4, 3], doors: [{ wall: "s", at: 0, width: 0 }] } },
+    /layout\.it\.room\.doors\[0\]\.width/,
+  );
+  refused("robot", { robot: "rover", position: [0, 0, 0], yaw: null, x: 1, parent: 3 }, /robots\.it\.parent/);
+  const kept = { ...box, position: [1, 2, 0] as Vec3, autoZ: true, parent: "desk" } as WorldObject;
+  assert.deepEqual(checkWritten({ kind: "object", name: "it" }, kept, "world.yaml"), kept);
 });
 
 test("applySceneStateToWorldFile updates objects/robots losslessly and preserves comments", () => {
@@ -124,8 +116,8 @@ test("applySceneStateToWorldFile updates objects/robots losslessly and preserves
       file,
       scene({
         objects: {
-          crate: createPaletteObject("box", 2.25, -1.5),
-          pillar: createPaletteObject("cylinder", -2, 1),
+          crate: paletteEntry("box", 2.25, -1.5).entry as WorldObject,
+          pillar: paletteEntry("cylinder", -2, 1).entry as WorldObject,
         },
         robots: { r1: { robot: "rover", position: [0, 1, 0], yaw: 90 } },
       }),
@@ -206,6 +198,45 @@ objects:
         .replace("position: [1, 2, 0.35]", "position: [1, 3, 0.35]")
         .replace("color: [0.5, 0.4, 0.3]", "static: false"),
     );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("what is only called otherwise stays in its place, with all that is written there", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-editor-"));
+  const file = path.join(tmp, "world.yaml");
+  const text = `fw_world: 1
+objects:
+  wall:
+    box: [4, 0.1, 2.7]
+    openings:
+      # to the hall
+      door: { at: [1, -0.3], size: [1, 2.1] } # as wide as the leaf
+      window: { at: [-1, 0.2], size: [1.2, 1] }
+    static: true
+`;
+  const openings = (change: (all: Record<string, unknown>) => Record<string, unknown>) => {
+    fs.writeFileSync(file, text);
+    const { wall } = loadWorld(file).objects;
+    const all = change(wall.openings as Record<string, unknown>);
+    applySceneStateToWorldFile(file, scene({ objects: { wall: { ...wall, openings: all } } as never }));
+    return fs.readFileSync(file, "utf8");
+  };
+  try {
+    assert.equal(
+      openings(({ door, window }) => ({ entrance: door, window })),
+      text.replace("door:", "entrance:"),
+    );
+    // another name and another value at once
+    assert.equal(
+      openings(({ window }) => ({ entrance: { at: [1, -0.3], size: [2, 2.1] }, window })),
+      text.replace("door:", "entrance:").replace("size: [1, 2.1]", "size: [2, 2.1]"),
+    );
+    // one gone and another made is not the same as another name
+    const other = openings(({ window }) => ({ window, hatch: { at: [0, 0], size: [0.5, 0.5] } }));
+    assert.match(other, /window: \{ at: \[-1, 0.2\], size: \[1.2, 1\] \}\n +hatch:/);
+    assert.doesNotMatch(other, /door/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -347,7 +378,7 @@ test("a row of an object expands to its copies, in its place, turn and frame", (
   assert.throws(() => arrayObject(tree, "table", 1, [1, 0]), /2 or more/);
 });
 
-test("the editor keeps [x, y] and on: as written, rewrites only what changed, and shows worked-out heights", () => {
+test("the editor keeps [x, y] and on: as written and rewrites only what changed", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-autoz-"));
   try {
     const file = path.join(tmp, "world.yaml");
@@ -359,10 +390,7 @@ test("the editor keeps [x, y] and on: as written, rewrites only what changed, an
     );
     const w = loadWorld(file);
     const snap = buildEditorSnapshot(w, path.join(tmp, "g"), NOW);
-    assert.equal(snap.objects.desk.position[2], 0.4); // a box on the floor: half its height
-    assert.equal(snap.objects.lamp.position[2], 1); // it stands on the desk's top
-    assert.ok(snap.layout.hall.group?.wall_n);
-    assert.deepEqual([snap.written.objects.lamp.on, Object.keys(snap.objects)], ["desk", ["desk", "lamp"]]);
+    assert.deepEqual(snap.scene, sceneOf(w)); // the page works out where that is
     // the editor moves the lamp: [x, y] and on: stay; the desk, unchanged, keeps its comment
     const next = sceneOf(w);
     next.objects.lamp.position = [0.3, 0.1, 0.8];
@@ -371,8 +399,6 @@ test("the editor keeps [x, y] and on: as written, rewrites only what changed, an
     assert.match(text, /# by hand/);
     assert.match(text, /lamp: \{[^}]*position: \[0\.3, 0\.1\][^}]*on: desk/);
     assert.doesNotMatch(text, /autoZ/);
-    // a new asset dropped from the palette gets [x, y]
-    assert.deepEqual(createPaletteObject("asset", 1, 2, "lib/rug").autoZ, true);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

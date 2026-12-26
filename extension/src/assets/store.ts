@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { parse } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
 import {
+  type AssetInfo,
   type AssetScope,
   type CollisionMode,
   type Vec3,
@@ -249,6 +250,16 @@ export function assetsByRef(libs: InstalledLibrary[]): Map<string, InstalledAsse
     };
     for (const l of here) note(l.name, l);
     for (const l of here) if (l.alias) note(l.alias, l);
+  }
+  return out;
+}
+
+/** What of every installed asset the places of things depend on (project scope wins over global). */
+export function assetInfos(worldFolder: string | undefined, assetsRoot: string): Map<string, AssetInfo> {
+  const out = new Map<string, AssetInfo>();
+  for (const [ref, { manifest }] of assetsByRef(listLibraries(worldFolder, assetsRoot))) {
+    const { bbox, placement, surface_height: surfaceHeight, collision, layer } = manifest;
+    out.set(ref, { bbox, placement, surfaceHeight, collision, layer, static: manifest.static });
   }
   return out;
 }

@@ -1,6 +1,6 @@
-// The plan: the world from above, and all that the mouse does to it. Konva draws it, finds what is under the pointer
-// and lays out the handles. Without WebGL, which a VS Code without hardware acceleration does not have: the world is
-// edited here, so this must work everywhere. Konva's y goes down and it turns clockwise: y is -y here, a heading -heading.
+// The plan: the world from above, and all that the mouse does to it. Konva draws it and finds what is under the pointer.
+// Without WebGL, which a VS Code without hardware acceleration does not have: the world is edited here, so this must work
+// everywhere. Konva's y goes down and it turns clockwise: y is -y here, a heading -heading.
 
 import Konva from "konva/lib/Core.js";
 import type { Shape } from "konva/lib/Shape.js";
@@ -8,14 +8,14 @@ import { Circle } from "konva/lib/shapes/Circle.js";
 import { Line } from "konva/lib/shapes/Line.js";
 import { Rect } from "konva/lib/shapes/Rect.js";
 import { Transformer } from "konva/lib/shapes/Transformer.js";
-import { type AssemblyPart, corners, extentOf, hull, outline } from "../../shared/assembly";
+import { type AssemblyPart, corners, gapsOf, hull, inside, jointStart, objectAt, outline } from "../../shared/assembly";
 import { snapValue } from "../../shared/format";
+import { type Grip, reach } from "../../shared/handles";
 import {
   about,
   add,
   headingOf,
   type Pose,
-  poseOf,
   relative,
   rotate,
   roundVec,
@@ -25,35 +25,32 @@ import {
 } from "../../shared/pose";
 import type { Vec3, WorldObject } from "../../shared/types";
 import {
-  type EditorSnapshot,
   type EditorToHostMessage,
   isSolid,
   type Placement,
   same,
   type ThingRef,
+  type Written,
 } from "../../shared/webview_protocol";
+import { above, cursorOf, GAP, GripsOnPlan } from "./grips";
 import type { Label, Point } from "./labels";
 import { labelOf, type Names } from "./names";
 import { Previews } from "./previews";
+import type { Shown } from "./shown";
 import {
-  assemblyOf,
-  below,
   type CanvasTheme,
   clamp,
   colorCss,
   colorOf,
   deg2rad,
   type EditorState,
-  entryOf,
-  isLocked,
+  hold,
   isPartSelected,
   isSelected,
-  outermost,
   problemColor,
   rad2deg,
   readCanvasTheme,
   select,
-  thingsOf,
 } from "./state";
 
 type Span = [from: number, to: number];
@@ -63,20 +60,18 @@ interface Item {
   ref: ThingRef;
   /** Where it is now: ahead of world.yaml while it is dragged. */
   pose: Pose;
-  /** What its size is multiplied by while it is pulled. */
-  scale: Point;
   // from where it is, along its heading (m):
   outline: Point[];
   xs: Span;
   ys: Span;
-  /** what of it can be pulled: each side by itself, all of it at once, or nothing */
-  sides: "each" | "together" | "none";
   /** the hinges of its joints */
   hinges: Point[];
   /** All that is drawn of it, given like the above. */
   nodes: Shape[];
   /** Of these its parts, by name; a robot's sign has its own. */
   parts: Map<Shape, string>;
+  /** And its openings: to the mouse they are the thing itself. */
+  gaps: Shape[];
   /** The marks of its selection. */
   marks: Shape[];
 }
@@ -99,6 +94,8 @@ export interface PlanDeps {
   gridStep: () => number;
   /** The mouse selected something else. */
   selected: () => void;
+  /** What it holds makes something else of a thing: st.world is that. */
+  held: () => void;
   /** A gesture ended; `told`: the host answers it with a snapshot. */
   settled: (told: boolean) => void;
   /** The pointer is above this point of the world (m). */
@@ -109,8 +106,8 @@ const STILL = 3; // px: a press that goes no further is a click
 const NEAR = 12; // px, of the band along an outline where the pointer is on it: thin and small things can be hit
 const ROBOT = 0.3; // m, the radius of a robot's sign
 const ROBOT_PX = 10; // and at least
-const SMALLEST = 0.05; // m, of a side that is pulled
-const CORNERS = ["top-left", "top-right", "bottom-left", "bottom-right"];
+const TURN = 24; // px, from the frame of what is selected to the handle that turns it
+const SIDES = [90, 0, 270, 180]; // where that handle is, the first the best: along its x, where its heading goes
 
 const heading = (pose: Pose): number => headingOf(turnOf(pose.q, 9));
 /** Points of the world's as Konva has them. */
@@ -120,21 +117,25 @@ const placement = ({ ref, pose }: Item): Placement => ({
   position: roundVec(pose.p, 6),
   ...turnOf(pose.q, 6),
 });
+const spanOf = (all: number[]): Span => (all.length ? [Math.min(...all), Math.max(...all)] : [0, 0]);
+const heightsOf = (part: AssemblyPart): Span => spanOf(corners(part).map((c) => c[2]));
 
 export class Plan {
   private readonly stage: Konva.Stage;
   private readonly things = new Konva.Layer();
   private readonly over = new Konva.Layer();
-  /** Drawn by Konva and found by it under the pointer; what a pull on them does is said here (turn, pull). */
-  private readonly handles = new Transformer({
-    rotateAnchorAngle: 90, // along its x, where its heading goes
-    rotateAnchorOffset: 24,
+  /** The frame around what is selected, with the handle that turns it; what a pull on that does is said here (turn). */
+  private readonly frame = new Transformer({
+    resizeEnabled: false, // its sides are grips
+    rotateAnchorOffset: TURN,
     anchorSize: 9,
-    anchorCornerRadius: 2,
+    anchorCornerRadius: 4.5,
     borderStrokeWidth: 1.5,
     ignoreStroke: true,
-    anchorStyleFunc: (handle) => void (handle.hasName("rotater") && handle.cornerRadius(4.5)), // that one is round
   });
+  private readonly grips = new GripsOnPlan();
+  /** How large (px/m) the plan was when the grips were put on it. */
+  private grippedAt = 0;
   private readonly marks = new Konva.Group({ listening: false });
   private readonly band = new Rect({ listening: false, visible: false, strokeWidth: 1, strokeScaleEnabled: false });
   private readonly previews: Previews;
@@ -153,9 +154,9 @@ export class Plan {
     this.stage = new Konva.Stage({ container });
     const floor = new Konva.Layer({ listening: false });
     floor.add(new Konva.Shape({ sceneFunc: (pen) => this.drawGrid(pen) }));
-    this.over.add(this.marks, this.handles, this.band);
+    this.over.add(this.marks, this.frame, this.grips.group, this.band);
     this.stage.add(floor, this.things, this.over);
-    for (const handle of this.handles.getChildren()) handle.off("mousedown touchstart").draggable(false);
+    for (const handle of this.frame.getChildren()) handle.off("mousedown touchstart").draggable(false);
     container.addEventListener("mousedown", (ev) => this.press(ev));
     window.addEventListener("mousemove", (ev) => this.move(ev));
     window.addEventListener("mouseup", (ev) => this.release(ev));
@@ -169,12 +170,12 @@ export class Plan {
 
   // ---------------------------------------------------------------------------------------------------- drawing
 
-  /** Shows the world as the snapshot has it. */
+  /** Shows the world as it is now. */
   show(): void {
     this.theme = readCanvasTheme();
     this.things.destroyChildren();
-    const snap = this.st.snapshot;
-    const drawn = snap ? thingsOf(snap).map((ref) => this.make(snap, ref)) : [];
+    const { world } = this.st;
+    const drawn = world ? world.things().map((ref) => this.make(world, ref)) : [];
     this.items = drawn.map(({ item }) => item);
     // the lowest first: a floor covers nothing that is on it, whatever is listed first
     const nodes = drawn.flatMap(({ nodes }) => nodes).sort((a, b) => a.top - b.top);
@@ -183,25 +184,30 @@ export class Plan {
     this.look();
   }
 
-  private make(snap: EditorSnapshot, ref: ThingRef): { item: Item; nodes: { node: Shape; top: number }[] } {
-    const entry = entryOf(snap, ref)!;
-    const pose = poseOf(entry);
-    const { parts, joints, frames } = assemblyOf(snap, ref);
+  private make(world: Shown, ref: ThingRef): { item: Item; nodes: { node: Shape; top: number }[] } {
+    const pose = world.pose(ref);
+    const assembly = world.assembly(ref);
+    const { parts, joints } = assembly;
     const here: Pose = { p: pose.p, q: about([0, 0, 1], heading(pose)) };
-    const local = (part: AssemblyPart): AssemblyPart => ({ ...part, pose: relative(here, part.pose) });
+    const seen = (part: AssemblyPart) => {
+      const own = { ...part, pose: relative(here, part.pose) };
+      return { part, own, shape: outline(own), heights: heightsOf(part) };
+    };
+    const solids = parts.map(seen);
+    const whole = hull(solids.flatMap(({ shape }) => shape));
     const item: Item = {
       ref,
       pose,
-      scale: [1, 1],
-      ...extentOf(parts, here),
-      outline: hull(parts.flatMap((part) => outline(local(part)))),
-      sides: "none",
+      outline: whole,
+      xs: spanOf(whole.map(([x]) => x)),
+      ys: spanOf(whole.map(([, y]) => y)),
       hinges: joints
         .filter((j) => j.spec.type === "hinge")
         .map((j) => relative(here, { p: j.at, q: here.q }).p)
         .map(([x, y]) => [x, y]),
       nodes: [],
       parts: new Map(),
+      gaps: [],
       marks: [],
     };
     const nodes: { node: Shape; top: number }[] = [];
@@ -210,7 +216,7 @@ export class Plan {
       nodes.push({ node, top });
       if (part) item.parts.set(node, part);
     };
-    const listening = !entry.locked;
+    const listening = !world.isLocked(ref);
     if (ref.kind === "robot") {
       const around = Array.from({ length: 24 }, (_, i) => deg2rad(i * 15));
       item.outline = around.map((a): Point => [ROBOT * Math.cos(a), ROBOT * Math.sin(a)]);
@@ -220,26 +226,32 @@ export class Plan {
       const arrow = [0.8, 0, -0.45, 0.48, -0.2, 0, -0.45, -0.48].map((v) => v * ROBOT);
       draw(new Line({ points: arrow, closed: true, fill: "#1a120a", listening: false }), Infinity);
     }
-    for (const part of parts) {
+    const gaps = gapsOf(assembly).map(seen);
+    for (const { part, own, shape, heights } of solids) {
       const alpha = part.spec.plane ? 0.35 : ref.kind === "layout" ? 0.5 : 0.72;
       const node = new Line({
-        points: flat(outline(local(part))),
+        points: flat(shape),
         closed: true,
-        fill: colorCss(colorOf(snap, part.spec), alpha),
+        fill: colorCss(colorOf(world, part.spec), alpha),
         hitStrokeWidth: NEAR,
         listening,
       });
-      draw(node, Math.max(...corners(part).map((c) => c[2])), part.name);
+      // what is over an opening is drawn beneath it: a door and what stands in it are to be seen, not the lintel
+      const [low, high] = heights;
+      const [x, y] = own.pose.p;
+      const under = gaps.filter((gap) => low > gap.heights[1] - 1e-3 && inside(gap.shape, x, y));
+      draw(node, Math.min(high, ...under.map((gap) => gap.heights[0])), part.name);
+    }
+    for (const { part, shape, heights } of gaps) {
+      const points = flat(shape);
+      const node = new Line({ points, closed: true, fill: this.theme.bg2d, hitStrokeWidth: 0, listening });
+      item.gaps.push(node);
+      draw(node, heights[0], part.name.split("/").slice(0, -1).join("/"));
     }
     if (!parts.length && isSolid(ref)) [item.xs, item.ys] = [[-0.1, 0.1] as Span, [-0.1, 0.1] as Span];
-    if (ref.kind === "object") {
-      const o = entry as WorldObject;
-      const upright = rotate(pose.q, [0, 0, 1])[2] > 1 - 1e-9 && samePose(frames[ref.name], pose);
-      if (upright) item.sides = o.box || o.plane ? "each" : "together";
-    }
     // a model faces -y: a bar along that side
-    for (const front of parts.length === 1 && parts[0].base ? parts : []) {
-      const [[x, y], [x2, y2]] = corners(local(front));
+    for (const { own } of solids.length === 1 && parts[0].base ? solids : []) {
+      const [[x, y], [x2, y2]] = corners(own);
       const bar = flat([
         [x, y],
         [x2, y2],
@@ -252,11 +264,11 @@ export class Plan {
   }
 
   /** Puts a thing elsewhere on the plan. */
-  private place(item: Item, pose: Pose, scale: Point = [1, 1]): void {
-    Object.assign(item, { pose, scale });
+  private place(item: Item, pose: Pose): void {
+    item.pose = pose;
     const [x, y] = pose.p;
-    const [scaleX, scaleY] = scale.map((s) => s * this.signScale(item));
-    const at = { x, y: -y, rotation: -heading(pose), scaleX, scaleY };
+    const scale = this.signScale(item);
+    const at = { x, y: -y, rotation: -heading(pose), scaleX: scale, scaleY: scale };
     for (const node of [...item.nodes, ...item.marks]) node.setAttrs(at);
     this.writeSoon();
   }
@@ -269,17 +281,27 @@ export class Plan {
   /** Marks what is selected. */
   mark(): void {
     const { st, theme } = this;
-    const snap = st.snapshot;
-    this.handles.nodes([]);
+    const { world } = st;
+    this.frame.nodes([]);
     this.marks.destroyChildren();
     for (const item of this.items) item.marks = [];
-    if (!snap) return;
+    if (!world) return;
     for (const item of this.items) {
+      const { name } = item.ref;
       const chosen = isSelected(st, item.ref);
-      const bad = problemColor(snap, item.ref);
+      const bad = problemColor(world, item.ref);
       for (const node of item.nodes) {
         const part = item.parts.get(node);
-        const marked = chosen && (st.part ? part !== undefined && isPartSelected(st, part) : item.parts.size === 1);
+        if (item.gaps.includes(node)) {
+          node.setAttrs({
+            stroke: chosen ? theme.selection : theme.stroke,
+            strokeWidth: 1,
+            dash: [3, 3],
+            opacity: 0.6,
+          });
+          continue;
+        }
+        const marked = chosen && part !== undefined && (st.part ? isPartSelected(st, part) : part === name);
         if (part === undefined && item.ref.kind === "robot") continue; // the arrow
         node.setAttrs({
           stroke: marked ? theme.selection : part ? (bad ?? theme.stroke) : chosen ? theme.selection : theme.frontBar,
@@ -292,10 +314,11 @@ export class Plan {
       if (!item) return;
       const [[left, right], [low, high]] = [item.xs, item.ys];
       const stroke = i ? theme.selectionSoft : theme.selection;
+      const whole = [...item.parts.values()].every((part) => part === ref.name);
       const frame = new Rect({
         ...{ width: right - left, height: high - low, offsetX: -left, offsetY: high },
         ...{ stroke, strokeWidth: 1.5, strokeScaleEnabled: false },
-        ...(item.parts.size > 1 ? { dash: [4, 3] } : {}),
+        ...(whole ? {} : { dash: [4, 3] }),
       });
       const hinges = item.hinges.map(
         ([x, y]) =>
@@ -311,34 +334,38 @@ export class Plan {
       this.marks.add(...item.marks);
       this.place(item, item.pose);
     });
-    this.handles.nodes(snap.options.viewOnly ? [] : this.movable().map((item) => item.marks[0]));
-    this.handles.setAttrs({ borderStroke: theme.selection, anchorStroke: theme.selection, anchorFill: theme.bg2d });
-    this.fit();
+    this.frame.nodes(world.snapshot.options.viewOnly ? [] : this.movable().map((item) => item.marks[0]));
+    this.frame.setAttrs({ borderStroke: theme.selection, anchorStroke: theme.selection, anchorFill: theme.bg2d });
+    this.lookAtGrips();
   }
 
   /** The selected things that the mouse can move. */
   private movable(): Item[] {
-    const { selected, snapshot } = this.st;
-    if (!snapshot) return [];
+    const { selected, world } = this.st;
     return selected
-      .filter((ref) => !isLocked(snapshot, ref))
+      .filter((ref) => world && !world.isLocked(ref))
       .flatMap((ref) => this.items.filter((item) => same(item.ref, ref)));
   }
 
-  /** Shows the handles there is room for between which the thing itself can be taken. */
-  private fit(): void {
-    const [item, ...more] = this.movable();
-    const one = item && !more.length && this.st.selected.length === 1 && item.sides !== "none" ? item : undefined;
-    const [w, h] = one ? [one.xs, one.ys].map(([from, to], i) => (to - from) * one.scale[i] * this.st.view.ppm) : [];
-    const each = one?.sides === "each";
-    this.handles.setAttrs({
-      resizeEnabled: !!one,
-      enabledAnchors: [
-        ...(Math.min(w, h) >= 16 ? CORNERS : []),
-        ...(each && w >= 40 ? ["middle-left", "middle-right"] : []),
-        ...(each && h >= 40 ? ["top-center", "bottom-center"] : []),
-      ],
-    });
+  /** The grips as they are from here, and the handle that turns what they are on, on a side where it is in the way of
+   * none of them; while one is pulled there is no such handle. */
+  private lookAtGrips(): void {
+    const { world, view, selected, part } = this.st;
+    const { ppm } = view;
+    this.grippedAt = ppm;
+    const [item, ...more] = this.frame.nodes().length ? this.movable() : [];
+    const only = item && selected.length === 1 ? world?.grips(item.ref, part, GAP / ppm) : undefined;
+    this.grips.show(only ?? { grips: [], lines: [] }, ppm, this.theme);
+    const free = (angle: number): boolean => {
+      const { pose, xs, ys } = item;
+      const [along, up] = [Math.sin(deg2rad(angle)), Math.cos(deg2rad(angle))]; // Konva's: 0 is up, 90 to the right
+      const middle = (xs[0] + xs[1]) / 2 + along * ((xs[1] - xs[0]) / 2 + TURN / ppm);
+      const out: Vec3 = [middle, (ys[0] + ys[1]) / 2 + up * ((ys[1] - ys[0]) / 2 + TURN / ppm), 0];
+      const [x, y] = add(pose.p, rotate(about([0, 0, 1], heading(pose)), out));
+      return this.grips.isFree([x, y], ppm);
+    };
+    const angle = item && !more.length ? SIDES.find(free) : undefined;
+    this.frame.setAttrs({ rotateAnchorAngle: angle ?? SIDES[0], rotateEnabled: !this.grips.pulled });
   }
 
   /** Shows the world from where the view is, as large as there is room. */
@@ -353,7 +380,7 @@ export class Plan {
     const [width, height] = [container.clientWidth, container.clientHeight];
     stage.setAttrs({ width, height, scaleX: ppm, scaleY: ppm, x: width / 2 - cx * ppm, y: height / 2 + cy * ppm });
     for (const item of this.items) if (item.ref.kind === "robot") this.place(item, item.pose);
-    this.fit();
+    if (ppm !== this.grippedAt) this.lookAtGrips();
     stage.batchDraw();
     this.writeSoon();
   }
@@ -422,10 +449,10 @@ export class Plan {
     const [[xx, xy], [yx, yy]] = [px(1.5, 0), px(0, 1.5)];
     pen.fillText("+X", xx + 4, xy + 3);
     pen.fillText("+Y", yx + 4, yy - 4);
-    const snap = st.snapshot;
-    if (!snap) return;
+    const { world } = st;
+    if (!world) return;
     const labels = this.items.map((item): Label => {
-      const own = labelOf(st, snap, item.ref, theme);
+      const own = labelOf(st, world, item.ref, theme);
       return { ...own, over: this.outlineOf(item).map(([x, y]) => px(x, y)) };
     });
     this.names.write(labels, theme.bg2d, 3);
@@ -434,11 +461,10 @@ export class Plan {
   /** Its outline where it is now, in the world. */
   private outlineOf(item: Item): Point[] {
     const turn = deg2rad(heading(item.pose));
-    const [c, s] = [Math.cos(turn), Math.sin(turn)];
-    const [sx, sy] = item.scale.map((v) => v * this.signScale(item));
+    const [c, s] = [Math.cos(turn), Math.sin(turn)].map((v) => v * this.signScale(item));
     const [px, py] = item.pose.p;
     const points: Point[] = item.outline.length ? item.outline : [[0, 0]];
-    return points.map(([x, y]) => [px + c * sx * x - s * sy * y, py + s * sx * x + c * sy * y]);
+    return points.map(([x, y]) => [px + c * x - s * y, py + s * x + c * y]);
   }
 
   // -------------------------------------------------------------------------------------------------- the mouse
@@ -459,45 +485,47 @@ export class Plan {
     return this.world(this.at(ev));
   }
 
-  /** What is there, and whose and which part of it that is; a handle is nobody's. */
-  private under([x, y]: Point): { node: Shape | null; item?: Item; part?: string } {
+  /** What is there: a grip, or a thing, and which part of it; a node that is neither turns what is selected. */
+  private under([x, y]: Point): { node: Shape | null; grip?: Grip; item?: Item; part?: string } {
     const node = this.stage.getIntersection({ x, y });
     const item = node ? this.items.find((it) => it.parts.has(node)) : undefined;
-    return { node, item, part: node ? item?.parts.get(node) : undefined };
+    return { node, grip: this.grips.of(node), item, part: node ? item?.parts.get(node) : undefined };
   }
 
   private press(ev: MouseEvent): void {
-    const snap = this.st.snapshot;
-    if (this.gesture || !snap) return;
+    const { world } = this.st;
+    if (this.gesture || !world) return;
     if (ev.button) ev.preventDefault(); // the middle one would scroll by itself
     this.stage.draw(); // what changed since the last frame is there to be hit too
     const at = this.at(ev);
-    const begun = ev.button === 0 ? this.begin(snap, at, ev) : this.pan(at);
+    const begun = ev.button === 0 ? this.begin(world, at, ev) : this.pan(at);
     this.gesture = { ...begun, from: at, button: ev.button, begun: false };
   }
 
   /** What a press of the left button there begins. */
-  private begin(snap: EditorSnapshot, at: Point, ev: MouseEvent): Gesture {
+  private begin(world: Shown, at: Point, ev: MouseEvent): Gesture {
     const { st } = this;
-    const { node, item, part } = this.under(at);
+    const { node, grip, item, part } = this.under(at);
+    const { viewOnly } = world.snapshot.options;
     const choose = (refs: ThingRef[], part?: string) => () => {
       select(st, refs, part);
       this.mark();
       this.deps.selected();
     };
-    if (!item && node) return node.hasName("rotater") ? this.turn(snap, at) : this.pull(node.name().split(" ")[0], at);
+    if (grip) return this.pull(world, grip, at);
+    if (!item && node) return this.turn(world, at);
     const others = st.selected.filter((ref) => !item || !same(ref, item.ref));
     const chosen = others.length < st.selected.length;
     if (ev.shiftKey) {
       const click = item ? choose(chosen ? others : [...st.selected, item.ref]) : undefined;
-      return { ...(snap.options.viewOnly ? this.pan(at) : this.box(at)), click };
+      return { ...(viewOnly ? this.pan(at) : this.box(world, at)), click };
     }
     if (!item) return { ...this.pan(at), click: choose([]) };
     // a second click is on what of it is under the pointer, a third on all of it; one on one of several on that alone
     const click = chosen ? choose([item.ref], others.length || part === st.part ? undefined : part) : undefined;
-    if (snap.options.viewOnly) return { ...this.pan(at), click: click ?? choose([item.ref]) };
+    if (viewOnly) return { ...this.pan(at), click: click ?? choose([item.ref]) };
     if (!chosen) choose([item.ref])();
-    return { ...this.drag(snap, item, at), click };
+    return { ...this.drag(world, item, at), click };
   }
 
   private move(ev: MouseEvent): void {
@@ -507,8 +535,11 @@ export class Plan {
     this.deps.pointed(...this.world(at));
     if (!gesture) {
       if (!this.container.contains(ev.target as Node)) return;
-      const { viewOnly } = this.st.snapshot?.options ?? { viewOnly: true };
-      this.point(viewOnly ? "grab" : ev.shiftKey ? "crosshair" : this.under(at).item ? "move" : "grab", false);
+      const { viewOnly } = this.st.world?.snapshot.options ?? { viewOnly: true };
+      const { grip, item } = this.under(at);
+      this.container.title = grip?.label ?? "";
+      if (grip) this.point(cursorOf(grip), false);
+      else this.point(viewOnly ? "grab" : ev.shiftKey ? "crosshair" : item ? "move" : "grab", false);
       return;
     }
     if (!ev.buttons) return this.end(); // let go where this page did not hear of it
@@ -532,9 +563,7 @@ export class Plan {
     this.gesture = undefined;
     this.point("", false);
     if (!gesture.begun) gesture.click?.();
-    const told = gesture.begun && !!gesture.drop?.();
-    this.fit();
-    this.deps.settled(told);
+    this.deps.settled(gesture.begun && !!gesture.drop?.());
   }
 
   /** Gives up what the mouse is doing; whether it was doing something. */
@@ -580,7 +609,7 @@ export class Plan {
   }
 
   /** Selects, with what is selected, all that is wholly in the box. */
-  private box(from: Point): Gesture {
+  private box(world: Shown, from: Point): Gesture {
     const { band, st, theme } = this;
     const [x, y] = this.world(from);
     const spans = (to: Point): [Span, Span] => {
@@ -602,7 +631,7 @@ export class Plan {
         band.visible(false);
         const within = this.items.filter(
           (item) =>
-            !isLocked(st.snapshot!, item.ref) &&
+            !world.isLocked(item.ref) &&
             !isSelected(st, item.ref) &&
             this.outlineOf(item).every(([px, py]) => px >= xs[0] && px <= xs[1] && py >= ys[0] && py <= ys[1]),
         );
@@ -619,34 +648,33 @@ export class Plan {
 
   /** The selected things go where `way` takes them, with what stands in their frames, or, with Ctrl or by the toolbar's
    * switch, without. */
-  private carry(
-    snap: EditorSnapshot,
-    cursor: string,
-    way: (at: Point, ev: MouseEvent) => (pose: Pose) => Pose,
-  ): Gesture {
+  private carry(world: Shown, cursor: string, way: (at: Point, ev: MouseEvent) => (pose: Pose) => Pose): Gesture {
     const taken = this.movable();
     const refs = taken.map((item) => item.ref);
-    const first = outermost(snap, refs);
-    const following = below(snap, refs);
+    const first = world.outermost(refs);
+    const following = world.below(refs);
+    const { options, runtime } = world.snapshot;
     const start = new Map(
       this.items
         .filter((item) => taken.includes(item) || following.some((ref) => same(ref, item.ref)))
         .map((item) => [item, item.pose]),
     );
-    const solid = [...start.keys()].filter((item) => isSolid(item.ref));
-    const inWorld = snap.runtime.paused && solid.length > 0; // a world that runs has its own say on where things are
+    const solid = [...start.keys()].filter(({ ref }) => isSolid(ref) && !world.isHeld(ref)); // what is held goes along
+    const inWorld = runtime.paused && solid.length > 0; // a world that runs has its own say on where things are
     const now = (): EditorToHostMessage => ({ type: "previewMove", places: solid.map(placement) });
     let alone = false;
     const put = (to: (pose: Pose) => Pose): void =>
       start.forEach((pose, item) => this.place(item, alone && !taken.includes(item) ? pose : to(pose)));
     const back = (): void => {
       put((pose) => pose);
+      this.grips.group.visible(true);
       if (inWorld) this.previews.showNow(now());
     };
     return {
       cursor,
       follow: (at, ev) => {
-        alone = ev.ctrlKey || ev.metaKey || !snap.options.childrenFollow;
+        this.grips.group.visible(false); // until it is somewhere
+        alone = ev.ctrlKey || ev.metaKey || !options.childrenFollow;
         put(way(at, ev));
         if (inWorld) this.previews.show(now());
       },
@@ -657,6 +685,7 @@ export class Plan {
         }
         const places = taken.filter((item) => alone || first.some((ref) => same(ref, item.ref))).map(placement);
         this.previews.stop();
+        this.grips.group.visible(true);
         this.deps.post({ type: "move", places, alone });
         return true;
       },
@@ -665,10 +694,10 @@ export class Plan {
   }
 
   /** What is under the pointer goes on the grid; the others keep their distance from it. */
-  private drag(snap: EditorSnapshot, item: Item, from: Point): Gesture {
+  private drag(world: Shown, item: Item, from: Point): Gesture {
     const [x, y] = this.world(from);
     const [ox, oy] = item.pose.p;
-    return this.carry(snap, "move", (at) => {
+    return this.carry(world, "move", (at) => {
       const [x2, y2] = this.world(at);
       const step = this.deps.gridStep();
       const by: Vec3 = [snapValue(ox + x2 - x, step) - ox, snapValue(oy + y2 - y, step) - oy, 0];
@@ -677,7 +706,7 @@ export class Plan {
   }
 
   /** One thing turns about its origin, to a whole degree or, with Shift, to one in 15; several about their middle. */
-  private turn(snap: EditorSnapshot, from: Point): Gesture {
+  private turn(world: Shown, from: Point): Gesture {
     const taken = this.movable();
     const all = taken.flatMap((item) => this.outlineOf(item));
     const middle = (i: 0 | 1) => (Math.min(...all.map((p) => p[i])) + Math.max(...all.map((p) => p[i]))) / 2;
@@ -689,52 +718,65 @@ export class Plan {
     };
     const first = angle(from);
     const back: Vec3 = [-x, -y, 0];
-    return this.carry(snap, "grabbing", (at, ev) => {
+    return this.carry(world, "grabbing", (at, ev) => {
       const step = ev.shiftKey ? 15 : 1;
       const q = about([0, 0, 1], Math.round((was + angle(at) - first) / step) * step - was);
       return (pose) => ({ p: add([x, y, 0], rotate(q, add(pose.p, back))), q: times(q, pose.q) });
     });
   }
 
-  /** A side or a corner of the selected object goes with the pointer, on the grid, while the other side stays. */
-  private pull(handle: string, from: Point): Gesture {
-    const [item] = this.movable();
-    const { pose, xs, ys } = item;
-    const [height, width] = handle.split("-");
-    const signs = [{ left: -1, right: 1 }[width] ?? 0, { bottom: -1, top: 1 }[height] ?? 0];
-    const local = (at: Point): Vec3 => {
-      const [x, y] = this.world(at);
-      return rotate(about([0, 0, 1], -heading(pose)), add([x, y, 0], [-pose.p[0], -pose.p[1], 0]));
+  /** A grip of the selected thing goes with the pointer, on the grid, and the world is shown as that makes it: as it will
+   * be in world.yaml. With Ctrl what stands in the thing's frames stays where it is. */
+  private pull(world: Shown, grip: Grip, from: Point): Gesture {
+    const { st, deps, grips, previews } = this;
+    const [ref] = st.selected;
+    const { options } = world.snapshot;
+    const sight = (at: Point): Vec3 | undefined => reach(grip, above(this.world(at)));
+    const start = sight(from) ?? grip.at;
+    const back: Vec3 = [-start[0], -start[1], -start[2]];
+    const jointIn = (entry: Written | undefined): EditorToHostMessage | undefined => {
+      const { joint } = grip;
+      if (!joint) return undefined;
+      const spec = objectAt({ [ref.name]: entry as WorldObject }, joint)?.joint;
+      return spec && { type: "previewJoint", joint, position: jointStart(spec) };
     };
-    const sizes = [xs[1] - xs[0], ys[1] - ys[0]];
-    const stays = [xs, ys].map(([low, high], i) => (signs[i] < 0 ? high : low));
-    const pulled = local(from);
-    const factor = (i: number, by: number): number => {
-      const size = snapValue(sizes[i] + signs[i] * by, this.deps.gridStep());
-      return Math.max(size, SMALLEST) / sizes[i];
+    const written = world.entry(ref);
+    let made: Extract<EditorToHostMessage, { type: "update" }> | undefined;
+    const giveUp = (): void => {
+      const joint = made && jointIn(written);
+      if (joint) previews.showNow(joint);
+      grips.pulled = undefined;
+      hold(st);
+      this.show();
+      deps.held();
     };
-    let scale: Point = [1, 1];
     return {
-      cursor: getComputedStyle(this.stage.container().firstElementChild!).cursor,
+      cursor: cursorOf(grip),
       follow: (at, ev) => {
-        const now = local(at);
-        const by = [now[0] - pulled[0], now[1] - pulled[1]];
-        if (item.sides === "together" || (ev.shiftKey && signs[0] && signs[1])) {
-          // along the diagonal: how much of the way to the corner it is
-          const along = (by[0] * signs[0] * sizes[0] + by[1] * signs[1] * sizes[1]) / Math.hypot(...sizes) ** 2;
-          const all = factor(0, signs[0] * along * sizes[0]);
-          scale = [all, all];
-        } else scale = [0, 1].map((i) => (signs[i] ? factor(i, by[i]) : 1)) as Point;
-        const [dx, dy] = scale.map((s, i) => stays[i] * (1 - s));
-        this.place(item, { ...pose, p: add(pose.p, rotate(about([0, 0, 1], heading(pose)), [dx, dy, 0])) }, scale);
+        const to = add(grip.at, add(sight(at) ?? start, back));
+        const entry = grip.pull(to, deps.gridStep(), ev.shiftKey);
+        const alone = ev.ctrlKey || ev.metaKey || !options.childrenFollow;
+        const stays = alone ? "all" : grip.stays;
+        if (!hold(st, { ref, change: () => entry, stays })) return; // that cannot be: it stays as it is
+        made = { type: "update", ref, entry, stays };
+        grips.pulled = grip;
+        this.show();
+        deps.held();
+        const joint = jointIn(entry);
+        if (joint) previews.show(joint);
       },
       drop: () => {
-        if (scale.every((s) => Math.abs(s - 1) < 1e-9)) return false;
-        const size: Point = [sizes[0] * scale[0], sizes[1] * scale[1]];
-        this.deps.post({ type: "resize", place: placement(item), size });
+        if (!made || JSON.stringify(made.entry) === JSON.stringify(written)) {
+          giveUp();
+          return false;
+        }
+        grips.pulled = undefined;
+        st.draft = undefined; // it is shown so until world.yaml has it
+        previews.stop();
+        deps.post(made);
         return true;
       },
-      cancel: () => this.place(item, pose),
+      cancel: giveUp,
     };
   }
 }

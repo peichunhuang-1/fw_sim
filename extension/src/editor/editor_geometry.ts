@@ -1,69 +1,48 @@
-// Pure geometry of the World Editor: what its palette places, sizes pulled on the canvas, backing a thing against
-// another, and rows. Zero vscode dependencies, so every helper can be unit-tested in plain Node.
+// Pure geometry of the World Editor: what its palette places, backing a thing against another, and rows. Zero vscode
+// dependencies, so every helper can be unit-tested in plain Node.
 
 import { type AssemblyPart, corners, extentOf, outline } from "../shared/assembly";
 import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
 import { type Pose } from "../shared/pose";
-import { type LayoutEntry, type Vec3, type WorldObject } from "../shared/types";
-import { type Placement, type PrimitivePaletteKind } from "../shared/webview_protocol";
+import { type LayoutEntry, type RoomSpec, type Vec2, type Vec3, type WorldObject } from "../shared/types";
+import { type PaletteKind } from "../shared/webview_protocol";
 import { type SceneTree } from "./scene_tree";
 
-export function createPaletteObject(
-  kind: PrimitivePaletteKind | "asset",
-  x: number,
-  y: number,
-  assetRef?: string,
-): WorldObject {
-  const rx = roundNum(x);
-  const ry = roundNum(y);
-  if (kind === "asset" && assetRef) {
-    // [x, y]: its height comes from its placement (the floor; a road or rug just above it)
-    return { asset: assetRef, position: [rx, ry, 0], yaw: 0, autoZ: true };
-  }
-  if (kind === "cylinder") {
-    return { cylinder: { radius: 0.3, height: 1.0 }, position: [rx, ry, 0.5], color: [0.35, 0.72, 0.58] };
-  }
-  if (kind === "sphere") {
-    return { sphere: { radius: 0.35 }, position: [rx, ry, 0.35], color: [0.86, 0.45, 0.32] };
-  }
-  if (kind === "plane") {
-    return { plane: [2.0, 2.0], position: [rx, ry, 0.02], color: [0.55, 0.58, 0.65] };
-  }
-  return { box: [1.0, 1.0, 1.0], position: [rx, ry, 0.5], yaw: 0, color: [0.3, 0.62, 0.82] };
-}
+type Piece = { kind: "object"; entry: WorldObject } | { kind: "layout"; entry: LayoutEntry };
 
-/** Makes an object `size` wide and deep (m, along its own x and y); `was`: how large it is. What is round stays round,
- * and a model or a group keeps its proportions; a joint stays where it is in it. */
-export function resizeObject(o: WorldObject, size: [number, number], was: [number, number]): void {
-  const [fx, fy] = size.map((v, i) => v / (was[i] || 1));
-  if (!(fx > 0) || !(fy > 0)) throw new WorldError("a size must be above 0");
-  const mm = (v: number) => Math.max(roundNum(v), 0.001);
-  const sized = o.box ?? o.plane ?? o.cylinder ?? o.sphere; // else it is scaled, and the joint with it
-  if (sized && o.joint?.at) o.joint.at = [roundNum(o.joint.at[0] * fx), roundNum(o.joint.at[1] * fy), o.joint.at[2]];
-  if (o.box) o.box = [mm(o.box[0] * fx), mm(o.box[1] * fy), o.box[2]];
-  else if (o.plane) o.plane = [mm(o.plane[0] * fx), mm(o.plane[1] * fy)];
-  else if (o.cylinder) o.cylinder = { ...o.cylinder, radius: mm(o.cylinder.radius * fx) };
-  else if (o.sphere) o.sphere = { radius: mm(o.sphere.radius * fx) };
-  else o.scale = (o.scale ?? [1, 1, 1]).map((v) => Math.max(roundNum(v * fx), 0.001)) as Vec3;
-}
-
-/** Pulls an object to a size, its origin then at `place`. It is a side of it that moves: what stands in its frame stays
- * where it is, and it stands as high as it did (a sphere grows downwards too). */
-export function pullObject(tree: SceneTree, place: Placement, size: [number, number]): void {
-  const { name, position } = place;
-  const foot = () => {
-    const { parts } = tree.frames().assembly(name);
-    return Math.min(...parts.flatMap((part) => corners(part).map((c) => c[2])));
-  };
-  const was = foot();
-  const { xs, ys } = tree.frames().extent(name);
-  tree.change([place], true, () => {
-    resizeObject(tree.scene.objects[name], size, [xs[1] - xs[0], ys[1] - ys[0]]);
-    tree.move([place], true);
-    const up = was - foot();
-    if (Math.abs(up) > 1e-6) tree.move([{ ...place, position: [position[0], position[1], position[2] + up] }], true);
-  });
+/** What the palette places at a point of the floor. */
+export function paletteEntry(piece: PaletteKind, x: number, y: number, asset?: string): Piece {
+  const at = (z: number): Vec3 => [roundNum(x), roundNum(y), z];
+  switch (piece) {
+    case "asset":
+      // [x, y]: its height comes from its placement (the floor; a road or rug just above it)
+      return { kind: "object", entry: { asset, position: at(0), yaw: 0, autoZ: true } };
+    case "box":
+      return { kind: "object", entry: { box: [1, 1, 1], position: at(0.5), yaw: 0, color: [0.3, 0.62, 0.82] } };
+    case "cylinder": {
+      const cylinder = { radius: 0.3, height: 1 };
+      return { kind: "object", entry: { cylinder, position: at(0.5), color: [0.35, 0.72, 0.58] } };
+    }
+    case "sphere":
+      return { kind: "object", entry: { sphere: { radius: 0.35 }, position: at(0.35), color: [0.86, 0.45, 0.32] } };
+    case "plane":
+      return { kind: "object", entry: { plane: [2, 2], position: at(0.02), color: [0.55, 0.58, 0.65] } };
+    case "room": {
+      const room: RoomSpec = { size: [4, 3], height: 2.5, wall: 0.1, at: [0, 0], yaw: 0, doors: [] };
+      return { kind: "layout", entry: { room, position: at(0) } };
+    }
+    case "walls": {
+      const path: Vec2[] = [
+        [-2, -1.5],
+        [2, -1.5],
+        [2, 1.5],
+        [-2, 1.5],
+      ];
+      const object: WorldObject = { box: [1, 0.1, 2.5], position: [0, 0, 0], autoZ: true, color: [0.92, 0.9, 0.86] };
+      return { kind: "layout", entry: { along: { object, path, closed: true, stretch: true }, position: at(0) } };
+    }
+  }
 }
 
 const TOUCH = 0.02; // m: two things that share less height than that pass each other
@@ -154,7 +133,7 @@ export function arrayObject(tree: SceneTree, name: string, count: number, step: 
     ...(parent ? { parent } : {}),
     ...(locked ? { locked } : {}),
   };
-  tree.change([{ kind: "object", name }], true, () => {
+  tree.change([{ kind: "object", name }], "all", () => {
     scene.layout[name] = entry;
     delete scene.objects[name];
   });

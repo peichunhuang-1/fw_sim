@@ -15,7 +15,8 @@ import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/impor
 import { importPage } from "../src/authoring/import_panel";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import { type World } from "../src/shared/types";
+import type { World, WorldObject } from "../src/shared/types";
+import type { EditorToHostMessage, ThingRef } from "../src/shared/webview_protocol";
 import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
@@ -202,7 +203,11 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
   );
 });
 
-const object = (name: string) => ({ kind: "object", name });
+const object = (name: string): ThingRef => ({ kind: "object", name });
+
+/** Does what the World Editor's page asks for. */
+const sending = (editor: WorldEditor) => (m: EditorToHostMessage) =>
+  (editor as unknown as { handleMessage(m: EditorToHostMessage): Promise<void> }).handleMessage(m);
 
 /** The World Editor on a world that does not run: `send` does what its page asks for, `lines` is what went wrong. */
 function stoppedEditor(world: { file: string }) {
@@ -215,7 +220,7 @@ function stoppedEditor(world: { file: string }) {
   };
   const lines: string[] = [];
   const editor = new WorldEditor(ctl as never, {} as never, { appendLine: (s: string) => lines.push(s) } as never);
-  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  const send = sending(editor);
   return { send, lines };
 }
 
@@ -270,7 +275,7 @@ objects:
 
     // what the sidebar and a text editor wrote meanwhile stays
     await send({ type: "move", places: [{ ...object("a"), position: [1, 1, 0.5], yaw: 0 }], alone: false });
-    await send({ type: "addObject", kind: "box", x: 5, y: 5 });
+    await send({ type: "add", piece: "box", x: 5, y: 5 });
     setEntry(world.file, "robots", "r1", { robot: "rover", position: [0, 1, 0], yaw: 0 });
     fs.writeFileSync(world.file, now().replace("radius: 0.5", "radius: 0.7").replace("name: w", "name: mine"));
     await send({ type: "undo" });
@@ -318,14 +323,15 @@ test("World Editor: what world.yaml refuses, and what changes nothing, is no ste
   const text = now();
   try {
     // Apply, nothing touched: the page has the height that was worked out, and world.yaml leaves it to be
-    const update = (name: string, entry: unknown) => send({ type: "update", ref: object(name), entry, alone: false });
+    const update = (name: string, entry: WorldObject) =>
+      send({ type: "update", ref: object(name), entry, stays: "none" });
     await update("box", { ...loadWorld(file).objects.box, position: [0, 0, 0.5] });
     await send({ type: "undo" });
     assert.equal(now(), text);
 
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] });
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] }); // a second click on Make row
-    await send({ type: "addObject", kind: "box", x: 0, y: 5 }); // not box: the row has that name
+    await send({ type: "add", piece: "box", x: 0, y: 5 }); // not box: the row has that name
     await send({ type: "duplicate", things: [object("box_1")] });
     let w = loadWorld(file);
     assert.deepEqual([Object.keys(w.layout ?? {}), Object.keys(w.objects)], [["box"], ["box_1", "box_1_1"]]);
@@ -337,7 +343,7 @@ test("World Editor: what world.yaml refuses, and what changes nothing, is no ste
     assert.match(lines.splice(0).join(), /objects\.box_1\.box/);
     await update("box_1", box); // Apply, nothing touched
     await update("gone", box); // Apply on what Delete took away
-    for (const type of ["duplicate", "delete"]) await send({ type, things: [object("gone")] });
+    for (const type of ["duplicate", "delete"] as const) await send({ type, things: [object("gone")] });
     await send({ type: "setParent", things: [object("gone")], parent: "box" });
     await send({ type: "backAgainst", ref: object("gone"), alone: false });
     assert.equal(now(), good);
@@ -373,11 +379,11 @@ test("World Editor: edits made while the world is being paused for the first one
   const lines: string[] = [];
   const robots = { apply: async () => [] };
   const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
-  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  const send = sending(editor);
   try {
     await Promise.all([
       send({ type: "move", places: [{ ...object("a"), position: [2, 0, 0.5], yaw: 0 }], alone: false }),
-      send({ type: "addObject", kind: "sphere", x: 1, y: 1 }),
+      send({ type: "add", piece: "sphere", x: 1, y: 1 }),
       send({ type: "duplicate", things: [object("a")] }),
     ]);
     const objects = loadWorld(file).objects;

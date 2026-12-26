@@ -27,22 +27,20 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
-import { add, poseOf, type Quat } from "../../shared/pose";
+import { add, type Quat } from "../../shared/pose";
 import type { Vec3 } from "../../shared/types";
 import type { ThingRef } from "../../shared/webview_protocol";
 import type { Label } from "./labels";
 import { labelOf, type Names } from "./names";
+import type { Shown } from "./shown";
 import {
-  assemblyOf,
   type CanvasTheme,
   colorOf,
   type EditorState,
-  entryOf,
   isPartSelected,
   isSelected,
   rad2deg,
   readCanvasTheme,
-  thingsOf,
 } from "./state";
 
 /** What there is to draw, 1 m wide and high about the origin; a cylinder of three's own stands along y. */
@@ -78,20 +76,18 @@ function placed(p: Vec3, q: Quat, [x, y, z]: Vec3, base: boolean): Matrix4 {
   return new Matrix4().compose(middle, turn, new Vector3(x, y, Math.max(z, 0.01))); // a plane has no height
 }
 
-function solidsOf(st: EditorState): Solid[] {
-  const snap = st.snapshot;
-  if (!snap) return [];
-  return thingsOf(snap).flatMap((of): Solid[] => {
+function solidsOf(st: EditorState, world: Shown): Solid[] {
+  return world.things().flatMap((of): Solid[] => {
     const selected = isSelected(st, of);
     if (of.kind === "robot") {
-      const { p, q } = poseOf(entryOf(snap, of)!);
+      const { p, q } = world.pose(of);
       const matrix = placed(add(p, [0, 0, 0.2]), q, [0.55, 0.42, 0.35], false);
       return [{ of, shape: "box", color: [0.94, 0.58, 0.21], selected, matrix }];
     }
-    return assemblyOf(snap, of).parts.map((part) => ({
+    return world.assembly(of).parts.map((part) => ({
       of,
       shape: part.spec.cylinder ? "cylinder" : part.spec.sphere ? "sphere" : "box",
-      color: colorOf(snap, part.spec),
+      color: colorOf(world, part.spec),
       selected: selected && (!st.part || isPartSelected(st, part.name)),
       matrix: placed(part.pose.p, part.pose.q, part.size, part.base),
     }));
@@ -162,9 +158,10 @@ export class Preview3d {
     this.scene.background = new Color(theme.bg3d);
     this.selectedEdges.color.set(theme.selection);
     this.clear();
-    const solids = solidsOf(st);
+    const { world } = st;
+    const solids = world ? solidsOf(st, world) : [];
     this.solid = SHAPE_NAMES.map((shape) => this.meshOf(shape, solids));
-    this.spots = this.spotsOf(st, solids, theme);
+    this.spots = world ? this.spotsOf(st, world, solids, theme) : [];
     const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
     grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
     grid.material.depthWrite = false;
@@ -212,7 +209,7 @@ export class Preview3d {
     return mesh;
   }
 
-  private spotsOf(st: EditorState, solids: Solid[], theme: CanvasTheme): typeof this.spots {
+  private spotsOf(st: EditorState, world: Shown, solids: Solid[], theme: CanvasTheme): typeof this.spots {
     return [...new Set(solids.map((s) => s.of))].map((of) => {
       const own = solids.filter((s) => s.of === of);
       const around = new Box3();
@@ -221,7 +218,7 @@ export class Preview3d {
       const further = own.flatMap(({ matrix }) =>
         [-0.35, 0.35].flatMap((x) => [-0.35, 0.35].map((y) => new Vector3(x, y, 0.5).applyMatrix4(matrix))),
       );
-      return { of, label: labelOf(st, st.snapshot!, of, theme), spots: [middle, ...further] };
+      return { of, label: labelOf(st, world, of, theme), spots: [middle, ...further] };
     });
   }
 

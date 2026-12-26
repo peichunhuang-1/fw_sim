@@ -9,10 +9,12 @@ import * as fc from "fast-check";
 import { checkRobot } from "../src/robot_yaml";
 import { assemble, type AssemblyPart } from "../src/shared/assembly";
 import { RobotError, WorldError } from "../src/shared/errors";
+import { piecesOf } from "../src/shared/openings";
 import { type WorldIR, type WorldObject } from "../src/shared/types";
 import { expandWorld, framesOf } from "../src/world/layout_expand";
+import { worldBoxes } from "../src/world/lint";
 import { checkWorld } from "../src/world/schema";
-import { wire } from "../src/world/wire";
+import { resolveObjectForWire, wire } from "../src/world/wire";
 import { objectKey } from "../src/world/world_sync";
 
 /** Random documents, as a YAML or JSON file would hold them. */
@@ -272,12 +274,17 @@ const pose = {
 };
 const started = <T extends { range: readonly number[] }>(j: T, k: number | null) =>
   k === null ? j : { ...j, start: Math.min(j.range[0] + k * (j.range[1] - j.range[0]), j.range[1]) };
+const opening = fc.record({ at: fc.tuple(real(-1, 1), real(-1, 1)), size: fc.tuple(real(0.1, 1), real(0.1, 1)) });
+const opened = fc
+  .record({ box: vec3(0.1, 2), openings: fc.dictionary(fc.constantFrom("door", "hatch"), opening, { minKeys: 1 }) })
+  .filter(({ box, openings }) => piecesOf(box, openings).length > 0);
 const { tree } = fc.letrec<{ tree: unknown }>((tie) => ({
   tree: fc
     .tuple(
       fc.oneof(
         { depthSize: "small", withCrossShrink: true },
         fc.record({ box: vec3(0.1, 2) }),
+        opened,
         fc.record({ cylinder: fc.record({ radius: real(0.1, 1), height: real(0.1, 1) }) }),
         fc.record({ group: fc.dictionary(fc.constantFrom("a", "b", "c"), tie("tree"), { minKeys: 1, maxKeys: 3 }) }),
       ),
@@ -295,12 +302,24 @@ test("random groups: the World Editor draws each part where the world puts it, i
 from fw_world.world_schema import object_spec
 def judge(o):
     return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects({"o": object_spec("o", o)})}`,
-    checked,
+    checked.map((o) => resolveObjectForWire(o)),
   );
   checked.forEach((o, i) => samePlaces(assemble("o", o, () => [1, 1, 1]).parts, there[i], docs[i], 1e-6));
 });
 
-function samePlaces(parts: AssemblyPart[], there: Places, doc: unknown, eps: number): void {
+/** The parts, by the names the world has for them: what is left of a box with openings is a group there. */
+function inWorld(parts: AssemblyPart[]): AssemblyPart[] {
+  const seen = new Map<string, number>();
+  return parts.map((part) => {
+    if (!part.spec.openings) return part;
+    const i = (seen.get(part.name) ?? 0) + 1;
+    seen.set(part.name, i);
+    return { ...part, name: `${part.name}/p${i}` };
+  });
+}
+
+function samePlaces(all: AssemblyPart[], there: Places, doc: unknown, eps: number): void {
+  const parts = inWorld(all);
   assert.deepEqual(parts.map((p) => p.name).sort(), Object.keys(there).sort());
   for (const { name, pose: here } of parts) {
     const { position, quat } = there[name];
@@ -310,9 +329,10 @@ function samePlaces(parts: AssemblyPart[], there: Places, doc: unknown, eps: num
   }
 }
 
-/** A few of those, some of them free, and most in the frame of one before it, or of a part of that. */
+/** A few of those, some without a joint, some free or with free parts, and most in the frame of one before it, or of a
+ * part of that. */
 const family = fc
-  .array(fc.tuple(tree, fc.boolean(), fc.option(fc.tuple(fc.nat(), fc.nat()), { freq: 4 })), {
+  .array(fc.tuple(tree, fc.boolean(), fc.option(fc.tuple(fc.nat(), fc.nat()), { freq: 4 }), fc.nat({ max: 5 })), {
     minLength: 2,
     maxLength: 5,
   })
@@ -320,12 +340,19 @@ const family = fc
     const objects: Record<string, WorldObject> = {};
     const within = (path: string, o: WorldObject): string[] => [
       path,
+      ...Object.keys(o.openings ?? {}).map((name) => `${path}/${name}`),
       ...Object.entries(o.group ?? {}).flatMap(([name, part]) => within(`${path}/${name}`, part)),
     ];
-    all.forEach(([o, free, up], i) => {
+    const each = (o: WorldObject, change: (o: WorldObject) => void) => {
+      change(o);
+      Object.values(o.group ?? {}).forEach((part) => each(part, change));
+    };
+    all.forEach(([o, free, up, kind], i) => {
       const paths = Object.entries(objects).flatMap(([name, before]) => within(name, before));
       const name = `o${i}`;
       objects[name] = structuredClone(o) as WorldObject;
+      if (kind < 2) each(objects[name], (part) => delete part.joint);
+      if (kind === 2) Object.values(objects[name].group ?? {}).forEach((part) => part.joint ?? (part.static = false));
       if (free && !objects[name].joint) objects[name].static = false;
       if (up && paths.length) objects[name].parent = paths[(up[0] * 7 + up[1]) % paths.length];
     });
@@ -335,19 +362,39 @@ const family = fc
 test("random parents: the world has each thing where the World Editor shows it, and holds what goes along", async () => {
   const docs = (await documents(family)).slice(0, 1000);
   const checked = docs.map((doc) => checkWorld(doc, "w"));
-  const sent = checked.map((w) => wire(expandWorld(w, new Map()), String));
+  const expanded = checked.map((w) => expandWorld(w, new Map()));
+  const sent = expanded.map((w) => wire(w, String));
   const held = sent.flatMap((ir) => Object.values(ir.objects).filter((o) => o.parent));
   assert.ok(held.length > 500 && held.some((o) => o.joint) && held.some((o) => o.group), "a dull choice of documents");
-  const there = inPython<Places>(
-    `from fw_world.core.bodies import flatten_objects
+  const there = inPython<{ places: Places; trees: string[][] }>(
+    `from fw_world.core.bodies import assemble, flatten_objects
 from fw_world.world_schema import world_spec
 def judge(w):
-    return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects(world_spec(w)["objects"])}`,
+    objects = world_spec(w)["objects"]
+    return {
+        "places": {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects(objects)},
+        "trees": sorted(sorted(part.name for body in root.tree() for part in body.parts) for root in assemble(objects)),
+    }`,
     sent,
   );
   checked.forEach((w, i) => {
     const frames = framesOf(w, new Map());
     const parts = Object.keys(w.objects).flatMap((name) => frames.assembly(name).parts);
-    samePlaces(parts, there[i], docs[i], 1e-5); // what is not held is sent to a millionth of a metre and a degree
+    samePlaces(parts, there[i].places, docs[i], 1e-5); // what is not held is sent to a millionth of a metre and a degree
+    // and what hangs together there, and so does not collide with itself, is what the check takes for that
+    const trees = new Map<string, Set<string>>();
+    for (const { name, tree } of worldBoxes(expanded[i].objects, new Map())) {
+      trees.set(tree, (trees.get(tree) ?? new Set()).add(name));
+    }
+    // there the pieces of a box with openings that stands still are each by themselves
+    const whole = (all: Iterable<string>[]) => [...new Set(all.map((names) => [...new Set(names)].sort().join(" ")))];
+    const { trees: known } = there[i];
+    assert.deepEqual(
+      whole([...trees.values()]).sort(),
+      whole(
+        known.filter((names) => names.length).map((names) => names.map((name) => name.replace(/\/p\d$/, ""))),
+      ).sort(),
+      JSON.stringify(docs[i]),
+    );
   });
 });

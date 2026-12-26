@@ -583,6 +583,11 @@ class BackendContract(unittest.TestCase):
 
 
 OAK = {"color": [0.6, 0.4, 0.2]}
+VANE = {
+    "box": [0.5, 0.2, 0.02],
+    "mass": 1.0,
+    "joint": {"type": "hinge", "axis": [0, 1, 0], "at": [-0.2, 0, 0], "range": [0, 60], "damping": 0.05},
+}
 MOVING = {
     # a door across r1's way, 1 m wide, on its hinge at y = -0.5
     "door": {
@@ -649,6 +654,14 @@ MOVING = {
         },
     },
     "bell": {"parent": "lamp/arm", "sphere": 0.03, "position": [0.1, 0.0, -0.05], "mass": 0.1},
+    # on hinges on what stands still, and in it, and in each other: they fall until their range ends
+    "post": {"position": [4.0, 6.0, 2.0], "group": {"a": {"box": [0.1, 0.4, 0.4]}, "b": {"box": [0.4, 0.4, 0.1]}}},
+    "left": {**VANE, "parent": "post", "position": [-0.2, 0.0, 0.0], "yaw": 180},
+    "right": {**VANE, "parent": "post", "position": [0.2, 0.0, 0.0]},
+    # but not through what only stands in the same frame
+    "wall": {"box": [0.1, 0.4, 0.4], "position": [4.0, 8.0, 2.0]},
+    "flag": {**VANE, "parent": "wall", "position": [0.2, 0.0, 0.0]},
+    "sill": {"parent": "wall", "box": [0.1, 0.4, 0.1], "position": [0.35, 0.0, -0.2]},
 }
 
 
@@ -732,6 +745,9 @@ class MovingContract(unittest.TestCase):
                 "lift": ("slide", [0, 0.5]),
                 "cart/drawer": ("slide", [0, 0.4]),
                 "lamp/arm": ("hinge", [-90, 90]),
+                "left": ("hinge", [0, 60]),
+                "right": ("hinge", [0, 60]),
+                "flag": ("hinge", [0, 60]),
             },
         )
         starts = [own[name]["position"] for name in ("door/leaf", "hatch", "lift", "cart/drawer")]
@@ -796,6 +812,21 @@ class MovingContract(unittest.TestCase):
         c, s = math.cos(math.radians(60)), math.sin(math.radians(60))
         np.testing.assert_allclose(self.where("hatch"), [-0.25 + 0.25 * c, 5.0, 2.0 - 0.25 * s], atol=0.02)
         self.assertAlmostEqual(self.joint("lift"), 0.0, delta=0.01)
+
+    def test_what_is_on_a_joint_goes_through_what_that_is_on_and_through_nothing_else(self):
+        np.testing.assert_allclose(self.where("left"), [3.8, 6.0, 2.0], atol=2e-3)
+        np.testing.assert_allclose(self.where("right"), [4.2, 6.0, 2.0], atol=2e-3)
+        self.b.update_object_pose("post", [5.0, 6.0, 2.0])
+        self.addCleanup(self.b.update_object_pose, "post", [4.0, 6.0, 2.0])
+        np.testing.assert_allclose(self.where("right"), [5.2, 6.0, 2.0], atol=2e-3, err_msg="it goes along")
+        if self.dynamics:
+            self.run_for(2.5)
+            for name in ("left", "right"):
+                self.assertAlmostEqual(self.joint(name), 60, delta=1.5, msg=name)
+            half = 0.2 * math.cos(math.radians(60))
+            np.testing.assert_allclose(self.where("left")[0], 5.0 - half, atol=0.02)
+            self.assertGreater(self.joint("flag"), 5)
+            self.assertLess(self.joint("flag"), 40, "the sill holds it")
 
     def test_a_group_that_is_not_static_moves_in_one_piece(self):
         self.needs_dynamics()

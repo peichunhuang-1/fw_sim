@@ -5,7 +5,7 @@ import { type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { listLibraries, resolveAsset } from "./assets/store";
+import { assetInfos, listLibraries, resolveAsset } from "./assets/store";
 import { readConfig } from "./config";
 import { Docker } from "./docker";
 import {
@@ -40,7 +40,7 @@ import {
   type WorldStatus,
 } from "./world_client";
 import { loadWorld, locateWorld } from "./world/io";
-import { assetInfos, expandWorld } from "./world/layout_expand";
+import { expandWorld } from "./world/layout_expand";
 import { type Compiled, wire, worldKey } from "./world/wire";
 import { builtWorld, inStep } from "./world/world_sync";
 

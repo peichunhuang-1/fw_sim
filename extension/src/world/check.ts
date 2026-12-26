@@ -4,13 +4,13 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { listLibraries, resolveAsset } from "../assets/store";
+import { assetInfos, listLibraries, resolveAsset } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import { type World, type WorldObject } from "../shared/types";
 import { loadWorld } from "./io";
-import { assetInfos, expandWorld, framesOf } from "./layout_expand";
-import { type Diagnostic, lintWorld } from "./lint";
+import { expandWorld, framesOf } from "./layout_expand";
+import { type Diagnostic, lintOpenings, lintWorld } from "./lint";
 
 /** Every object, group children as parent/child. */
 export function walkObjects(
@@ -142,7 +142,7 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   // a room is one thing with its walls; what the others lay out is many
   const rows = Object.entries(w.layout ?? {}).flatMap(([name, entry]) => ("room" in entry ? [] : [name]));
   const diagnostics = lintWorld(ew, infos, { rows: new Set(rows) });
-  const all = [...errors, ...diagnostics, ...left];
+  const all = [...errors, ...diagnostics, ...lintOpenings(w), ...left];
   return {
     ok: !all.some((d) => d.severity === "error"),
     file: w.file,

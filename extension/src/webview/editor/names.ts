@@ -1,21 +1,23 @@
 // The canvas above the plan and the 3D preview, with what is written on them: nothing they draw covers it. The mouse
 // goes through it.
 
-import type { EditorSnapshot, ThingRef } from "../../shared/webview_protocol";
+import type { WorldRobot } from "../../shared/types";
+import type { ThingRef } from "../../shared/webview_protocol";
 import { type Label, placeLabels } from "./labels";
-import { type CanvasTheme, type EditorState, isLocked, isSelected, problemColor } from "./state";
+import type { Shown } from "./shown";
+import { type CanvasTheme, type EditorState, isSelected, problemColor } from "./state";
 
 /** The name of a thing as it is written, in the plan and in 3D; where it goes is theirs to say. */
-export function labelOf(st: EditorState, snap: EditorSnapshot, ref: ThingRef, theme: CanvasTheme): Omit<Label, "over"> {
+export function labelOf(st: EditorState, world: Shown, ref: ThingRef, theme: CanvasTheme): Omit<Label, "over"> {
   const first = isSelected(st, ref);
-  const warn = problemColor(snap, ref);
+  const warn = problemColor(world, ref);
   const [text, own, font] =
     ref.kind === "robot"
-      ? [`${ref.name} (${snap.robots[ref.name]?.robot})`, theme.robotLabel, "bold 11px sans-serif"]
+      ? [`${ref.name} (${(world.entry(ref) as WorldRobot).robot})`, theme.robotLabel, "bold 11px sans-serif"]
       : ref.kind === "layout"
         ? [`layout.${ref.name}`, theme.axisText, "italic 10px sans-serif"]
         : [ref.name, theme.label, "11px sans-serif"];
-  const color = first ? theme.labelSelected : isLocked(snap, ref) ? theme.axisText : own;
+  const color = first ? theme.labelSelected : world.isLocked(ref) ? theme.axisText : own;
   return { text, color, font, first, ...(warn ? { warn } : {}) };
 }
 

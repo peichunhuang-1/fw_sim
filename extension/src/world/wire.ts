@@ -1,7 +1,9 @@
 // WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
 
+import { piecesOf } from "../shared/openings";
 import {
   type CollisionMode,
+  type Opening,
   type Placed,
   type Vec3,
   type World,
@@ -16,12 +18,14 @@ export function resolveObjectForWire(
   resolveFile?: (relOrAbs: string) => string,
 ): WorldObject {
   if (obj.group) {
+    const { gaps: _gaps, ...rest } = obj;
     const group: Record<string, WorldObject> = {};
     for (const [k, child] of Object.entries(obj.group)) {
       group[k] = resolveObjectForWire(child, resolveAsset, resolveFile);
     }
-    return { ...obj, group };
+    return { ...rest, group };
   }
+  if (obj.box && obj.openings) return inPieces(obj.box, obj.openings, obj);
   if (obj.asset && resolveAsset) {
     const resolved = resolveAsset(obj.asset);
     const out: WorldObject = {
@@ -38,6 +42,20 @@ export function resolveObjectForWire(
     return { ...obj, file: resolveFile(obj.file) };
   }
   return obj;
+}
+
+/** A box with openings as the group of what is left of it, which weighs as much together. */
+function inPieces(whole: Vec3, openings: Record<string, Opening>, o: WorldObject): WorldObject {
+  const { box: _box, openings: _openings, color, collision, mass, ...rest } = o;
+  const pieces = piecesOf(whole, openings);
+  const volume = ([x, y, z]: Vec3): number => x * y * z;
+  const all = pieces.reduce((sum, { size }) => sum + volume(size), 0);
+  const group = pieces.map(({ at, size }, i): [string, WorldObject] => {
+    const own = mass === undefined ? {} : { mass: (mass * volume(size)) / all };
+    const same = { ...(color ? { color } : {}), ...(collision === undefined ? {} : { collision }) };
+    return [`p${i + 1}`, { box: size, position: at, ...same, ...own }];
+  });
+  return { ...rest, group: Object.fromEntries(group) };
 }
 
 /** A world as the simulators have it (expandWorld), and what the world server is told of it. */

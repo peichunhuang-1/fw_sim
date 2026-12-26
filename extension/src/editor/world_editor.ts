@@ -4,11 +4,12 @@
 
 import * as fs from "node:fs";
 import * as vscode from "vscode";
+import { assetInfos } from "../assets/store";
 import { readConfig } from "../config";
 import { type Robots } from "../robots";
-import { type AssemblyPart, jointEnds, objectAt } from "../shared/assembly";
-import { errorMessage, roundNum } from "../shared/format";
-import { type LayoutEntry, type World, type WorldObject, type WorldRobot } from "../shared/types";
+import { type AssemblyPart } from "../shared/assembly";
+import { errorMessage } from "../shared/format";
+import { type World, type WorldObject } from "../shared/types";
 import { createNonce } from "../shared/webview_html";
 import {
   EDITOR_COMMANDS,
@@ -23,12 +24,11 @@ import { notifyAutoPaused, ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { ensurePausedForEdit } from "../world/auto_pause";
 import { loadWorld, parseWorld, writeWorldFile } from "../world/io";
-import { assetInfos } from "../world/layout_expand";
 import { worldKey } from "../world/wire";
 import { movedObjects } from "../world/world_sync";
-import { arrayObject, backAgainst, createPaletteObject, pullObject } from "./editor_geometry";
+import { arrayObject, backAgainst, paletteEntry } from "./editor_geometry";
 import { EditorHistory } from "./editor_history";
-import { applySceneStateToWorldFile, buildEditorSnapshot, sceneOf } from "./editor_model";
+import { applySceneStateToWorldFile, buildEditorSnapshot, checkWritten, sceneOf } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
 import { nextUniqueName, SceneTree } from "./scene_tree";
 
@@ -48,8 +48,6 @@ export class WorldEditor {
   private showing = false;
   /** What it was shown of drags, by object, since it was last brought in line with world.yaml. */
   private readonly shown = new Set<string>();
-  /** What it brings along itself, with what holds it. */
-  private held = new Set<string>();
   private options: EditorOptions;
   private onSceneChanged: (() => void) | undefined;
   /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
@@ -150,7 +148,6 @@ export class WorldEditor {
         canRedo: !!history.last("redo"),
         options: this.options,
       });
-      this.held = new Set(snapshot.held);
       this.panel.title = `World Editor: ${world.name}`;
       this.post({ type: "snapshot", snapshot, ...(select ? { select } : {}) });
       this.focusPending();
@@ -203,19 +200,6 @@ export class WorldEditor {
     this.ctl.noteApplied(written);
   }
 
-  /** An edit of one object; nothing if it is gone by now (a second click, before the page heard of the first). */
-  private editObject(
-    actionLabel: string,
-    name: string,
-    edit: (o: WorldObject, tree: SceneTree) => void,
-  ): Promise<void> {
-    return this.commit(actionLabel, (tree) => {
-      const o = tree.scene.objects[name];
-      if (o) edit(o, tree);
-      return [{ kind: "object", name }];
-    });
-  }
-
   private isPausedWorld(): boolean {
     return this.ctl.running && !!this.ctl.state.status?.paused;
   }
@@ -229,7 +213,7 @@ export class WorldEditor {
   /** Shows a drag in a paused world, as fast as it takes that. */
   private async showMove(places: Placement[]): Promise<void> {
     if (!this.isPausedWorld() || !this.ctl.capabilities.hot_edit_pose) return;
-    for (const place of places) if (!this.held.has(place.name)) this.toShow.set(place.name, place);
+    for (const place of places) this.toShow.set(place.name, place);
     if (this.showing) return;
     this.showing = true;
     for (let [next] = this.toShow.values(); next; [next] = this.toShow.values()) {
@@ -287,34 +271,27 @@ export class WorldEditor {
         case "previewMove":
           await this.showMove(m.places);
           return;
-        case "addObject":
-          await this.commit(`place ${m.ref ?? m.kind}`, ({ scene }) => {
-            const base = m.kind === "asset" && m.ref ? (m.ref.split("/").pop() ?? "asset") : m.kind;
-            const name = nextUniqueName(base, { ...scene.objects, ...scene.layout });
-            scene.objects[name] = createPaletteObject(m.kind, m.x, m.y, m.ref);
-            return [{ kind: "object", name }];
+        case "add":
+          await this.commit(`place ${m.ref ?? m.piece}`, (tree) => {
+            const { kind, entry } = paletteEntry(m.piece, m.x, m.y, m.ref);
+            const base = m.ref?.split("/").pop() ?? m.piece;
+            const name = nextUniqueName(base, { ...tree.scene.objects, ...tree.scene.layout });
+            tree.set({ kind, name }, entry);
+            return [{ kind, name }];
           });
           return;
         case "move":
           await this.commit(`move ${namesOf(m.places)}`, (tree) => tree.move(m.places, m.alone));
           return;
-        case "resize":
-          await this.editObject(`resize ${m.place.name}`, m.place.name, (_o, tree) =>
-            pullObject(tree, m.place, m.size),
-          );
-          return;
-        case "update":
+        case "update": {
+          const entry = checkWritten(m.ref, m.entry, this.ctl.worldFile()); // before anything is paused for it
           await this.commit(`edit ${m.ref.name}`, (tree) => {
-            const { kind, name } = m.ref;
-            if (!tree.entry(m.ref)) return;
-            tree.change([m.ref], m.alone, () => {
-              if (kind === "object") tree.scene.objects[name] = m.entry as WorldObject;
-              else if (kind === "layout") tree.scene.layout[name] = m.entry as LayoutEntry;
-              else if (kind === "robot") tree.scene.robots[name] = m.entry as WorldRobot;
-            });
+            if (!tree.entry(m.ref)) return; // gone by now
+            tree.change([m.ref], m.stays, () => tree.set(m.ref, entry));
             return [m.ref];
           });
           return;
+        }
         case "setParent":
           await this.setParent(m.things, m.parent);
           return;
@@ -323,15 +300,6 @@ export class WorldEditor {
           return;
         case "previewJoint":
           await this.preview("set_object_joint", { name: m.joint, position: m.position });
-          return;
-        case "commitJoint":
-          await this.editObject(`move ${m.joint}`, m.name, (_o, { scene }) => {
-            const joint = objectAt(scene.objects, m.joint)?.joint;
-            if (joint) {
-              const [low, high] = jointEnds(joint);
-              joint.start = Math.min(Math.max(low, roundNum(m.position)), high); // rounded, but not past its range
-            }
-          });
           return;
         case "duplicate":
           await this.commit(`duplicate ${namesOf(m.things)}`, (tree) => tree.duplicate(m.things));

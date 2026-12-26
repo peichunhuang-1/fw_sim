@@ -36,14 +36,33 @@ export interface Placed {
   locked?: boolean;
 }
 
+/** A rectangle cut out of a box, right through it: a door in a wall, a stairwell in a floor. Its middle is a frame of its
+ * own, as a part of a group is ("wall/door"), turned as the box (shared/openings.ts). */
+export interface Opening {
+  at?: Vec2; // m, from the middle of the box ([0, 0]), along the other two of its axes, in their order
+  size: Vec2; // m
+  through?: "x" | "y" | "z"; // the way it goes: that along which the box is the thinnest
+}
+
+/** An opening in a group of things: its middle, a frame whose x goes along what it is in, and its size there. */
+export interface Gap {
+  position: Vec3;
+  yaw?: number;
+  rotation?: Vec3;
+  size: Vec3;
+}
+
 export interface WorldObject extends Placed {
   box?: Vec3;
+  openings?: Record<string, Opening>; // of a box, before its scale
   cylinder?: { radius: number; height: number };
   sphere?: { radius: number };
   plane?: [number, number];
   asset?: string; // "<library>/<asset_id>"
   file?: string; // relative or absolute 3D model path
   group?: Record<string, WorldObject>;
+  /** Of what a layout entry stands for (world/layout_expand.ts): the openings in all of it. They are frames too. */
+  gaps?: Record<string, Gap>;
   position: Vec3;
   yaw?: number; // degrees about +Z
   rotation?: Vec3; // [roll, pitch, yaw] degrees
@@ -58,6 +77,16 @@ export interface WorldObject extends Placed {
 }
 
 export type AssetScope = "project" | "global";
+
+/** What its asset.yaml says of a model, as far as where things stand depends on it. */
+export interface AssetInfo {
+  bbox?: Vec3;
+  placement?: string;
+  surfaceHeight?: number;
+  collision?: unknown;
+  layer?: number;
+  static?: boolean;
+}
 
 export interface WorldLibraryDecl {
   source: string;
@@ -87,7 +116,9 @@ export interface LayoutItem {
 
 export interface AlongSpec extends LayoutItem {
   path: Vec2[];
-  every: number; // m between items, along the path
+  closed?: boolean; // the path goes on from its last point to its first
+  stretch?: boolean; // each item is made as long as the way it fills: from one point to the next, or about `every`
+  every?: number; // m between items, along the path; needed unless they are stretched
   start?: number; // m along the path of the first (every / 2)
   count?: number; // at most this many
   offset?: number; // m to the left of the path (negative: right)
@@ -95,6 +126,7 @@ export interface AlongSpec extends LayoutItem {
   both?: boolean; // also on the other side (-offset), turned 180°
   spin?: number; // degrees added per item (trees that do not all look the same)
   skip?: Vec2[]; // [from, to] m along the path left empty
+  openings?: Record<string, Opening>; // of stretched boxes: `at` is m along the path, and up from their middle
 }
 
 export interface RoadSpec {

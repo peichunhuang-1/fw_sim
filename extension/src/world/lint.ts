@@ -7,8 +7,10 @@
 // in x/y with their base at z = 0, so their box is [-x/2, x/2] x [-y/2, y/2] x [0, z] about it (spec/conventions.md).
 
 import { assemble, sizeOf } from "../shared/assembly";
+import { faceOf } from "../shared/openings";
 import { compose, headingOf, HERE, rotate, turnOf } from "../shared/pose";
-import { type Vec3, type World, type WorldObject } from "../shared/types";
+import { type AssetInfo, type Vec2, type Vec3, type World, type WorldObject } from "../shared/types";
+import { stretchesOf } from "../shared/ways";
 import { Frames } from "./tree";
 
 export type Severity = "error" | "warning" | "info";
@@ -24,6 +26,7 @@ export interface Diagnostic {
     | "z_fighting"
     | "unknown_size"
     | "left_behind"
+    | "outside"
     // from the world check (src/world/check.ts)
     | "schema"
     | "layout"
@@ -35,16 +38,6 @@ export interface Diagnostic {
   objects: string[]; // object paths (group children as a/b), robot instances
 }
 
-/** What lint needs of an asset: its size and how it stands. */
-export interface AssetInfo {
-  bbox?: Vec3;
-  placement?: string;
-  surfaceHeight?: number;
-  collision?: unknown;
-  layer?: number;
-  static?: boolean;
-}
-
 export interface Box {
   name: string; // a/b for a group's child
   c: Vec3; // centre (m)
@@ -54,6 +47,7 @@ export interface Box {
   shape: boolean; // a shape of world.yaml's own, not a model
   solid: boolean; // all of the box is filled
   fixed: boolean; // it never moves
+  tree: string; // what it hangs together with (Frames.mechanism)
   stands: boolean; // a model that stands on something (placement floor, on_top or unset)
   approx: boolean; // a size guessed (file: or an asset without bbox) or a tilt ignored
 }
@@ -92,7 +86,8 @@ export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<str
         collides: collides(spec, a),
         shape: !part.base,
         solid: !!spec.box && upright,
-        fixed: !onJoint && !object.parent && (spec.static ?? a?.static ?? true), // with a parent here: that moves
+        fixed: !onJoint && !object.parent && (spec.static ?? a?.static ?? true), // what keeps its parent here moves
+        tree: frames.mechanism(name),
         stands: !!spec.asset && ["floor", "on_top"].includes(a?.placement ?? "floor"),
         approx: (part.base && !known(spec)) || !upright,
       };
@@ -156,11 +151,30 @@ function surelyIn(it: Box, box: Box, tol: number): boolean {
 
 const fmt = (x: number) => (Math.round(x * 1000) / 1000).toString();
 
+/** A finding, and how bad it is (m): of a box with openings each piece that is left may have the same one. */
+interface Found extends Diagnostic {
+  by?: number;
+}
+
+const RANK: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
+
+/** The findings, most serious first; of several of the same about the same things the worst. */
+function worst(found: Found[]): Diagnostic[] {
+  const seen = new Set<string>();
+  return [...found]
+    .sort((a, b) => RANK[a.severity] - RANK[b.severity] || (b.by ?? 0) - (a.by ?? 0))
+    .filter(({ code, objects }) => {
+      const about = [code === "inside" ? "overlap" : code, ...[...objects].sort()].join();
+      return !seen.has(about) && seen.add(about);
+    })
+    .map(({ by: _by, ...finding }) => finding);
+}
+
 function checkUnknownSizes(
   boxes: Box[],
   objects: Record<string, WorldObject>,
   assets: Map<string, AssetInfo>,
-  out: Diagnostic[],
+  out: Found[],
 ): void {
   for (const b of boxes) {
     if (!b.approx || b.name.split("/").length !== 1 || b.c[2] < 0) continue;
@@ -176,11 +190,24 @@ function checkUnknownSizes(
   }
 }
 
-function checkPairwiseBoxes(boxes: Box[], tol: number, rows: Set<string>, out: Diagnostic[]): void {
+function checkPairwiseBoxes(
+  boxes: Box[],
+  objects: Record<string, WorldObject>,
+  tol: number,
+  rows: Set<string>,
+  out: Found[],
+): void {
   const parent = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf("/")));
   // the parts of one object (a group's children: a rack's posts and shelves) are meant to touch
   const parts = (a: Box, b: Box) =>
     parent(a.name) !== "" && parent(a.name) === parent(b.name) && !rows.has(parent(a.name));
+  /** What helps where the first is on a joint and does not say on what: with that it does not collide. */
+  const hung = (it: Box, on: Box): string[] => {
+    const [top] = it.name.split("/");
+    return objects[top].joint && !objects[top].parent && on.fixed
+      ? [`, or give ${top} parent: ${on.name} if its joint is on that`]
+      : [];
+  };
 
   for (let i = 0; i < boxes.length; i++) {
     for (let j = i + 1; j < boxes.length; j++) {
@@ -205,7 +232,7 @@ function checkPairwiseBoxes(boxes: Box[], tol: number, rows: Set<string>, out: D
         }
         continue;
       }
-      if (!a.collides || !b.collides || z <= tol || xy <= tol || parts(a, b)) continue;
+      if (!a.collides || !b.collides || z <= tol || xy <= tol || parts(a, b) || a.tree === b.tree) continue;
       if (a.shape && b.shape && a.fixed && b.fixed) continue; // built so: walls meet like this, and nothing moves
       // which of them is to go elsewhere: what can move sooner than what is fixed, a model sooner than a shape
       const stays = (box: Box) => (box.fixed ? 2 : 0) + (box.shape ? 1 : 0);
@@ -222,24 +249,27 @@ function checkPairwiseBoxes(boxes: Box[], tol: number, rows: Set<string>, out: D
           code: "overlap",
           message: `${a.name} and ${b.name} overlap by ${how}`,
           objects: [a.name, b.name],
+          by: Math.min(xy, z),
         });
         continue;
       }
       const [inner, outer] = sure;
       const by = Math.min(xy, z);
       const upright = inner.c[2] < outer.c[2] ? "lower" : "raise";
-      const what = z < xy ? `${upright} it by ${fmt(by + 0.01)} m` : `move it ${fmt(by + 0.01)} m away (or turn it)`;
+      const away = z < xy ? `${upright} it by ${fmt(by + 0.01)} m` : `move it ${fmt(by + 0.01)} m away (or turn it)`;
+      const [parentToo = ""] = [...hung(inner, outer), ...hung(outer, inner)];
       out.push({
         severity: "error",
         code: "inside",
-        message: `${inner.name} goes ${fmt(by)} m into ${outer.name}: ${what}`,
+        message: `${inner.name} goes ${fmt(by)} m into ${outer.name}: ${away}${parentToo}`,
         objects: [inner.name, outer.name],
+        by,
       });
     }
   }
 }
 
-function checkHeights(boxes: Box[], tol: number, out: Diagnostic[]): void {
+function checkHeights(boxes: Box[], tol: number, out: Found[]): void {
   const near = Math.max(tol, 0.03);
   const bottom = (b: Box) => b.c[2] - b.h[2];
   const top = (b: Box) => b.c[2] + b.h[2];
@@ -274,7 +304,7 @@ function checkRobotSpawns(
   tol: number,
   robotRadius: number,
   robotHeight: number,
-  out: Diagnostic[],
+  out: Found[],
 ): void {
   for (const [ns, r] of Object.entries(robots)) {
     const disc: Pick<Box, "c" | "h" | "yaw"> = {
@@ -291,6 +321,7 @@ function checkRobotSpawns(
           code: "spawn_blocked",
           message: `robot ${ns} starts inside ${b.name} (at ${r.position.map(fmt).join(", ")}): move it ${fmt(xy + 0.05)} m clear`,
           objects: [ns, b.name],
+          by: xy,
         });
       }
     }
@@ -303,14 +334,51 @@ export function lintWorld(w: Pick<World, "objects" | "robots">, assets: Map<stri
   const rr = opt.robotRadius ?? 0.35;
   const rh = opt.robotHeight ?? 0.6;
   const boxes = worldBoxes(w.objects, assets);
-  const out: Diagnostic[] = [];
+  const out: Found[] = [];
   const rows = opt.rows ?? new Set<string>();
 
   checkUnknownSizes(boxes, w.objects, assets, out);
-  checkPairwiseBoxes(boxes, tol, rows, out);
+  checkPairwiseBoxes(boxes, w.objects, tol, rows, out);
   checkHeights(boxes, tol, out);
   checkRobotSpawns(w.robots, boxes, tol, rr, rh, out);
 
-  const rank: Record<Severity, number> = { error: 0, warning: 1, info: 2 };
-  return out.sort((x, y) => rank[x.severity] - rank[y.severity]);
+  return worst(out);
+}
+
+/** Which openings of a world, as world.yaml has them, go beyond what they are in: they are not given from its middle, or
+ * it has become smaller. */
+export function lintOpenings(w: Pick<World, "objects" | "layout">, tolerance = 0.02): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  /** `from`, `to`: how far what they are in goes across, as their `at` is given. */
+  const check = (path: string, openings: WorldObject["openings"], box: Vec3, [from, to]: Vec2, at: string): void => {
+    for (const [name, opening] of Object.entries(openings ?? {})) {
+      const { at: [x, y] = [0, 0], size } = opening;
+      const up = box[faceOf(box, opening)[1]] / 2;
+      const over = Math.max(from - (x - size[0] / 2), x + size[0] / 2 - to, Math.abs(y) + size[1] / 2 - up);
+      if (over <= tolerance) continue;
+      const message = `${path}/${name}: it goes ${fmt(over)} m beyond ${path}: its at is its middle, ${at}`;
+      out.push({ severity: "warning", code: "outside", message, objects: [`${path}/${name}`] });
+    }
+  };
+  const walk = (path: string, { box, group = {}, openings = {} }: WorldObject): void => {
+    for (const [name, part] of Object.entries(group)) walk(`${path}/${name}`, part);
+    for (const [name, opening] of box ? Object.entries(openings) : []) {
+      const across = (box as Vec3)[faceOf(box as Vec3, opening)[0]] / 2;
+      check(path, { [name]: opening }, box as Vec3, [-across, across], "from the middle of the box");
+    }
+  };
+  for (const [name, o] of Object.entries(w.objects)) walk(name, o);
+  for (const [name, e] of Object.entries(w.layout ?? {})) {
+    const { path = [], closed, openings, object: { box } = {} } = "along" in e ? e.along : {};
+    if (!box) continue;
+    const length = stretchesOf(path, closed).at(-1)?.to ?? 0;
+    check(
+      name,
+      openings,
+      [Infinity, box[1], box[2]],
+      [0, length],
+      "m along the path and up from the middle of the box",
+    );
+  }
+  return out;
 }

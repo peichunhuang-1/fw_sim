@@ -86,6 +86,40 @@ What becomes of a child while the world runs:
 
 `locked: true` on any of them: the World Editor leaves it where it is, its children not. No simulator is told of it.
 
+## `openings`: doors, windows and holes in a box
+
+Any box may have openings: a door and a window in a wall, a stairwell in a floor slab, a hole for the cables in a table
+top. What is left of the box is what every simulator gets.
+
+```yaml
+objects:
+  wall:
+    box: [4, 0.1, 2.7]
+    position: [0, 2]
+    openings:
+      door: { at: [1, -0.3], size: [1, 2.1] }    # its foot on that of the wall: -0.3 - 2.1 / 2 = -2.7 / 2
+      window: { at: [-1, 0.2], size: [1.2, 1] }
+  leaf:                                          # the door's leaf, on a hinge on the opening's left side
+    parent: wall/door
+    box: [0.98, 0.04, 2.08]
+    position: [0, 0]
+    joint: { type: hinge, at: [-0.49, 0, 0], range: [0, 110] }
+```
+
+| Key | | Default |
+|---|---|---|
+| `at` | its middle, [along, up] from the middle of the box (m) | `[0, 0]` |
+| `size` | [width, height] (m) | |
+| `through` | `x`, `y` or `z`: which of the box's axes it goes through along | the one along which the box is the thinnest |
+
+- Along and up are the box's two other axes, in the order x, y, z: a wall along its x has [x, z], a floor slab [x, y].
+- An opening is a frame, `<box>/<name>`, that others may have as their `parent`: its origin is the opening's middle, its
+  axes are the box's. `position: [x, y]` there stands on the opening's lower edge.
+- It may go beyond the box, which is then open there (`outside` in the world check, as that is mostly a mistake), and into
+  another one. Something of the box must be left.
+- What fills a path (`layout: along:` with `stretch`) has openings along that path (layout.md), and the doorways of a
+  `room` are such frames, too.
+
 ## Placement (asset.yaml `placement`)
 
 | placement | what | z when position is [x, y] |
@@ -147,11 +181,11 @@ objects:
 | `stiffness` | N m/rad or N/m: a spring that pulls it to `rest` | 0 |
 | `rest` | where the spring pulls it (degrees or m). Beyond the range, it presses against its end | 0, or the end of the range next to it |
 
-- What has a joint hangs on the group it is in, or on its `parent`, if that moves; else it hangs on the world.
-- The parts of a group with a joint in it do not collide with one another, nor does a thing that moves with what it holds
-  (`parent`): only `range` stops a door.
-  With anything else they do, a `parent` that stands still too: a door in a wall of another object needs a gap, half its
-  thickness and more on the hinge's side, or it is pushed back as it turns. Or put the wall into the door's group.
+- What has a joint hangs on the group it is in, or on its `parent`; with neither, on the world.
+- What hangs together so does not collide with itself: a door leaf with its frame, or with the wall that is its `parent`,
+  or with the other leaf there; a drawer with its cupboard. Only `range` stops it. It collides with all else, what has the
+  same `parent` but no joint too: a chair stops the door of the room it stands in.
+  `parent: room` is all of the room, `parent: room/wall_s` that part alone.
 - A model file keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on MuJoCo
   and Genesis. With `static: true` its base is fixed.
   Such a model may also be a part of a group that moves: its base is then fixed on the group.

@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Page } from "@playwright/test";
 import type { WorldEditor } from "../../src/editor/world_editor";
+import type { AlongSpec, RoomSpec } from "../../src/shared/types";
 import { caughtUp, drag, expect, test } from "./fixtures";
 import { freePort, mockProblem, PageServer, type TestWorld } from "./host";
 
@@ -15,6 +16,8 @@ async function at(page: Page, x: number, y: number): Promise<[number, number]> {
   return [box.x + box.width / 2 + x * PPM, box.y + box.height / 2 - y * PPM];
 }
 const inspector = (page: Page) => page.locator("#inspector");
+/** An input of the inspector by its name. */
+const field = (page: Page, name: string) => inspector(page).getByLabel(name, { exact: true });
 const select = async (page: Page, x: number, y: number) => page.mouse.click(...(await at(page, x, y)));
 /** Drags from one point of the world to another, with a key held. */
 async function dragOver(page: Page, from: [number, number], to: [number, number], key?: string): Promise<void> {
@@ -80,7 +83,7 @@ test("an object is placed with a click, a key, or by dragging it onto the floor,
 
 test("a drag moves an object, on the grid, and keeps the rest of world.yaml as it is written", async ({ page }) => {
   await drag(page, await at(page, -2, 0), await at(page, -1.05, 1.95));
-  await expect(page.locator("#inpX")).toHaveValue("-1");
+  await expect(field(page, "Position X (m)")).toHaveValue("-1");
   await expect.poll(() => world.now.objects.a.position).toEqual([-1, 2, 0.5]);
   expect(world.yaml).toContain("b: { box: [1, 1, 1], position: [2, 1, 0.5] } # stays here");
   await page.locator("#gridSnap").selectOption({ label: "Off" });
@@ -108,7 +111,7 @@ test("a robot is dragged and turned like an object", async ({ page }) => {
   await drag(page, await at(page, 0, -2), await at(page, 1, -1));
   await expect(inspector(page)).toContainText("Robot · r1");
   await expect.poll(() => world.now.robots.r1.position).toEqual([1, -1, 0]);
-  await page.locator("#inpYaw").fill("30");
+  await field(page, "Yaw (°)").fill("30");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.now.robots.r1.yaw).toBe(30);
 });
@@ -120,27 +123,27 @@ test("every input of the inspector has a name, and a click on it goes there", as
       .evaluateAll((all) =>
         (all as HTMLInputElement[]).filter((i) => !i.labels?.length && !i.ariaLabel).map((i) => i.id),
       );
-  for (const [x, y] of [
-    [-2, 0],
-    [0, -2],
-  ]) {
+  for (const [x, y, label, first] of [
+    [-2, 0, "Rotation [X, Y, yaw] (°)", "Rotation X (°)"],
+    [0, -2, "Yaw (°)", "Yaw (°)"],
+  ] as const) {
     await select(page, x, y);
     expect(await nameless()).toEqual([]);
-    await inspector(page).getByText("Yaw (°)").click();
-    await expect(page.locator("#inpYaw")).toBeFocused();
-    await expect(page.getByLabel("Position Y (m)")).toHaveValue(String(y));
+    await inspector(page).getByText(label).click();
+    await expect(field(page, first)).toBeFocused();
+    await expect(field(page, "Position Y (m)")).toHaveValue(String(y));
   }
   await page.locator("#primPalette .palette-item").filter({ hasText: "Cylinder" }).click();
   await expect(inspector(page)).toContainText("Object · cylinder");
   expect(await nameless()).toEqual([]);
-  await expect(page.getByLabel("Height (m)")).toHaveValue(/./);
+  await expect(field(page, "Height (m)")).toHaveValue(/./);
 });
 
 test("keys: duplicate and delete what is selected, but not while a number is typed", async ({ page }) => {
   await select(page, -2, 0);
   await page.keyboard.press("d");
   await expect(inspector(page)).toContainText("Object · a_1");
-  await page.locator("#inpX").focus();
+  await field(page, "Position X (m)").focus();
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Delete");
   await page.keyboard.press("d");
@@ -161,14 +164,14 @@ test("Apply writes what was changed in the inspector and nothing else", async ({
   await caughtUp(page, server);
   await expect(page.locator("#btnUndo")).toBeDisabled();
   expect(world.yaml).toBe(TWO_BOXES);
-  await page.locator("#dim1").fill("0.4");
-  await page.locator("#inpStatic").uncheck();
-  await page.locator("#inpMass").fill("3.5");
+  await field(page, "Box size Y (m)").fill("0.4");
+  await field(page, "Static").uncheck();
+  await field(page, "Mass (kg)").fill("3.5");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.now.objects.a.mass).toBe(3.5);
   await caughtUp(page, server);
   expect(world.yaml).toContain("a: { box: [1, 0.4, 1], position: [-2, 0, 0.5], static: false, mass: 3.5 }");
-  await page.locator("#inpColor").fill("#ff0000");
+  await field(page, "Colour, and how solid it is (0 to 1)").fill("#ff0000");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.now.objects.a.color).toEqual([1, 0, 0]);
 });
@@ -178,10 +181,10 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   await expect(page.locator("#assetList .palette-item")).toHaveCount(1);
   await page.locator("#assetList .palette-item").click();
   await expect(inspector(page)).toContainText("asset (fixlib/desk)");
-  await expect(page.locator("#inpCollision")).toHaveValue(""); // the asset's
-  await expect(page.locator("#inpStatic")).toBeChecked(); // as its asset.yaml says
+  await expect(field(page, "Collision")).toHaveValue(""); // the asset's
+  await expect(field(page, "Static")).toBeChecked(); // as its asset.yaml says
   await page.locator("#btnApply").click();
-  await page.locator("#inpCollision").selectOption("coacd");
+  await field(page, "Collision").selectOption("coacd");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.now.objects.desk.collision).toBe("coacd");
   expect(world.yaml).toContain("desk: { asset: fixlib/desk, position: [0, 0], yaw: 0, collision: coacd }");
@@ -196,8 +199,8 @@ test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, sho
   await show(new PageServer(() => other.open()));
   await select(page, -2, 0);
   await expect(inspector(page)).toContainText("box on a hinge");
-  await expect(page.locator("#inpStatic")).toBeDisabled();
-  await page.locator("#dim1").fill("0.4");
+  await expect(field(page, "Static")).toBeHidden(); // it moves by its joint
+  await field(page, "Box size Y (m)").fill("0.4");
   await page.locator("#btnApply").click();
   await expect.poll(() => hinged.now.objects.a.box).toEqual([1, 0.4, 1]);
   expect(hinged.yaml).toContain(`a: { box: [1, 0.4, 1], position: [-2, 0, 0.5], mass: 8, joint: ${joint} }`);
@@ -428,7 +431,7 @@ test.describe("a desk with a screen in its frame", () => {
       .poll(() => line("crate"))
       .toBe("  crate: { box: [1, 1, 1], position: [-3, 2, -0.55], parent: screen }");
     await caughtUp(page, host);
-    await expect(page.locator("#inpZ")).toHaveValue("-0.55"); // as world.yaml has it: in the screen's frame
+    await expect(field(page, "Position Z (m)")).toHaveValue("-0.55"); // as world.yaml has it: in the screen's frame
     await select(page, -0.75, 0);
     await expect(inspector(page)).toContainText("In its frame: screen");
     expect(await parent.locator("option").allTextContents()).toEqual(["none (the world)", "floor", "row"]); // not what goes with it
@@ -606,7 +609,7 @@ test.describe("a desk with a screen in its frame", () => {
     await dragOver(page, [2, 2], [1, 3]);
     await expect.poll(() => line("row")).toContain("step: [1, 0] }, position: [1, 3] }");
     await caughtUp(page, host);
-    await page.locator("#inpYaw").fill("90");
+    await field(page, "Yaw (°)").first().fill("90"); // the second is each one's
     await page.locator("#btnApply").click();
     await expect.poll(() => line("row")).toContain("position: [1, 3], yaw: 90 }");
     await caughtUp(page, host);
@@ -618,6 +621,244 @@ test.describe("a desk with a screen in its frame", () => {
     await caughtUp(page, host);
     await select(page, 1, 3); // the second of them, where the first was
     await expect(inspector(page)).toContainText("Layout · row");
+  });
+});
+
+const HOUSE = `fw_world: 1
+name: house
+objects:
+  wall:
+    box: [4, 0.2, 2.5] # to the yard
+    position: [0, 2, 1.25]
+    openings: { door: { at: [-1, -0.2], size: [1, 2.1] }, window: { at: [1, 0.2], size: [1, 1] } } # two
+  leaf: { box: [1, 0.1, 2], position: [0, 0, 0], parent: wall/door, joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 90] } }
+  sign: { box: [0.4, 0.4, 0.2], position: [1.75, -0.5, 0], parent: wall }
+  table: { position: [3, 0, 0], yaw: 90, group: { top: { box: [1, 1.5, 0.1], position: [0, 0, 0.7] }, leg: { box: [0.25, 0.25, 0.65], position: [0.25, 0, 0.325] } } }
+layout:
+  hall: { room: { size: [4, 3], doors: [{ wall: s, at: 0, width: 1 }] }, position: [-3, -2] }
+  fence: { along: { object: { box: [1, 0.1, 1] }, path: [[0, 0], [3, 0], [3, 2]], stretch: true }, position: [1, -3] }
+robots: {}
+`;
+
+test.describe("a house", () => {
+  let houses: TestWorld;
+  let host: PageServer;
+  test.beforeEach(async ({ page, makeWorld, show }) => {
+    houses = makeWorld(HOUSE);
+    const other = houses.editor();
+    host = await show(new PageServer(() => other.open()));
+    await expect(page.locator("#hudCounts")).toHaveText("4 objects · 0 robots");
+  });
+  test.afterEach(() => expect(houses.told).toEqual([]));
+  const wall = () => houses.now.objects.wall;
+  const hall = () => (houses.now.layout!.hall as { room: RoomSpec }).room;
+  const fence = () => (houses.now.layout!.fence as { along: AlongSpec }).along;
+  const undo = async (page: Page) => {
+    await caughtUp(page, host);
+    await page.locator("#btnUndo").click();
+    await expect.poll(() => houses.yaml).toBe(HOUSE);
+    await caughtUp(page, host);
+  };
+
+  test("a door is pulled along its wall, and wider; what hangs in it goes with it, or stays", async ({ page }) => {
+    await select(page, 0, 2);
+    await page.mouse.move(...(await at(page, -1, 2)));
+    await expect(page.locator("#plan")).toHaveAttribute("title", "Opening door: where it is");
+    const before = await picture(page);
+    await dragOver(page, [-1, 2], [-0.5, 2.6]);
+    await expect.poll(() => wall().openings?.door).toEqual({ at: [-0.5, -0.2], size: [1, 2.1] });
+    expect(houses.now.objects.leaf).toMatchObject({ position: [0, 0, 0], parent: "wall/door" });
+    expect(houses.yaml).toContain("# to the yard\n");
+    expect(houses.yaml).toContain("# two\n");
+    await undo(page);
+    await page.mouse.move(...(await at(page, -1, 2)));
+    expect(await picture(page)).toBe(before);
+    await dragOver(page, [-1, 2], [-0.5, 2], "Control");
+    await expect.poll(() => houses.now.objects.leaf.position).toEqual([-0.5, 0, 0]); // where it was in the world
+    await undo(page);
+    await dragOver(page, [-0.5, 2], [-0.25, 2]); // its edge
+    await expect.poll(() => wall().openings?.door).toEqual({ at: [-0.875, -0.2], size: [1.25, 2.1] });
+    await undo(page);
+    // the end of the wall: what is in it stays where it is, and what stands in the wall's own frame does too
+    await dragOver(page, [2, 2], [3, 2]);
+    await expect.poll(() => wall()).toMatchObject({ box: [5, 0.2, 2.5], position: [0.5, 2, 1.25] });
+    expect(wall().openings).toEqual({ door: { at: [-1.5, -0.2], size: [1, 2.1] }, window: { at: [0.5, 0.2], size: [1, 1] } }); // prettier-ignore
+    expect(houses.now.objects.sign.position).toEqual([1.25, -0.5, 0]);
+    await undo(page);
+  });
+
+  test("the grips of a joint: where it starts, how far it goes, and what it turns about", async ({ page }) => {
+    await select(page, -1.2, 2.02);
+    await expect(inspector(page)).toContainText("Object · leaf");
+    const joint = () => houses.now.objects.leaf.joint;
+    // round (-1.5, 2), 16 px and 32 px beyond the leaf
+    const [start, end] = [-0.5 + 16 / PPM, 1 + 32 / PPM];
+    await page.mouse.move(...(await at(page, start, 2)));
+    await expect(page.locator("#plan")).toHaveAttribute("title", "Where it starts");
+    await dragOver(page, [start, 2], [-0.75, 3]); // 3 along and 4 up: 53.1 degrees
+    await expect.poll(() => joint()?.start).toBe(53);
+    await undo(page);
+    await dragOver(page, [start, 2], [-2, 4], "Shift"); // 104 degrees: as far as it goes
+    await expect.poll(() => joint()?.start).toBe(90);
+    await undo(page);
+    await dragOver(page, [-1.5, 2 + end], [-1.5 - 1.5, 3.5]); // the end of its range: half a right angle more
+    await expect.poll(() => joint()?.range).toEqual([0, 135]);
+    await undo(page);
+    await dragOver(page, [-1.5, 2], [-0.52, 2]); // its pivot to the other side, which it is next to
+    await expect.poll(() => joint()?.at).toEqual([0.5, 0, 0]);
+    await undo(page);
+  });
+
+  test("a room is pulled larger and keeps its doors, gets one more and loses one", async ({ page }) => {
+    await select(page, -3, -0.45);
+    await expect(inspector(page)).toContainText("Layout · hall");
+    await dragOver(page, [-1 + 0.1, -2], [0.1, -2]); // its east side
+    await expect.poll(() => hall().size).toEqual([5, 3]);
+    expect(houses.now.layout!.hall.position?.slice(0, 2)).toEqual([-2.5, -2]);
+    expect(hall().doors).toMatchObject([{ wall: "s", at: -0.5, width: 1 }]);
+    await undo(page);
+    await inspector(page).getByRole("button", { name: "Add a door" }).click();
+    await expect.poll(() => hall().doors.length).toBe(2);
+    await caughtUp(page, host);
+    const [, added] = hall().doors;
+    expect(added).toEqual({ wall: "n", at: 0, width: 0.9, height: 2.1 });
+    await expect(inspector(page).getByRole("group", { name: "Door 2" }).getByLabel("Width (m)")).toHaveValue("");
+    await inspector(page).getByRole("group", { name: "Door 2" }).getByLabel("Width (m)").fill("1.5");
+    await inspector(page).getByRole("button", { name: "Take away door 1" }).click(); // and what was typed is written
+    await expect.poll(() => hall().doors).toEqual([{ wall: "n", at: 0, width: 1.5, height: 2.1 }]);
+    await caughtUp(page, host);
+    await expect(inspector(page).getByRole("group", { name: "Door 1" }).getByLabel("Width (m)")).toHaveValue("1.5");
+    await page.locator("#btnUndo").click();
+    await undo(page);
+  });
+
+  test("walls along a path: a point is pulled, one more made, and an opening cut", async ({ page }) => {
+    await select(page, 1.5, -3);
+    await expect(inspector(page)).toContainText("Layout · fence");
+    await dragOver(page, [4, -1], [4, 0]);
+    await expect.poll(() => fence().path).toEqual([[0, 0], [3, 0], [3, 3]]); // prettier-ignore
+    await undo(page);
+    await dragOver(page, [2.5, -3], [2.5, -2]); // between the first two: one more
+    await expect.poll(() => fence().path).toEqual([[0, 0], [1.5, 1], [3, 0], [3, 2]]); // prettier-ignore
+    await undo(page);
+    await inspector(page).getByText("Openings (0)", { exact: true }).first().click();
+    await inspector(page).getByRole("button", { name: "Add an opening" }).first().click();
+    await expect.poll(() => Object.keys(fence().openings ?? {})).toEqual(["opening_1"]);
+    await caughtUp(page, host);
+    await page.locator("#btnUndo").click();
+    await expect.poll(() => houses.yaml).toBe(HOUSE);
+    await caughtUp(page, host);
+    await field(page, "Closed: back to the first point").check();
+    await field(page, "Closed: back to the first point").press("Enter"); // as Apply
+    await expect.poll(() => fence().closed).toBe(true);
+    await undo(page);
+  });
+
+  test("a value that is left out is grey: there to go on from, and left out again when it is emptied", async ({
+    page,
+  }) => {
+    await select(page, 0, 2);
+    const yaw = field(page, "Yaw (°)");
+    await expect(yaw).toHaveValue("");
+    await expect(yaw).toHaveAttribute("placeholder", "0");
+    await yaw.focus();
+    await expect(yaw).toHaveValue("0");
+    await yaw.press("ArrowUp");
+    await expect(yaw).toHaveValue("5");
+    await yaw.press("Enter");
+    await expect.poll(() => wall().yaw).toBe(5);
+    await caughtUp(page, host);
+    await field(page, "Yaw (°)").fill("");
+    await field(page, "Yaw (°)").press("Tab");
+    await page.locator("#btnApply").click();
+    await expect.poll(() => houses.yaml).toBe(HOUSE);
+    await caughtUp(page, host);
+    await field(page, "Rotation X (°)").focus(); // looked at, and left as it was
+    await field(page, "Rotation Y (°)").focus();
+    await expect(field(page, "Rotation X (°)")).toHaveValue("");
+    // a height that is emptied is worked out: the wall stands on the floor
+    await field(page, "Position Z (m)").fill("");
+    await page.locator("#btnApply").click();
+    await expect.poll(() => houses.yaml).toContain("position: [0, 2]\n");
+    await caughtUp(page, host);
+    await expect(field(page, "Position Z (m)")).toHaveValue("");
+    await expect(field(page, "Position Z (m)")).toHaveAttribute("placeholder", "1.25");
+    await field(page, "Position Z (m)").focus(); // from what it is
+    await page.keyboard.press("ArrowUp");
+    await page.locator("#btnApply").click();
+    await expect.poll(() => wall().position).toEqual([0, 2, 1.3]);
+    // half of what goes together is nothing
+    await field(page, "Box size Y (m)").fill("");
+    await page.locator("#btnApply").click();
+    await expect
+      .poll(() => houses.told.splice(0))
+      .toEqual([expect.stringMatching(/^error: .*objects\.wall\.box must be/)]);
+  });
+
+  test("openings have names: called otherwise what hangs in them does so still, and no two are the same", async ({
+    page,
+  }) => {
+    await select(page, 0, 2);
+    const name = inspector(page).getByLabel("Name of opening door");
+    await name.fill("window");
+    await name.press("Enter");
+    expect(await name.evaluate((el: HTMLInputElement) => el.validationMessage)).toContain(
+      "another opening of this name",
+    );
+    expect(houses.yaml).toBe(HOUSE);
+    await name.fill("entrance");
+    await name.press("Enter");
+    await expect.poll(() => Object.keys(wall().openings ?? {})).toEqual(["entrance", "window"]);
+    expect(houses.now.objects.leaf).toMatchObject({ position: [0, 0, 0], parent: "wall/entrance" });
+    await undo(page);
+    await inspector(page).getByRole("button", { name: "Take away opening door" }).click();
+    await expect.poll(() => Object.keys(wall().openings ?? {})).toEqual(["window"]);
+    expect(houses.now.objects.leaf).toMatchObject({ position: [-1, 0, -0.2], parent: "wall" });
+    await undo(page);
+    await inspector(page).getByText("Openings (2)").click(); // shut, and so it is for the next one with openings
+    await expect(name).toBeHidden();
+    await select(page, 0, 0);
+    await select(page, 0, 2);
+    await expect(inspector(page).getByText("Openings (2)")).toBeVisible();
+    await expect(name).toBeHidden();
+  });
+
+  test("a part has its own numbers and grips", async ({ page }) => {
+    const table = () => houses.now.objects.table;
+    await select(page, 2.5, 0.25);
+    await expect(inspector(page)).toContainText("Object · table");
+    await inspector(page).getByRole("button", { name: "top" }).click();
+    await expect(inspector(page)).toContainText("Part · top");
+    await expect(page.locator("#selParent")).toHaveCount(0);
+    await field(page, "Box size X (m)").fill("1.5");
+    await page.locator("#btnApply").click();
+    await expect.poll(() => table().group?.top.box).toEqual([1.5, 1.5, 0.1]);
+    await expect(inspector(page)).toContainText("Part · top"); // still
+    await undo(page);
+    await dragOver(page, [3, 0.5], [3, 1]); // the side along its x, which is the world's y
+    await expect.poll(() => table().group?.top).toMatchObject({ box: [1.5, 1.5, 0.1], position: [0.25, 0, 0.7] });
+    expect(table()).toMatchObject({ position: [3, 0, 0], yaw: 90 });
+    await undo(page);
+    await inspector(page).getByRole("button", { name: "leg" }).click();
+    await dragOver(page, [3, 0.25], [2.5, 0.25]); // its middle
+    await expect.poll(() => table().group?.leg.position).toEqual([0.25, 0.5, 0.325]);
+    await undo(page);
+    await dragOver(page, [2.5, -0.25], [2.5, 0.75]); // beside its grips the whole thing goes
+    await expect.poll(() => table().position).toEqual([3, 1, 0]);
+    await undo(page);
+  });
+
+  test("one of the palette's rooms and walls is there with a click, and pulled", async ({ page }) => {
+    await page.locator("#btnResetView").click();
+    const palette = page.locator("#primPalette .palette-item");
+    await palette.filter({ hasText: "Walls" }).click();
+    await expect(inspector(page)).toContainText("Layout · walls");
+    await palette.filter({ hasText: "Room" }).click();
+    await expect(inspector(page)).toContainText("Layout · room");
+    expect(Object.keys(houses.now.layout!)).toEqual(["hall", "fence", "walls", "room"]);
+    await caughtUp(page, host);
+    await dragOver(page, [2.1, 0], [3.1, 0]);
+    await expect.poll(() => houses.now.layout!.room).toMatchObject({ room: { size: [5, 3] }, position: [0.5, 0, 0] });
   });
 });
 
@@ -636,12 +877,12 @@ test("a long list of assets scrolls and leaves the search above it its height", 
 
 test("a size that cannot be is refused with the reason, and world.yaml stays", async ({ page }) => {
   await select(page, -2, 0);
-  await page.locator("#dim0").fill("0");
+  await field(page, "Box size X (m)").fill("0");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.told.splice(0)).toEqual([expect.stringMatching(/^error: .*objects\.a.*box/)]);
   expect(world.yaml).toBe(TWO_BOXES);
-  await expect(page.locator("#dim0")).toHaveValue("0"); // still there, to be put right
-  await page.locator("#dim0").fill("0.5");
+  await expect(field(page, "Box size X (m)")).toHaveValue("0"); // still there, to be put right
+  await field(page, "Box size X (m)").fill("0.5");
   await page.locator("#btnApply").click();
   await expect.poll(() => world.now.objects.a.box).toEqual([0.5, 1, 1]);
 });
@@ -683,14 +924,14 @@ test("things are lined up, spaced out, repeated and put against what is beside t
 
 test("what is being typed stays when something else in world.yaml changes", async ({ page }) => {
   await select(page, -2, 0);
-  await page.locator("#inpX").fill("-3");
+  await field(page, "Position X (m)").fill("-3");
   fs.writeFileSync(
     world.file,
     world.yaml.replace("position: [2, 1, 0.5]", "position: [2, 3, 0.5]").replace("r1:", "r2:"),
   );
   editor.reload(); // as the watcher of world.yaml does
   await expect.poll(() => server.panel?.of("snapshot").length).toBe(2);
-  await expect(page.locator("#inpX")).toHaveValue("-3");
+  await expect(field(page, "Position X (m)")).toHaveValue("-3");
   await select(page, 2, 3); // the page has it: b is there now
   await expect(inspector(page)).toContainText("Object · b");
   await select(page, 0, -2);

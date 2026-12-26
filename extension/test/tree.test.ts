@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as fc from "fast-check";
-import { type EditorSceneState, SceneTree } from "../src/editor/scene_tree";
+import { SceneTree } from "../src/editor/scene_tree";
 import { assemble, type Assembly, objectAt, sizeOf } from "../src/shared/assembly";
 import { compose, headingOf, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
 import {
@@ -15,10 +15,10 @@ import {
   type WorldObject,
   type WorldView,
 } from "../src/shared/types";
-import { type Placement, type ThingKind, type ThingRef } from "../src/shared/webview_protocol";
+import { type EditorSceneState, type Placement, type ThingKind, type ThingRef } from "../src/shared/webview_protocol";
 import { forYaml, layoutForYaml } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
-import { type AssetInfo } from "../src/world/lint";
+import { type AssetInfo } from "../src/shared/types";
 import { checkWorld } from "../src/world/schema";
 import { movedObjects, objectKey, syncWorldToRunning } from "../src/world/world_sync";
 
@@ -83,7 +83,7 @@ test("what has a parent is given in its frame: an object, a part on a joint, a r
   assert.equal(w.objects.row.yaw, 180);
 });
 
-test("what is held by something that moves stays in its frame, all else has its place in the world", () => {
+test("what is held by another thing stays in its frame, all else has its place in the world", () => {
   const box = { box: [1, 1, 1], position: [1, 0, 0] };
   const w = expand({
     objects: {
@@ -98,6 +98,7 @@ test("what is held by something that moves stays in its frame, all else has its 
       tag: { ...box, parent: "shelf/box" },
       drawer: { ...box, parent: "shelf", joint: { type: "slide" } }, // its joint is on what stands still
       knob: { ...box, parent: "drawer" },
+      dish: { ...box, parent: "shelf" }, // and this only stands there
     },
     layout: { room: { room: { size: [2, 2] }, parent: "cart", position: [0, 0, 3] } },
   });
@@ -105,6 +106,7 @@ test("what is held by something that moves stays in its frame, all else has its 
   assert.deepEqual(held.sort(), [
     "bell by lamp/arm",
     "desk by cup",
+    "drawer by shelf",
     "knob by drawer",
     "lamp by cart",
     "room by cart",
@@ -219,6 +221,10 @@ const turn: fc.Arbitrary<Turn> = fc.oneof(
 );
 const shape: fc.Arbitrary<Partial<WorldObject>> = fc.oneof(
   fc.record({ box: fc.tuple(small, small, small) }),
+  fc.record({
+    box: fc.constant<Vec3>([2, 0.1, 1.5]),
+    openings: fc.record({ door: fc.record({ at: fc.tuple(small, small), size: fc.tuple(small, small) }) }),
+  }),
   fc.record({ cylinder: fc.record({ radius: small, height: small }) }),
   fc.record({ sphere: fc.record({ radius: small }) }),
   fc.record({ asset: fc.constantFrom("lib/desk", "lib/mug", "lib/rug") }),
@@ -245,7 +251,7 @@ const under = fc.option(fc.record({ up: fc.nat(), part: fc.boolean() }), { nil: 
 const scene: fc.Arbitrary<EditorSceneState> = fc
   .record({
     objects: fc.array(fc.tuple(shape, at, turn, height, under), { minLength: 1, maxLength: NAMES.length }),
-    row: fc.option(fc.tuple(at, turn, height, under), { nil: undefined }),
+    row: fc.option(fc.tuple(at, turn, height, under, fc.boolean()), { nil: undefined }),
     room: fc.option(fc.tuple(at, turn, height, under), { nil: undefined }),
     robot: fc.tuple(at, fc.integer({ min: -180, max: 180 }), under),
     view: fc.tuple(at, at, under),
@@ -261,20 +267,20 @@ const scene: fc.Arbitrary<EditorSceneState> = fc
     r.objects.forEach(([o, position, turned, z, hangs], i) => {
       const entry = { ...o, position, ...turned, ...z, ...parent(hangs) };
       state.objects[NAMES[i]] = structuredClone(entry);
-      paths.push(o.group ? [NAMES[i], `${NAMES[i]}/leaf`] : [NAMES[i]]);
+      paths.push([NAMES[i], ...(o.group ? [`${NAMES[i]}/leaf`] : o.openings ? [`${NAMES[i]}/door`] : [])]);
     });
     if (r.row) {
-      const [position, turned, z, hangs] = r.row;
-      const along = {
-        object: { box: [1, 1, 1] as Vec3, position: [0, 0, 0.5] as Vec3 },
-        path: [
-          [1, 1],
-          [4, 1],
-        ] as [number, number][],
-        every: 2,
-      };
+      const [position, turned, z, hangs, stretch] = r.row;
+      const path: [number, number][] = [
+        [1, 1],
+        [4, 1],
+        [4, 3],
+      ];
+      const object = { box: [1, 0.2, 1] as Vec3, position: [0, 0, 0.5] as Vec3 };
+      const openings = { door: { at: [4, 0] as [number, number], size: [1, 0.5] as [number, number] } };
+      const along = { object, path, ...(stretch ? { stretch, closed: true, openings } : { every: 2 }) };
       state.layout.row = { along, position, ...turned, ...z, ...parent(hangs) };
-      paths.push(["row", "row/n1"]);
+      paths.push(["row", stretch ? "row/door" : "row/n1"]);
     }
     if (r.room) {
       const [position, turned, z, hangs] = r.room;
@@ -284,10 +290,10 @@ const scene: fc.Arbitrary<EditorSceneState> = fc
         wall: 0.1,
         at: [1, 2] as [number, number],
         yaw: 30,
-        doors: [],
+        doors: [{ wall: "e" as const, at: 0, width: 0.9, height: 1.5 }],
       };
       state.layout.room = { room, position, ...turned, ...z, ...parent(hangs) };
-      paths.push(["room"]);
+      paths.push(["room", "room/door_e_1"]);
     }
     state.robots.r1 = { robot: "rover", position: r.robot[0], yaw: r.robot[1], ...parent(r.robot[2]) };
     state.views.v = { position: r.view[0], look_at: r.view[1], fov: 60, ...parent(r.view[2]) };
@@ -393,6 +399,95 @@ const check = async <T extends unknown[]>(
     fc.property(scene, fc.tuple(...more), (s, rest) => holds(structuredClone(s), ...(rest as T))),
     { numRuns: 1500, seed: 7 },
   );
+
+/** What stands where in a scene, and with what. */
+const standing = (tree: SceneTree, name: string) => {
+  const ref: ThingRef = { kind: "object", name };
+  return { parent: tree.entry(ref)?.parent, p: tree.pose(ref)!.p };
+};
+const LEAF = { box: [0.9, 0.04, 2] as Vec3, position: [0, 0, 0] as Vec3 };
+
+test("a thing is made another: what stands in its own frame stays, and what is in a part's goes with the part", () => {
+  const wall = (door: number, more: object = {}) => ({
+    box: [4, 0.1, 2.5] as Vec3,
+    position: [0, 0, 1.25] as Vec3,
+    openings: { door: { at: [door, -0.2] as [number, number], size: [1, 2.1] as [number, number] }, ...more },
+  });
+  const scene = (): EditorSceneState => ({
+    objects: {
+      wall: wall(1),
+      leaf: { ...LEAF, parent: "wall/door" },
+      lamp: { sphere: { radius: 0.1 }, position: [-1, -0.2, 0.5], parent: "wall" },
+    },
+    ...{ layout: {}, robots: {}, views: {} },
+  });
+  const changed = (stays: "all" | "own" | "none", next: WorldObject) => {
+    const tree = new SceneTree(scene(), assets);
+    const ref: ThingRef = { kind: "object", name: "wall" };
+    tree.change([ref], stays, () => tree.set(ref, next));
+    return [standing(tree, "leaf"), standing(tree, "lamp")];
+  };
+  // the wall 0.5 m further, and the door in it 0.3 m further along it
+  const further: WorldObject = { ...wall(1.3), position: [0.5, 0, 1.25] };
+  assert.deepEqual(changed("all", further), [
+    { parent: "wall/door", p: [1, 0, 1.05] },
+    { parent: "wall", p: [-1, -0.2, 1.75] },
+  ]);
+  assert.deepEqual(changed("own", further), [
+    { parent: "wall/door", p: [1.8, 0, 1.05] },
+    { parent: "wall", p: [-1, -0.2, 1.75] },
+  ]);
+  assert.deepEqual(changed("none", further), [
+    { parent: "wall/door", p: [1.8, 0, 1.05] },
+    { parent: "wall", p: [-0.5, -0.2, 1.75] },
+  ]);
+  // the door is called otherwise: it is the same one; then it is gone, with another one elsewhere
+  const { door } = wall(1).openings;
+  const called = { ...wall(1), openings: { entrance: door } };
+  assert.deepEqual(changed("none", called)[0], { parent: "wall/entrance", p: [1, 0, 1.05] });
+  const { openings: _openings, ...solid } = wall(1);
+  assert.deepEqual(changed("none", solid)[0], { parent: "wall", p: [1, 0, 1.05] });
+  const other = { ...wall(1), openings: { window: { ...door, at: [-1, 0] as [number, number] } } };
+  assert.deepEqual(changed("none", other)[0], { parent: "wall", p: [1, 0, 1.05] });
+});
+
+test("one of several that are numbered goes: what stands in the frame of another is in that still", () => {
+  const door = (at: number) => ({ wall: "s" as const, at, width: 0.9, height: 2.1 });
+  const room = (...at: number[]) => {
+    const spec = { size: [6, 4] as [number, number], height: 2.5, wall: 0.1, at: [0, 0] as [number, number], yaw: 0 };
+    return { room: { ...spec, doors: at.map(door) } };
+  };
+  const row = (count: number) => {
+    const object: WorldObject = { box: [0.2, 0.2, 1], position: [0, 0, 0.5] };
+    const path: [number, number][] = [[0, 5], [8, 5]]; // prettier-ignore
+    return { along: { object, path, every: 2, start: 0, count } };
+  };
+  const tree = new SceneTree(
+    {
+      objects: {
+        first: { ...LEAF, parent: "room/door_s_1" },
+        second: { ...LEAF, parent: "room/door_s_2" },
+        sign: { ...LEAF, position: [0, 0, 1], parent: "row/n3" },
+      },
+      layout: { room: room(-2, 1), row: row(4) },
+      ...{ robots: {}, views: {} },
+    },
+    assets,
+  );
+  const change = (name: string, next: object) => {
+    const ref: ThingRef = { kind: "layout", name };
+    tree.change([ref], "none", () => tree.set(ref, next as never));
+  };
+  change("room", room(1)); // without the first
+  assert.deepEqual(standing(tree, "first"), { parent: "room", p: [-2, -2.05, 1.05] });
+  assert.deepEqual(standing(tree, "second"), { parent: "room/door_s_1", p: [1, -2.05, 1.05] });
+  change("room", room(1.5)); // that one is elsewhere: it is the same, and what is in it goes with it
+  assert.deepEqual(standing(tree, "second"), { parent: "room/door_s_1", p: [1.5, -2.05, 1.05] });
+  change("room", room(-1, 1.5)); // one more, before it
+  assert.deepEqual(standing(tree, "second"), { parent: "room/door_s_2", p: [1.5, -2.05, 1.05] });
+  change("row", row(2)); // the third is gone
+  assert.deepEqual(standing(tree, "sign"), { parent: "row", p: [4, 5, 1.5] });
+});
 
 test("another parent, or none, leaves everything where it is, and a ring is refused", async () => {
   await check([picks, fc.option(fc.nat(), { nil: undefined })], (s, some, to) => {

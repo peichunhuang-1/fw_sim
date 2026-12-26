@@ -3,11 +3,21 @@
 
 import type { ImportChoice } from "../authoring/import_args";
 import type { Turn } from "./pose";
-import type { BackendCapabilities, LayoutEntry, Vec3, World, WorldObject, WorldRobot } from "./types";
+import type {
+  AssetInfo,
+  BackendCapabilities,
+  LayoutEntry,
+  Vec3,
+  World,
+  WorldObject,
+  WorldRobot,
+  WorldView,
+} from "./types";
 
 // ---------------------------------------------------------------------------------------------------- World Editor
 
-export type PrimitivePaletteKind = "box" | "cylinder" | "sphere" | "plane";
+/** What the palette places. */
+export type PaletteKind = "box" | "cylinder" | "sphere" | "plane" | "room" | "walls" | "asset";
 export type ArrangeOp = "alignX" | "alignY" | "distributeX" | "distributeY";
 /** What is placed in a world, by its section of world.yaml. */
 export type ThingKind = "object" | "layout" | "robot" | "view";
@@ -20,6 +30,14 @@ export const same = (a: ThingRef, b: ThingRef): boolean => a.kind === b.kind && 
 export const isSolid = ({ kind }: ThingRef): boolean => kind === "object" || kind === "layout";
 /** Where a thing is, or is put, in the world. */
 export type Placement = ThingRef & Turn & { position: Vec3 };
+
+/** What the World Editor edits of a world, as world.yaml has it. */
+export type EditorSceneState = Required<Pick<World, "objects" | "robots" | "layout" | "views">>;
+/** What world.yaml says of one thing. */
+export type Written = WorldObject | WorldRobot | LayoutEntry | WorldView;
+/** What stands in the frame of a thing, when that is changed: all of it stays where it is; or that in the thing's own
+ * frame does, and that in the frame of a part goes with the part; or none does. */
+export type Staying = "all" | "own" | "none";
 /** The commands the editor page has buttons for: the only ones it can run. */
 export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile"] as const;
 
@@ -38,9 +56,6 @@ export interface EditorAssetSummary {
   name: string;
   category: string;
   scope: "project" | "global";
-  bbox: Vec3;
-  static: boolean;
-  placement?: string;
 }
 
 /** A problem the world check found, on the object (top-level name) or robot it names. */
@@ -55,20 +70,13 @@ export interface EditorSnapshot {
   worldName: string;
   version: number;
   ground: boolean;
-  /** Everything as it is in the world: in its frame, heights worked out, a layout entry as the group it stands for. */
-  objects: Record<string, WorldObject>;
-  layout: Record<string, WorldObject>;
-  robots: Record<string, WorldRobot>;
-  /** The same as world.yaml has it: in its parent's frame. */
-  written: Pick<World, "objects" | "robots"> & { layout: Record<string, LayoutEntry> };
-  /** What goes with its parent while the world runs: that moves, and this is fixed or jointed to it. */
-  held: string[];
+  /** Everything as world.yaml has it: the page works out where that is (src/editor/scene_tree.ts). */
+  scene: EditorSceneState;
   /** by object, layout entry or robot name */
   problems: Record<string, EditorProblem[]>;
   assets: EditorAssetSummary[];
-  /** What their assets say of the models the world uses, by the names it has for them: how large they are (m), and
-   * whether they are ground to stand on. */
-  models: Record<string, { size: Vec3; ground: boolean }>;
+  /** What the installed assets say of their models, by all the names a world can have for them. */
+  models: Record<string, AssetInfo>;
   canUndo: boolean;
   canRedo: boolean;
   options: EditorOptions;
@@ -83,20 +91,18 @@ export interface EditorSnapshot {
 
 export type EditorToHostMessage =
   | { type: "ready" }
-  | { type: "addObject"; kind: PrimitivePaletteKind | "asset"; ref?: string; x: number; y: number }
-  /** What the inspector says of a thing, as world.yaml has it; `alone`: what stands in its frame stays where it is. */
-  | { type: "update"; ref: ThingRef; entry: WorldObject | WorldRobot | LayoutEntry; alone: boolean }
-  /** `alone`: as in "update". */
+  /** `ref`: which asset. */
+  | { type: "add"; piece: PaletteKind; ref?: string; x: number; y: number }
+  /** Another entry for a thing, as world.yaml has it. */
+  | { type: "update"; ref: ThingRef; entry: Written; stays: Staying }
+  /** `alone`: what stands in their frames stays where it is. */
   | { type: "move"; places: Placement[]; alone: boolean }
   /** Seen in a paused world while it is dragged: all that moves. */
   | { type: "previewMove"; places: Placement[] }
-  /** The size it is pulled to, along its x and y, and where its origin is then. */
-  | { type: "resize"; place: Placement; size: [number, number] }
   | { type: "setParent"; things: ThingRef[]; parent?: string }
   | { type: "setLocked"; things: ThingRef[]; locked: boolean }
-  /** A joint of object `name`'s ("door/leaf"), in degrees or m: shown while it is dragged, then kept as its start. */
+  /** A joint ("door/leaf") in a paused world, in degrees or m, while where it starts is dragged. */
   | { type: "previewJoint"; joint: string; position: number }
-  | { type: "commitJoint"; name: string; joint: string; position: number }
   | { type: "duplicate"; things: ThingRef[] }
   | { type: "delete"; things: ThingRef[] }
   | { type: "backAgainst"; ref: ThingRef; alone: boolean }

@@ -99,7 +99,7 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
     margin: 0; font-size: 12px; font-weight: 600; color: var(--fg); letter-spacing: -0.01em;
   }
   .section-divider { height: 1px; background: var(--hairline); margin: 4px 0; }
-  .palette-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .palette-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .palette-item {
     display: flex; flex-direction: column; gap: 4px; padding: 8px;
     border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface);
@@ -155,12 +155,29 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .problem-item.info { color: var(--muted); }
   .field { display: flex; flex-direction: column; gap: 4px; }
   .field label, .field .label { font-size: 11px; color: var(--muted); }
+  .color { display: flex; gap: 8px; align-items: center; }
+  .color > :is(.color-swatch, [type="number"]) { flex: 1; min-width: 0; }
   .color-swatch {
     width: 100%; height: 28px; padding: 2px;
     background: var(--surface); border: 1px solid var(--input-border); border-radius: var(--r-md); cursor: pointer;
   }
-  .row3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-  .row2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .color-swatch:disabled { opacity: 0.4; cursor: default; }
+  .row1, .row2, .row3 { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .row2, .fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .fields { display: grid; gap: 12px 8px; align-items: end; }
+  .fields > .wide { grid-column: 1 / -1; }
+  .fields > .inline { min-height: 28px; }
+  .fields ::placeholder { color: var(--muted); opacity: 0.7; }
+  details { border-top: 1px solid var(--hairline); padding-top: 8px; }
+  details > :not(summary) { margin-top: 8px; }
+  summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--fg); }
+  .item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+  .item > .fields { grid-column: 1 / -1; }
+  .item + .item { margin-top: 12px; }
+  .item > .btn, .color > .btn { width: 28px; padding: 0; }
+  #entry { display: flex; flex-direction: column; gap: 12px; }
+  #btnApply { position: sticky; bottom: 0; box-shadow: 0 0 0 12px var(--panel); } /* in reach of a long list */
   .parts { display: flex; flex-direction: column; gap: 4px; }
   .part { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
   .part[aria-pressed="true"], .part[aria-pressed="true"]:hover {
@@ -215,6 +232,8 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="cylinder"><strong>Cylinder</strong><span class="sub num">r 0.3 · h 1 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="sphere"><strong>Sphere</strong><span class="sub num">r 0.35 m</span></div>
         <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="plane"><strong>Plane</strong><span class="sub num">2 × 2 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="room" title="Four walls and a floor, with doors in the walls"><strong>Room</strong><span class="sub num">4 × 3 m</span></div>
+        <div class="palette-item" role="button" draggable="true" tabindex="0" data-kind="walls" title="Walls along a path of any shape, with openings in them"><strong>Walls</strong><span class="sub num">along a path</span></div>
       </div>
 
       <div class="section-divider"></div>

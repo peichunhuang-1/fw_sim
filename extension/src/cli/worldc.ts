@@ -11,12 +11,12 @@
 
 import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
-import { listLibraries, resolveAsset } from "../assets/store";
+import { assetInfos, listLibraries, resolveAsset } from "../assets/store";
 import { type InstalledAsset } from "../assets/types";
 import { errorMessage } from "../shared/format";
 import { checkWorldFile, walkObjects } from "../world/check";
 import { loadWorld, setEntry } from "../world/io";
-import { assetInfos, expandWorld } from "../world/layout_expand";
+import { expandWorld } from "../world/layout_expand";
 import { wire } from "../world/wire";
 
 interface Args {

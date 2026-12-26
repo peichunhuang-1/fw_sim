@@ -1,15 +1,18 @@
 // What a group and its joints look like: where each part of an object stands with every joint at its start, as the
 // world puts it (world/fw_world/core/bodies.py). No vscode, no Node: the World Editor's page draws from this.
 
-import { about, add, compose, HERE, type Pose, poseOf, relative, rotate } from "./pose";
-import type { Vec3, WorldJoint, WorldObject } from "./types";
+import { piecesOf, voidOf } from "./openings";
+import { about, add, compose, HERE, type Pose, poseOf, relative, rotate, type Turn } from "./pose";
+import type { Vec2, Vec3, WorldJoint, WorldObject } from "./types";
 
-/** An object that is no group. */
+/** An object that is no group, or, of a box with openings, one of the boxes that are left of it. */
 export interface AssemblyPart {
   /** as the world calls it: "door/leaf"; of an object that is no group, its own name */
   name: string;
   pose: Pose;
   size: Vec3;
+  /** what its own numbers are multiplied by: its scale and those of the groups it is in */
+  scale: Vec3;
   /** its origin is the middle of its base (a model), not its centre (a primitive) */
   base: boolean;
   spec: WorldObject;
@@ -28,7 +31,9 @@ export interface AssemblyJoint {
 export interface Assembly {
   parts: AssemblyPart[];
   joints: AssemblyJoint[];
-  /** where the object is, and each thing in it, the groups too, by the same names */
+  /** the openings in it ("wall/door"), as the boxes that they take out */
+  openings: AssemblyPart[];
+  /** where the object is, and each thing in it, the groups and the openings too, by the same names */
   frames: Record<string, Pose>;
 }
 
@@ -77,7 +82,7 @@ export function assemble(
   sizeOf: (o: WorldObject) => Vec3,
   frame: Pose = HERE,
 ): Assembly {
-  const out: Assembly = { parts: [], joints: [], frames: {} };
+  const out: Assembly = { parts: [], joints: [], openings: [], frames: {} };
   const walk = (path: string, o: WorldObject, frame: Pose, scale: Vec3): void => {
     let pose = compose(frame, poseOf({ ...o, position: mul(o.position, scale) }));
     if (o.joint) {
@@ -87,16 +92,55 @@ export function assemble(
       out.joints.push({ name: path, spec: o.joint, start, at: add(pose.p, rotate(pose.q, at)) });
     }
     out.frames[path] = pose;
+    const inside = mul(scale, o.scale ?? [1, 1, 1]);
+    /** A box in it, given without its scale. */
+    const box = (name: string, at: Turn & { position: Vec3 }, size: Vec3): AssemblyPart => {
+      const there = compose(pose, poseOf({ ...at, position: mul(at.position, inside) }));
+      return { name, pose: there, size: mul(size, inside), scale: inside, base: false, spec: o };
+    };
+    const open = (name: string, at: Turn & { position: Vec3 }, size: Vec3): void => {
+      const opening = box(`${path}/${name}`, at, size);
+      out.openings.push(opening);
+      out.frames[opening.name] = opening.pose;
+    };
     if (o.group) {
-      const inside = mul(scale, o.scale ?? [1, 1, 1]);
       for (const [child, spec] of Object.entries(o.group)) walk(`${path}/${child}`, spec, pose, inside);
+      for (const [name, gap] of Object.entries(o.gaps ?? {})) open(name, gap, gap.size);
+      return;
+    }
+    if (o.box && o.openings) {
+      for (const { at, size } of piecesOf(o.box, o.openings)) out.parts.push(box(path, { position: at }, size));
+      for (const [name, opening] of Object.entries(o.openings)) {
+        const { at, size } = voidOf(o.box, opening);
+        open(name, { position: at }, size);
+      }
       return;
     }
     const base = o.asset !== undefined || o.file !== undefined;
-    out.parts.push({ name: path, pose, size: mul(sizeOf(o), scale), base, spec: o });
+    out.parts.push({ name: path, pose, size: mul(sizeOf(o), scale), scale: inside, base, spec: o });
   };
   walk(name, object, frame, [1, 1, 1]);
   return out;
+}
+
+/** The openings as they are to be seen: what each takes out of a box; or, where there are only boxes around them (a room
+ * is made of these), all of it. */
+export function gapsOf({ openings, frames }: Assembly): AssemblyPart[] {
+  const cut = openings.filter(({ spec }) => spec.box);
+  if (!cut.length) return openings;
+  return cut.flatMap((gap): AssemblyPart[] => {
+    const { box = gap.size } = gap.spec;
+    const around = frames[gap.name.slice(0, gap.name.lastIndexOf("/"))];
+    const { p, q } = relative(around, gap.pose);
+    const ends = p.map((v, i): Vec2 => {
+      const [half, side] = [gap.size[i] / 2, (box[i] * gap.scale[i]) / 2];
+      return [Math.max(v - half, -side), Math.min(v + half, side)];
+    });
+    if (ends.some(([from, to]) => to - from < 1e-6)) return []; // beside the box
+    const middle = ends.map(([from, to]) => (from + to) / 2) as Vec3;
+    const size = ends.map(([from, to]) => to - from) as Vec3;
+    return [{ ...gap, pose: compose(around, { p: middle, q }), size }];
+  });
 }
 
 /** The corners of a part's box in the world: four below, then the four above them. */
@@ -161,16 +205,27 @@ export function inside(shape: [number, number][], x: number, y: number): boolean
   });
 }
 
-/** How far parts go along the x and y of a frame, from its origin (m). */
-export function extentOf(parts: AssemblyPart[], frame: Pose): { xs: [number, number]; ys: [number, number] } {
-  const all = parts.flatMap((part) => outline({ ...part, pose: relative(frame, part.pose) }));
-  const span = (i: 0 | 1): [number, number] =>
-    all.length ? [Math.min(...all.map((p) => p[i])), Math.max(...all.map((p) => p[i]))] : [0, 0];
-  return { xs: span(0), ys: span(1) };
+/** How far parts go along the x, y and z of a frame, from its origin (m). */
+export function extentOf(parts: AssemblyPart[], frame: Pose): { xs: Vec2; ys: Vec2; zs: Vec2 } {
+  const own = parts.map((part) => ({ ...part, pose: relative(frame, part.pose) }));
+  const span = (all: number[]): Vec2 => (all.length ? [Math.min(...all), Math.max(...all)] : [0, 0]);
+  const seen = own.flatMap(outline);
+  const heights = own.flatMap((part) => {
+    const [z, r] = [part.pose.p[2], part.size[2] / 2];
+    return part.spec.sphere ? [z - r, z + r] : corners(part).map((c) => c[2]);
+  });
+  return { xs: span(seen.map(([x]) => x)), ys: span(seen.map(([, y]) => y)), zs: span(heights) };
 }
 
 /** The object at a path like "door/leaf" below `objects`. */
 export function objectAt(objects: Record<string, WorldObject>, path: string): WorldObject | undefined {
   const [top, ...rest] = path.split("/");
   return rest.reduce<WorldObject | undefined>((o, name) => o?.group?.[name], objects[top]);
+}
+
+/** `object` with another in the place of the one at a path like "door/leaf"; of the path's first name it is itself. */
+export function withObjectAt(object: WorldObject, path: string, next: WorldObject): WorldObject {
+  const put = (o: WorldObject, [name, ...rest]: string[]): WorldObject =>
+    name === undefined ? next : { ...o, group: { ...o.group, [name]: put(o.group?.[name] ?? next, rest) } };
+  return put(object, path.split("/").slice(1));
 }

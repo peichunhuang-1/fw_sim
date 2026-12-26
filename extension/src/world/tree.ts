@@ -16,8 +16,7 @@ import {
 import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
 import { compose, HERE, type Pose, poseOf, relative, rotate } from "../shared/pose";
-import { type Placed, type Vec3, type WorldObject } from "../shared/types";
-import { type AssetInfo } from "./lint";
+import { type AssetInfo, type Placed, type Vec3, type World, type WorldObject } from "../shared/types";
 
 /** What can be a parent, by name: the objects, and the layout's entries as the groups they stand for. */
 export type Things = Record<string, WorldObject>;
@@ -35,25 +34,60 @@ export function autoZ(a: AssetInfo | undefined): number {
 /** A model's origin is its base, a group's too; that of anything else is its middle. */
 const standsOnOrigin = (o: WorldObject): boolean => !!(o.asset ?? o.file ?? o.group);
 
+/** What things are given by, `parent` and `on`, is there, and none is given by itself, however far around. */
+export function checkTree(w: Required<Pick<World, "objects" | "layout" | "robots" | "views">>, file: string): void {
+  type Given = Placed & { on?: string };
+  const things: Record<string, Given> = { ...w.objects, ...w.layout };
+  const next = (o: Given): string | undefined => (o.parent ?? o.on)?.split("/")[0];
+  for (const section of ["objects", "layout", "robots", "views"] as const) {
+    for (const [name, o] of Object.entries(w[section] as Record<string, Given>)) {
+      const where = `${file}: ${section}.${name}.${o.parent ? "parent" : "on"}`;
+      const way = [name];
+      for (let at = next(o); at; at = next(things[at])) {
+        if (!(at in things)) {
+          const robot = at in w.robots ? " (a robot is no parent; a view follows one: follow)" : "";
+          throw new WorldError(`${where}: there is no object or layout entry ${at}${robot}`);
+        }
+        if (section !== "robots" && section !== "views" && at === name) {
+          throw new WorldError(`${where}: it would be given by itself: ${[...way, name].join(" → ")}`);
+        }
+        if (way.includes(at, 1)) break; // the ring is another's, which says so
+        way.push(at);
+      }
+    }
+  }
+}
+
+/** An object as it is by itself: at the origin, its own joint at 0, a box whole. */
+export const alone = ({ joint: _joint, openings: _openings, ...o }: WorldObject): WorldObject => ({
+  ...o,
+  position: [0, 0, 0],
+});
+
 /** How far above what it stands on an object's origin is. */
 export function rise(o: WorldObject, assets: Map<string, AssetInfo>): number {
   if (o.asset) return autoZ(assets.get(o.asset));
   if (standsOnOrigin(o)) return 0;
-  const { joint: _joint, ...still } = o;
-  const [part] = assemble("", { ...still, position: [0, 0, 0] }, (it) => sizeOf(it, () => [0, 0, 0])).parts;
+  const [part] = assemble("", alone(o), (it) => sizeOf(it, () => [0, 0, 0])).parts;
   return o.sphere ? part.size[2] / 2 : -Math.min(...corners(part).map((c) => c[2]));
 }
+
+const within = (frame: Pose, part: AssemblyPart): AssemblyPart => ({ ...part, pose: relative(frame, part.pose) });
 
 /** Everything of a world as it stands at the start, worked out as it is asked for. */
 export class Frames {
   private readonly done = new Map<string, Assembly>();
+  /** what has a thing on a joint in its frame, or in that of an opening in it */
+  private readonly jointedOn: Set<string>;
 
   /** `where`: how a message names a thing ("<file>: objects.desk"). */
   constructor(
     readonly things: Things,
     private readonly assets: Map<string, AssetInfo>,
     private readonly where: (name: string) => string,
-  ) {}
+  ) {
+    this.jointedOn = new Set(Object.values(things).flatMap((o) => (o.joint && o.parent ? [this.solid(o.parent)] : [])));
+  }
 
   /** A thing and all that is in it, in the world. (checkWorld has seen to it that none is given by itself.) */
   assembly(name: string): Assembly {
@@ -79,14 +113,19 @@ export class Frames {
     return frame;
   }
 
+  /** What there is at a path, as the simulators know it: of an opening what that is in. */
+  solid(path: string): string {
+    return objectAt(this.things, path) ? path : path.split("/").slice(0, -1).join("/");
+  }
+
   /** Where a thing is in its parent's frame, with the height that world.yaml leaves out. */
   position(name: string): Vec3 {
     const o = this.things[name];
     const [x, y] = o.position;
     if (o.on !== undefined) {
-      const where = `${this.where(name)}.on`;
-      const tops = this.partsOf(o.on, HERE, where).map((part) => this.topOf(part));
-      return [x, y, mm(Math.max(...(tops.length ? tops : [this.of(o.on, where).p[2]])) + rise(o, this.assets))];
+      const tops = this.partsOf(o.on, HERE, `${this.where(name)}.on`).map((part) => this.topOf(part));
+      const top = tops.length ? Math.max(...tops) : this.levelOf(o.on, HERE);
+      return [x, y, mm(top + rise(o, this.assets))];
     }
     if (!o.autoZ) return o.position;
     return [x, y, mm((o.parent ? this.ground(o.parent, x, y, name) : 0) + rise(o, this.assets))];
@@ -113,6 +152,31 @@ export class Frames {
     return parent !== undefined && this.moves(parent);
   }
 
+  /** Whether a thing goes with its parent while the world runs: it is on that by its own joint, or fixed on what moves. */
+  isHeld(name: string): boolean {
+    const o = this.things[name];
+    return o.parent !== undefined && !this.isFree(o) && (o.joint !== undefined || this.moves(o.parent));
+  }
+
+  /** What a thing or a part of one hangs together with, by joints or as one piece, called by what all of that hangs on.
+   * None of it collides with the rest of it (world/fw_world/core/bodies.py). */
+  mechanism(path: string): string {
+    const names = this.solid(path).split("/");
+    const { parent } = this.things[names[0]];
+    const held = parent !== undefined && this.isHeld(names[0]);
+    let on = held ? this.mechanism(parent) : undefined;
+    let moves = held && this.moves(parent);
+    names.forEach((_, i) => {
+      const at = names.slice(0, i + 1).join("/");
+      const o = objectAt(this.things, at);
+      if (o?.joint) [on, moves] = [on ?? `${at}/`, true];
+      else if (o && !moves && this.isFree(o)) [on, moves] = [at, true];
+      else if (o?.group && (this.jointedOn.has(at) || Object.values(o.group).some((part) => part.joint)))
+        on ??= `${at}/`;
+    });
+    return on ?? names.join("/");
+  }
+
   /** What is free only starts where it is put, whatever its parent does then. */
   isFree(o: WorldObject): boolean {
     return !o.joint && (o.static ?? (o.asset ? this.assets.get(o.asset)?.static : true)) === false;
@@ -122,11 +186,19 @@ export class Frames {
    * it stands on itself. */
   private ground(path: string, x: number, y: number, asks: string): number {
     const where = `${this.where(asks)}.parent`;
-    const parts = this.partsOf(path, this.of(path, where), where);
-    const under = parts.filter((part) => inside(outline(part), x, y));
-    if (under.length) return Math.max(...under.map((part) => this.topOf(part)));
+    const frame = this.of(path, where);
+    const under = this.partsOf(path, frame, where).filter((part) => inside(outline(part), x, y));
+    return under.length ? Math.max(...under.map((part) => this.topOf(part))) : this.levelOf(path, frame);
+  }
+
+  /** The level in a frame that what is there stands on: the origin of a model or a group, else its lowest point, the
+   * lower edge of an opening. */
+  private levelOf(path: string, frame: Pose): number {
     const o = objectAt(this.things, path);
-    return !o || standsOnOrigin(o) ? 0 : -parts[0].size[2] / 2;
+    if (o && standsOnOrigin(o)) return relative(frame, this.of(path, path)).p[2];
+    const { parts, openings } = this.assembly(path.split("/")[0]);
+    const some = (o ? parts : openings).filter((part) => part.name === path);
+    return Math.min(...some.flatMap((part) => corners(within(frame, part)).map((c) => c[2])));
   }
 
   /** What a thing or a part of one is made of, in a frame that is given in the world. */
@@ -135,7 +207,7 @@ export class Frames {
     const { parts } = this.assembly(path.split("/")[0]);
     return parts
       .filter((part) => part.name === path || part.name.startsWith(`${path}/`))
-      .map((part) => ({ ...part, pose: relative(frame, part.pose) }));
+      .map((part) => within(frame, part));
   }
 
   /** How high what stands on a part is: an asset's surface_height (a desk's, below its shelf), or its highest point. */

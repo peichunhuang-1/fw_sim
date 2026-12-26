@@ -6,12 +6,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { listLibraries, modelFor, resolveAsset } from "../src/assets/store";
-import { type Vec3, type WorldObject } from "../src/shared/types";
+import { assetInfos, listLibraries, modelFor, resolveAsset } from "../src/assets/store";
+import { type AssetInfo, type Vec3, type WorldObject } from "../src/shared/types";
+import { pointOn, stretchesOf } from "../src/shared/ways";
 import { checkWorldFile, lineOf, problemLine } from "../src/world/check";
 import { setEntry } from "../src/world/io";
-import { assetInfos, expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
-import { type AssetInfo, footprintOverlap, lintWorld } from "../src/world/lint";
+import { expandRoom, expandWorld, spotsAlong } from "../src/world/layout_expand";
+import { footprintOverlap, lintWorld } from "../src/world/lint";
 import { checkWorld } from "../src/world/schema";
 import { copyTemplate, templateDescription, worldTemplates } from "../src/world/templates";
 import { autoZ } from "../src/world/tree";
@@ -33,7 +34,7 @@ const near = (a: number[], b: number[], eps = 1e-6) =>
   );
 
 test("a room reproduces room_world's hand-written walls, door and lintel", () => {
-  const r = expandRoom({
+  const { group: r, gaps } = expandRoom({
     size: [8, 6],
     height: 2.5,
     wall: 0.1,
@@ -55,6 +56,7 @@ test("a room reproduces room_world's hand-written walls, door and lintel", () =>
     near(r[k].box as number[], v.box);
   }
   assert.equal(r.floor.collision, "none");
+  assert.deepEqual(gaps, { door_s_1: { position: [2.9, -3.05, 1.05], yaw: 0, size: [1, 0.1, 2.1] } });
   assert.throws(
     () =>
       expandRoom({
@@ -67,6 +69,19 @@ test("a room reproduces room_world's hand-written walls, door and lintel", () =>
       }),
     /does not fit/,
   );
+});
+
+test("doors right beside each other in a wall of a room have each their own height above them", () => {
+  const door = { wall: "s", width: 1 } as const;
+  const doors = [
+    { ...door, at: -0.5, height: 2.1 },
+    { ...door, at: 0.5, height: 1.5 },
+  ];
+  const { group } = expandRoom({ size: [6, 4], height: 2.5, wall: 0.1, at: [0, 0], yaw: 0, doors });
+  const above = Object.values(group).filter(({ position: [x, y] }) => y < -2 && Math.abs(x) < 1);
+  const got = above.map(({ position, box }) => [position[0], position[2] - box![2] / 2, box![0], box![2]]);
+  assert.equal(got.length, 2);
+  got.sort((a, b) => a[0] - b[0]).forEach((it, i) => near(it, [[-0.5, 2.1, 1, 0.4], [0.5, 1.5, 1, 1]][i])); // prettier-ignore
 });
 
 test("a road lays tiles end to end, skipping what is asked, sunk by layer to its asphalt", () => {
@@ -125,17 +140,13 @@ test("along: both sides, left offset, yaw relative to the path, spin", () => {
   assert.equal(g.b1.yaw, -180);
   assert.equal(g.a2.yaw, 10);
   // a path turning a corner: spots continue along it
-  const spots = spotsAlong(
-    [
-      [0, 0],
-      [10, 0],
-      [10, 10],
-    ],
-    5,
-    2.5,
-  );
+  const corner = stretchesOf([
+    [0, 0],
+    [10, 0],
+    [10, 10],
+  ]);
   assert.deepEqual(
-    spots.map(([x, y]) => [x, y]),
+    spotsAlong(corner, 5, 2.5).map(({ d, way }) => pointOn(way, d).map((v) => Math.round(v * 1e6) / 1e6)),
     [
       [2.5, 0],
       [7.5, 0],
@@ -152,6 +163,8 @@ test("grid of object templates; [x, y] positions and on: work their heights out"
         racks: {
           grid: { origin: [0, 0], count: [2, 2], step: [3, 2], object: { box: [1, 1, 2], position: [0, 0, 1] } },
         },
+        posts: { grid: { origin: [9, 0], count: [2, 1], step: [1, 0], object: { cylinder: [0.1, 1] } } },
+        lamps: { grid: { count: [1, 1], step: [1, 1], object: { sphere: 0.1, position: [7, 7, 0] } } },
       },
       objects: {
         desk: { asset: "lib/desk", position: [5, 5], yaw: 90 },
@@ -164,6 +177,8 @@ test("grid of object templates; [x, y] positions and on: work their heights out"
   );
   const g = w.objects.racks.group as Record<string, WorldObject>;
   near(g.r2_c2.position, [3, 2, 1]);
+  near(w.objects.posts.group!.r1_c2.position, [10, 0, 0.5]); // no height said: it stands there
+  near(w.objects.lamps.group!.r1_c1.position, [0, 0, 0]); // the grid says where: of its own position the height counts
   near(w.objects.desk.position, [5, 5, 0]);
   near(w.objects.screen.position, [5, 5.1, 0.75]);
   near(w.objects.crate.position, [1, 1, 0.2]);
@@ -177,7 +192,7 @@ test("checkWorld refuses bad layout entries and a layout name also in objects", 
   assert.throws(() => world({ layout: { x: { room: { size: [8] } } } }), /size/);
   assert.throws(
     () => world({ layout: { x: { along: { path: [[0, 0]], every: 1, asset: "lib/tree" } } } }),
-    /two points/,
+    /at least 2 points/,
   );
   assert.throws(
     () =>
@@ -269,12 +284,34 @@ test("lint: what is in something for certain is an error, what may be by its bou
   assert.deepEqual(found({ wall, crate, wall_n: { box: [6, 0.1, 2.5], position: [0, 2, 1.25] } }), []);
   assert.match(found({ wall, crate: { ...crate, static: false } })[0], /^error inside: crate goes 0\.15 m into wall/);
   const door = { ...crate, joint: { type: "hinge", at: [-0.5, 0, 0] } };
-  assert.match(found({ wall, door })[0], /^error inside: door goes 0\.15 m into wall/);
+  assert.match(
+    found({ wall, door })[0],
+    /^error inside: door goes 0\.15 m into wall: .*, or give door parent: wall if/,
+  );
+  assert.doesNotMatch(found({ wall, crate: { ...crate, static: false } })[0], /parent/);
   // a round thing's box is not all of it
   assert.match(
     found({ post: { cylinder: { radius: 0.5, height: 2 }, position: [2.2, 0, 1] }, desk: desk(2.6, 0) })[0],
     /^warning overlap/,
   );
+});
+
+test("lint: what hangs together does not collide with itself, but with all else in the same frame", () => {
+  const joint = { type: "hinge", at: [-0.5, 0, 0] };
+  const leaf = { box: [1, 0.04, 2], position: [0, 0, 0], parent: "wall", joint };
+  const found = (objects: Record<string, unknown>) =>
+    lintWorld(expandWorld(world({ objects }), assets), assets).map((d) => `${d.code} ${d.objects.join(" ")}`);
+  const wall = { box: [4, 0.1, 2.5], position: [0, 0, 1.25] };
+  const knob = { box: [0.1, 0.1, 0.1], position: [0.4, 0, 0], parent: "leaf" };
+  assert.deepEqual(found({ wall, leaf, other: { ...leaf, position: [0.9, 0, 0] }, knob }), []);
+  assert.deepEqual(found({ wall, leaf, desk: { asset: "lib/desk", position: [0.5, 0, -1.25], parent: "wall" } }), [
+    "inside desk wall", // the wall goes right through it
+    "overlap leaf desk",
+  ]);
+  // in a piece that moves too, however deep in it
+  const legs = { group: { a: { box: [0.1, 0.1, 0.7], position: [0, 0, 0.35] } } };
+  const table = { group: { top: { box: [1, 1, 0.1], position: [0, 0, 0.65] }, legs }, position: [0, 5, 0] };
+  assert.deepEqual(found({ table: { ...table, static: false } }), []);
 });
 
 test("lint: what stands on something needs it there: a screen on a desk, a mug within a rack", () => {
