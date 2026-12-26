@@ -41,8 +41,9 @@ if HAS_MUJOCO:
 if HAS_AUTHORING:
     import numpy as np
     import trimesh
+    from PIL import Image
 
-    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, templates
+    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, preview, templates
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
@@ -333,6 +334,90 @@ class ImportTest(unittest.TestCase):
         after = manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")
         self.assertEqual((after["placement"], after["layer"], after["license"]), ("on_top", 3, "CC0-1.0"))
         self.assertEqual(after["import"]["front"], before.get("front", "-Y"))
+
+
+def nearest_one_by_one(faces: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """What preview.nearest finds, each face looked at by itself; and where that is certain: at no edge of any."""
+    y, x = np.mgrid[0:height, 0:width] + 0.5
+    seen, near = np.full((height, width), -1), np.full((height, width), -np.inf)
+    certain = np.ones((height, width), bool)
+    for i, ((ax, ay, az), (bx, by, bz), (cx, cy, cz)) in enumerate(faces):
+        area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / area
+        v = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / area
+        inside = np.minimum(np.minimum(u, v), 1 - u - v)
+        z = az + u * (bz - az) + v * (cz - az)
+        certain &= np.abs(inside) > 1e-7
+        front = (inside >= 0) & (z >= near)
+        seen[front], near[front] = i, z[front]
+    return seen, certain
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class PictureTest(unittest.TestCase):
+    RED, BLUE = [0.9, 0.1, 0.1], [0.1, 0.1, 0.9]
+
+    def scene(self, *boxes: tuple[list[float], list[float], list[float]]) -> preview.Scene:
+        """Boxes, each its size, its middle and its colour."""
+        scene = preview.Scene()
+        for size, middle, color in boxes:
+            box = trimesh.creation.box(extents=size)
+            mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(color, (len(box.faces), 1)))
+            scene.add(mesh, np.eye(3), np.array(middle))
+        return scene
+
+    def share(self, picture: Path, color: list[float]) -> float:
+        """How much of a picture is of a colour, in whatever light."""
+        rgb = np.asarray(Image.open(picture).convert("RGB")) / 255.0
+        main, *others = np.argsort(color)[::-1]
+        return float((rgb[..., main] > 2 * rgb[..., others].max(axis=-1)).mean())
+
+    def test_at_each_point_the_nearest_face_is_seen(self):
+        rng = np.random.default_rng(0)
+        points = 0
+        for at_once in (1, 100, 1 << 20) * 100:  # face by face, a few together, all of them
+            width, height, count = rng.integers(1, 40), rng.integers(1, 40), rng.integers(0, 12)
+            faces = rng.uniform(-0.3, 1.3, (count, 3, 3)) * [width, height, 1]
+            expected, certain = nearest_one_by_one(faces, width, height)
+            with unittest.mock.patch.object(preview, "_AT_ONCE", at_once):
+                np.testing.assert_array_equal(
+                    np.where(certain, preview.nearest(faces, width, height), expected), expected
+                )
+            points += int((certain & (expected >= 0)).sum())
+        self.assertGreater(points, 10_000)
+
+    def test_faces_that_share_an_edge_leave_no_gap(self):
+        points = np.array([[5.0, 5.0, 0.0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 0]])
+        fan = points[[[0, 1, 2], [0, 3, 2], [4, 0, 3], [1, 0, 4]]]
+        self.assertTrue((preview.nearest(fan, 10, 10) >= 0).all())
+
+    def test_what_is_behind_is_hidden_however_large_it_or_what_hides_it_is(self):
+        """A large face's middle says nothing of how near the rest of it is."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "world.png"
+            floor = ([8.0, 6.0, 0.02], [0.0, 0.0, 0.0], self.BLUE)
+            preview.draw(self.scene(floor, ([1, 1, 1], [-3, 2, 0.5], self.RED)), out, azimuth=-60, elevation=35)
+            self.assertGreater(self.share(out, self.RED), 0.01)  # it stands on the far side of the floor
+            wall = ([10.0, 0.1, 3.0], [0.0, 0.0, 1.5], self.BLUE)
+            for y, seen in ((0.6, False), (-0.6, True)):
+                preview.draw(self.scene(wall, ([1, 1, 1], [3, y, 0.5], self.RED)), out, azimuth=-60, elevation=0)
+                self.assertEqual(self.share(out, self.RED) > 0, seen)
+            preview.draw(self.scene(floor), out, extent=(1.0, 2.0, 1.0, 2.0), grid=False)
+            self.assertGreater(self.share(out, self.BLUE), 0.7)  # a part of it fills the picture
+
+    def test_a_thumbnail_is_see_through_around_the_model_and_shows_it_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for size in (0.01, 30.0):
+                box = trimesh.creation.box(extents=[size, size, 3 * size])
+                mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(self.RED, (len(box.faces), 1)))
+                preview.thumbnail(Path(tmp) / "thumbnail.png", mesh)
+                alpha = np.asarray(Image.open(Path(tmp) / "thumbnail.png"))[..., 3]
+                self.assertEqual(alpha.shape, (256, 256))
+                rows, columns = np.nonzero(alpha)
+                top, bottom, left, right = rows.min(), 255 - rows.max(), columns.min(), 255 - columns.max()
+                self.assertTrue(5 <= top <= 15 and 5 <= bottom <= 15, (top, bottom))
+                self.assertTrue(abs(left - right) <= 1 and left > 40, (left, right))
+                self.assertEqual(alpha[128, 128], 255)
 
 
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")

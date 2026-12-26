@@ -1,6 +1,6 @@
 """Pictures to check a model or a world by: an asset's thumbnail and its four sides (to tell where its front is), and
-a world from the top or at an angle (to see where things stand). Orthographic, faces drawn far to near (no backend,
-no GPU: matplotlib only), shaded by their normal.
+a world from the top or at an angle (to see where things stand). Orthographic, at each point the face that is nearest,
+shaded by its normal (no backend, no GPU: numpy, and matplotlib for what is written on them).
 """
 
 from __future__ import annotations
@@ -24,6 +24,8 @@ SIDES = {  # label -> (azimuth, elevation) of the camera, degrees; azimuth -90 l
     "-X": (180.0, 12.0),
 }
 VIEWS = {"top": (-90.0, 90.0), "iso": (-60.0, 35.0), "front": (-90.0, 10.0), "side": (0.0, 10.0)}
+THUMBNAIL_PX = 256
+_AT_ONCE = 1 << 20  # points of a picture looked at together: how much memory one of a whole town takes
 _MODEL_CACHE_MAX = 64
 
 
@@ -67,30 +69,101 @@ class Scene:
             self.flagged.append(t)
 
 
-def _draw_triangles(
-    ax: Any, scene: Scene, right: np.ndarray, up: np.ndarray, back: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    if not scene.tris:
-        return np.array([-5.0, -5.0]), np.array([5.0, 5.0])
-    tris = np.concatenate(scene.tris)
-    rgb = np.concatenate(scene.rgb)
+def _seen(scene: Scene, right: np.ndarray, up: np.ndarray, back: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The faces of a scene as a camera has them: (k, 3, 3) corners by x and y on the picture and how near they are (m),
+    and (k, 3) their colours in its light."""
+    tris = np.concatenate([np.zeros((0, 3, 3)), *scene.tris])
+    rgb = np.concatenate([np.zeros((0, 3)), *scene.rgb])
     n = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
-    nl = np.linalg.norm(n, axis=1)
-    keep = nl > 1e-12
-    tris, rgb, n = tris[keep], rgb[keep], n[keep] / nl[keep, None]
+    n /= np.maximum(np.linalg.norm(n, axis=1), 1e-12)[:, None]
+    keep = np.abs(n @ back) > 1e-6  # of one seen from its edge there is nothing to be seen
+    tris, rgb, n = tris[keep], rgb[keep], n[keep]
     n = np.where((n @ back)[:, None] < 0, -n, n)  # double-sided: shade the side the camera sees
     shade = 0.55 + 0.45 * np.clip(n @ LIGHT, 0, 1)
-    col = np.clip(rgb * shade[:, None], 0, 1)
-    depth = (tris @ back).mean(axis=1)  # centroids: a big face does not jump ahead of a small one on it
-    order = np.argsort(depth)
-    p2 = np.stack([tris @ right, tris @ up], axis=2)[order]
+    return tris @ np.stack([right, up, back], axis=1), np.clip(rgb * shade[:, None], 0, 1)
+
+
+def _whole(first: np.ndarray, last: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The whole numbers from first[i] to last[i], for one i after the other: the i of each, and the number."""
+    n = np.maximum(last - first + 1, 0)
+    i = np.repeat(np.arange(len(n)), n)
+    return i, first[i] + np.arange(len(i)) - (np.cumsum(n) - n)[i]
+
+
+def _points(faces: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The points of a picture whose middles are in a face, row by row: which face, which point, and how near it is
+    there."""
+
+    def middles(low: np.ndarray, high: np.ndarray, end: int) -> tuple[np.ndarray, np.ndarray]:
+        first, last = np.ceil(np.clip(low, 0, end) - 0.5), np.floor(np.clip(high, 0, end) - 0.5)
+        return _whole(first.astype(np.int64), last.astype(np.int64))
+
+    corners = np.take_along_axis(faces, np.argsort(faces[:, :, 1], axis=1)[:, :, None], axis=1)  # from the lowest up
+    face, row = middles(corners[:, 0, 1], corners[:, 2, 1], height)
+
+    def edge(a: int, b: int) -> np.ndarray:
+        """Where an edge of the face is at the middle of a row: x, and how near."""
+        low, high = corners[face, a], corners[face, b]
+        part = (row + 0.5 - low[:, 1]) / np.maximum(high[:, 1] - low[:, 1], 1e-12)
+        return (low + part[:, None] * (high - low))[:, ::2]
+
+    long = edge(0, 2)
+    bent = np.where((row + 0.5 < corners[face, 1, 1])[:, None], edge(0, 1), edge(1, 2))
+    turned = (long[:, 0] > bent[:, 0])[:, None]
+    left, right = np.where(turned, bent, long), np.where(turned, long, bent)
+    slope = (right[:, 1] - left[:, 1]) / np.maximum(right[:, 0] - left[:, 0], 1e-12)
+    i, column = middles(left[:, 0], right[:, 0], width)
+    return face[i], row[i] * width + column, left[i, 1] + (column + 0.5 - left[i, 0]) * slope[i]
+
+
+def nearest(faces: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Which face is nearest at each point of a picture, (height, width) with the lowest row first; -1: none. faces:
+    (k, 3, 3), corners by x and y in points and how near they are. Of two as near it is the later one."""
+    seen, near = np.full(width * height, -1), np.full(width * height, -np.inf)
+    low, high = (np.clip(xy, 0, [width, height]) for xy in (faces[:, :, :2].min(axis=1), faces[:, :, :2].max(axis=1)))
+    parts = np.cumsum(np.prod(high - low + 1, axis=1)) // _AT_ONCE
+    for some in np.split(np.arange(len(faces)), np.flatnonzero(np.diff(parts)) + 1):
+        face, point, z = _points(faces[some], width, height)
+        front = z >= near[point]
+        face, point, z = some[face[front]], point[front], z[front]
+        order = np.argsort(z, kind="stable")  # what is put at a point last stays there
+        seen[point[order]], near[point[order]] = face[order], z[order]
+    return seen.reshape(height, width)
+
+
+def _picture(faces: np.ndarray, colors: np.ndarray, low: np.ndarray, high: np.ndarray, per_m: float) -> np.ndarray:
+    """What is between two corners of the picture (m), `per_m` points to a metre: (rows, columns, 4) RGBA, the lowest row
+    first; where nothing is it is see-through."""
+    width, height = np.maximum(np.rint((high - low) * per_m), 1).astype(int)
+    points = (faces - [*low, 0.0]) * [width / (high[0] - low[0]), height / (high[1] - low[1]), 1.0]
+    return np.vstack([np.insert(colors, 3, 1.0, axis=1), np.zeros((1, 4))])[nearest(points, width, height)]
+
+
+def _draw_faces(
+    ax: Any,
+    scene: Scene,
+    basis: tuple[np.ndarray, np.ndarray, np.ndarray],
+    extent: tuple[float, float, float, float] | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Draws the faces of a scene, of which `extent` is seen; the corners of all of them on the picture (m)."""
     from matplotlib.collections import PolyCollection  # pyright: ignore[reportMissingImports]
 
-    ax.add_collection(PolyCollection(p2, facecolors=col[order], edgecolors=col[order], linewidths=0.2))  # pyright: ignore[reportArgumentType]  matplotlib's types say a sequence; it takes this (N, k, 2) array
+    faces, colors = _seen(scene, *basis)
+    if not len(faces):
+        return np.array([-5.0, -5.0]), np.array([5.0, 5.0])
+    lo, hi = faces[:, :, :2].min(axis=(0, 1)), faces[:, :, :2].max(axis=(0, 1))
+    low, high = lo, hi
+    if extent:
+        low, high = np.maximum(lo, extent[::2]), np.minimum(hi, extent[1::2])
+    if (high > low).all():
+        box = ax.get_window_extent()
+        rgba = _picture(faces, colors, low, high, 2 * max(box.width, box.height) / float((high - low).max()))
+        white = rgba[..., :3] + 1 - rgba[..., 3:]  # paper
+        ax.imshow(white, extent=(low[0], high[0], low[1], high[1]), origin="lower")
     for t in scene.flagged:
-        q = np.stack([t @ right, t @ up], axis=2)
-        ax.add_collection(PolyCollection(q, facecolors="none", edgecolors=(0.9, 0.1, 0.1), linewidths=0.6))  # pyright: ignore[reportArgumentType]  matplotlib's types say a sequence; it takes this (N, k, 2) array
-    return p2.reshape(-1, 2).min(axis=0), p2.reshape(-1, 2).max(axis=0)
+        outline = t @ np.stack(basis[:2], axis=1)
+        ax.add_collection(PolyCollection(outline, facecolors="none", edgecolors=(0.9, 0.1, 0.1), linewidths=0.6))  # pyright: ignore[reportArgumentType]  matplotlib's types say a sequence; it takes this (N, k, 2) array
+    return lo, hi
 
 
 def _draw_overlays(
@@ -164,7 +237,7 @@ def draw(
         if fig is not None:
             ax = fig.add_subplot(111)
         ax.set_aspect("equal")
-        lo, hi = _draw_triangles(ax, scene, right, up, back)
+        lo, hi = _draw_faces(ax, scene, (right, up, back), extent)
         lo, hi = _draw_overlays(ax, scene, right, up, elevation, lo, hi)
         _configure_axes(ax, lo, hi, elevation=elevation, grid=grid, title=title, extent=extent)
         if fig is not None:
@@ -176,19 +249,18 @@ def draw(
 
 
 def thumbnail(path: str | Path, mesh: Mesh) -> None:
-    """256 px, from the front-left and above (the -Y side, its front, in view)."""
-    plt = _plt()
-    fig = plt.figure(figsize=(2.56, 2.56), dpi=100)
-    try:
-        ax = fig.add_subplot(111)
-        s = Scene()
-        s.add(mesh, np.eye(3), np.zeros(3))
-        draw(s, None, azimuth=-60, elevation=25, ax=ax, grid=False)
-        ax.set_axis_off()
-        fig.subplots_adjust(0, 0, 1, 1)
-        fig.savefig(str(path), transparent=True)
-    finally:
-        plt.close(fig)
+    """THUMBNAIL_PX square, see-through where nothing is, from the front-left and above (the -Y side, its front, in
+    view)."""
+    s = Scene()
+    s.add(mesh, np.eye(3), np.zeros(3))
+    faces, colors = _seen(s, *view_basis(-60, 25))
+    lo, hi = faces[:, :, :2].min(axis=(0, 1)), faces[:, :, :2].max(axis=(0, 1))
+    half = 0.54 * float((hi - lo).max())  # with a little around it
+    fine = 4  # points to a pixel, each way
+    rgba = _picture(faces, colors, (lo + hi) / 2 - half, (lo + hi) / 2 + half, THUMBNAIL_PX * fine / (2 * half))
+    pixels = rgba.reshape(THUMBNAIL_PX, fine, THUMBNAIL_PX, fine, 4).mean(axis=(1, 3))
+    pixels[..., :3] /= np.maximum(pixels[..., 3:], 1e-9)  # the colour of what is there, however little of a pixel it is
+    _plt().imsave(str(path), np.clip(pixels, 0, 1), origin="lower")
 
 
 def side_views(path: str | Path, mesh: Mesh, *, title: str = "", up_note: str = "") -> None:
