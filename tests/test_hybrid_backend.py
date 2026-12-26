@@ -116,6 +116,9 @@ class Hybrid(SimBackend):
     def link_pose(self, ns, link=None):
         return self.physics.link_pose(ns, link)
 
+    def _body_pose(self, name):
+        return self.physics._body_pose(name)
+
     def frame_state(self, ns, frame, acceleration=False):
         return self.physics.frame_state(ns, frame, acceleration)
 

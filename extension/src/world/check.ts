@@ -9,7 +9,7 @@ import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import { type World, type WorldObject } from "../shared/types";
 import { loadWorld } from "./io";
-import { expandWorld, framesOf } from "./layout_expand";
+import { expandWorld } from "./layout_expand";
 import { type Diagnostic, lintOpenings, lintWorld } from "./lint";
 
 /** Every object, group children as parent/child. */
@@ -69,19 +69,8 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   const libs = listLibraries(w.folder, root);
   const infos = assetInfos(w.folder, root);
   let ew: World;
-  const left: Diagnostic[] = [];
   try {
-    const frames = framesOf(w, infos);
-    ew = expandWorld(w, infos, frames);
-    for (const [name, v] of Object.entries(w.views)) {
-      if ("follow" in v || !v.parent || !frames.moves(v.parent)) continue;
-      left.push({
-        severity: "warning",
-        code: "left_behind",
-        message: `views.${name}: ${v.parent} moves while the world runs, and the view does not go with it: it stays where that is at the start`,
-        objects: [name],
-      });
-    }
+    ew = expandWorld(w, infos);
   } catch (e) {
     return {
       ok: false,
@@ -142,7 +131,7 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   // a room is one thing with its walls; what the others lay out is many
   const rows = Object.entries(w.layout ?? {}).flatMap(([name, entry]) => ("room" in entry ? [] : [name]));
   const diagnostics = lintWorld(ew, infos, { rows: new Set(rows) });
-  const all = [...errors, ...diagnostics, ...lintOpenings(w), ...left];
+  const all = [...errors, ...diagnostics, ...lintOpenings(w)];
   return {
     ok: !all.some((d) => d.severity === "error"),
     file: w.file,

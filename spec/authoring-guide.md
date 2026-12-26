@@ -113,7 +113,6 @@ fw-sim world check ~/worlds/lab/world.yaml
 #   error   inside         desk goes 0.04 m into lab/wall_e: move it 0.05 m away (or turn it)
 #   warning floating       screen: its base is at z 0.9 with nothing under it: set z to 0, or to the top of what it stands on
 #   warning outside        wall/door: it goes 0.3 m beyond wall: its at is its middle, from the middle of the box
-#   warning left_behind    views.cart_cam: cart moves while the world runs, and the view does not go with it: ...
 ```
 
 Errors (schema, missing assets, a thing that is in a box for certain, a robot spawning inside something) must go;

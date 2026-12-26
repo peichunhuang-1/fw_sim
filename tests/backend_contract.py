@@ -581,6 +581,19 @@ class BackendContract(unittest.TestCase):
             )
         )
 
+    def test_a_view_is_turned_as_what_it_is_on(self):
+        """At the wall's left end: that is right of it, and below for who looks with the left side up."""
+        self.needs_rendering()
+        if not self.photographs:
+            self.skipTest("this backend draws a map")
+        spec = {"position": [0.0, 0.0, 1.0], "look_at": [2.9, 2.0, 1.0], "fov": 60.0}
+        for up, axis in (([0.0, 0.0, 1.0], 1), ([0.0, 1.0, 0.0], 0)):
+            rgb = self.b.render_view({**spec, "up": up}, 640, 360, 5).rgb.astype(int)
+            red = rgb[..., 0] > 2 * rgb[..., 1:].max(axis=-1)
+            first, second = np.split(red, 2, axis=axis)
+            self.assertLess(first.mean(), 0.02, up)
+            self.assertGreater(second.mean(), 0.3, up)
+
 
 OAK = {"color": [0.6, 0.4, 0.2]}
 VANE = {
@@ -874,6 +887,40 @@ class MovingContract(unittest.TestCase):
             self.assertAlmostEqual(fell, 0.5, delta=0.03, msg="it stands on the ground")
             np.testing.assert_allclose(self.where("lamp/foot"), [-0.3, -6.7, 0.93 - fell], atol=0.02)
             np.testing.assert_allclose(self.where("bell"), [-0.5, -6.7, 1.17 - fell], atol=0.05)
+
+    def test_every_object_says_where_it_is_now(self):
+        """A group too, and what is in it: a view may be in the frame of any."""
+
+        def check(**expected: list[float]) -> None:
+            state = self.b.export_state(0).objects
+            own = {name: self.b.object_pose(name) for name in state if name.split("/")[0] in MOVING}
+            for name, pose in own.items():
+                np.testing.assert_allclose(pose[0], state[name].position, atol=2e-3, err_msg=name)
+                same = abs(float(np.dot(pose[1], state[name].orientation)))
+                self.assertAlmostEqual(same, 1.0, delta=1e-4, msg=name)
+            for name, position in expected.items():
+                np.testing.assert_allclose(self.b.object_pose(name)[0], position, atol=2e-3, err_msg=name)
+
+        check(door=[2.0, -0.5, 0.0], cart=[0.0, -5.0, 1.0], lamp=[0.3, -4.7, 1.42], hatch=[0.0, 5.0, 2.0])
+        self.b.set_object_joint("cart/drawer", 0.3)
+        check(**{"cart/drawer": [0.3, -5.0, 1.2], "cart/drawer/knob": [0.62, -5.0, 1.2], "cart": [0.0, -5.0, 1.0]})
+        self.b.update_object_pose("cart", [0.0, -7.0, 0.5], yaw=90)
+        self.addCleanup(self.b.update_object_pose, "cart", [0.0, -5.0, 1.0], yaw=0)
+        check(cart=[0.0, -7.0, 0.5], lamp=[-0.3, -6.7, 0.92])
+        self.b.update_object_pose("post", [5.0, 6.0, 2.0])
+        self.addCleanup(self.b.update_object_pose, "post", [4.0, 6.0, 2.0])
+        check(post=[5.0, 6.0, 2.0], right=[5.2, 6.0, 2.0])
+        if self.dynamics:
+            self.run_for(1.0)
+            check(door=[2.0, -0.5, 0.0], cart=[0.0, -7.0, 0.0])
+        for name in (*self.flaps, *self.carts):
+            np.testing.assert_allclose(self.b.object_pose(name)[0], self.flap_at(name), atol=2e-3, err_msg=name)
+        for name in ("nothing", "door/handle", "door/leaf/handle"):
+            self.assertIsNone(self.b.object_pose(name))
+
+    def flap_at(self, name: str) -> list[float]:
+        """Of a group what its part has that stands on its origin."""
+        return self.where(name if name in self.flaps else f"{name}/bed")
 
     def test_a_door_is_moved_with_its_hinge(self):
         self.b.update_object_pose("door", [3.0, -0.5, 0.0], yaw=90)

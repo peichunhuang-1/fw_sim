@@ -133,6 +133,7 @@ class GenesisBackend(SceneBackedSimBackend):
         self._scene: Any = None
         self._ground: Any = None
         self._bodies: dict[str, _Entity] = {}  # of bodies.assemble's bodies that hang on no other
+        self._links: dict[str, tuple[_Entity, int]] = {}  # each of them, and of those that hang on them
         # an object that is no group -> its link, and where on it
         self._parts: dict[str, tuple[_Entity, int, Pose]] = {}
         self._springs: list[tuple[tuple[_Entity, int], float]] = []  # a joint, and what force its spring needs more
@@ -221,12 +222,13 @@ class GenesisBackend(SceneBackedSimBackend):
 
     def _find_objects(self, gs: Any, roots: list[Body]) -> None:
         """Where world.yaml's objects are in the scene. The links and joints of a model file go by "<object>/<name>"."""
-        self._parts, self._object_joints, self._springs = {}, {}, []
+        self._links, self._parts, self._object_joints, self._springs = {}, {}, {}, []
         own = joints(roots)
         for root in roots:
             entity = self._bodies[root.name]
             for body in root.tree():
                 link = 0 if body is root else entity.links[body.name]
+                self._links[body.name] = entity, link
                 self._parts.update({part.name: (entity, link, part.on) for part in body.parts})
             for joint in entity.entity.joints:
                 kind = {gs.JOINT_TYPE.REVOLUTE: "hinge", gs.JOINT_TYPE.PRISMATIC: "slide"}.get(joint.type)
@@ -421,7 +423,7 @@ class GenesisBackend(SceneBackedSimBackend):
 
     def shutdown(self) -> None:
         self._scene = self._ground = self._state = None
-        self._bodies, self._parts, self._object_joints, self._robots = {}, {}, {}, {}
+        self._bodies, self._links, self._parts, self._object_joints, self._robots = {}, {}, {}, {}, {}
         self._view_cams, self._sensor_cams = {}, {}
 
     # -- what it knows -----------------------------------------------------------------------------
@@ -442,6 +444,10 @@ class GenesisBackend(SceneBackedSimBackend):
         r = self._robots.get(ns)
         at = None if r is None else r.links.get(link) if link else 0
         return None if r is None or at is None else r.pose(at)
+
+    def _body_pose(self, name: str) -> Pose:
+        entity, link = self._links[name]
+        return entity.pose(link)
 
     def export_state(self, t_ns: int) -> SceneState:
         robots: dict[str, RobotState] = {}

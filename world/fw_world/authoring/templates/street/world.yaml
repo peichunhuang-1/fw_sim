@@ -66,7 +66,7 @@ objects:
 robots: {}
 views:
   # spectator cameras (the Views panel); they change at once, running or not:
-  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world, or on parent: <object>
   #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
   overview: { position: [-30, -34, 24], look_at: [0, 0, 0], fov: 70 }
   crossroad: { position: [9, -9, 4], look_at: [0, 0, 1], fov: 80 }

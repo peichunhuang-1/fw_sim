@@ -426,6 +426,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
         body = -1 if r is None else r.links.get(link, -1) if link else r.base
         return None if body < 0 else self._pose(self._data, body)
 
+    def _body_pose(self, name: str) -> Pose:
+        return self._pose(self._data, self._bodies[name])
+
     def export_state(self, t_ns: int) -> SceneState:
         def pose(body: int) -> BodyPose:
             p, q = self._pose(self._data, body)
@@ -532,7 +535,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         pose = resolve_view_pose(self, view_spec)
         if pose is None:
             return None
-        eye, target, _ = pose  # MuJoCo's free camera is always upright
+        eye, target, up = pose
         mj = self._ensure_mj()
         cam = mj.MjvCamera()
         cam.type = mj.mjtCamera.mjCAMERA_FREE
@@ -546,6 +549,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._model.vis.global_.fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
         renderer = self._renderer(width, height, depth=False)
         renderer.update_scene(self._seen.data, camera=cam)
+        ahead = (target - eye) / np.linalg.norm(target - eye)
+        for eyes in renderer.scene.camera:  # MuJoCo's free camera is always upright
+            eyes.up[:] = km.cross(km.cross(ahead, up), ahead) / np.linalg.norm(km.cross(ahead, up))
         return ViewFrame(rgb=renderer.render(), t_ns=t_ns)
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:

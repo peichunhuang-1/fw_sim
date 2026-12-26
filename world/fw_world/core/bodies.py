@@ -188,8 +188,23 @@ def with_children(objects: Mapping[str, dict[str, Any]], name: str) -> dict[str,
 
 def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
     """The bodies that hang on no other, of checked objects (world_schema.object_spec)."""
+    return _put_together(objects)[0]
+
+
+def places(objects: Mapping[str, dict[str, Any]]) -> dict[str, tuple[Body | None, Pose]]:
+    """Of every object by name, the groups and all that is in them too: the body it is one piece with, and where on that
+    it is; None: it stands still, there in the world."""
+    out: dict[str, tuple[Body | None, Pose]] = {}
+    for name, (home, body) in _put_together(objects)[1].items():
+        carrier = body.carrier if body is not None and body.moves else None
+        out[name] = (None, home) if carrier is None else (carrier, km.relative(*carrier.home, *home))
+    return out
+
+
+def _put_together(objects: Mapping[str, dict[str, Any]]) -> tuple[list[Body], dict[str, tuple[Pose, Body | None]]]:
+    """The roots of the bodies, and of each object and all that is in it its home and the body it is part of."""
     roots: list[Body] = []
-    frames: dict[str, tuple[Pose, Body | None]] = {}  # of each object and all in it: its home, and what it is part of
+    frames: dict[str, tuple[Pose, Body | None]] = {}
     jointed_on = {spec["parent"] for spec in objects.values() if "joint" in spec and "parent" in spec}
 
     def fixed(name: str, home: Pose) -> Body:
@@ -231,7 +246,7 @@ def assemble(objects: Mapping[str, dict[str, Any]]) -> list[Body]:
     for name, spec in parents_first(objects).items():
         frame, on = frames[spec["parent"]] if "parent" in spec else (HERE, None)
         walk(name, spec, frame, np.ones(3), on if on and ("joint" in spec or on.moves) else None)
-    return roots
+    return roots, frames
 
 
 def joints(roots: list[Body]) -> dict[str, Joint]:

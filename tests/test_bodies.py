@@ -8,7 +8,15 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "world"))
-from fw_world.core.bodies import assemble, flatten_objects, joints, parents_first, placed_parts, with_children
+from fw_world.core.bodies import (
+    assemble,
+    flatten_objects,
+    joints,
+    parents_first,
+    placed_parts,
+    places,
+    with_children,
+)
 from fw_world.world_schema import object_spec
 
 BOX = {"box": [1, 1, 1]}
@@ -177,6 +185,32 @@ class Parents(unittest.TestCase):
             [outline(b) for b in bodies(**some, c={**door, "parent": "room"})],
             [("room/", "fixed", whole, leaves), cat],
         )
+
+    def test_every_object_has_a_place_on_the_body_it_is_one_piece_with(self):
+        objects = {
+            "desk": {"position": [1, 0, 0], "yaw": 90, "group": {"top": BOX, "side": {**BOX, "position": [1, 0, 0]}}},
+            "cart": {"static": False, "position": [5, 0, 0], "group": {"bed": {**BOX, "position": [0, 0, 2]}}},
+            "lamp": {"parent": "cart", "position": [0, 1, 0], "yaw": 90, "group": {"arm": {**BOX, "joint": HINGE}}},
+            "bell": {**BOX, "parent": "lamp/arm", "position": [0, 0, 3]},
+            "door": {"position": [9, 0, 0], "group": {"leaf": {**BOX, "position": [1, 0, 0], "joint": HINGE}}},
+        }
+        found = places({name: object_spec(name, spec) for name, spec in objects.items()})
+        self.assertEqual(
+            {name: (body and body.name, on[0].round(9).tolist()) for name, (body, on) in found.items()},
+            {
+                "desk": (None, [1, 0, 0]),
+                "desk/top": (None, [1, 0, 0]),
+                "desk/side": (None, [1, 1, 0]),
+                "cart": ("cart", [0, 0, 0]),
+                "cart/bed": ("cart", [0, 0, 2]),
+                "lamp": ("cart", [0, 1, 0]),
+                "lamp/arm": ("lamp/arm", [0, 0, 0]),
+                "bell": ("lamp/arm", [0, 0, 3]),
+                "door": (None, [9, 0, 0]),
+                "door/leaf": ("door/leaf", [0, 0, 0]),
+            },
+        )
+        np.testing.assert_allclose(found["lamp"][1][1], [0, 0, math.sqrt(0.5), math.sqrt(0.5)], atol=1e-9)
 
     def test_a_parent_that_is_not_there_is_refused(self):
         for objects, why in (

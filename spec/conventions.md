@@ -82,7 +82,7 @@ What becomes of a child while the world runs:
 | fixed (the default) | stands there | is held: one piece with it, and goes where it goes |
 | with a `joint` | hangs on the world there | hangs on the parent |
 | `static: false`, or a robot | starts there | starts there, then is on its own. A robot starts upright |
-| a view | looks from there | stays where that is at the start (`left_behind` in the world check) |
+| a view | looks from there | goes and turns with it |
 
 `locked: true` on any of them: the World Editor leaves it where it is, its children not. No simulator is told of it.
 

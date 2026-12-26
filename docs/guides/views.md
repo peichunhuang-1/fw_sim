@@ -8,6 +8,8 @@
 
 按 Views 標題列的 **+**（Add a view…），照著填。它會寫進 `world.yaml`，每一項都寫出來，方便直接改；存檔就生效，不用暫停。每個鍵見[世界資料夾](../reference/world-folder.md#views)。
 
+要裝在會動的東西上，例如推車或門板，就在固定的視角加 `parent: cart`。`position` 和 `look_at` 從那個東西算，視角跟著它走、跟著它轉。
+
 ## 用滑鼠移動
 
 視角要寫 `free: true`。跑著或暫停都可以：

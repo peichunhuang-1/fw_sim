@@ -39,7 +39,7 @@ class OpenView(ABC):
         self.frames = 0  # shown since the last take_stats
         self.sim_rate = SimRate()  # its frames per simulated second, from their stamps
         self.smoother = Smoother(0.0)  # a spectator's way after what it follows
-        self.lost = False  # what it follows is not there
+        self.lost = False  # what it goes along with is not there
 
     @abstractmethod
     def stream(self) -> dict[str, Any]:
@@ -107,21 +107,22 @@ class Views(ABC):
         return {**self.specs[name], **self.moves.get(name, {})}
 
     def camera(self, name: str) -> dict[str, Any]:
+        """Where a view is now, as world.yaml says it: in the frame of its `parent`, if it has one."""
         s = self.spec(name)
         return {"free": bool(s.get("free")), "position": s.get("position"), "look_at": s["look_at"], "fov": s["fov"]}
 
     def look(self, v: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-        """Where spectator `v` looks from and to now, and what is up; None: what it follows is not there."""
-        spec, frame = self.spec(v.name), None
-        if spec.get("follow") is not None:
-            frame = self.world.scene.link_pose(spec["follow"], spec.get("link"))
-            if frame is None:
-                if not v.lost:
-                    v.lost = True
-                    link = f"link {spec['link']!r}" if spec.get("link") else "base"
-                    self.world.log(f"view {v.name}: there is no {link} of {spec['follow']} to follow", "warn")
-                return None
-            v.lost = False
+        """Where spectator `v` looks from and to now, and what is up; None: what it goes along with is not there."""
+        spec = self.spec(v.name)
+        frame = self.world.scene.frame_of(spec)
+        if frame is None:
+            if not v.lost:
+                v.lost = True
+                link = f"link {spec['link']!r}" if spec.get("link") else "base"
+                gone = f"{link} of {spec['follow']} to follow" if spec.get("follow") else f"{spec['parent']} to be on"
+                self.world.log(f"view {v.name}: there is no {gone}", "warn")
+            return None
+        v.lost = False
         eye, target, up, forward = view_pose(spec, frame)
         eye, target = v.smoother(self.world.t_ns / 1e9, eye, target)
         return safe_look(eye, target, up, forward)

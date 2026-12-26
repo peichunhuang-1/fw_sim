@@ -453,32 +453,6 @@ test("a problem goes on its object's line; a schema error on the entry its messa
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("a view in the frame of something that moves is a warning on its line: it does not go with it", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-left-"));
-  const file = path.join(dir, "world.yaml");
-  const text = `fw_world: 1
-objects:
-  desk: { box: [1, 1, 1], position: [0, 0, 0.5] }
-  cart: { box: [1, 1, 1], position: [3, 0, 0.5], static: false }
-  lamp: { box: [0.1, 0.1, 0.1], position: [0, 0], parent: cart }
-views:
-  still: { position: [0, 0, 2], look_at: [1, 0, 0], parent: desk }
-  moved: { position: [0, 0, 2], look_at: [1, 0, 0], parent: lamp }
-`;
-  try {
-    fs.writeFileSync(file, text);
-    const { ok, errors, warnings = [] } = checkWorldFile(file, { assetsRoot: path.join(dir, "g") });
-    assert.deepEqual([ok, errors], [true, []]);
-    assert.deepEqual(
-      warnings.map((w) => [w.code, w.objects, problemLine(text, w)]),
-      [["left_behind", ["moved"], 7]],
-    );
-    assert.match(warnings[0].message, /^views\.moved: lamp moves/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("a USD model (an asset made for Isaac) is an error for MuJoCo and Genesis, not for Isaac", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fw-usd-"));
   const a = path.join(dir, "libraries", "lib", "assets", "sofa");

@@ -10,7 +10,8 @@ import { checkRobot } from "../src/robot_yaml";
 import { assemble, type AssemblyPart } from "../src/shared/assembly";
 import { RobotError, WorldError } from "../src/shared/errors";
 import { piecesOf } from "../src/shared/openings";
-import { type WorldIR, type WorldObject } from "../src/shared/types";
+import { compose, HERE } from "../src/shared/pose";
+import { type Vec3, type WorldIR, type WorldObject, type WorldView } from "../src/shared/types";
 import { expandWorld, framesOf } from "../src/world/layout_expand";
 import { worldBoxes } from "../src/world/lint";
 import { checkWorld } from "../src/world/schema";
@@ -330,13 +331,17 @@ function samePlaces(all: AssemblyPart[], there: Places, doc: unknown, eps: numbe
 }
 
 /** A few of those, some without a joint, some free or with free parts, and most in the frame of one before it, or of a
- * part of that. */
+ * part of that; and a view in the frame of one of them. */
 const family = fc
-  .array(fc.tuple(tree, fc.boolean(), fc.option(fc.tuple(fc.nat(), fc.nat()), { freq: 4 }), fc.nat({ max: 5 })), {
-    minLength: 2,
-    maxLength: 5,
-  })
-  .map((all) => {
+  .tuple(
+    fc.array(fc.tuple(tree, fc.boolean(), fc.option(fc.tuple(fc.nat(), fc.nat()), { freq: 4 }), fc.nat({ max: 5 })), {
+      minLength: 2,
+      maxLength: 5,
+    }),
+    fc.record({ position: vec3(-3, 3), look_at: vec3(-3, 3) }),
+    fc.nat(),
+  )
+  .map(([all, view, on]) => {
     const objects: Record<string, WorldObject> = {};
     const within = (path: string, o: WorldObject): string[] => [
       path,
@@ -356,7 +361,9 @@ const family = fc
       if (free && !objects[name].joint) objects[name].static = false;
       if (up && paths.length) objects[name].parent = paths[(up[0] * 7 + up[1]) % paths.length];
     });
-    return { fw_world: 2, objects: Object.fromEntries(Object.entries(objects).reverse()) };
+    const paths = Object.entries(objects).flatMap(([name, o]) => within(name, o));
+    const views = { v: { ...view, parent: paths[on % paths.length] } };
+    return { fw_world: 2, objects: Object.fromEntries(Object.entries(objects).reverse()), views };
   });
 
 test("random parents: the world has each thing where the World Editor shows it, and holds what goes along", async () => {
@@ -366,12 +373,19 @@ test("random parents: the world has each thing where the World Editor shows it, 
   const sent = expanded.map((w) => wire(w, String));
   const held = sent.flatMap((ir) => Object.values(ir.objects).filter((o) => o.parent));
   assert.ok(held.length > 500 && held.some((o) => o.joint) && held.some((o) => o.group), "a dull choice of documents");
-  const there = inPython<{ places: Places; trees: string[][] }>(
-    `from fw_world.core.bodies import assemble, flatten_objects
+  const going = sent.filter((ir) => "parent" in ir.views.v).length;
+  assert.ok(going > 500 && going < 950, `${going} of 1000 views go with something: a dull choice of documents`);
+  const there = inPython<{ places: Places; trees: string[][]; view: Vec3[] }>(
+    `from fw_world.backends.mock import MockBackend
+from fw_world.core.bodies import assemble, flatten_objects
+from fw_world.core.view_math import view_pose
 from fw_world.world_schema import world_spec
 def judge(w):
-    objects = world_spec(w)["objects"]
+    world = world_spec(w)
+    objects, view, backend = world["objects"], world["views"]["v"], MockBackend()
+    backend.startup(world)
     return {
+        "view": [p.tolist() for p in view_pose(view, backend.frame_of(view))[:2]],
         "places": {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects(objects)},
         "trees": sorted(sorted(part.name for body in root.tree() for part in body.parts) for root in assemble(objects)),
     }`,
@@ -381,6 +395,12 @@ def judge(w):
     const frames = framesOf(w, new Map());
     const parts = Object.keys(w.objects).flatMap((name) => frames.assembly(name).parts);
     samePlaces(parts, there[i].places, docs[i], 1e-5); // what is not held is sent to a millionth of a metre and a degree
+    const { position, look_at, parent } = w.views.v as Extract<WorldView, { position: Vec3 }>;
+    [position, look_at].forEach((p, k) => {
+      const at = compose(frames.of(parent!, "v"), { p, q: HERE.q }).p;
+      const off = Math.hypot(...at.map((v, axis) => v - there[i].view[k][axis]));
+      assert.ok(off < 1e-5, `the view of ${JSON.stringify(docs[i])}: ${off} m`);
+    });
     // and what hangs together there, and so does not collide with itself, is what the check takes for that
     const trees = new Map<string, Set<string>>();
     for (const { name, tree } of worldBoxes(expanded[i].objects, new Map())) {

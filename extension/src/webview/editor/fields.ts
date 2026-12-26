@@ -1,6 +1,7 @@
 // Fields for what world.yaml says of a thing, made from the tables of that (shared/params.ts): one for each key. What is
 // left out there is empty here, with what it is then in grey, and what is emptied here is left out there.
 
+import { NAME, NAME_RULE } from "../../shared/constants";
 import {
   applies,
   type ChoiceRow,
@@ -321,11 +322,11 @@ function mapField(row: MapRow, value: unknown, { id, of }: Spot, around: Around)
   });
   const read = () => {
     const names = now.map((it) => it.name());
-    const isAnothers = (name: string) => names.filter((it) => it === name).length > 1;
-    const again = ones.find((it) => now.includes(it) && it.name() !== it.was && isAnothers(it.name()));
-    if (again) {
-      again.input.setCustomValidity(`There is another ${row.one} of this name`);
-      throw new Unread(again.input);
+    for (const { was, input, name } of ones.filter((it) => now.includes(it))) {
+      const twice = name() !== was && names.filter((it) => it === name()).length > 1;
+      if (NAME.test(name()) && !twice) continue;
+      input.setCustomValidity(twice ? `There is another ${row.one} of this name` : upper(NAME_RULE));
+      throw new Unread(input);
     }
     return now.length ? Object.fromEntries(now.map((it, i) => [names[i], it.read()])) : undefined;
   };

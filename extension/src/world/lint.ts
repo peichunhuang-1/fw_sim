@@ -25,7 +25,6 @@ export interface Diagnostic {
     | "sunk"
     | "z_fighting"
     | "unknown_size"
-    | "left_behind"
     | "outside"
     // from the world check (src/world/check.ts)
     | "schema"

@@ -51,12 +51,11 @@ def quat_xyzw_to_wxyz(q: Any) -> list[float]:
 
 
 def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
-    """(eye, target, up) of a view (world_schema.view_spec), whose own `up` counts; None: what it follows is not there."""
-    frame = None
-    if spec.get("follow"):
-        frame = backend.link_pose(spec["follow"], spec.get("link"))
-        if frame is None:
-            return None
+    """(eye, target, up) of a view (world_schema.view_spec), whose own `up` counts; None: what it goes along with is not
+    there."""
+    frame = backend.frame_of(spec)
+    if frame is None:
+        return None
     eye, target, up, forward = view_pose(spec, frame)
     return safe_look(eye, target, spec.get("up", up), forward)
 

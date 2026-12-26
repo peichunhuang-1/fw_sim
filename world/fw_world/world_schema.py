@@ -101,6 +101,13 @@ def joint_spec(where: str, j: Any) -> dict[str, Any]:
     return out
 
 
+def _parent(v: Any, where: str) -> str | None:
+    """The name of what something is in the frame of, if there is one."""
+    if v is not None and (not isinstance(v, str) or not v):
+        raise ValueError(f"{where}.parent must be an object, or a part of one (door/leaf), got {v!r}")
+    return v
+
+
 def object_spec(name: str, o: Any) -> dict[str, Any]:
     """One object: a box, cylinder, sphere, plane, model file, or group of objects, and where it stands: in the world, or
     in the frame of its `parent`, another object or a part of one ("door/leaf"), with which it goes (core/bodies.py)."""
@@ -142,12 +149,10 @@ def object_spec(name: str, o: Any) -> dict[str, Any]:
         if not isinstance(o["static"], bool):
             raise ValueError(f"{where}.static must be a boolean")
         out["static"] = o["static"]
-    if o.get("parent") is not None:
-        if not isinstance(o["parent"], str) or not o["parent"]:
-            raise ValueError(f"{where}.parent must be an object, or a part of one (door/leaf), got {o['parent']!r}")
+    if (parent := _parent(o.get("parent"), where)) is not None:
         if out.get("static") is False:
             raise ValueError(f"{where}: what is free (static: false) goes with no parent")
-        out["parent"] = o["parent"]
+        out["parent"] = parent
     if o.get("mass") is not None:
         if not _positive(o["mass"]):
             raise ValueError(f"{where}.mass must be > 0, got {o['mass']!r}")
@@ -217,19 +222,18 @@ VIEW_DEFAULTS = {
 
 
 def view_spec(name: str, v: Any) -> dict[str, Any]:
-    """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at, free} in the world
-    (free: true, the viewer panel moves it with the mouse: move_view, never written back to world.yaml), or
-    following a robot, {follow: <instance>, link (default its root link), mode (full | yaw | world, default yaw),
-    offset, look_at (in the followed frame), smooth (s)}; fov (horizontal, degrees) either way."""
+    """A view of world.yaml's `views` (views.py), its defaults filled in: fixed, {position, look_at, free} in the world,
+    or in the frame of its `parent`, an object that moves or a part of one, with which it goes (free: true, the viewer
+    panel moves it with the mouse: move_view, never written back to world.yaml), or following a robot, {follow:
+    <instance>, link (default its root link), mode (full | yaw | world, default yaw), offset, look_at (in the followed
+    frame), smooth (s)}; fov (horizontal, degrees) either way."""
     if not isinstance(v, dict) or ("position" in v) == ("follow" in v):
         raise ValueError(f"views.{name}: either position (a fixed view) or follow (an instance) is needed, not both")
 
-    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "follow": None, "free": False}
+    out: dict[str, Any] = {**VIEW_DEFAULTS, "position": None, "parent": None, "follow": None, "free": False}
     for k in v:
-        if k not in ("position", "follow", "free", *VIEW_DEFAULTS):
-            raise ValueError(
-                f"views.{name}: unknown key {k} (known: position, follow, free, {', '.join(VIEW_DEFAULTS)})"
-            )
+        if k not in out:
+            raise ValueError(f"views.{name}: unknown key {k} (known: {', '.join(out)})")
     out["look_at"] = parse_vec3(v.get("look_at", VIEW_DEFAULTS["look_at"]), f"views.{name}.look_at")
     out["fov"] = v.get("fov", VIEW_DEFAULTS["fov"])
     if not _number(out["fov"]) or not 1 <= out["fov"] <= 170:
@@ -240,12 +244,14 @@ def view_spec(name: str, v: Any) -> dict[str, Any]:
             if k in v:
                 raise ValueError(f"views.{name}: {k} is for a view that follows a robot (follow:), not a fixed one")
         out["position"] = parse_vec3(v["position"], f"views.{name}.position")
+        out["parent"] = _parent(v.get("parent"), f"views.{name}")
         if not isinstance(v.get("free", False), bool):
             raise ValueError(f"views.{name}.free must be true or false, got {v.get('free')!r}")
         out["free"] = v.get("free", False)
         return out
-    if "free" in v:
-        raise ValueError(f"views.{name}: free is for a fixed view (position:), not one that follows a robot")
+    for k in ("free", "parent"):
+        if k in v:
+            raise ValueError(f"views.{name}: {k} is for a fixed view (position:), not one that follows a robot")
     if not isinstance(v["follow"], str) or not NAME.match(v["follow"]):
         raise ValueError(f"views.{name}.follow must be an instance's name, got {v['follow']!r}")
     out["follow"] = v["follow"]

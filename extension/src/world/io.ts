@@ -89,7 +89,7 @@ light: 1000                 # the dome light's intensity
 objects:                    # primitives (box/cylinder/sphere/plane), asset: "<lib>/<id>", file: "./...", or group:
 robots:                     # <instance>: { robot: <robot.yaml's name>, position: [x, y, z], yaw: <degrees> }
 views:                      # spectator cameras (the Views panel); they change at once, running or not:
-                            #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+                            #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world, or on parent: <object>
                             #     free: true too: the view's panel moves it with the mouse (drag: orbit, right or
                             #     Shift drag: pan, wheel: zoom, double-click: back here); not written back here
                             #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }

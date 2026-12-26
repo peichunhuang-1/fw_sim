@@ -48,7 +48,7 @@ objects:
 robots: {}
 views:
   # spectator cameras (the Views panel); they change at once, running or not:
-  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+  #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world, or on parent: <object>
   #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
   overview: { position: [0, -6.5, 8], look_at: [0, 0, 0], fov: 70 }
   corner: { position: [3.6, -2.6, 2.2], look_at: [-1.5, 1, 0.4], fov: 80 }

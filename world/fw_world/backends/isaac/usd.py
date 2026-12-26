@@ -206,9 +206,10 @@ class ModelFile:
 @dataclass
 class Moving:
     """What of one object of world.yaml moves in PhysX, by prim: `parts` has the prim each object that is no group and
-    each link of a model file is on, and where on it."""
+    each link of a model file is on, and where on it, `bodies` that of each body of several of them."""
 
     parts: dict[str, tuple[str, Pose]] = field(default_factory=dict)
+    bodies: dict[str, str] = field(default_factory=dict)
     joints: dict[str, JointFrames] = field(default_factory=dict)
     files: dict[str, ModelFile] = field(default_factory=dict)
     fixed: list[tuple[str, str]] = field(default_factory=list)  # two bodies that move as one
@@ -245,6 +246,8 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
         prim = prims[body.name] = UsdGeom.Xform.Define(stage, f"{under}/{_last(body.name)}_{i}").GetPrim()
         _pose(prim, where[body.name] if whole else body.on_carrier())
         carrier, shapes = str(prims[body.carrier.name].GetPath()), []
+        if whole:
+            moving.bodies[body.name] = carrier
         for k, part in enumerate(body.parts):
             shape, size = _shape(stage, f"{prim.GetPath()}/{_last(part.name)}_{k}", part.spec)
             on = part.on

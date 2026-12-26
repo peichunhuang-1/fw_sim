@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as fc from "fast-check";
 import { SceneTree } from "../src/editor/scene_tree";
 import { assemble, type Assembly, objectAt, sizeOf } from "../src/shared/assembly";
-import { compose, headingOf, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
+import { compose, headingOf, HERE, type Pose, poseOf, relative, rotate, type Turn, turnOf } from "../src/shared/pose";
 import {
   DEFAULT_CAPABILITIES,
   type Vec3,
@@ -68,7 +68,10 @@ test("what has a parent is given in its frame: an object, a part on a joint, a r
       r1: { robot: "rover", position: [1, 0, 0.5], yaw: 30, parent: "desk" },
       r2: { robot: "rover", position: [0, 0, 0], yaw: 0, parent: "ramp" },
     },
-    views: { over: { position: [0, 0, 5], look_at: [1, 0, 0], parent: "desk" } },
+    views: {
+      over: { position: [0, 0, 5], look_at: [1, 0, 0], parent: "desk" },
+      peep: { position: [0, 0, 1], look_at: [0, -1, 1], parent: "handle" },
+    },
   });
   near(w.objects.mug.position, [3, 1.5, 1.5]);
   assert.equal(w.objects.mug.yaw, 100);
@@ -79,6 +82,7 @@ test("what has a parent is given in its frame: an object, a part on a joint, a r
   assert.equal(w.robots.r2.yaw, 0); // it starts upright on a ramp too
   near((w.views.over as { position: Vec3 }).position, [3, 1, 5.5]);
   near((w.views.over as { look_at: Vec3 }).look_at, [3, 2, 0.5]);
+  assert.deepEqual(w.views.peep, { position: [0, 0, 1], look_at: [0, -1, 1], fov: 70, parent: "handle" }); // goes along
   near(w.objects.row.position, [3, 2, 0.5]);
   assert.equal(w.objects.row.yaw, 180);
 });
@@ -340,10 +344,11 @@ function placesOf(s: EditorSceneState): Map<string, Pose[]> {
   }
   for (const [name, r] of Object.entries(w.robots)) out.set(nameOf({ kind: "robot", name }), [poseOf(r)]);
   for (const [name, v] of Object.entries(w.views)) {
-    const { position, look_at } = v as Extract<WorldView, { position: Vec3 }>;
+    const { position, look_at, parent } = v as Extract<WorldView, { position: Vec3 }>;
+    const frame = parent ? assembled(parent.split("/")[0]).frames[parent] : HERE;
     out.set(
       nameOf({ kind: "view", name }),
-      [position, look_at].map((p) => ({ p, q: [0, 0, 0, 1] })),
+      [position, look_at].map((p) => ({ p: compose(frame, { p, q: HERE.q }).p, q: HERE.q })),
     );
   }
   return out;

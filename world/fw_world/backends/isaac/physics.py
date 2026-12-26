@@ -357,6 +357,11 @@ class IsaacPhysics(PhysicsEngine):
         robot = self.robots.get(ns)
         return robot.pose(link) if robot is not None and robot.has_frame(link) else None
 
+    def _body_pose(self, name: str) -> Pose:
+        moving = next(m for m in self._moving.values() if name in m.bodies or name in m.parts)
+        path, on = (moving.bodies[name], HERE) if name in moving.bodies else moving.parts[name]
+        return placed(self._poses()(path), on)
+
     def set_command(self, ns: str, actuator: str, payload: Any) -> None:
         inst = self.instance(ns)
         if actuator not in inst.actuators:

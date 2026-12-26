@@ -33,10 +33,10 @@ The commands that change the scene are refused unless the world is paused ("paus
 | `reload_world` | `world` (a WorldIR) | yes | as `status`. The whole scene anew, for a backend whose `hot_edit_topology` is `rebuild_on_pause` |
 | `pose` | `ns`, `link?` | | `position` of a robot's link (without `link`: its base) in the world. Isaac also takes a prim's `path`, and adds its rotation |
 | `inspect` | `ns` | | Isaac only: the masses and collision shapes PhysX has for a robot |
-| `open_view` | `name`, `width?`, `height?` | | `name`, `kind` (`view`, `camera`, `depth`), `url`, `port`, `transport` (`rtsp_h264`, `h264_http`, `mjpeg_http`), `width`, `height`, `codec?`, and for a view of world.yaml `camera`: `{free, position, look_at, fov}` now. `name` is that of a view in world.yaml, or `<instance>/<camera>` |
+| `open_view` | `name`, `width?`, `height?` | | `name`, `kind` (`view`, `camera`, `depth`), `url`, `port`, `transport` (`rtsp_h264`, `h264_http`, `mjpeg_http`), `width`, `height`, `codec?`, and for a view of world.yaml `camera`: `{free, position, look_at, fov}` now, in the frame of its `parent`, if it has one. `name` is that of a view in world.yaml, or `<instance>/<camera>` |
 | `close_view` | `name` | | |
 | `move_view` | `name`, `position`, `look_at`; or `name`, `reset: true` | | `name` and its camera now. Moves a view that is `free` in world.yaml, until the world stops or world.yaml changes that view; it is never written back |
-| `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused |
+| `set_views` | `views` | | `views`, `cameras`, `open_views`, `view_fps`. world.yaml's views changed: at once, running or paused. A fixed view with a `parent`, an object or a part of one (`door/leaf`), goes and turns with that |
 
 A view that nobody has been connected to for 20 s is closed.
 

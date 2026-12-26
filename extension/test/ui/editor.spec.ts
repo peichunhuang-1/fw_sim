@@ -802,11 +802,16 @@ test.describe("a house", () => {
     const name = inspector(page).getByLabel("Name of opening door");
     await name.fill("window");
     await name.press("Enter");
-    expect(await name.evaluate((el: HTMLInputElement) => el.validationMessage)).toContain(
-      "another opening of this name",
-    );
+    const wrong = () => name.evaluate((el: HTMLInputElement) => el.validationMessage);
+    expect(await wrong()).toContain("another opening of this name");
+    for (const none of ["Front door", ""]) {
+      await name.fill(none);
+      await name.press("Enter");
+      expect(await wrong()).toContain("uses only a-z");
+    }
     expect(houses.yaml).toBe(HOUSE);
     await name.fill("entrance");
+    expect(await wrong()).toBe("");
     await name.press("Enter");
     await expect.poll(() => Object.keys(wall().openings ?? {})).toEqual(["entrance", "window"]);
     expect(houses.now.objects.leaf).toMatchObject({ position: [0, 0, 0], parent: "wall/entrance" });

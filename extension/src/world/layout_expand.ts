@@ -298,11 +298,11 @@ function putAt(o: WorldObject, { p, q }: Pose): WorldObject {
 }
 
 /** The world as the simulators have it: its layout turned into objects, every height worked out, and everything where it
- * is in the world. What is held by another thing keeps its `parent`, and is given in the frame of that: the two go
- * together there. */
-export function expandWorld(w: World, assets: Assets, frames = framesOf(w, assets)): World {
-  const { things } = frames;
-  const objects = Object.entries(things).map(([name, o]): [string, WorldObject] => {
+ * is in the world. What is held by another thing, and a view of what moves, keeps its `parent`, and is given in the frame
+ * of that: the two go together there. */
+export function expandWorld(w: World, assets: Assets): World {
+  const frames = framesOf(w, assets);
+  const objects = Object.entries(frames.things).map(([name, o]): [string, WorldObject] => {
     const { parent, on: _on, autoZ: _autoZ, locked: _locked, ...rest } = o;
     if (!parent) return [name, { ...rest, position: frames.position(name) }];
     if (!frames.isHeld(name)) return [name, putAt(rest, frames.placed(name))];
@@ -321,9 +321,11 @@ export function expandWorld(w: World, assets: Assets, frames = framesOf(w, asset
     if ("follow" in v) return [name, v];
     const { parent, locked: _locked, ...rest } = v;
     if (!parent) return [name, rest];
-    const frame = frames.parentOf(v, `${w.file}: views.${name}`);
+    const where = `${w.file}: views.${name}`;
+    const on = frames.moves(parent) ? frames.solid(parent) : undefined;
+    const frame = relative(on ? frames.of(on, where) : HERE, frames.parentOf(v, where));
     const at = (p: Vec3): Vec3 => roundVec(compose(frame, { p, q: HERE.q }).p, 6);
-    return [name, { ...rest, position: at(v.position), look_at: at(v.look_at) }];
+    return [name, { ...rest, position: at(v.position), look_at: at(v.look_at), ...(on ? { parent: on } : {}) }];
   });
   return {
     ...w,
