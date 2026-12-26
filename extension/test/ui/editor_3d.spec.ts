@@ -6,8 +6,7 @@ import type { WorldEditor } from "../../src/editor/world_editor";
 import type { Vec3 } from "../../src/shared/types";
 import { caughtUp, drag, expect, test } from "./fixtures";
 import { freePort, mockProblem, PageServer, type TestWorld } from "./host";
-
-type Spot = [number, number];
+import { at, click, seen, type Spot } from "./in_3d";
 
 const LOFT = `fw_world: 1
 name: loft
@@ -23,29 +22,9 @@ views:
   front: { position: [-4, 1, 3], look_at: [0, 1, 1] }
 `;
 
-const EYE: Vec3 = [-7.3, -8.8, 8.6]; // as the preview opens
-const TARGET: Vec3 = [0, 0, 0.5];
-const minus = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const unit = (a: Vec3): Vec3 => a.map((v) => v / Math.hypot(...a)) as Vec3;
-
 const add = (a: Vec3, b: Vec3, times = 1): Vec3 => a.map((v, i) => v + times * b[i]) as Vec3;
-
-/** Where a point of the world is on the page, the preview as it opens, and how many pixels a metre is there. */
-async function seen(page: Page, p: Vec3): Promise<{ spot: Spot; scale: number }> {
-  const box = (await page.locator("#canvasWrap").boundingBox())!;
-  const ahead = unit(minus(TARGET, EYE));
-  const right = unit([ahead[1], -ahead[0], 0]);
-  const up: Vec3 = [-right[1] * -ahead[2], right[0] * -ahead[2], right[0] * ahead[1] - right[1] * ahead[0]];
-  const to = minus(p, EYE);
-  const scale = (0.95 * Math.min(box.width, box.height)) / dot(to, ahead);
-  const spot: Spot = [box.x + box.width / 2 + dot(to, right) * scale, box.y + box.height / 2 - dot(to, up) * scale];
-  return { spot, scale };
-}
-const at = async (page: Page, ...p: Vec3) => (await seen(page, p)).spot;
 const inspector = (page: Page) => page.locator("#inspector");
 const field = (page: Page, name: string) => inspector(page).getByLabel(name, { exact: true });
-const click = async (page: Page, ...p: Vec3) => page.mouse.click(...(await at(page, ...p)));
 
 /** The handles that are there, each by its id with a place on the page where a press takes it. */
 const handles = (page: Page) =>

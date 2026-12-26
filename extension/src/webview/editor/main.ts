@@ -6,6 +6,7 @@ import { Controls } from "./controls";
 import { GripsOver } from "./grips";
 import type { HandDeps } from "./hand";
 import { Inspector } from "./inspector";
+import { Models } from "./models";
 import { Names } from "./names";
 import { Palette } from "./palette";
 import { Plan } from "./plan";
@@ -85,9 +86,16 @@ const controls = new Controls(st, {
   },
 });
 
+let soon = 0;
+/** They come one by one: what does so before the next picture is shown at once. */
+const models = new Models(post, () => {
+  cancelAnimationFrame(soon);
+  soon = requestAnimationFrame(draw);
+});
+
 function openPreview(): Preview3d | null {
   const gl = solid.getContext("webgl2", { antialias: true });
-  return gl ? new Preview3d(gl, names, grips, st, mouse) : null;
+  return gl ? new Preview3d(gl, names, grips, models, st, mouse) : null;
 }
 
 /** Shows the world as the page has it now. */
@@ -128,7 +136,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
     selected();
     draw();
     preview?.lookAt(p);
-  }
+  } else void models.take(m);
 });
 
 wrap.addEventListener("contextmenu", (ev) => ev.preventDefault()); // the right button moves the view

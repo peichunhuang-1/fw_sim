@@ -20,7 +20,7 @@ import { SECTIONS } from "./scene_tree";
 export function buildEditorSnapshot(
   world: World,
   globalAssetsRoot: string,
-  now: Pick<EditorSnapshot, "runtime" | "canUndo" | "canRedo" | "options">,
+  now: Pick<EditorSnapshot, "drawn" | "runtime" | "canUndo" | "canRedo" | "options">,
 ): EditorSnapshot {
   const assets = new Map<string, EditorAssetSummary>(); // of one in both scopes the project's, which is listed first
   for (const { ref, manifest, scope } of listLibraries(world.folder, globalAssetsRoot).flatMap((lib) => lib.assets)) {

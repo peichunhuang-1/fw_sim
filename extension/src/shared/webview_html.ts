@@ -6,9 +6,13 @@ export function createNonce(): string {
   return crypto.randomBytes(16).toString("base64");
 }
 
-export function webviewCsp(nonce: string, cspSource: string, opts: { allowDataImg?: boolean } = {}): string {
-  const imgSrc = opts.allowDataImg ? `${cspSource} data:` : cspSource;
-  return `default-src 'none'; img-src ${imgSrc}; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';`;
+/** `ownFiles`: the page shows pictures that it has the bytes of, and reads files that it does. */
+export function webviewCsp(nonce: string, cspSource: string, { ownFiles = false } = {}): string {
+  const own = ownFiles ? "data: blob:" : "";
+  return (
+    `default-src 'none'; img-src ${cspSource} ${own}; connect-src ${own || "'none'"}; ` +
+    `style-src 'unsafe-inline'; script-src 'nonce-${nonce}';`
+  );
 }
 
 /** Escapes `</script` so bundled browser code can be embedded inside an inline `<script>` tag safely. */

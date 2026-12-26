@@ -3,10 +3,12 @@
 // auto-pause on edit, and live in-place simulator pose previews.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import * as vscode from "vscode";
 import { assetInfos } from "../assets/store";
 import { readConfig } from "../config";
+import { bytes } from "../http_stream";
 import { type Robots } from "../robots";
 import { type AssemblyPart } from "../shared/assembly";
 import { errorMessage } from "../shared/format";
@@ -33,6 +35,7 @@ import { arrayObject, backAgainst, paletteEntry } from "./editor_geometry";
 import { EditorHistory } from "./editor_history";
 import { applySceneStateToWorldFile, buildEditorSnapshot, checkWritten, sceneOf } from "./editor_model";
 import { worldEditorPage } from "./editor_page";
+import { type ModelFile, modelFiles } from "./model_files";
 import { SceneTree } from "./scene_tree";
 
 /** Where the editor's options are kept: VS Code's workspace state. */
@@ -52,6 +55,10 @@ export class WorldEditor {
   /** What it was shown of drags, by object, since it was last brought in line with world.yaml. */
   private readonly shown = new Set<string>();
   private options: EditorOptions;
+  /** The models that the page can have of the world it was last sent. */
+  private models = new Map<string, ModelFile>();
+  /** The last of them that it wanted is on its way: one after another, so that all else comes through between them. */
+  private sending = Promise.resolve();
   private onSceneChanged: (() => void) | undefined;
   /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
   private shownKey: string | undefined;
@@ -107,11 +114,12 @@ export class WorldEditor {
     panel.onDidDispose(() => {
       this.panel = undefined;
       this.ready = false;
+      this.models.clear();
     });
   }
 
   private focusPending(): void {
-    if (this.pendingFocus) this.post({ type: "focus", ref: this.pendingFocus });
+    if (this.pendingFocus) void this.post({ type: "focus", ref: this.pendingFocus });
     this.pendingFocus = undefined;
   }
 
@@ -126,8 +134,9 @@ export class WorldEditor {
     this.pushSnapshot();
   }
 
-  private post(msg: HostToEditorMessage): void {
-    void this.panel?.webview.postMessage(msg);
+  /** Done once the page has it. */
+  private async post(msg: HostToEditorMessage): Promise<void> {
+    await this.panel?.webview.postMessage(msg);
   }
 
   private pushSnapshot(select?: ThingRef[]): void {
@@ -137,9 +146,12 @@ export class WorldEditor {
     this.shownKey = this.controllerKey();
     try {
       const world = loadWorld(worldFile);
+      const { assetsRoot } = readConfig();
       const caps = this.ctl.capabilities;
       const history = this.history(worldFile);
-      const snapshot = buildEditorSnapshot(world, readConfig().assetsRoot, {
+      this.models = modelFiles(world, assetsRoot);
+      const snapshot = buildEditorSnapshot(world, assetsRoot, {
+        drawn: Object.fromEntries([...this.models].map(([ref, { version }]) => [ref, version])),
         runtime: {
           running: this.ctl.running,
           paused: !!this.ctl.state.status?.paused,
@@ -152,11 +164,26 @@ export class WorldEditor {
         options: this.options,
       });
       this.panel.title = `World Editor: ${world.name}`;
-      this.post({ type: "snapshot", snapshot, ...(select ? { select } : {}) });
+      void this.post({ type: "snapshot", snapshot, ...(select ? { select } : {}) });
       this.focusPending();
     } catch (e) {
       this.out.appendLine(`world editor: ${errorMessage(e)}`);
     }
+  }
+
+  private async sendModel(ref: string): Promise<void> {
+    const { file, version } = this.models.get(ref) ?? {};
+    if (!file || version === undefined) return; // out of the world meanwhile
+    try {
+      const content = bytes(await fs.promises.readFile(file));
+      await this.post({ type: "model", ref, version, suffix: path.extname(file).toLowerCase(), bytes: content });
+    } catch (e) {
+      this.notDrawn(ref, errorMessage(e));
+    }
+  }
+
+  private notDrawn(ref: string, why: string): void {
+    this.out.appendLine(`world editor: ${ref} is drawn as a box, for its model cannot be read: ${why}`);
   }
 
   /** Pauses the world, if it runs, for an edit that it has to be told of: views change as it runs, and locks are none of
@@ -355,6 +382,12 @@ export class WorldEditor {
           if (!EDITOR_COMMANDS.includes(m.command)) throw new Error(`the editor has no command ${String(m.command)}`);
           await vscode.commands.executeCommand(m.command);
           this.pushSnapshot();
+          return;
+        case "wantModel":
+          this.sending = this.sending.then(() => this.sendModel(m.ref));
+          return;
+        case "undrawn":
+          this.notDrawn(m.ref, m.why);
           return;
         default: {
           const _exhaustive: never = m;

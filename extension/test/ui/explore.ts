@@ -19,6 +19,7 @@ import { asHolder, type EditorToHostMessage, type Staying, type ThingRef } from 
 import type { WorldStatus } from "../../src/world_client";
 import { parseWorld } from "../../src/world/io";
 import { inStep, objectKey } from "../../src/world/world_sync";
+import { type Block, glb, png } from "../model_files";
 import { freePort, mockProblem, PageServer, TestWorld } from "./host";
 
 const WORLD = `fw_world: 1
@@ -55,6 +56,8 @@ objects:
     position: [0, 0, 0]
     joint: { type: hinge, at: [-0.45, 0, 0], range: [0, 90], start: 60 }
   sign: { box: [0.4, 0.05, 0.2], position: [0, 0, 1.2], parent: hall/door_s_1 }
+  shelf: { file: shelf.glb, position: [-0.5, 3.6, 0], yaw: 180 }
+  chest: { asset: fixlib/crate, position: [0.2, 0], parent: shelf, color: [0.2, 0.6, 0.3], scale: [0.5, 0.5, 1] }
   post: { cylinder: { radius: 0.1, height: 1 }, position: [0.2, 0.3], parent: fence/gap }
 layout:
   hall:
@@ -84,13 +87,19 @@ views:
   lost: { follow: r9 }
 `;
 
+/** What is in shelf.glb, y up; fixlib/desk's model cannot be read, that of fixlib/crate can. */
+const SHELF: Block[] = [
+  { from: [-0.4, 0, -0.15], to: [0.4, 0.05, 0.15], look: [0.8, 0.5, 0.2] },
+  { from: [-0.4, 0.05, -0.15], to: [-0.35, 1, 0.15], look: png([200, 120, 60]) },
+];
+
 /** Seconds one browser is used for, before another begins with the world as it was. After 6000 to 10000 looks at a page,
  * be it only a button, Chrome's debugger keeps Bombadil waiting for many seconds, after 15000 for so long that it gives
  * up. */
 const ONE_BROWSER = 20; // some 3500 looks
 
 /** What says nothing of the world. */
-const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause"];
+const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause", "wantModel", "undrawn"];
 /** What an edit can be refused for. */
 const REASONS = new RegExp(
   [
@@ -134,7 +143,9 @@ class Explored {
   );
 
   /** `runs`: its world does, paused. */
-  constructor(private readonly runs = false) {}
+  constructor(private readonly runs = false) {
+    fs.writeFileSync(path.join(this.world.folder, "shelf.glb"), glb(SHELF));
+  }
 
   async open(): Promise<string> {
     if (this.runs) await this.world.start(freePort(10));

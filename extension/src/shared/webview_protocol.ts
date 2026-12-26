@@ -87,6 +87,9 @@ export interface EditorSnapshot {
   assets: EditorAssetSummary[];
   /** What the installed assets say of their models, by all the names a world can have for them. */
   models: Record<string, AssetInfo>;
+  /** The models of what is in the world that can be drawn as they are, by the asset or the file that world.yaml names:
+   * their versions, another text once the file is another. */
+  drawn: Record<string, string>;
   canUndo: boolean;
   canRedo: boolean;
   options: EditorOptions;
@@ -120,10 +123,16 @@ export type EditorToHostMessage =
   | { type: "redo" }
   | { type: "options"; options: EditorOptions }
   | { type: "togglePause" }
-  | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number] };
+  | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number] }
+  /** One of the models that can be drawn is to be, by its name in the snapshot; or it could not be, and why. */
+  | { type: "wantModel"; ref: string }
+  | { type: "undrawn"; ref: string; why: string };
 
 export type HostToEditorMessage =
-  { type: "snapshot"; snapshot: EditorSnapshot; select?: ThingRef[] } | { type: "focus"; ref: ThingRef };
+  | { type: "snapshot"; snapshot: EditorSnapshot; select?: ThingRef[] }
+  | { type: "focus"; ref: ThingRef }
+  /** What the page wanted: the file of a model, and which kind of file that is (".glb"). */
+  | { type: "model"; ref: string; version: string; suffix: string; bytes: Uint8Array };
 
 // ---------------------------------------------------------------------------------------------------- Viewer Panel
 

@@ -31,7 +31,8 @@ const scene = (some: Partial<EditorSceneState>): EditorSceneState => ({
   ...some,
 });
 const things = (...names: string[]): ThingRef[] => names.map((name) => ({ kind: "object", name }));
-const NOW: Pick<EditorSnapshot, "runtime" | "canUndo" | "canRedo" | "options"> = {
+const NOW: Pick<EditorSnapshot, "drawn" | "runtime" | "canUndo" | "canRedo" | "options"> = {
+  drawn: {},
   runtime: { running: false, paused: false, backend: "mock", hotEditPose: false, hotEditTopology: "rebuild_on_pause" },
   canUndo: false,
   canRedo: false,

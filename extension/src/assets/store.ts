@@ -254,15 +254,18 @@ export function assetsByRef(libs: InstalledLibrary[]): Map<string, InstalledAsse
   return out;
 }
 
-/** What of every installed asset the places of things depend on (project scope wins over global). */
-export function assetInfos(worldFolder: string | undefined, assetsRoot: string): Map<string, AssetInfo> {
-  const out = new Map<string, AssetInfo>();
-  for (const [ref, { manifest }] of assetsByRef(listLibraries(worldFolder, assetsRoot))) {
+/** What of assets the places of things depend on. */
+export function infosOf(assets: Map<string, InstalledAsset>): Map<string, AssetInfo> {
+  const infos = [...assets].map(([ref, { manifest }]): [string, AssetInfo] => {
     const { bbox, placement, surface_height: surfaceHeight, collision, layer } = manifest;
-    out.set(ref, { bbox, placement, surfaceHeight, collision, layer, static: manifest.static });
-  }
-  return out;
+    return [ref, { bbox, placement, surfaceHeight, collision, layer, static: manifest.static }];
+  });
+  return new Map(infos);
 }
+
+/** The same of every installed asset (project scope wins over global). */
+export const assetInfos = (worldFolder: string | undefined, assetsRoot: string): Map<string, AssetInfo> =>
+  infosOf(assetsByRef(listLibraries(worldFolder, assetsRoot)));
 
 /** Resolves `asset: "<library>/<asset_id>"` checking project scope first, then global scope; modelPath is the model
  * `backend` loads (asset.yaml's model for it, else its default). Pass `cachedLibs` to avoid re-scanning disk per asset. */

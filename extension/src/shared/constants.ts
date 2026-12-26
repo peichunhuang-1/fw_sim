@@ -25,6 +25,18 @@ export const ASSET_MODEL_SUFFIXES = [
   ".xml",
   ".mjcf",
 ] as const;
+/** Of these the World Editor's 3D preview draws the model itself: all there is to it can be in the one file. */
+export const DRAWN_MODEL_SUFFIXES = [
+  ".glb",
+  ".gltf",
+  ".obj",
+  ".stl",
+  ".ply",
+  ".usd",
+  ".usda",
+  ".usdc",
+  ".usdz",
+] as const;
 export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
 
 /** How large the World Editor shows a model whose size is not known (m). */

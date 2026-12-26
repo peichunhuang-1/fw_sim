@@ -29,10 +29,23 @@ import { same, type ThingRef } from "../../shared/webview_protocol";
 import { type Eye, GAP, type GripsOver, type Handle } from "./grips";
 import { Hand, type HandDeps } from "./hand";
 import type { Label, Point } from "./labels";
+import { FACES, type Models } from "./models";
 import { labelOf, type Names } from "./names";
 import type { Shown } from "./shown";
 import { SIGNS } from "./signs";
-import { Cover, type Found, foundOn, meshesOf, outlines, signOf, type Solid, solidsOf, UNIT } from "./solids";
+import {
+  asDrawn,
+  asShape,
+  Cover,
+  type Found,
+  foundOn,
+  meshesOf,
+  outlines,
+  signOf,
+  type Solid,
+  solidsOf,
+  UNIT,
+} from "./solids";
 import { type CanvasTheme, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
 
 const UP = new Vector3(0, 0, 1);
@@ -75,27 +88,25 @@ export class Preview3d {
   private readonly camera = new PerspectiveCamera();
   private readonly controls: OrbitControls;
   private readonly sight = new Raycaster();
-  // faces a little further off than they are: their edges are seen on them
-  private readonly faces = new MeshLambertMaterial({
-    polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
-  });
+  private readonly faces = new MeshLambertMaterial(FACES);
   private readonly edges = new LineMaterial({ color: 0xdcebff, transparent: true, opacity: 0.45, linewidth: 1 });
   private readonly selectedEdges = new LineMaterial({ linewidth: 2 });
   /** What the last show() made of the world. */
   private drawn = new Group();
   private meshes: InstancedMesh[] = [];
+  /** The boxes of what is drawn as its model, only for the mouse to find: a click may just miss a thin leg. */
+  private boxes: InstancedMesh[] = [];
   private cover = new Cover([]);
   private signs: Sign[] = [];
   private named: Named[] = [];
   private theme: CanvasTheme = readCanvasTheme();
 
-  /** Draws on the canvas of `gl`, with the grips and the names above it. */
+  /** Draws on the canvas of `gl`, with the grips and the names above it, things as their models where these are here. */
   constructor(
     gl: WebGL2RenderingContext,
     private readonly names: Names,
     private readonly grips: GripsOver,
+    private readonly models: Models,
     private readonly st: EditorState,
     deps: HandDeps,
   ) {
@@ -153,8 +164,14 @@ export class Preview3d {
     this.scene.background = new Color(theme.bg3d);
     this.selectedEdges.color.set(theme.selection);
     this.clear();
-    const solids = world ? solidsOf(st, world) : [];
-    this.meshes = meshesOf(solids, this.faces);
+    this.models.keep(world?.snapshot.drawn ?? {});
+    const solids = world ? solidsOf(st, world, this.models) : [];
+    this.meshes = meshesOf(solids, asDrawn, this.faces);
+    this.boxes = meshesOf(
+      solids.filter((s) => s.model),
+      asShape,
+      this.faces,
+    );
     this.cover = new Cover(solids);
     this.signs = (world?.things() ?? []).flatMap((ref) => {
       const of = world && signOf(ref, world, isSelected(st, ref) ? this.selectedEdges : undefined);
@@ -167,13 +184,10 @@ export class Preview3d {
     const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
     axes.position.z = 0.01;
     this.drawn.add(grid, axes, ...this.meshes, ...this.signs.map(({ of }) => of));
-    for (const [selected, material] of [
-      [false, this.edges],
-      [true, this.selectedEdges],
-    ] as const) {
-      const some = solids.filter((s) => s.selected === selected);
-      if (some.length) this.drawn.add(outlines(some, material));
-    }
+    const selected = solids.filter((s) => s.selected);
+    const shapes = solids.filter((s) => !s.selected && !s.model);
+    if (selected.length) this.drawn.add(outlines(selected, this.selectedEdges));
+    if (shapes.length) this.drawn.add(outlines(shapes, this.edges));
     this.controls.enabled = true;
     this.render();
   }
@@ -292,8 +306,8 @@ export class Preview3d {
   /** What a click there is on; what is locked is as if it were not there. */
   private pick(world: Shown, at: Point): Found | undefined {
     this.lookThrough(at);
-    const all = this.found([...this.meshes, ...this.signs.map(({ of }) => of)]);
-    return all.find(({ ref }) => !world.isLocked(ref));
+    const free = (some: Object3D[]) => this.found(some).find(({ ref }) => !world.isLocked(ref));
+    return free([...this.meshes, ...this.signs.map(({ of }) => of)]) ?? free(this.boxes);
   }
 
   /** The place in the world that an event is on: of what is there, or of the ground. */

@@ -95,7 +95,8 @@ const worldc = await esbuild.build({
   outfile: "../world/fw_world/authoring/worldc.cjs",
 });
 shipped.push(worldc.metafile);
-writeNotices(shipped, "dist/THIRD_PARTY_NOTICES.txt");
+// three.js has a copy of fflate for its loader of USD
+writeNotices(shipped, "dist/THIRD_PARTY_NOTICES.txt", ["node_modules/fflate"]);
 rmSync("dist/world", { recursive: true, force: true });
 cpSync("../world", "dist/world", { recursive: true, filter: (p) => !p.includes("__pycache__") });
 // the rules the fw-sim CLI / MCP server serves (fw-sim spec): spec/ next to the authoring tools

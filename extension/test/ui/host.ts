@@ -96,7 +96,7 @@ export class PageServer {
       res.end(
         html
           .replace("<head>", `<head>${DEFAULT_STYLE}`)
-          .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
+          .replace(/connect-src (?:'none')?/, "connect-src 'self' ") // for the channel
           .replace("<script nonce", () => `<script nonce="${nonce}">${CHANNEL}</script><script nonce`),
       );
     } else if (req.url === "/posted") {
