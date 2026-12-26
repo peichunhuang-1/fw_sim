@@ -52,6 +52,20 @@ class Bodies(unittest.TestCase):
         self.assertEqual(outline(table), ("table", "free", ["table/top", "table/legs/a", "table/legs/b"], []))
         self.assertEqual(table.mass, 5)
 
+    def test_a_group_in_one_that_moves_weighs_its_own_unless_all_is_weighed_together(self):
+        crate = {"mass": 3, "group": {"box": BOX, "lids": {"mass": 1, "group": {"a": BOX}}}}
+        for mass, on in (
+            ({}, [("cart/crate", "fixed", ["cart/crate/box", "cart/crate/lids/a"], [])]),
+            ({"mass": 20}, []),
+        ):
+            with self.subTest(mass):
+                (cart,) = bodies(cart={"static": False, **mass, "group": {"bed": BOX, "crate": crate}})
+                self.assertEqual([outline(child) for child in cart.children], on)
+                self.assertEqual([b.mass for b in cart.tree()], [mass.get("mass"), *(3 for _ in on)])
+                self.assertEqual(sum(len(b.parts) for b in cart.tree()), 3)
+        still = bodies(room={"group": {"crate": crate}})
+        self.assertEqual([b.name for b in still], ["room/crate/box", "room/crate/lids/a"], "nothing there is weighed")
+
     def test_a_joint_hangs_on_the_fixed_things_of_its_group(self):
         loose = {**BOX, "static": False}
         roots = bodies(

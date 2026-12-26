@@ -2,7 +2,6 @@
 // Zero vscode dependencies so unit tests and worldc run it directly.
 
 import * as path from "node:path";
-import { jointEnds } from "../shared/assembly";
 import {
   FW_WORLD,
   FW_WORLD_SUPPORTED,
@@ -13,22 +12,12 @@ import {
   ROBOT_NAME_RULE,
 } from "../shared/constants";
 import { WorldError } from "../shared/errors";
-import { piecesOf } from "../shared/openings";
-import { OBJECT, SHAPES, TURN, VIEW, VIEW_KINDS } from "../shared/params";
-import {
-  type LayoutEntry,
-  type Placed,
-  type Vec3,
-  type World,
-  type WorldJoint,
-  type WorldLibraryDecl,
-  type WorldObject,
-  type WorldRobot,
-  type WorldView,
-} from "../shared/types";
+import { TURN, VIEW, VIEW_KINDS } from "../shared/params";
+import { type LayoutEntry, type World, type WorldLibraryDecl, type WorldRobot, type WorldView } from "../shared/types";
 import { type Turn } from "../shared/pose";
-import { formatValue, isFiniteNumber, isPlainObject, parseVec3, validateNameMap } from "../shared/validation";
+import { formatValue, isFiniteNumber, isPlainObject, validateNameMap } from "../shared/validation";
 import { checkLayoutEntry } from "./layout_schema";
+import { checkObject, checkPlaced, checkPosition, vec } from "./object_schema";
 import { pick, read } from "./read_params";
 import { checkTree } from "./tree";
 
@@ -45,124 +34,10 @@ const KEYS = [
   "views",
   "layout",
 ];
-const OBJECT_SHAPE_KEYS = [...Object.keys(SHAPES), "file", "group"];
-const OBJECT_KEYS = [...OBJECT_SHAPE_KEYS, ...Object.keys(OBJECT), "position", "on"];
-const PLACED_KEYS = ["parent", "locked"];
-const PATH = /^[a-z][a-z0-9_]*(\/[a-z][a-z0-9_]*)*$/; // of an object, or of a part in one
 
 const worldErr = (msg: string) => new WorldError(msg);
-const vec = (v: unknown, where: string, positive = false): Vec3 => parseVec3(v, where, worldErr, positive);
 const names = <T>(d: Record<string, unknown>, key: string, file: string, rule: string): Record<string, T> =>
   validateNameMap<T>(d, key, file, rule, worldErr);
-
-/** What an object is, by the one key that says it. */
-function checkShape(o: Record<string, unknown>, where: string): Partial<WorldObject> {
-  if ("file" in o) {
-    if (typeof o.file !== "string" || !o.file.trim()) {
-      throw new WorldError(`${where}.file must be a non-empty model file path, got ${formatValue(o.file)}`);
-    }
-    return { file: o.file };
-  }
-  if ("group" in o) {
-    if (!isPlainObject(o.group)) throw new WorldError(`${where}.group must be a map of child objects`);
-    const group: Record<string, WorldObject> = {};
-    for (const [name, part] of Object.entries(o.group)) {
-      if (!NAME.test(name)) throw new WorldError(`${where}.group.${name}: ${NAME_RULE}`);
-      group[name] = checkObject(part, `${where}.group.${name}`);
-    }
-    return { group };
-  }
-  return pick(SHAPES, o, where);
-}
-
-/** What holds between the numbers of a joint. */
-function checkJoint(j: WorldJoint, where: string): void {
-  const { type, range, start, stiffness, rest } = j;
-  if (range && range[0] >= range[1]) {
-    throw new WorldError(`${where}.range must be [lowest, highest], got ${formatValue(range)}`);
-  }
-  if (type === "hinge" && range && (range[0] < -180 || range[1] > 180)) {
-    throw new WorldError(`${where}.range of a hinge must be within -180 and 180 degrees, got ${formatValue(range)}`);
-  }
-  const [lowest, highest] = jointEnds(j);
-  if (start !== undefined && (start < lowest || start > highest)) {
-    throw new WorldError(`${where}.start must be a number within its range, got ${start}`);
-  }
-  if (rest !== undefined && !stiffness) {
-    throw new WorldError(`${where}.rest is where a spring pulls it: it needs stiffness`);
-  }
-}
-
-/** The rest that an object can say of itself, and what holds between that and its shape. */
-function checkOptions(o: Record<string, unknown>, out: WorldObject, where: string): void {
-  Object.assign(out, pick(OBJECT, o, where));
-  if (out.joint) {
-    checkJoint(out.joint, `${where}.joint`);
-    if (out.static !== undefined) {
-      throw new WorldError(`${where}: static is not for an object with a joint, which moves by it`);
-    }
-  }
-  if (out.openings) {
-    if (!out.box) throw new WorldError(`${where}: openings are for a box`);
-    if (!piecesOf(out.box, out.openings).length)
-      throw new WorldError(`${where}: its openings leave nothing of the box`);
-  }
-}
-
-/** What everything placed in a world can say: whose frame it is in, and that the editor is to leave it there. */
-function checkPlaced(o: Record<string, unknown>, where: string): Placed {
-  const { parent, locked } = o;
-  if (parent !== undefined && (typeof parent !== "string" || !PATH.test(parent))) {
-    throw new WorldError(
-      `${where}.parent must name an object or a layout entry (or a part of one, as door/leaf), got ${formatValue(parent)}`,
-    );
-  }
-  if (locked !== undefined && typeof locked !== "boolean") {
-    throw new WorldError(`${where}.locked must be true or false, got ${formatValue(locked)}`);
-  }
-  return { ...(parent !== undefined ? { parent } : {}), ...(locked ? { locked } : {}) };
-}
-
-/** `position` as [x, y, z], or as [x, y] with z left to be worked out (world/tree.ts). */
-function checkPosition(position: unknown, where: string): { position: Vec3; autoZ?: true } {
-  if (Array.isArray(position) && position.length === 2) {
-    return { position: vec([...(position as unknown[]), 0], `${where}.position`), autoZ: true };
-  }
-  return { position: vec(position ?? [0, 0, 0], `${where}.position`) };
-}
-
-/** An object of its own (`top`), or one in a group or a template. */
-export function checkObject(o: unknown, where: string, top = false): WorldObject {
-  if (!isPlainObject(o)) {
-    throw new WorldError(`${where} must be an object ({ box, cylinder, sphere, plane, asset, file, or group })`);
-  }
-  for (const k of Object.keys(o)) {
-    if (PLACED_KEYS.includes(k)) {
-      if (top) continue;
-      throw new WorldError(`${where}: ${k} is for an object of its own; the parts of a group are in the group's frame`);
-    }
-    if (!OBJECT_KEYS.includes(k)) throw new WorldError(`${where}: unknown key ${k}`);
-  }
-  const presentShapes = OBJECT_SHAPE_KEYS.filter((k) => k in o);
-  if (presentShapes.length !== 1) {
-    throw new WorldError(`${where} must specify exactly one of box, cylinder, sphere, plane, asset, file, or group`);
-  }
-  const out: WorldObject = { ...checkPosition(o.position, where), ...checkPlaced(o, where) };
-  if (o.on !== undefined) {
-    if (typeof o.on !== "string" || !PATH.test(o.on)) {
-      throw new WorldError(
-        `${where}.on must name an object (or a part of one, as shelf/board), got ${formatValue(o.on)}`,
-      );
-    }
-    if (out.parent) {
-      throw new WorldError(`${where}: on or parent, not both: position [x, y] stands it on its parent already`);
-    }
-    out.on = o.on;
-  }
-  Object.assign(out, checkShape(o, where));
-  checkOptions(o, out, where);
-  return out;
-}
 
 function checkLibraries(d: Record<string, unknown>, file: string): Record<string, WorldLibraryDecl> {
   const raw = d.libraries ?? {};
@@ -230,7 +105,7 @@ const checkLayout = (v: unknown, where: string): LayoutEntry =>
   }));
 
 const ENTRIES = {
-  objects: (o: unknown, where: string) => checkObject(o, where, true),
+  objects: (o: unknown, where: string) => checkObject(o, where, { top: true }),
   layout: checkLayout,
   robots: checkRobot,
   views: checkView,

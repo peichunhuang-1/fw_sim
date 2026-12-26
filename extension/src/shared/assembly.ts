@@ -74,8 +74,8 @@ export function sizeOf(o: WorldObject, model: (o: WorldObject) => Vec3): Vec3 {
   return mul(o.box ?? (o.plane ? [...o.plane, 0] : model(o)), [x, y, z]);
 }
 
-/** Of a top-level object that is given in `frame`; `sizeOf`: the size of an object that is no group, without the scale of
- * the groups it is in. */
+/** Of a top-level object that is given in `frame`; `sizeOf`: the size of an object that is no group. The scale of a group is
+ * for all that is in it, one with that of its own: what is round stays round. */
 export function assemble(
   name: string,
   object: WorldObject,
@@ -117,7 +117,7 @@ export function assemble(
       return;
     }
     const base = o.asset !== undefined || o.file !== undefined;
-    out.parts.push({ name: path, pose, size: mul(sizeOf(o), scale), scale: inside, base, spec: o });
+    out.parts.push({ name: path, pose, size: sizeOf({ ...o, scale: inside }), scale: inside, base, spec: o });
   };
   walk(name, object, frame, [1, 1, 1]);
   return out;
@@ -228,4 +228,17 @@ export function withObjectAt(object: WorldObject, path: string, next: WorldObjec
   const put = (o: WorldObject, [name, ...rest]: string[]): WorldObject =>
     name === undefined ? next : { ...o, group: { ...o.group, [name]: put(o.group?.[name] ?? next, rest) } };
   return put(object, path.split("/").slice(1));
+}
+
+/** What an object says that holds for all that is in it too, but for what says its own. */
+export const forAllIn = ({ color, collision }: WorldObject): Partial<WorldObject> => ({
+  ...(color ? { color } : {}),
+  ...(collision === undefined ? {} : { collision }),
+});
+
+/** What of that is said of what is at a path like "door/leaf", by the groups that it is in. */
+export function saidAround(objects: Record<string, WorldObject>, path: string): Partial<WorldObject> {
+  const names = path.split("/");
+  const groups = names.slice(1).flatMap((_, i) => objectAt(objects, names.slice(0, i + 1).join("/")) ?? []);
+  return groups.reduce<Partial<WorldObject>>((said, group) => ({ ...said, ...forAllIn(group) }), {});
 }

@@ -27,8 +27,9 @@ INSTRUCTIONS = """Build fw_sim simulation worlds (world.yaml) from 3D assets.
 Start with the `guide` tool (the workflow) and `spec` (conventions: Z up, metres, yaw degrees counter-clockwise from +X,
 every asset's front faces -Y at yaw 0, an asset's position is its base centre). Then: asset_list to see what can be
 placed (sizes, placement, surface heights); asset_inspect + asset_import to add a model (look at its views to pick
---front); write world.yaml (world_set for one entry, or edit the file; `layout:` for roads, rows, rooms, grids);
-world_check after every change and fix what it reports; world_render to look at it."""
+--front); write world.yaml (world_set for one entry, or edit the file; `layout:` for roads, rows, rooms, grids;
+asset_save for what is to stand in several places); world_check after every change and fix what it reports; world_render
+to look at it."""
 
 server = MCPServer("fw-sim", instructions=INSTRUCTIONS)
 _TMP_DIR: Path | None = None
@@ -62,7 +63,9 @@ def spec(topic: str = "conventions") -> str:
 @server.tool()
 def asset_list(world: str | None = None, category: str | None = None, search: str | None = None) -> str:
     """Installed assets (the world folder's libraries/ and the global ones): ref (for `asset:` in world.yaml),
-    bbox [x, y, z] m (centred in x/y, base at z = 0), placement, surface_height (where things stand on it), front."""
+    bbox [x, y, z] m (centred in x/y, base at z = 0), placement, surface_height (where things stand on it), front.
+    parts: what one is made of that is no single model, by the paths that `parts:` takes in world.yaml; what has a joint
+    moves."""
     return _j(catalog.list_assets(world, None, category, search))
 
 
@@ -149,7 +152,7 @@ def asset_reimport(
     """Rebuild an imported asset from its source with some settings changed (front facing the wrong way, wrong size).
     front is relative to the ORIGINAL file, as in asset_import."""
     res = importer.reimport(
-        catalog.resolve_asset_dir(catalog.find_asset(ref, world)),
+        catalog.find_asset(ref, world)["dir"],
         front=front,
         scale_to=scale_to,
         scale=scale,
@@ -161,6 +164,37 @@ def asset_reimport(
         layer=layer,
     )
     return [_j(res), Image(path=res["views"])]
+
+
+@server.tool()
+def asset_save(
+    world_yaml: str,
+    things: list[str],
+    asset_id: str | None = None,
+    lib: str = "local_assets",
+    name: str | None = None,
+    category: str | None = None,
+    tags: list[str] | None = None,
+    placement: str | None = None,
+    overwrite: bool = False,
+) -> list[Any]:
+    """Things of a world (objects and layout entries, by name) with all that stands in their frames, as one asset in
+    <world>/libraries/<lib>: a door in its wall, a cabinet with its drawers. Their joints go with them, and the models
+    they use are copied in. The world stays as it is; place it as any asset, and say what is different of one with
+    `parts:`. asset_id: default the first thing's name. Returns its ref, bbox and its four sides."""
+    f = Path(world_yaml).resolve()
+    res = world_tools.save_asset(
+        f,
+        things,
+        f.parent / "libraries" / lib,
+        asset_id,
+        overwrite=overwrite,
+        name=name,
+        category=category,
+        tags=tags,
+        placement=placement,
+    )
+    return [_j(res), *([Image(path=res["views"])] if "views" in res else [])]
 
 
 @server.tool()

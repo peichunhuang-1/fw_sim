@@ -10,6 +10,8 @@ import { formatValue, isFiniteNumber, isPlainObject } from "../shared/validation
 export interface Reading {
   /** What is left out gets what it is then. */
   fill?: boolean;
+  /** It is laid over something else (shared/laid.ts): null takes away, and nothing has to be there. */
+  patch?: boolean;
   /** Reads an object that is repeated. */
   object?: (o: unknown, where: string) => WorldObject;
 }
@@ -83,6 +85,7 @@ function named(table: Table, v: unknown): unknown {
 
 /** The value of a key; `of`: the entry that has it. */
 function valueOf(row: Row, v: unknown, where: string, of: Entry, how: Reading): unknown {
+  if (how.patch && v === null) return v;
   const no = () => new WorldError(`${where} must be ${wanted(row, of)}, got ${formatValue(v)}`);
   switch (row.is) {
     case "number":
@@ -124,13 +127,14 @@ function valueOf(row: Row, v: unknown, where: string, of: Entry, how: Reading): 
     }
     case "list":
       if (!Array.isArray(v) || v.length < (row.least ?? 0)) break;
-      return v.map((one, i) => valueOf(row.of, one, `${where}[${i}]`, of, how));
+      return v.map((one, i) => valueOf(row.of, one, `${where}[${i}]`, of, { ...how, patch: false })); // it is one value
     case "map": {
       if (!isPlainObject(v)) break;
       const bad = Object.keys(v).find((name) => !NAME.test(name));
       if (bad !== undefined) throw new WorldError(`${where}.${bad}: ${NAME_RULE}`);
-      const all = Object.entries(v).map(([name, one]) => [name, read(row.of, one, `${where}.${name}`, how)]);
-      return Object.fromEntries(all);
+      const one = (it: unknown, name: string) =>
+        how.patch && it === null ? it : read(row.of, it, `${where}.${name}`, how);
+      return Object.fromEntries(Object.entries(v).map(([name, it]) => [name, one(it, name)]));
     }
   }
   throw no();
@@ -140,7 +144,8 @@ function valueOf(row: Row, v: unknown, where: string, of: Entry, how: Reading): 
 export function pick<T>(table: Table, entry: Entry, where: string, how: Reading = {}): T {
   const out: Record<string, unknown> = {};
   for (const [key, row] of Object.entries(table)) {
-    if (entry[key] !== undefined || row.must) out[key] = valueOf(row, entry[key], `${where}.${key}`, entry, how);
+    if (entry[key] !== undefined || (row.must && !how.patch))
+      out[key] = valueOf(row, entry[key], `${where}.${key}`, entry, how);
     else if (how.fill && "dflt" in row && row.dflt !== undefined && applies(row, entry)) {
       out[key] = structuredClone(row.dflt);
     }

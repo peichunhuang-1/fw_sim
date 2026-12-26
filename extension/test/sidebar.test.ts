@@ -9,10 +9,13 @@ import type * as vscode from "vscode";
 import type { Holder } from "../src/shared/views";
 import type { ThingRef } from "../src/shared/webview_protocol";
 import { FrameDrag } from "../src/views/frame_drag";
+import { type AssetTreeItem, AssetsView } from "../src/views/assets_view";
 import { type ObjectItem, ObjectsView } from "../src/views/objects_view";
 import { SectionItem } from "../src/views/sidebar_view";
 import type { WorldController } from "../src/world_controller";
 import { DataTransfer, type ThemeIcon, TreeItem, TreeItemCollapsibleState } from "./vscode_stub";
+
+const FIXTURES = path.resolve(__dirname, "../../../tests/fixtures/assets/libraries");
 
 const WORLD = `fw_world: 1
 objects:
@@ -39,9 +42,11 @@ views:
   ahead: { follow: r1, offset: [1, 0, 0.5], look_at: [2, 0, 0.5] } # r1 goes with nothing here: neither is in the list
 `;
 
+/** Of a world with the asset libraries of tests/fixtures beside it. */
 function objects(yaml: string): ObjectItem[] {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "fw-side-")), "world.yaml");
   fs.writeFileSync(file, yaml);
+  fs.symlinkSync(FIXTURES, path.join(path.dirname(file), "libraries"));
   try {
     return new ObjectsView({
       state: { worldFile: file },
@@ -52,13 +57,13 @@ function objects(yaml: string): ObjectItem[] {
   }
 }
 const all = (items: ObjectItem[]): ObjectItem[] => items.flatMap((i) => [i, ...all(i.children)]);
+const lines = (items: ObjectItem[], depth = 0): string[] =>
+  items.flatMap((i) => [
+    `${"  ".repeat(depth)}${String(i.label)} (${(i.iconPath as unknown as ThemeIcon).id}): ${String(i.description)}`,
+    ...lines(i.children, depth + 1),
+  ]);
 
 test("the Objects tree: each thing is below the one that it goes with, wherever world.yaml has it", () => {
-  const lines = (items: ObjectItem[], depth = 0): string[] =>
-    items.flatMap((i) => [
-      `${"  ".repeat(depth)}${String(i.label)} (${(i.iconPath as unknown as ThemeIcon).id}): ${String(i.description)}`,
-      ...lines(i.children, depth + 1),
-    ]);
   const items = objects(WORLD);
   assert.deepEqual(lines(items), [
     "desk (symbol-struct): box 1.5×0.8×0.7 · (0, 0, 0.35) · 90°",
@@ -75,6 +80,50 @@ test("the Objects tree: each thing is below the one that it goes with, wherever 
     "posts (list-tree): along · (0, 3, 0)",
     "  lamp (symbol-struct): box 0.1×0.1×0.5 · (0, 0)", // in a post that has no line of its own
   ]);
+});
+
+test("what an asset is made of is below it as the parts of a group are, each by the asset that it is itself", () => {
+  const items = objects(`fw_world: 1
+objects:
+  cab: { asset: madelib/cabinet, position: [1, 2], yaw: 90, parts: { frame: null, door: { position: [0, -0.3] } } }
+  mug: { cylinder: [0.04, 0.1], position: [0, 0], parent: cab/door }
+  kitchen: { asset: madelib/kitchen, position: [4, 4], parts: { desk: { static: false } } }
+  wall: { asset: madelib/wall, position: [0, 9] }
+  gone: { asset: madelib/nothing, position: [0, 0] }
+`);
+  assert.deepEqual(lines(items), [
+    "cab (package): asset madelib/cabinet · (1, 2) · 90°",
+    "  door (package): part · asset madelib/cabinet/parts/door · (0, -0.3)",
+    "    mug (circle-outline): cyl r=0.04 h=0.1 · (0, 0)",
+    "gone (package): asset madelib/nothing · (0, 0)",
+    "kitchen (package): asset madelib/kitchen · (4, 4)",
+    "  desk (package): part · asset fixlib/desk · (0, -2) · dynamic",
+    "  left (package): part · asset madelib/cabinet · (-0.31, 0)",
+    "    door (package): part · asset madelib/cabinet/parts/door · (0, -0.21, 0)",
+    "    frame (package): part · asset madelib/cabinet/parts/frame · (0, 0.01, 0)",
+    "  right (package): part · asset madelib/cabinet · (0.31, 0)",
+    "    door (package): part · asset madelib/cabinet/parts/door · (0, -0.21, 0)",
+    "    frame (package): part · asset madelib/cabinet/parts/frame · (0, 0.01, 0)",
+    "wall (package): asset madelib/wall · (0, 9)",
+  ]);
+});
+
+test("the Asset Libraries list says of an asset which file it is, or what it is made of", () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fw-side-"));
+  const file = path.join(folder, "world.yaml");
+  fs.writeFileSync(file, "fw_world: 1\n");
+  fs.cpSync(FIXTURES, path.join(folder, "libraries"), { recursive: true });
+  const wall = path.join(folder, "libraries", "madelib", "assets", "wall", "asset.yaml");
+  fs.writeFileSync(wall, "fw_asset: 2\ncategory: building\nobject: { box: 3 }\n");
+  const view = new AssetsView({ state: { worldFile: file }, on: () => undefined } as unknown as WorldController);
+  const every = (items: AssetTreeItem[]): AssetTreeItem[] => items.flatMap((i) => [i, ...every(i.children)]);
+  const assets = every(view.getChildren()).filter((i) => i.contextValue === "fwSim.asset");
+  const says = Object.fromEntries(assets.map((i) => [i.asset?.ref ?? "", [i.description, i.tooltip].join("\n")]));
+  assert.match(says["fixlib/desk"], /^furniture · .+\..+\n[^]*model: .*fixlib/);
+  assert.match(says["madelib/cabinet"], /^furniture · 2 parts\n[^]*2 parts: .*cabinet\/asset\.yaml/);
+  assert.match(says["madelib/wall"], /^building · cannot be used\n[^]*cannot be used: object\.box must be/);
+  assert.equal(says["madelib/cabinet/parts/door"], undefined);
+  fs.rmSync(folder, { recursive: true });
 });
 
 test("what has something in its frame is open, what has only parts is not", () => {
@@ -159,13 +208,17 @@ test("each line has the buttons and the menu for what it is and how it is", () =
   const items = all(objects(WORLD));
   const of = (name: string) => offered(items.find((i) => i.label === name)!);
   const [see, remove] = ["focusObjectInEditor inline", "removeObject inline"];
-  const [detach, lock] = ["detachObject 1_frame", "lockObject 1_frame"];
-  assert.deepEqual(of("desk"), [see, remove, lock]);
-  assert.deepEqual(of("screen"), [see, remove, detach, lock]);
-  assert.deepEqual(of("floor"), [see, "unlockObject inline", remove, "unlockObject 1_frame"]);
-  assert.deepEqual(of("posts"), [see, remove, lock]);
+  const [detach, lock, save] = ["detachObject 1_frame", "lockObject 1_frame", "saveAsAsset 2_asset"];
+  assert.deepEqual(of("desk"), [see, remove, lock, save]);
+  assert.deepEqual(of("screen"), [see, remove, detach, lock, save]);
+  assert.deepEqual(of("floor"), [see, "unlockObject inline", remove, "unlockObject 1_frame", save]);
+  assert.deepEqual(of("posts"), [see, remove, lock, save]);
   assert.deepEqual(of("r2"), [see, detach, lock]);
   assert.deepEqual(of("desk_cam"), [see, detach, lock]);
   assert.deepEqual(of("chase"), [see, "unlockObject inline", detach, "unlockObject 1_frame"]);
   assert.deepEqual(of("leaf"), []);
+  // a click shows it in the World Editor, a part too
+  const shown = (name: string) => items.find((i) => i.label === name)?.command?.arguments;
+  assert.deepEqual(shown("desk"), [{ ref: { kind: "object", name: "desk" }, part: undefined }]);
+  assert.deepEqual(shown("leaf"), [{ ref: { kind: "object", name: "door" }, part: "door/leaf" }]);
 });

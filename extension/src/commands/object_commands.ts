@@ -2,7 +2,7 @@
 
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { listLibraries } from "../assets/store";
+import { listLibraries, whatIs } from "../assets/store";
 import { readConfig } from "../config";
 import { nextUniqueName } from "../editor/scene_tree";
 import { type WorldEditor } from "../editor/world_editor";
@@ -13,7 +13,7 @@ import { type ThingRef } from "../shared/webview_protocol";
 import { ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
-import { type CommandRegistrar, parseVec3Input } from "./common";
+import { type CommandRegistrar, parseVec3Input, thingFromArg } from "./common";
 
 type PlaceKind = "box" | "cylinder" | "sphere" | "asset" | "file";
 
@@ -31,7 +31,7 @@ async function pickInstalledAsset(world: World): Promise<string | undefined> {
     lib.assets.map((a) => ({
       label: a.ref,
       description: `${lib.scope} · ${a.manifest.category}`,
-      detail: a.manifest.model,
+      detail: whatIs(a),
       ref: a.ref,
     })),
   );
@@ -98,12 +98,6 @@ async function promptObjectGeometry(
   return filePath ? { file: filePath, position } : undefined;
 }
 
-/** What a command is about: a name of world.yaml's objects, or an item of the Objects list. */
-function refOf(arg: unknown): ThingRef | undefined {
-  if (typeof arg === "string") return { kind: "object", name: arg };
-  return (arg as { ref?: ThingRef } | undefined)?.ref;
-}
-
 export function registerObjectCommands(
   cmd: CommandRegistrar,
   deps: {
@@ -120,7 +114,7 @@ export function registerObjectCommands(
   });
 
   cmd("fwSim.focusObjectInEditor", "focus object in world editor", async (arg?: unknown) => {
-    editor.open(refOf(arg));
+    editor.open(thingFromArg(arg), (arg as { part?: string } | undefined)?.part);
   });
 
   cmd("fwSim.refreshAssets", "refresh asset libraries", async () => {
@@ -200,14 +194,14 @@ export function registerObjectCommands(
     const { objects, layout = {} } = loadWorld(ctl.worldFile());
     const names = Object.keys({ ...objects, ...layout }).sort();
     if (!names.length) throw new Error("world.yaml has no objects to remove");
-    const name = refOf(arg)?.name ?? (await ui.pick(names, "Select object to remove"));
+    const name = thingFromArg(arg)?.name ?? (await ui.pick(names, "Select object to remove"));
     if (!name || !names.includes(name)) return;
     await editor.remove([{ kind: name in layout ? "layout" : "object", name }]);
     out.appendLine(`removed '${name}' from ${ctl.worldFile()}`);
   });
 
   // of an item of the Objects list, from its menu
-  const things = (arg: unknown): ThingRef[] => [refOf(arg) ?? []].flat();
+  const things = (arg: unknown): ThingRef[] => [thingFromArg(arg) ?? []].flat();
   cmd("fwSim.detachObject", "detach", (arg?: unknown) => editor.setParent(things(arg)));
   cmd("fwSim.lockObject", "lock", (arg?: unknown) => editor.setLocked(things(arg), true));
   cmd("fwSim.unlockObject", "unlock", (arg?: unknown) => editor.setLocked(things(arg), false));

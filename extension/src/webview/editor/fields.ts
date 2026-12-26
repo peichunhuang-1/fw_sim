@@ -1,6 +1,8 @@
 // Fields for what world.yaml says of a thing, made from the tables of that (shared/params.ts): one for each key. What is
-// left out there is empty here, with what it is then in grey, and what is emptied here is left out there.
+// left out there is empty here, with what it is then in grey, and what is emptied here is left out there. So it is with
+// what an asset is made of: grey is what that says, and world.yaml gets what is different from it.
 
+import { objectAt, saidAround, withObjectAt } from "../../shared/assembly";
 import { NAME, NAME_RULE } from "../../shared/constants";
 import {
   applies,
@@ -23,17 +25,20 @@ import {
   VIEW,
   VIEW_KINDS,
 } from "../../shared/params";
-import type { LayoutEntry, Vec3, WorldObject, WorldRobot, WorldView } from "../../shared/types";
+import type { AlongSpec, AssetInfo, LayoutEntry, Vec3, WorldObject, WorldRobot, WorldView } from "../../shared/types";
 import { quatOf } from "../../shared/pose";
 import { aimOf, pointsOf, posed, withPoints } from "../../shared/views";
 import { roundNum } from "../../shared/format";
+import { assetAt, byAssets, entryFor, repeating, withAsset, writtenOut } from "../../world/made_of";
 import { hexToRgb, rgbToHex } from "./state";
 
 /** What fields need to know of the page they are on. */
 export interface Around {
-  /** The installed assets, by the names that a world has for them, and the world's robots. */
-  assets: string[];
+  /** The assets and the world's robots that there are to choose from, by the names that a world has for them. */
+  installed: string[];
   robots: string[];
+  /** What is known of the assets, and of those that they are made of. */
+  assets: Map<string, AssetInfo>;
   /** Which lists the user opened or shut, by where they are. */
   open: Map<string, boolean>;
   /** What an object is where it says nothing itself, by key: a value, or words for it. */
@@ -65,9 +70,12 @@ interface Spot {
   of: () => Entry;
   /** What it is when it says nothing: a value, or words for it. */
   unset?: unknown;
+  /** What an asset says of it, where that is more than one value. */
+  under?: unknown;
 }
 
 const isEntry = (v: unknown): v is Entry => typeof v === "object" && v !== null && !Array.isArray(v);
+const entryOf = (v: unknown): Entry | undefined => (isEntry(v) ? v : undefined);
 const listOf = (v: unknown): unknown[] => (Array.isArray(v) ? (v as unknown[]) : []);
 const equal = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -214,9 +222,9 @@ function choiceField(row: ChoiceRow, value: unknown, { id, unset = row.unset ?? 
   const offered = row.of.filter((it) => typeof it === "string" || it === value);
   const option = (says: string, textContent: string, defaultSelected: boolean) =>
     make("option", { value: says, textContent, defaultSelected });
-  const { must, dflt } = row;
-  const none = must || dflt !== undefined ? [] : [option("", String(unset), value === undefined)];
+  const dflt = offered.find((it) => it === unset);
   const now = value ?? dflt;
+  const none = row.must || dflt !== undefined ? [] : [option("", String(unset), now === undefined)];
   const select = make("select", { id }, ...none, ...offered.map((it) => option(String(it), String(it), it === now)));
   const read = () => {
     const chosen = offered.find((it) => String(it) === select.value);
@@ -244,7 +252,7 @@ function colorField(row: ColorRow, value: unknown, { id, unset = row.unset }: Sp
   const drawn = Array.isArray(unset) ? (unset as number[]) : [0.5, 0.5, 0.5];
   let given = !!own;
   const swatch = make("input", { id, type: "color", className: "color-swatch", defaultValue: rgbToHex(own ?? drawn) });
-  const solid = row.alpha ? numberInput(`${id}-solid`, own?.[3], 1, 0.1) : undefined;
+  const solid = row.alpha ? numberInput(`${id}-solid`, own && (own[3] ?? 1), drawn[3] ?? 1, 0.1) : undefined;
   if (solid) solid.ariaLabel = `${row.label}: how solid it is, 0 to 1`;
   const there = make("input", { type: "checkbox", defaultChecked: value !== false, hidden: !row.none });
   there.ariaLabel = `${row.label}: there is one`;
@@ -270,21 +278,22 @@ function colorField(row: ColorRow, value: unknown, { id, unset = row.unset }: Sp
   const el = labelled(row.label + (solid ? ", and how solid it is (0 to 1)" : ""), id, parts);
   const read = () => {
     if (!there.checked) return false;
-    const alpha = solid && numberIn(solid);
-    if (!given && alpha === undefined) return undefined;
+    const typed = solid && numberIn(solid);
+    if (!given && typed === undefined) return undefined;
+    const alpha = solid && (typed ?? drawn[3]);
     return [...hexToRgb(swatch.value), ...(alpha === undefined ? [] : [alpha])];
   };
   return { el: solid ? wide(el) : el, read: keeping(read, value) };
 }
 
 /** What can be added and taken away again is folded; what cannot is there with its fields alone. */
-function tableField(row: TableRow, value: unknown, { id, of }: Spot, around: Around): Field {
+function tableField(row: TableRow, value: unknown, { id, of, under }: Spot, around: Around): Field {
   const { fresh, label } = row;
-  const own = isEntry(value) ? tableFields(row.of, value, id, around) : undefined;
+  const own = isEntry(value) ? tableFields(row.of, value, id, around, { under: entryOf(under) }) : undefined;
   let read = (): unknown => own?.read();
   if (!fresh) return { el: wide(own?.el ?? make("div")), read };
   const change = button(`${own ? "Take away the" : "Add a"} ${label.toLowerCase()}`, () => {
-    const one = own ? undefined : fresh(of());
+    const one = own ? undefined : (under ?? fresh(of())); // that of the asset again, if it has one
     read = () => one;
     around.changed();
   });
@@ -318,12 +327,14 @@ function listField(row: ListRow, value: unknown, { id, of }: Spot, around: Aroun
 }
 
 /** Of what has names of its own, too: one that is called otherwise is the same one. */
-function mapField(row: MapRow, value: unknown, { id, of }: Spot, around: Around): Field {
+function mapField(row: MapRow, value: unknown, { id, of, under }: Spot, around: Around): Field {
   const ones = Object.entries(isEntry(value) ? value : {}).map(([was, one], i) => {
     const input = make("input", { type: "text", defaultValue: was, spellcheck: false });
     input.ariaLabel = `Name of ${row.one} ${was}`;
     input.addEventListener("input", () => input.setCustomValidity(""));
-    const fields = tableFields(row.of, isEntry(one) ? one : {}, `${id}-${i}`, around);
+    const fields = tableFields(row.of, entryOf(one) ?? {}, `${id}-${i}`, around, {
+      under: entryOf(entryOf(under)?.[was]),
+    });
     return { was, input, name: () => input.value.trim(), ...fields };
   });
   let now: (Pick<Field, "read"> & { name: () => string })[] = ones;
@@ -371,12 +382,13 @@ function fieldOf(row: Row, value: unknown, spot: Spot, around: Around): Field {
     case "text":
       return textField(row, value, spot);
     case "asset":
-      return nameField(row.label, value, spot, around.assets);
+      return nameField(row.label, value, spot, around.installed);
     case "robot":
       return nameField(row.label, value, spot, around.robots);
     case "object": {
       // where it is repeated is said by the rest: of its own position there is only the height
-      const { el, read } = objectFields(value as WorldObject, spot.id, around, { height: AUTOMATIC, across: false });
+      const place = { height: AUTOMATIC, across: false };
+      const { el, read } = objectFields(value as WorldObject, "", spot.id, around, place);
       return { el: folded(spot.id, row.label, true, around, el), read };
     }
     case "table":
@@ -392,34 +404,57 @@ function fieldOf(row: Row, value: unknown, spot: Spot, around: Around): Field {
 
 const stack = (...inside: Node[]): HTMLElement => make("div", { className: "fields" }, ...inside);
 
-/** An entry by its table: a field for each row that says something of it; `unset`: what a key is when it is left out,
- * where that depends on what it is of. What it says besides stays as it is. */
-function tableFields(table: Table, entry: Entry, id: string, around: Around, unset: Entry = {}): Field<Entry> {
+/** What there is to know of an entry besides what it says. */
+interface Known {
+  /** What a key is that nothing is said of, where that depends on what the entry is of: a value, or words for it. */
+  unset?: Entry;
+  /** What an asset says of it. The entry has that too, but for what is taken away of it. */
+  under?: Entry;
+  /** The entry as what it comes to: some of what there is to say of it depends on that. */
+  as?: (entry: Entry) => Entry;
+}
+const IN_PARTS: Row["is"][] = ["table", "list", "map", "object", "asset", "robot"];
+/** Whether it is one value, whose field can say nothing; the others have what there is. */
+const isValue = ({ is }: Row): boolean => !IN_PARTS.includes(is);
+
+/** An entry by its table: a field for each row that says something of it. What it says besides stays as it is. */
+function tableFields(table: Table, entry: Entry, id: string, around: Around, known: Known = {}): Field<Entry> {
+  const { unset = {}, under = {}, as = (of) => of } = known;
   // of what stands there one is given, an asset or an object: that is what it has
   const either = ({ is, must }: Row, key: string) => !must && (is === "asset" || is === "object") && !(key in entry);
   const rows = Object.entries(table).filter(([key, row]) => !row.aside && !either(row, key));
-  const left = (key: string, row: Row): unknown => unset[key] ?? ("dflt" in row ? row.dflt : undefined);
+  /** Whether it says something of such an entry: what is typed for it itself does not change that. */
+  const fits = (key: string, row: Row, of: Entry) => applies(row, { ...of, [key]: entry[key] });
+  /** Whether it is as the asset says where nothing is said of it here; else that is taken away. */
+  const isLeft = (key: string, row: Row) => isValue(row) && (key in entry || !fits(key, row, as(entry)));
+  const given = (key: string, row: Row): unknown => (isLeft(key, row) ? under[key] : undefined);
+  const left = (key: string, row: Row): unknown =>
+    given(key, row) ?? unset[key] ?? ("dflt" in row ? row.dflt : undefined);
+  /** What is said of it here; null: that it is not as the asset says, but nothing. */
+  const own = (key: string, row: Row): unknown => {
+    if (!isValue(row) || !(key in under)) return entry[key];
+    return !isLeft(key, row) ? null : equal(entry[key], under[key]) ? undefined : entry[key];
+  };
   const fields: { key: string; row: Row; field: Field }[] = [];
   /** The entry as it is written here now, with what it is where nothing is said. */
   const now = (): Entry => {
     const all = fields.map(({ key, row, field }) => {
-      const words = typeof left(key, row) === "string";
-      return [key, said(field.read) ?? (words ? undefined : left(key, row))];
+      const isWords = given(key, row) === undefined && typeof left(key, row) === "string";
+      return [key, said(field.read) ?? (isWords ? undefined : left(key, row))];
     });
-    return { ...entry, ...Object.fromEntries(all) };
+    return as({ ...entry, ...Object.fromEntries(all) });
   };
   for (const [key, row] of rows) {
-    const spot: Spot = { id: `${id}-${key}`, of: now, unset: left(key, row) };
-    fields.push({ key, row, field: fieldOf(row, entry[key], spot, around) });
+    const spot: Spot = { id: `${id}-${key}`, of: now, unset: left(key, row), under: under[key] };
+    fields.push({ key, row, field: fieldOf(row, own(key, row), spot, around) });
   }
-  /** Whether it says something of such an entry: what is typed for it itself does not change that. */
-  const fits = (key: string, row: Row, of: Entry) => applies(row, { ...of, [key]: entry[key] });
   const first = now();
   const el = stack(...fields.map(({ field }) => field.el));
   const show = () => {
     const of = now();
     for (const { key, row, field } of fields) {
       field.el.hidden = !fits(key, row, of);
+      field.el.classList.toggle("left-out", isValue(row) && said(field.read) === undefined);
       field.beside?.(of);
     }
   };
@@ -429,10 +464,11 @@ function tableFields(table: Table, entry: Entry, id: string, around: Around, uns
     const out: Record<string, unknown> = { ...entry };
     const of = now();
     for (const { key, row, field } of fields) {
-      const own = fits(key, row, of);
-      if (!own && !fits(key, row, first)) continue; // it says nothing, and did not before
-      const value = own ? field.read() : undefined;
-      if (value === undefined) delete out[key];
+      const counts = fits(key, row, of);
+      if (!counts && !fits(key, row, first)) continue; // it says nothing, and did not before
+      let value = counts ? field.read() : undefined;
+      if (counts && value === undefined) value = given(key, row);
+      if (value === undefined || value === null) delete out[key];
       else out[key] = value;
     }
     return out;
@@ -454,14 +490,16 @@ interface Writing {
   write: (entry: Placed) => void;
 }
 
-function placeField(o: Placed, id: string, { height, across = true }: Place): Writing {
+/** `by`: as an asset says it. */
+function placeField(o: Placed, id: string, { height, across = true }: Place, by: Placed = {}): Writing {
   const own = o.position ?? [0, 0, 0];
   const automatic = !!o.autoZ || o.on !== undefined;
+  const level = automatic || by.autoZ ? undefined : by.position?.[2]; // where nothing is said; else it is worked out
   const names = ["X", "Y", "Z"].slice(across ? 0 : 2);
   const inputs = names.map((name) => {
     const i = "XYZ".indexOf(name);
-    if (i < 2 || height === undefined) return numberInput(`${id}-position-${i}`, own[i], undefined, 0.1);
-    const [z, unset] = automatic ? [undefined, height] : [own[2], AUTOMATIC];
+    if (i < 2 || height === undefined) return numberInput(`${id}-position-${i}`, own[i], by.position?.[i], 0.1);
+    const [z, unset] = automatic ? [undefined, height] : [own[2], level ?? AUTOMATIC];
     return numberInput(`${id}-position-2`, z, unset, 0.1);
   });
   const row = rowOf(
@@ -472,7 +510,7 @@ function placeField(o: Placed, id: string, { height, across = true }: Place): Wr
   const write = (out: Placed) => {
     const now = inputs.map(numberIn);
     if (equal(now, first)) return;
-    const [x, y, z] = across ? now : [own[0], own[1], now[0]];
+    const [x = by.position?.[0], y = by.position?.[1], z = level] = across ? now : [own[0], own[1], now[0]];
     out.position = [x ?? null, y ?? null, z ?? (height === undefined ? null : 0)] as Vec3;
     if (z === undefined) {
       if (o.on === undefined) out.autoZ = true;
@@ -484,21 +522,25 @@ function placeField(o: Placed, id: string, { height, across = true }: Place): Wr
   return { el: wide(labelled(`Position [${names.join(", ")}] (m)`, inputs[0].id, row)), write };
 }
 
-/** Which way it is turned: about all three axes, or, of what always stands upright, about the vertical. */
-function turnField({ yaw, rotation }: Placed, id: string, upright = false): Writing {
+const anglesOf = ({ yaw = 0, rotation = [0, 0, yaw] }: Placed): Vec3 => rotation;
+
+/** Which way it is turned: about all three axes, or, of what always stands upright, about the vertical. `by`: as an asset
+ * says it. */
+function turnField(o: Placed, id: string, by: Placed = {}, upright = false): Writing {
   const { step } = TURN.yaw;
-  const given = rotation ?? [undefined, undefined, yaw];
-  const inputs = given.slice(upright ? 2 : 0).map((v, i) => numberInput(`${id}-rotation-${i}`, v, 0, step));
+  const [angles, unset] = [o, by].map((it) => anglesOf(it).slice(upright ? 2 : 0));
+  const inputs = angles.map((v, i) => numberInput(`${id}-rotation-${i}`, v, unset[i], step));
   const turn = `${TURN.yaw.label} (°)`;
   const first = inputs.map(numberIn);
   const write = (out: Placed) => {
     const now = inputs.map(numberIn);
     if (equal(now, first)) return;
-    const [x = 0, y = 0, z] = upright ? [0, 0, ...now] : now;
+    const all = now.map((v, i) => v ?? unset[i]);
+    const [x, y, z] = upright ? [0, 0, ...all] : all;
     delete out.yaw;
     delete out.rotation;
-    if (x || y) out.rotation = [x, y, z ?? 0];
-    else if (z !== undefined) out.yaw = z;
+    if (x || y) out.rotation = [x, y, z];
+    else if (z || unset.some(Boolean)) out.yaw = z;
   };
   if (upright) return { el: wide(labelled(turn, inputs[0].id, inputs[0])), write };
   const row = rowOf(inputs, [`${TURN.rotation.label} X (°)`, `${TURN.rotation.label} Y (°)`, turn]);
@@ -515,24 +557,51 @@ function withPlace<T extends Placed>(place: Writing[], whole: () => T, ...rest: 
   return { el: stack(...place.map(({ el }) => el), ...rest.map(wide)), read };
 }
 
-/** An object: one of world.yaml's own, a part of one, or one that is repeated. */
-export function objectFields(o: WorldObject, id: string, around: Around, place: Place): Field<WorldObject> {
-  const shape = Object.entries(SHAPES).filter(([key]) => key in o);
+/** An object, one of world.yaml's own or one that is repeated, or the part at a path of it ("cab/door"), be that written
+ * there or what an asset is made of: it reads all of the object. */
+export function objectFields(
+  object: WorldObject,
+  path: string,
+  id: string,
+  around: Around,
+  place: Place,
+): Field<WorldObject> {
+  const { assets, installed } = around;
+  const whole = writtenOut(object, assets);
+  const all = { [path.split("/")[0]]: whole };
+  const o = objectAt(all, path)!;
+  const under = byAssets(object, path, assets) ?? {};
+  const { asset, ...shapes } = SHAPES;
+  const shape = Object.entries(shapes).filter(([key]) => key in o);
   const { yaw: _yaw, rotation: _rotation, ...rest } = OBJECT;
   const table: Table = { ...Object.fromEntries(shape), ...rest };
-  const { el, read } = tableFields(table, { ...o }, id, around, around.unset(o));
-  return withPlace([placeField(o, id, place), turnField(o, id)], () => read() as unknown as WorldObject, el);
+  const known = { unset: { ...around.unset(o), ...saidAround(all, path) }, under: under as Entry };
+  const { el, read } = tableFields(table, { ...o }, id, around, known);
+  const turned = [placeField(o, id, place, under), turnField(o, id, under)];
+
+  // which one it is says the entry of the object, not what that comes to
+  const ref = assetAt(object, path, assets);
+  const name = ref && nameField(asset.label, ref, { id: `${id}-asset`, of: () => ({}) }, installed);
+  const own = withPlace(turned, () => read() as unknown as WorldObject, ...(name ? [name.el] : []), el);
+  const next = (): WorldObject => {
+    const said = entryFor(object, withObjectAt(whole, path, own.read()), assets);
+    const chosen = name ? String(name.read()) : ref;
+    return !chosen || chosen === ref ? said : withAsset(said, path, chosen, assets);
+  };
+  return { el: own.el, read: next };
 }
 
 export function layoutFields(e: LayoutEntry, id: string, around: Around, place: Place): Field<LayoutEntry> {
   const kind = LAYOUT_KINDS.find((it) => it in e)!;
-  const { el, read } = tableFields(LAYOUT[kind], (e as unknown as Record<string, Entry>)[kind], id, around);
+  const isRow = kind === "along" || kind === "grid";
+  const as = (s: Entry) => (isRow ? { ...repeating(s as unknown as AlongSpec, around.assets) } : s);
+  const { el, read } = tableFields(LAYOUT[kind], (e as unknown as Record<string, Entry>)[kind], id, around, { as });
   return withPlace([placeField(e, id, place), turnField(e, id)], () => ({ ...e, [kind]: read() }), el);
 }
 
 /** A robot stands upright, at the height it is given. */
 export function robotFields(r: WorldRobot, id: string): Field<WorldRobot> {
-  return withPlace([placeField(r, id, {}), turnField(r, id, true)], () => ({ ...r }));
+  return withPlace([placeField(r, id, {}), turnField(r, id, {}, true)], () => ({ ...r }));
 }
 
 /** Which way a view looks and how its picture is turned, as angles. What it looks at says the most of that, so each shows

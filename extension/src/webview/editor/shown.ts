@@ -2,9 +2,17 @@
 // of it where it is in the world. That is worked out by what writes world.yaml, too (src/editor/scene_tree.ts).
 
 import { SceneTree } from "../../editor/scene_tree";
-import { assemble, type Assembly, type AssemblyPart, corners, objectAt, sizeOf } from "../../shared/assembly";
+import {
+  assemble,
+  type Assembly,
+  type AssemblyPart,
+  corners,
+  objectAt,
+  sizeOf,
+  withObjectAt,
+} from "../../shared/assembly";
 import { DEFAULT_OBJECT_BBOX } from "../../shared/constants";
-import { type Grips, gripsOf, type Held, partStand, type Stand } from "../../shared/handles";
+import { type Grips, gripsOf, type Held, making, partStand, type Stand } from "../../shared/handles";
 import { HERE, type Pose, poseOf } from "../../shared/pose";
 import type { AssetInfo, Vec3, WorldObject } from "../../shared/types";
 import { type Holder, holderOf } from "../../shared/views";
@@ -16,6 +24,7 @@ import {
   type ThingRef,
   type Written,
 } from "../../shared/webview_protocol";
+import { entryFor, repeating, writtenOut } from "../../world/made_of";
 import type { Frames } from "../../world/tree";
 
 const NOTHING: Assembly = { parts: [], joints: [], openings: [], frames: {} };
@@ -24,8 +33,12 @@ const NOTHING: Assembly = { parts: [], joints: [], openings: [], frames: {} };
 const seen = (part: AssemblyPart): AssemblyPart =>
   part.size.some(Boolean) ? part : { ...part, size: DEFAULT_OBJECT_BBOX.map((v, i) => v * part.scale[i]) as Vec3 };
 
+/** What is known of the assets, by the snapshot that says it: what things come to with them is kept with that. */
+const assetsOf = new WeakMap<EditorSnapshot, Map<string, AssetInfo>>();
+
 export class Shown {
   readonly tree: SceneTree;
+  readonly assets: Map<string, AssetInfo>;
   private readonly frames: Frames;
   private readonly made = new Map<string, Assembly>();
 
@@ -35,7 +48,9 @@ export class Shown {
     held?: Edit,
   ) {
     const { scene, models } = snapshot;
-    this.tree = new SceneTree(held ? structuredClone(scene) : scene, new Map(Object.entries(models)));
+    this.assets = assetsOf.get(snapshot) ?? new Map(Object.entries(models));
+    assetsOf.set(snapshot, this.assets);
+    this.tree = new SceneTree(held ? structuredClone(scene) : scene, this.assets);
     if (held) this.tree.make(held);
     this.frames = this.tree.frames(true);
     if (held?.type !== "update" || !isSolid(held.ref) || !this.has(held.ref)) return;
@@ -51,6 +66,22 @@ export class Shown {
   /** What world.yaml says of a thing. */
   entry(ref: ThingRef): Written | undefined {
     return this.tree.entry(ref) as Written | undefined;
+  }
+
+  /** What there is at a path of the objects ("cab/door"), be that written in world.yaml or what an asset is made of. */
+  objectAt(path: string): WorldObject | undefined {
+    const [name] = path.split("/");
+    const o = this.tree.scene.objects[name];
+    return o && objectAt({ [name]: writtenOut(o, this.assets) }, path);
+  }
+
+  /** What world.yaml says of an object if what is at a path of it is changed, whatever is held of it now. */
+  changed(path: string, change: (o: WorldObject) => WorldObject): WorldObject | undefined {
+    const [name] = path.split("/");
+    const written = this.snapshot.scene.objects[name];
+    const whole = written && writtenOut(written, this.assets);
+    const o = whole && objectAt({ [name]: whole }, path);
+    return o && entryFor(written, withObjectAt(whole, path, change(o)), this.assets);
   }
 
   has(ref: ThingRef): boolean {
@@ -133,19 +164,36 @@ export class Shown {
     }
   }
 
-  /** A thing with what is needed to change what world.yaml says of it; of a robot there is nothing to take hold of. */
+  /** A thing with what is needed to change it, as if what its assets are made of were written in world.yaml: `written`
+   * has the way back. Of a robot there is nothing to take hold of. */
   private held(ref: ThingRef, gap: number): Held | undefined {
     const entry = this.entry(ref);
     const frame = this.frameOf(ref);
     if (!entry || !frame || "robot" in entry) return undefined;
     const world = { frame, pose: this.pose(ref), assembly: this.assembly(ref) };
-    return { ref, entry, ...world, sizeOf: (o) => this.sizeOf(o), gap };
+    const whole = () => {
+      if ("along" in entry) return { ...entry, along: repeating(entry.along, this.assets) };
+      return ref.kind === "object" ? writtenOut(entry as WorldObject, this.assets) : entry;
+    };
+    return { ref, entry: whole(), ...world, sizeOf: (o) => this.sizeOf(o), gap };
+  }
+
+  /** What world.yaml has to say of a thing for it to be what was made of it. */
+  private written(ref: ThingRef, made: Held["entry"]): Held["entry"] {
+    const entry = this.entry(ref) as Held["entry"];
+    if (ref.kind === "object") return entryFor(entry as WorldObject, made as WorldObject, this.assets);
+    if (!("along" in made && "along" in entry)) return made;
+    const { object } = entry.along; // that is no part of what is made of it
+    const along = { ...made.along, object };
+    if (!object) delete along.object;
+    return { ...made, along };
   }
 
   /** What there is to take hold of a thing by, or of a part of it; `gap`: how far apart (m) two of these must be. */
   grips(ref: ThingRef, part: string | undefined, gap: number): Grips {
     const held = this.held(ref, gap);
-    return held ? gripsOf(held, part) : { grips: [], lines: [] };
+    const { grips, lines } = held ? gripsOf(held, part) : { grips: [], lines: [] };
+    return { grips: grips.map((grip) => making(grip, (made) => this.written(ref, made))), lines };
   }
 
   /** What some things are moved and turned by as one: where the one is, in the frame that it is given in; of several the
@@ -173,7 +221,8 @@ export class Shown {
   /** The same of a part of an object, and the object with that put elsewhere. */
   partStand(ref: ThingRef, part: string): ReturnType<typeof partStand> {
     const held = this.held(ref, 0);
-    return held && partStand(held, part);
+    const own = held && partStand(held, part);
+    return own && { ...own, put: (to) => this.written(ref, own.put(to)) };
   }
 
   /** All that stands in the frames of some things, and in the frames of that. */

@@ -1,0 +1,9 @@
+# made of others: two of the cabinets beside this one, one of them open, and a desk of another library
+fw_asset: 2
+name: Kitchen
+category: furniture
+object:
+  group:
+    left: { asset: ../cabinet, position: [-0.31, 0] }
+    right: { asset: ../cabinet, position: [0.31, 0], parts: { door: { joint: { start: -90 } } } }
+    desk: { asset: fixlib/desk, position: [0, -2] }

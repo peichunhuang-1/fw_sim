@@ -1,0 +1,6 @@
+fw_asset: 2
+name: Door
+model: model.obj
+bbox: [0.6, 0.02, 0.8]
+collision: box
+mass: 4

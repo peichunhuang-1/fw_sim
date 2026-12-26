@@ -1,6 +1,6 @@
 // Geometric expansion of `layout:` entries into plain objects, and of a whole world into what the simulators are told.
 
-import { assemble, extentOf, sizeOf } from "../shared/assembly";
+import { assemble, extentOf, forAllIn, sizeOf } from "../shared/assembly";
 import { WorldError } from "../shared/errors";
 import { roundNum } from "../shared/format";
 import { cut, faceOf, piecesOf, type Rect, THROUGH, voidOf } from "../shared/openings";
@@ -36,7 +36,8 @@ import {
   type WorldView,
 } from "../shared/types";
 import { mitre, pointOn, type Stretch, stretchesOf, wayAt } from "../shared/ways";
-import { alone, autoZ, Frames, rise, type Things } from "./tree";
+import { assetProblems, itemOf, writtenOut } from "./made_of";
+import { alone, Frames, rise, type Things } from "./tree";
 
 type Assets = Map<string, AssetInfo>;
 /** What an entry stands for, by the names it gives: things, and openings in them. */
@@ -63,35 +64,40 @@ export function spotsAlong(ways: Stretch[], every: number, start: number, skip: 
 
 const around = (degrees: number): number => r3((((degrees % 360) + 540) % 360) - 180);
 
-/** What stands at a spot, turned by `yaw` there. */
-function place({ asset, object }: LayoutItem, [x, y]: Vec2, yaw: number, assets: Assets): WorldObject {
-  const at = (z: number): Vec3 => [r3(x), r3(y), z];
-  if (!object) return { asset, position: at(autoZ(assets.get(asset ?? ""))), yaw: around(yaw) };
-  const [roll, pitch, own] = object.rotation ?? [0, 0, object.yaw ?? 0];
-  const turn = object.rotation ? { rotation: [roll, pitch, around(own + yaw)] as Vec3 } : { yaw: around(own + yaw) };
-  return { ...object, position: at(object.position[2]), ...turn };
+/** What stands at the spots of an entry, by itself: an asset with its base where that belongs. */
+function standing(item: LayoutItem, assets: Assets): WorldObject {
+  const o = writtenOut(itemOf(item), assets);
+  return item.object ? o : { ...o, position: [0, 0, rise(o, assets)] };
+}
+
+/** It at one of the spots, turned by `yaw` there. */
+function place(o: WorldObject, [x, y]: Vec2, yaw: number): WorldObject {
+  const [roll, pitch, own] = o.rotation ?? [0, 0, o.yaw ?? 0];
+  const turn = o.rotation ? { rotation: [roll, pitch, around(own + yaw)] as Vec3 } : { yaw: around(own + yaw) };
+  return { ...o, position: [r3(x), r3(y), o.position[2]], ...turn };
 }
 
 function expandAlong(s: AlongSpec, assets: Assets, where: string): Made {
   const ways = stretchesOf(s.path, s.closed);
+  const o = standing(s, assets);
   const group: Made["group"] = {};
   for (const side of s.both ? [1, -1] : [1]) {
     const letter = s.both ? (side < 0 ? "b" : "a") : "n";
-    const items = s.stretch ? stretched(s, ways, side, assets, where) : repeated(s, ways, side, assets);
+    const items = s.stretch ? stretched(s, o, ways, side, assets, where) : repeated(s, o, ways, side);
     for (const [i, item] of items.entries()) if (item) group[`${letter}${i + 1}`] = item;
   }
-  return { group, gaps: gapsAlong(s, ways, assets) };
+  return { group, gaps: gapsAlong(s, o, ways, assets) };
 }
 
 /** The items at the spots of a path; `side`: -1 to the right of it, turned round. */
-function repeated(s: AlongSpec, ways: Stretch[], side: number, assets: Assets): WorldObject[] {
+function repeated(s: AlongSpec, o: WorldObject, ways: Stretch[], side: number): WorldObject[] {
   const { every = 1, start = every / 2, offset = 0, yaw = 0, spin = 0 } = s;
   const again = s.closed ? start + (ways.at(-1)?.to ?? 0) - 1e-9 : Infinity; // all the way round, where the first one is
   return spotsAlong(ways, every, start, s.skip, s.count)
     .filter(({ d }) => d < again)
     .map(({ d, way }, i) => {
       const turn = deg(way.heading) + yaw + (side < 0 ? 180 : 0) + spin * i;
-      return place(s, pointOn(way, d, offset * side), turn, assets);
+      return place(o, pointOn(way, d, offset * side), turn);
     });
 }
 
@@ -99,14 +105,13 @@ function repeated(s: AlongSpec, ways: Stretch[], side: number, assets: Assets): 
  * without the openings there; undefined: nothing is left of it. */
 function stretched(
   s: AlongSpec,
+  o: WorldObject,
   ways: Stretch[],
   side: number,
   assets: Assets,
   where: string,
 ): (WorldObject | undefined)[] {
-  const whole = alone(place(s, [0, 0], 0, assets));
-  const size = (o: WorldObject) => sizeOf(o, (model) => assets.get(model.asset ?? "")?.bbox ?? [0, 0, 0]);
-  const { xs, ys } = extentOf(assemble("", whole, size).parts, HERE);
+  const { xs, ys } = reachOf(place(o, [0, 0], 0), assets) ?? { xs: [0, 0], ys: [0, 0] };
   const [length, middle] = [xs[1] - xs[0], (xs[0] + xs[1]) / 2];
   if (length < 1e-6) throw err(`${where}: a model of unknown length (no bbox in its asset.yaml) cannot be stretched`);
   const offset = (s.offset ?? 0) * side;
@@ -123,7 +128,7 @@ function stretched(
       if (to - from < 1e-6) return undefined;
       const [by, at] = [(to - from) / length, (from + to) / 2];
       const spot = pointOn(way, at - side * by * middle, offset);
-      const item = sizedBy(place(s, spot, deg(way.heading) + (side < 0 ? 180 : 0), assets), [by, 1, 1]);
+      const item = sizedBy(place(o, spot, deg(way.heading) + (side < 0 ? 180 : 0)), [by, 1, 1]);
       return withoutOpenings(item, s.openings, [from, to], (d) => side * (d - at));
     });
   });
@@ -152,13 +157,13 @@ function withoutOpenings(
 const throughAcross = ([, y, z]: Vec3, opening: Opening) => THROUGH[faceOf([Infinity, y, z], opening)[2]];
 
 /** Where the openings of a path are, on its left side if it has two; one that is beyond its end goes straight on there. */
-function gapsAlong(s: AlongSpec, ways: Stretch[], assets: Assets): Made["gaps"] {
+function gapsAlong(s: AlongSpec, o: WorldObject, ways: Stretch[], assets: Assets): Made["gaps"] {
   const gaps = Object.entries(s.openings ?? {}).flatMap(([name, opening]): [string, Gap][] => {
     const [d = 0] = opening.at ?? [];
     const way = wayAt(ways, d);
-    const { box } = s.object ?? {};
+    const { box } = o;
     if (!way || !box) return [];
-    const there = place(s, pointOn(way, d, s.offset), deg(way.heading), assets);
+    const there = place(o, pointOn(way, d, s.offset), deg(way.heading));
     if (there.autoZ) there.position[2] = rise(there, assets);
     const { at, size } = voidOf([Infinity, box[1], box[2]], { ...opening, through: throughAcross(box, opening) });
     const { p, q } = compose(poseOf(there), { p: [0, at[1], at[2]], q: HERE.q });
@@ -178,11 +183,12 @@ function expandRoad(s: RoadSpec, assets: Assets, where: string): Made {
 }
 
 function expandGrid(s: GridSpec, assets: Assets): Made {
+  const o = standing(s, assets);
   const group: Made["group"] = {};
   for (let j = 0; j < s.count[1]; j++) {
     for (let i = 0; i < s.count[0]; i++) {
       const spot: Vec2 = [s.origin[0] + i * s.step[0], s.origin[1] + j * s.step[1]];
-      group[`r${j + 1}_c${i + 1}`] = place(s, spot, s.yaw ?? 0, assets);
+      group[`r${j + 1}_c${i + 1}`] = place(o, spot, s.yaw ?? 0);
     }
   }
   return { group, gaps: {} };
@@ -252,15 +258,26 @@ export function expandLayoutEntry(e: LayoutEntry, assets: Assets, where: string)
   return { ...expandGrid(e.grid, assets), position: [0, 0, 0] };
 }
 
-/** An object with the heights in its groups worked out: a part given as [x, y] stands on its group's base. */
+/** An object with what its groups say for all that is in them said of each part, and with the heights in them worked out:
+ * a part given as [x, y] stands on its group's base. */
 function settled(o: WorldObject, assets: Assets): WorldObject {
   if (!o.group) return o;
   const parts = Object.entries(o.group).map(([name, part]): [string, WorldObject] => {
-    const { autoZ, ...rest } = settled(part, assets);
+    const { autoZ, ...rest } = settled({ ...forAllIn(o), ...part }, assets);
     const [x, y] = part.position;
     return [name, autoZ ? { ...rest, position: [x, y, rise(part, assets)] } : rest];
   });
   return { ...o, group: Object.fromEntries(parts) };
+}
+
+/** How far a thing goes along its own x, y and z, all that is in it at its start (m); undefined: of none of it the size is
+ * known. */
+export function reachOf(o: WorldObject, assets: Assets): ReturnType<typeof extentOf> | undefined {
+  const size = (part: WorldObject) => sizeOf(part, (model) => assets.get(model.asset ?? "")?.bbox ?? [0, 0, 0]);
+  const parts = assemble("", alone(settled(writtenOut(o, assets), assets)), size).parts.filter((it) =>
+    it.size.some(Boolean),
+  );
+  return parts.length ? extentOf(parts, HERE) : undefined;
 }
 
 type Placeable = Pick<World, "file" | "objects" | "layout">;
@@ -281,8 +298,8 @@ function groupOf(e: LayoutEntry, assets: Assets, where: string): WorldObject {
   };
 }
 
-/** Everything of a world that can be a parent: its objects, and its layout's entries as the groups they stand for.
- * `lenient`: without an entry that does not work out. */
+/** Everything of a world that can be a parent: its objects, with what their assets are made of, and its layout's entries
+ * as the groups they stand for. `lenient`: without an entry that does not work out. */
 export function thingsOf(w: Placeable, assets: Assets, lenient = false): Things {
   const things: Things = {};
   for (const [name, e] of Object.entries(w.layout ?? {})) {
@@ -293,7 +310,7 @@ export function thingsOf(w: Placeable, assets: Assets, lenient = false): Things 
       if (!lenient) throw error;
     }
   }
-  for (const [name, o] of Object.entries(w.objects)) things[name] = settled(o, assets);
+  for (const [name, o] of Object.entries(w.objects)) things[name] = settled(writtenOut(o, assets), assets);
   return things;
 }
 
@@ -313,8 +330,13 @@ function putAt(o: WorldObject, pose: Pose): WorldObject {
 /** The world as the simulators have it: its layout turned into objects, every height worked out, and everything where it
  * is in the world. What is held by another thing keeps its `parent`, and is given in the frame of that: the two go
  * together there. So does a view of what moves; and a view's numbers stay as they are, with the `frame` they are in: the
- * mouse moves it in that. */
-export function expandWorld(w: World, assets: Assets): World {
+ * mouse moves it in that. `wrong`: is told what is wrong with what the world says of its assets, which is left out then;
+ * without it there is no such world. */
+export function expandWorld(w: World, assets: Assets, wrong?: (name: string, message: string) => void): World {
+  for (const { name, message } of assetProblems(w, assets)) {
+    if (!wrong) throw err(message);
+    wrong(name, message);
+  }
   const frames = framesOf(w, assets);
   const objects = Object.entries(frames.things).map(([name, o]): [string, WorldObject] => {
     const { parent, on: _on, autoZ: _autoZ, locked: _locked, ...rest } = o;

@@ -203,6 +203,12 @@
         "icon": "$(lock)"
       },
       {
+        "command": "fwSim.saveAsAsset",
+        "title": "Save as Asset (with its joints, to place more of it)…",
+        "category": "fw sim",
+        "icon": "$(save-as)"
+      },
+      {
         "command": "fwSim.installMissingLibraries",
         "title": "Install Missing Asset Libraries",
         "category": "fw sim",
@@ -550,6 +556,11 @@
           "group": "2_assets@3"
         },
         {
+          "command": "fwSim.saveAsAsset",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "2_assets@4"
+        },
+        {
           "command": "fwSim.upgradeLibrary",
           "when": "view == fwSim.sidebar",
           "group": "2_assets@6"
@@ -592,6 +603,10 @@
         {
           "command": "fwSim.unlockObject",
           "when": "false"
+        },
+        {
+          "command": "fwSim.saveAsAsset",
+          "when": "fwSim.world == found"
         },
         {
           "command": "fwSim.checkWorld",
@@ -708,6 +723,11 @@
           "command": "fwSim.unlockObject",
           "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.locked$/",
           "group": "1_frame@2"
+        },
+        {
+          "command": "fwSim.saveAsAsset",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout)\\./",
+          "group": "2_asset@1"
         },
         {
           "command": "fwSim.copyLibraryToProject",

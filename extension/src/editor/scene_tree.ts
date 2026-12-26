@@ -45,6 +45,7 @@ import {
   type Written,
 } from "../shared/webview_protocol";
 import { framesOf } from "../world/layout_expand";
+import { assetProblems } from "../world/made_of";
 import { checkTree, type Frames } from "../world/tree";
 
 type Entry = Placed &
@@ -336,10 +337,20 @@ export class SceneTree {
 
   /** What was held, let go. */
   make(edit: Edit): void {
-    if (edit.type === "move") this.move(edit.places, edit.alone);
-    else if (this.entry(edit.ref)) {
-      this.change([edit.ref], edit.stays, () => this.set(edit.ref, edit.entry)); // else it is gone by now
-    }
+    if (edit.type === "move") return this.move(edit.places, edit.alone);
+    const { ref, entry, stays } = edit;
+    const was = this.entry(ref);
+    if (!was) return; // it is gone by now
+    const before = this.wrongIn(ref, was as Written);
+    const wrong = this.wrongIn(ref, entry).find((problem) => !before.includes(problem));
+    if (wrong) throw new WorldError(wrong);
+    this.change([ref], stays, () => this.set(ref, entry));
+  }
+
+  /** What an entry says of its assets that cannot be. */
+  private wrongIn({ kind, name }: ThingRef, entry: Written): string[] {
+    const only = { objects: {}, layout: {}, [SECTIONS[kind]]: { [name]: entry } };
+    return assetProblems({ file: FILE, ...only }, this.assets).map(({ message }) => message);
   }
 
   /** From now on things go with another one, or with none: they stay where they are. */

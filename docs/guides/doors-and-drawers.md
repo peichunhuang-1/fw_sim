@@ -78,6 +78,21 @@ objects:
 
 抽屜本身是一個 `group`，面板和把手會一起動。
 
+## 同一扇門放好幾個
+
+把做好的門[存成素材](build-a-world.md#存成素材)，再放進來。每一個都有自己的關節。哪一個要不一樣，就寫在它的 `parts`：
+
+```yaml
+objects:
+  front: { asset: local_assets/doorway, position: [0, 4] }
+  back: { asset: local_assets/doorway, position: [0, -4], parts: { leaf: { joint: { start: 60 } } } } # 開著
+  side: { asset: local_assets/doorway, position: [5, 0], yaw: 90, parts: { leaf: { joint: null } } } # 打不開
+```
+
+- `parts` 的鍵是零件的路徑，例如 `leaf` 或 `door/handle`。寫錯了，檢查會列出有哪些零件。
+- 只寫不同的地方，其他的照素材。`null` 是不要：`leaf: null` 就沒有門板。
+- 在 World Editor 裡選那個零件，改它的欄位或拉滑桿，寫的就是這些。
+
 ## 機器人推得動的東西
 
 - 單一物件：`static: false` 加 `mass`。

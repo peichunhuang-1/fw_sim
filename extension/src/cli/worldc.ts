@@ -4,19 +4,27 @@
 //
 //   node worldc.cjs check  <world.yaml> [--backend B] [--assets-root DIR]   checkWorld + assets + files + lint
 //   node worldc.cjs wire   <world.yaml> [--backend B] [--robots-root DIR] [--assets-root DIR]   the WorldIR, host paths
+//   node worldc.cjs wire   --asset <library/id> [--world DIR] [--backend B] [--assets-root DIR]   with that alone in it
 //   node worldc.cjs assets [--world DIR] [--assets-root DIR]                 installed assets, with what lint knows
 //   node worldc.cjs set    <world.yaml> <objects|robots|views|libraries|layout> <name> <json|null>   one entry
+//   node worldc.cjs save   <world.yaml> <json: SaveAsked> [--assets-root DIR]   things of it as an asset of a library
 //
 // Every command prints one JSON document on stdout; exit 0 when it could answer (check reports problems in it).
 
 import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
-import { assetInfos, listLibraries, resolveAsset } from "../assets/store";
+import { type SaveAs, saveAsset } from "../assets/save_asset";
+import { assetInfos, assetsByRef, infosOf, listLibraries, resolveAsset } from "../assets/store";
 import { type InstalledAsset } from "../assets/types";
+import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
+import { type AssetInfo, type World, type WorldObject } from "../shared/types";
+import { type ThingRef } from "../shared/webview_protocol";
 import { checkWorldFile, walkObjects } from "../world/check";
 import { loadWorld, setEntry } from "../world/io";
 import { expandWorld } from "../world/layout_expand";
+import { assetAt, assetProblems, writtenOut } from "../world/made_of";
+import { checkWorld } from "../world/schema";
 import { wire } from "../world/wire";
 
 interface Args {
@@ -42,16 +50,28 @@ function parseArgs(argv: string[]): Args {
 const assetsRootOf = (f: Record<string, string>) => f["assets-root"] ?? process.env.FW_SIM_ASSETS_ROOT ?? "";
 const robotsRootOf = (f: Record<string, string>) => f["robots-root"] ?? process.env.FW_SIM_ROBOTS_ROOT ?? robotsDir();
 
+/** What an asset is made of: its parts by the paths that `parts:` in a world has for them, each with its joint. */
+function partsOf(asset: string, infos: Map<string, AssetInfo>): Record<string, Pick<WorldObject, "asset" | "joint">> {
+  const out: Record<string, Pick<WorldObject, "asset" | "joint">> = {};
+  const whole: WorldObject = { asset, position: [0, 0, 0] };
+  walkObjects(writtenOut(whole, infos).group ?? {}, "", (path, { joint }) => {
+    out[path] = { asset: assetAt(whole, `/${path}`, infos), joint };
+  });
+  return out;
+}
+
 /** An installed asset as tools see it: where it is, how big, which way it faces, how it stands. */
-export function assetEntry(a: InstalledAsset) {
+export function assetEntry(a: InstalledAsset, infos: Map<string, AssetInfo>) {
   const m = a.manifest;
+  const { bbox, flaw } = infos.get(a.ref) ?? {};
   return {
     ref: a.ref,
+    dir: a.assetDir,
     name: m.name,
     category: m.category,
     tags: m.tags,
     scope: a.scope,
-    bbox: m.bbox ?? null,
+    bbox: m.bbox ?? bbox ?? null,
     front: m.front,
     placement: m.placement,
     surface_height: m.surface_height ?? null,
@@ -61,6 +81,8 @@ export function assetEntry(a: InstalledAsset) {
     static: m.static,
     version: m.version,
     models: Object.fromEntries(Object.entries(m.models).map(([k, v]) => [k, path.resolve(a.assetDir, v)])),
+    ...(m.object ? { parts: partsOf(a.ref, infos) } : {}),
+    ...(flaw ? { flaw } : {}),
     thumbnail: m.thumbnail ?? null,
     views: m.views ?? null,
     license: m.license ?? null,
@@ -77,8 +99,7 @@ export function check(file: string, flags: Record<string, string>) {
 }
 
 /** The WorldIR with host paths: assets as their model for --backend, robots as <robots-root>/<robot>/robot.yaml. */
-export function wireWorld(file: string, flags: Record<string, string>) {
-  const w = loadWorld(file);
+export function wireWorld(w: World, flags: Record<string, string>) {
   const root = assetsRootOf(flags);
   const robotsRoot = robotsRootOf(flags);
   const libs = listLibraries(w.folder, root);
@@ -100,6 +121,27 @@ export function wireWorld(file: string, flags: Record<string, string>) {
   return { ...ir, _sources: sources };
 }
 
+/** A world with an asset at its origin and nothing else. */
+function worldOf(asset: string, folder = ""): World {
+  const world = checkWorld({ fw_world: 1, objects: { asset: { asset, position: [0, 0, 0] } } }, "world.yaml");
+  return { ...world, folder };
+}
+
+/** Which things to save, by their names, and as what. */
+interface SaveAsked extends SaveAs {
+  things: string[];
+}
+
+function save(file: string, { things, ...as }: SaveAsked, flags: Record<string, string>) {
+  const w = loadWorld(file);
+  const refs = things.map((name): ThingRef => {
+    if (name in w.objects) return { kind: "object", name };
+    if (name in (w.layout ?? {})) return { kind: "layout", name };
+    throw new WorldError(`no object or layout entry is called ${name}`);
+  });
+  return saveAsset(w, refs, as, assetsRootOf(flags));
+}
+
 function main(argv: string[]): number {
   const { cmd, pos, flags } = parseArgs(argv);
   let out: unknown;
@@ -109,11 +151,12 @@ function main(argv: string[]): number {
       out = check(pos[0], flags);
       break;
     case "wire":
-      if (!pos[0]) throw new Error("usage: worldc wire <world.yaml>");
-      out = wireWorld(pos[0], flags);
+      if (!pos[0] && !flags.asset) throw new Error("usage: worldc wire <world.yaml>, or --asset <library/id>");
+      out = wireWorld(pos[0] ? loadWorld(pos[0]) : worldOf(flags.asset, flags.world), flags);
       break;
     case "assets": {
       const libs = listLibraries(flags.world, assetsRootOf(flags));
+      const infos = infosOf(assetsByRef(libs));
       out = {
         libraries: libs.map((l) => ({
           name: l.name,
@@ -122,7 +165,7 @@ function main(argv: string[]): number {
           license: l.manifest.license ?? null,
           assets: l.assets.length,
         })),
-        assets: libs.flatMap((l) => l.assets.map(assetEntry)),
+        assets: libs.flatMap((l) => l.assets.map((a) => assetEntry(a, infos))),
       };
       break;
     }
@@ -134,12 +177,19 @@ function main(argv: string[]): number {
       if (!["objects", "robots", "views", "libraries", "layout"].includes(section))
         throw new Error(`unknown section ${section}`);
       const entry = JSON.parse(json);
-      setEntry(file, section as "objects", name, entry === null ? undefined : entry);
+      setEntry(file, section as "objects", name, entry === null ? undefined : entry, (w) => {
+        const wrong = assetProblems(w, assetInfos(w.folder, assetsRootOf(flags))).find((it) => it.name === name);
+        if (wrong) throw new WorldError(wrong.message);
+      });
       out = { ok: true, file: path.resolve(file), section, name };
       break;
     }
+    case "save":
+      if (!pos[0] || !pos[1]) throw new Error("usage: worldc save <world.yaml> <json>");
+      out = save(pos[0], JSON.parse(pos[1]) as SaveAsked, flags);
+      break;
     default:
-      throw new Error(`unknown command ${JSON.stringify(cmd)}: check, wire, assets or set`);
+      throw new Error(`unknown command ${JSON.stringify(cmd)}: check, wire, assets, set or save`);
   }
   process.stdout.write(JSON.stringify(out, null, 1) + "\n");
   return 0;

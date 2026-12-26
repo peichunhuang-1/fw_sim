@@ -182,6 +182,9 @@ export function worldEditorPage(nonce: string, cspSource: string, title = "fw si
   .fields > .wide { grid-column: 1 / -1; }
   .fields > .inline { min-height: 28px; }
   .fields ::placeholder { color: var(--muted); opacity: 0.7; }
+  .left-out select { color: var(--muted); }
+  .left-out option { color: var(--fg); }
+  .left-out [type="checkbox"] { accent-color: var(--muted); }
   details { border-top: 1px solid var(--hairline); padding-top: 8px; }
   details > :not(summary) { margin-top: 8px; }
   summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--fg); }

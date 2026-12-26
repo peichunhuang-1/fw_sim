@@ -1,10 +1,11 @@
 // The mouse on the plan and in the 3D preview alike: what a press takes hold of goes with the pointer, until it is let go
 // or given up. What is pulled or carried is shown as it will be, ahead of world.yaml, which has it once it is let go.
 
-import { jointStart, objectAt } from "../../shared/assembly";
+import { jointStart } from "../../shared/assembly";
 import { type Grip, reach } from "../../shared/handles";
+import { same as sameEntry } from "../../shared/laid";
 import { add, compose, type Pose, relative, roundVec, samePose, turnOf } from "../../shared/pose";
-import type { Vec3, WorldObject } from "../../shared/types";
+import type { Vec3 } from "../../shared/types";
 import {
   type Edit,
   type EditorToHostMessage,
@@ -279,17 +280,17 @@ export class Hand {
     const [ref] = st.selected;
     const grip = whole.taken?.(on.eye.sight(from)) ?? whole;
     const to = this.towards(grip, from);
-    const written = JSON.stringify(world.entry(ref));
+    const written = world.entry(ref);
     return this.holding(
       cursorOf(grip, on.eye),
       (at, ev) => {
         const entry = grip.pull(to(at), deps.gridStep(), ev.shiftKey);
-        if (JSON.stringify(entry) === written) return undefined;
+        if (sameEntry(entry, written)) return undefined;
         return { type: "update", ref, entry, stays: this.isAlone(world, ev) ? "all" : grip.stays };
       },
       () => {
         const { joint } = grip;
-        const spec = joint && objectAt({ [ref.name]: st.world?.entry(ref) as WorldObject }, joint)?.joint;
+        const spec = joint && st.world?.objectAt(joint)?.joint;
         return spec ? { type: "previewJoint", joint, position: jointStart(spec) } : undefined;
       },
       whole,

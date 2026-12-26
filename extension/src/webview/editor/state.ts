@@ -1,7 +1,6 @@
 // What the World Editor's page shows: the world, what is selected of it, and from where it is seen. Everything placed is a
 // thing here, whatever its section of world.yaml.
 
-import { objectAt } from "../../shared/assembly";
 import { count } from "../../shared/format";
 import type { Vec3, WorldObject } from "../../shared/types";
 import {
@@ -100,7 +99,7 @@ export function takeSnapshot(st: EditorState, snapshot: EditorSnapshot, selected
   const world = new Shown(snapshot);
   st.world = world;
   if (draft && !hold(st, draft)) st.draft = undefined;
-  const still = part && objectAt(snapshot.scene.objects, part) && selected[0]?.name === part.split("/")[0];
+  const still = part && world.objectAt(part) && selected[0]?.name === part.split("/")[0];
   select(
     st,
     selected.filter((ref) => world.has(ref)),

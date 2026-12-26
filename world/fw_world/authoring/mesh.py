@@ -6,7 +6,7 @@ Conventions (spec/conventions.md): Z up, metres, base at z = 0, centred in x/y, 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,7 @@ class Mesh:
     verts: np.ndarray  # (n, 3) float
     faces: np.ndarray  # (m, 3) int
     face_rgb: np.ndarray  # (m, 3) sRGB in [0, 1]
+    plain: np.ndarray | None = None  # (m,) bool: those that the file gives no colour, grey here; None: it gives all one
 
     @property
     def lo(self) -> np.ndarray:
@@ -38,6 +39,12 @@ class Mesh:
     @property
     def size(self) -> np.ndarray:
         return self.hi - self.lo
+
+    def painted(self, rgb: Any) -> Mesh:
+        """The same as a world's `color` makes it: that is for what the file gives no colour, as in the simulators."""
+        if self.plain is None:
+            return self
+        return replace(self, face_rgb=np.where(self.plain[:, None], np.asarray(rgb, dtype=float), self.face_rgb))
 
 
 @dataclass
@@ -63,9 +70,17 @@ def linear_to_srgb(c: Any) -> np.ndarray:
 # ---------------------------------------------------------------------------------------------------------- loading
 
 
+def _loaded(verts: list[np.ndarray], faces: list[np.ndarray], rgb: list[np.ndarray]) -> Mesh:
+    """The meshes of a file as one, whose faces have nan for a colour where the file gives none."""
+    colors = np.vstack(rgb).astype(float)
+    plain = np.isnan(colors[:, 0])
+    colors[plain] = DEFAULT_RGB
+    return Mesh(np.vstack(verts).astype(float), np.vstack(faces).astype(np.int64), colors, plain)
+
+
 def _trimesh_face_colors(mesh: Any, linear: bool) -> np.ndarray:
     """sRGB face colours in [0, 1]: a texture sampled at each face's mean uv (times its base colour), or the material
-    or vertex/face colours; grey when there is none. `linear`: the file has all but its pictures so, as glTF does."""
+    or vertex/face colours; nan when there is none. `linear`: the file has all but its pictures so, as glTF does."""
     from trimesh.visual.color import ColorVisuals  # pyright: ignore[reportMissingImports]
     from trimesh.visual.texture import TextureVisuals  # pyright: ignore[reportMissingImports]
 
@@ -95,7 +110,7 @@ def _trimesh_face_colors(mesh: Any, linear: bool) -> np.ndarray:
     if isinstance(v, ColorVisuals) and v.kind is not None:
         rgb = np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
         return linear_to_srgb(rgb) if linear else rgb
-    return np.tile(DEFAULT_RGB, (n, 1))
+    return np.full((n, 3), np.nan)
 
 
 def _load_trimesh(path: Path) -> Mesh:
@@ -116,11 +131,11 @@ def _load_trimesh(path: Path) -> Mesh:
         off += len(g.vertices)
     if not verts:
         raise ValueError(f"{path}: no triangles in it")
-    return Mesh(np.vstack(verts).astype(float), np.vstack(faces).astype(np.int64), np.vstack(cols).astype(float))
+    return _loaded(verts, faces, cols)
 
 
 def _usd_face_colors(prim: Any, n_faces: int) -> np.ndarray:
-    """A USD mesh's sRGB face colours: GeomSubsets bound to UsdPreviewSurface materials, else displayColor."""
+    """A USD mesh's sRGB face colours: GeomSubsets bound to UsdPreviewSurface materials, else displayColor, else nan."""
     from pxr import Usd, UsdGeom, UsdShade  # pyright: ignore[reportMissingImports]
 
     def material_rgb(p: Any) -> np.ndarray | None:
@@ -134,7 +149,7 @@ def _usd_face_colors(prim: Any, n_faces: int) -> np.ndarray:
                 return linear_to_srgb(np.asarray(inp.Get(), dtype=float))
         return None
 
-    out = np.tile(DEFAULT_RGB, (n_faces, 1))
+    out = np.full((n_faces, 3), np.nan)
     pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("displayColor")
     if pv and pv.HasValue():
         vals = np.asarray(pv.Get(), dtype=float)
@@ -192,7 +207,7 @@ def _load_usd(path: Path) -> tuple[Mesh, SourceInfo]:
         raise ValueError(f"{path}: no meshes in it")
     up = str(UsdGeom.GetStageUpAxis(stage))
     mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
-    return Mesh(np.vstack(verts), np.vstack(faces), np.vstack(cols)), SourceInfo(up, mpu, joints)
+    return _loaded(verts, faces, cols), SourceInfo(up, mpu, joints)
 
 
 def load(path: str | Path) -> tuple[Mesh, SourceInfo]:
@@ -304,7 +319,7 @@ def normalise(
     faces = mesh.faces
     if np.linalg.det(r) < 0:  # never with these rotations; kept so a mirror would keep outward normals
         faces = faces[:, ::-1]
-    return Mesh(p, faces, mesh.face_rgb), factor
+    return replace(mesh, verts=p, faces=faces), factor
 
 
 def quantise_colors(rgb: np.ndarray, max_colors: int) -> tuple[np.ndarray, np.ndarray]:

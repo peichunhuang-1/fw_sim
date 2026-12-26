@@ -1,5 +1,6 @@
 // WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
 
+import { forAllIn } from "../shared/assembly";
 import { piecesOf } from "../shared/openings";
 import {
   type CollisionMode,
@@ -46,14 +47,13 @@ export function resolveObjectForWire(
 
 /** A box with openings as the group of what is left of it, which weighs as much together. */
 function inPieces(whole: Vec3, openings: Record<string, Opening>, o: WorldObject): WorldObject {
-  const { box: _box, openings: _openings, color, collision, mass, ...rest } = o;
+  const { box: _box, openings: _openings, color: _color, collision: _collision, mass, ...rest } = o;
   const pieces = piecesOf(whole, openings);
   const volume = ([x, y, z]: Vec3): number => x * y * z;
   const all = pieces.reduce((sum, { size }) => sum + volume(size), 0);
   const group = pieces.map(({ at, size }, i): [string, WorldObject] => {
     const own = mass === undefined ? {} : { mass: (mass * volume(size)) / all };
-    const same = { ...(color ? { color } : {}), ...(collision === undefined ? {} : { collision }) };
-    return [`p${i + 1}`, { box: size, position: at, ...same, ...own }];
+    return [`p${i + 1}`, { box: size, position: at, ...forAllIn(o), ...own }];
   });
   return { ...rest, group: Object.fromEntries(group) };
 }

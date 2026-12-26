@@ -1,12 +1,12 @@
 """What of world.yaml's objects moves as one, and how: the tree of bodies and joints that every simulator builds.
 
 An object is fixed to the world, free (`static: false`) or on a joint (`joint`). A group that is free or on a joint is
-one body with all that is in it; what has a joint in there hangs on that body. What has a joint anywhere else hangs on
-the fixed things of its group. An object with a `parent` is given in the frame of that one, or of a part of it
-("door/leaf"): a joint of its own is on that, moving or not, and without one it goes with what moves, fixed on it. All
-that hangs together so, a mechanism, does not collide with itself: a door leaf in its wall and a drawer in its cupboard
-touch all the time, and it is the joint's range that stops them. What only stands in the frame of a thing that stands
-still, a chair in its room, is a thing of its own.
+one body with all that is in it, and weighs its `mass`, or what its parts do; what has a joint in there hangs on that
+body. What has a joint anywhere else hangs on the fixed things of its group. An object with a `parent` is given in the
+frame of that one, or of a part of it ("door/leaf"): a joint of its own is on that, moving or not, and without one it goes
+with what moves, fixed on it. All that hangs together so, a mechanism, does not collide with itself: a door leaf in its
+wall and a drawer in its cupboard touch all the time, and it is the joint's range that stops them. What only stands in the
+frame of a thing that stands still, a chair in its room, is a thing of its own.
 """
 
 from __future__ import annotations
@@ -217,7 +217,8 @@ def _put_together(objects: Mapping[str, dict[str, Any]]) -> tuple[list[Body], di
         size = scale * np.asarray(spec.get("scale") or (1.0, 1.0, 1.0), dtype=float)
         group = spec.get("group")
         loose = spec.get("static") is False and not (body and body.moves)
-        if "joint" in spec or (body is not None and "parent" in spec):
+        weighed = group is not None and "mass" in spec and body is not None and body.moves and body.mass is None
+        if "joint" in spec or weighed or (body is not None and "parent" in spec):
             parent = body or fixed(f"{name}/", home)
             joint = Joint.read(spec["joint"], size) if "joint" in spec else None
             body = Body(name, home, joint=joint, parent=parent)

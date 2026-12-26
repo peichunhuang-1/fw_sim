@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +67,12 @@ class Scene:
         self.rgb.append(mesh.face_rgb)
         if flag:
             self.flagged.append(t)
+
+    def mesh(self) -> Mesh:
+        """All that is in it as one model."""
+        corners = np.concatenate([np.zeros((0, 3, 3)), *self.tris])
+        rgb = np.concatenate([np.zeros((0, 3)), *self.rgb])
+        return Mesh(corners.reshape(-1, 3), np.arange(3 * len(corners)).reshape(-1, 3), rgb)
 
 
 def _seen(scene: Scene, right: np.ndarray, up: np.ndarray, back: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -263,9 +269,12 @@ def thumbnail(path: str | Path, mesh: Mesh) -> None:
     _plt().imsave(str(path), np.clip(pixels, 0, 1), origin="lower")
 
 
-def side_views(path: str | Path, mesh: Mesh, *, title: str = "", up_note: str = "") -> None:
+FIND_FRONT = "The front is the side a person would face it from: give that panel's axis as --front."
+
+
+def side_views(path: str | Path, mesh: Mesh, *, title: str = "", up_note: str = "", below: str = FIND_FRONT) -> None:
     """The model from -Y, +X, +Y and -X, each panel labelled, with its size: whichever side shows the front is the
-    one to give `--front`. The mesh is drawn as given (Z up)."""
+    one to give `--front`, which `below` the title says. The mesh is drawn as given (Z up)."""
     plt = _plt()
     fig, axes = plt.subplots(1, 5, figsize=(17, 3.8), dpi=72, gridspec_kw={"width_ratios": [1, 1, 1, 1, 1]})
     try:
@@ -277,8 +286,7 @@ def side_views(path: str | Path, mesh: Mesh, *, title: str = "", up_note: str = 
         draw(s, None, azimuth=-90, elevation=90, ax=axes[4], grid=True, title="top (x right, y up)")
         sx, sy, sz = mesh.size
         fig.suptitle(
-            f"{title}  size x {sx:.3f}  y {sy:.3f}  z {sz:.3f} (m){'  ' + up_note if up_note else ''}"
-            "\nThe front is the side a person would face it from: give that panel's axis as --front.",
+            f"{title}  size x {sx:.3f}  y {sy:.3f}  z {sz:.3f} (m){'  ' + up_note if up_note else ''}\n{below}",
             fontsize=10,
         )
         fig.tight_layout()
@@ -330,7 +338,7 @@ def model_mesh(file: str) -> Mesh:
         v = v @ Y_TO_Z.T
     if info.meters_per_unit:
         v = v * info.meters_per_unit
-    mesh = Mesh(v, m.faces, m.face_rgb)
+    mesh = replace(m, verts=v)
     _MODEL_CACHE[key] = mesh
     while len(_MODEL_CACHE) > _MODEL_CACHE_MAX:
         _MODEL_CACHE.popitem(last=False)
@@ -356,9 +364,8 @@ def world_scene(ir: dict[str, Any], *, flagged: set[str] | None = None, labels: 
                 problems.append(f"{name}: {e}")
                 continue
             sc = np.asarray(o.get("scale", [1.0, 1.0, 1.0]), dtype=float)
-            col = o.get("color")
-            rgb = np.tile(np.asarray(col[:3], dtype=float), (len(m.faces), 1)) if col else m.face_rgb
-            s.add(Mesh(m.verts * sc, m.faces, rgb), rot, pos, flag)
+            m = replace(m, verts=m.verts * sc)
+            s.add(m.painted(o["color"][:3]) if o.get("color") else m, rot, pos, flag)
         else:
             m = _primitive(o)
             if m is not None:

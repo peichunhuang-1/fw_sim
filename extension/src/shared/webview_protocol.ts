@@ -49,7 +49,7 @@ export type Edit =
   | { type: "update"; ref: ThingRef; entry: Written; stays: Staying }
   | { type: "move"; places: Placement[]; alone: boolean };
 /** The commands the editor page has buttons for: the only ones it can run. */
-export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile"] as const;
+export const EDITOR_COMMANDS = ["fwSim.installLibrary", "fwSim.importAssetFile", "fwSim.saveAsAsset"] as const;
 
 /** How the editor is set, for this user and world; not in world.yaml. */
 export interface EditorOptions {
@@ -126,14 +126,15 @@ export type EditorToHostMessage =
   | { type: "redo" }
   | { type: "options"; options: EditorOptions }
   | { type: "togglePause" }
-  | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number] }
+  | { type: "openCommand"; command: (typeof EDITOR_COMMANDS)[number]; things?: ThingRef[] }
   /** One of the snapshot's files is to be shown; or it could not be, and why. */
   | { type: "wantFile"; kind: FileKind; ref: string }
   | { type: "unread"; kind: FileKind; ref: string; why: string };
 
 export type HostToEditorMessage =
   | { type: "snapshot"; snapshot: EditorSnapshot; select?: ThingRef[] }
-  | { type: "focus"; ref: ThingRef }
+  /** `part`: what of an object is meant, by its path ("door/leaf"). */
+  | { type: "focus"; ref: ThingRef; part?: string }
   /** A file that the page wanted, with how its name ends (".glb"). */
   | { type: "file"; kind: FileKind; ref: string; version: string; suffix: string; bytes: Uint8Array };
 

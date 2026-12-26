@@ -2,8 +2,6 @@
 // ones go through both, more and odder than tests/fixtures/contract.yaml has. The seed is fixed: a failure is everybody's.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import * as path from "node:path";
 import { test } from "node:test";
 import * as fc from "fast-check";
 import { sceneOf } from "../src/editor/editor_model";
@@ -19,25 +17,11 @@ import { worldBoxes } from "../src/world/lint";
 import { checkWorld } from "../src/world/schema";
 import { resolveObjectForWire, wire } from "../src/world/wire";
 import { objectKey } from "../src/world/world_sync";
+import { inPython } from "./python";
 
 /** Random documents, as a YAML or JSON file would hold them. */
 async function documents(of: fc.Arbitrary<unknown>): Promise<unknown[]> {
   return JSON.parse(JSON.stringify(await fc.sample(of, { numRuns: 4000, seed: 1 }))) as unknown[];
-}
-
-/** Python's answer to every document: `judge` defines judge(doc), whose result is JSON. */
-function inPython<T>(judge: string, docs: unknown[]): T[] {
-  const r = spawnSync(
-    process.env.FW_SIM_TEST_PYTHON || "python3",
-    [
-      "-c",
-      `import json, sys\nsys.path.insert(0, sys.argv[1])\n${judge}\nprint(json.dumps([judge(d) for d in json.load(sys.stdin)]))`,
-      path.resolve(__dirname, "../../../world"),
-    ],
-    { input: JSON.stringify(docs), encoding: "utf8", maxBuffer: 1 << 28 },
-  );
-  assert.equal(r.status, 0, r.stderr);
-  return JSON.parse(r.stdout) as T[];
 }
 
 /** Fails with the shortest of the documents both sides judge differently. */
@@ -261,7 +245,7 @@ def judge(doc):
 });
 
 /** Where the world has each object that is no group. */
-type Places = Record<string, { position: number[]; quat: number[] }>;
+type Places = Record<string, { position: number[]; quat: number[]; scale?: number[] }>;
 const real = (min: number, max: number) => fc.integer({ min: min * 100, max: max * 100 }).map((v) => v / 100);
 const vec3 = (min: number, max: number) => fc.tuple(real(min, max), real(min, max), real(min, max));
 const pose = {
@@ -306,7 +290,7 @@ test("random groups: the World Editor draws each part where the world puts it, i
     `from fw_world.core.bodies import flatten_objects
 from fw_world.world_schema import object_spec
 def judge(o):
-    return {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects({"o": object_spec("o", o)})}`,
+    return {name: {k: p[k] for k in ("position", "quat", "scale") if k in p} for name, p in flatten_objects({"o": object_spec("o", o)})}`,
     checked.map((o) => resolveObjectForWire(o)),
   );
   checked.forEach((o, i) => samePlaces(assemble("o", o, () => [1, 1, 1]).parts, there[i], docs[i], 1e-6));
@@ -326,8 +310,9 @@ function inWorld(parts: AssemblyPart[]): AssemblyPart[] {
 function samePlaces(all: AssemblyPart[], there: Places, doc: unknown, eps: number): void {
   const parts = inWorld(all);
   assert.deepEqual(parts.map((p) => p.name).sort(), Object.keys(there).sort());
-  for (const { name, pose: here } of parts) {
-    const { position, quat } = there[name];
+  for (const { name, pose: here, scale } of parts) {
+    const { position, quat, scale: its = [1, 1, 1] } = there[name];
+    assert.ok(Math.hypot(...scale.map((v, k) => v - its[k])) < 1e-9, `the scale of ${name} of ${JSON.stringify(doc)}`);
     const off = Math.hypot(...here.p.map((v, k) => v - position[k]));
     const turned = 1 - Math.abs(here.q.reduce((sum, v, k) => sum + v * quat[k], 0));
     assert.ok(off < eps && turned < 1e-9, `${name} of ${JSON.stringify(doc)}: ${off} m, ${turned}`);
@@ -414,7 +399,7 @@ def judge(w):
     rides = robot["position"], yaw_quat(math.radians(robot["yaw"]))
     return {
         "views": {"v": seen(views["v"], backend.frame_of(views["v"])), "w": seen(views["w"], rides)},
-        "places": {name: {k: p[k] for k in ("position", "quat")} for name, p in flatten_objects(objects)},
+        "places": {name: {k: p[k] for k in ("position", "quat", "scale") if k in p} for name, p in flatten_objects(objects)},
         "trees": sorted(sorted(part.name for body in root.tree() for part in body.parts) for root in assemble(objects)),
     }`,
     sent,

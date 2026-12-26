@@ -647,6 +647,14 @@ MOVING = {
                 "group": {
                     "box": {"box": [0.5, 0.5, 0.1], "mass": 1.0},
                     "knob": {"sphere": 0.02, "position": [0.32, 0.0, 0.0], "mass": 0.1},
+                    "tray": {
+                        "position": [0.0, 0.0, 0.06],
+                        "mass": 0.7,  # both of its halves together
+                        "group": {
+                            "a": {"box": [0.1, 0.1, 0.02], "position": [0.0, 0.1, 0.0]},
+                            "b": {"box": [0.1, 0.1, 0.02], "position": [0.0, -0.1, 0.0]},
+                        },
+                    },
                 },
             },
         },
@@ -884,7 +892,7 @@ class MovingContract(unittest.TestCase):
         np.testing.assert_allclose(self.where("lamp/foot"), [-0.3, -6.7, 0.93], atol=2e-3)
         np.testing.assert_allclose(self.where("bell"), [-0.5, -6.7, 1.17], atol=2e-3, err_msg="and shut again")
         if self.dynamics:
-            self.assertAlmostEqual(self.whole_mass("cart/body"), 12.0 + 1.1 + 2.0 + 0.5 + 0.1, delta=0.01)
+            self.assertAlmostEqual(self.whole_mass("cart/body"), 12.0 + 1.1 + 0.7 + 2.0 + 0.5 + 0.1, delta=0.01)
             self.run_for(1.5)
             fell = 0.5 - (self.where("cart/body")[2] - 0.2)
             self.assertAlmostEqual(fell, 0.5, delta=0.03, msg="it stands on the ground")

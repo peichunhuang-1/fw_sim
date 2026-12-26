@@ -261,7 +261,7 @@
                   },
                   "tile": {
                     "type": "string",
-                    "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$",
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$",
                     "description": "an asset whose length runs along its x"
                   },
                   "length": {
@@ -370,7 +370,7 @@
                   },
                   "asset": {
                     "type": "string",
-                    "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$"
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
                   },
                   "object": {
                     "$ref": "#/$defs/worldObject"
@@ -451,7 +451,7 @@
                   },
                   "asset": {
                     "type": "string",
-                    "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$"
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
                   },
                   "object": {
                     "$ref": "#/$defs/worldObject"
@@ -618,7 +618,54 @@
       "maxItems": 3
     },
     "worldObject": {
+      "description": "a shape, a model or a group; or an asset, beside which stands what is different of this one",
       "type": "object",
+      "if": {
+        "required": [
+          "asset"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/assetObject"
+      },
+      "else": {
+        "$ref": "#/$defs/wholeObject"
+      }
+    },
+    "wholeObject": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": [
+            "box"
+          ]
+        },
+        {
+          "required": [
+            "cylinder"
+          ]
+        },
+        {
+          "required": [
+            "sphere"
+          ]
+        },
+        {
+          "required": [
+            "plane"
+          ]
+        },
+        {
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "required": [
+            "group"
+          ]
+        }
+      ],
       "properties": {
         "box": {
           "type": "array",
@@ -692,11 +739,6 @@
           "minItems": 2,
           "maxItems": 2
         },
-        "asset": {
-          "type": "string",
-          "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$",
-          "description": "<library>/<asset_id> (fw-sim asset list)"
-        },
         "file": {
           "type": "string",
           "minLength": 1
@@ -705,7 +747,8 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/worldObject"
-          }
+          },
+          "description": "its parts, each by its name; what the group says of color and collision holds for all in it that say none of their own"
         },
         "openings": {
           "$ref": "#/$defs/openings"
@@ -744,7 +787,8 @@
             "maximum": 1
           },
           "minItems": 3,
-          "maxItems": 4
+          "maxItems": 4,
+          "description": "[r, g, b] or [r, g, b, a], each from 0 to 1: of a shape, and of what a model's file gives no colour"
         },
         "static": {
           "type": "boolean",
@@ -752,7 +796,8 @@
         },
         "mass": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "description": "kg; of a group: of all in it"
         },
         "collision": {
           "oneOf": [
@@ -848,6 +893,231 @@
         }
       },
       "additionalProperties": false
+    },
+    "assetObject": {
+      "description": "what the asset says, a model or what it is made of, with what is said here laid over it",
+      "$ref": "#/$defs/different",
+      "required": [
+        "asset"
+      ],
+      "properties": {
+        "asset": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$",
+          "description": "<library>/<asset_id> (fw-sim asset list)"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "on": {
+          "$ref": "#/$defs/wholeObject/properties/on"
+        },
+        "parent": {
+          "$ref": "#/$defs/parent"
+        },
+        "locked": {
+          "$ref": "#/$defs/locked"
+        },
+        "parts": {
+          "type": "object",
+          "description": "what is different of the parts of an asset that is made of some (fw-sim asset list), each by its path: door, or door/handle; null: without that part",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+(/[a-z0-9_]+)*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/different",
+                "properties": {
+                  "group": {
+                    "type": "null",
+                    "description": "another asset or a shape takes its place"
+                  }
+                },
+                "unevaluatedProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "different": {
+      "description": "what is different from what an asset says: each key in the place of that (a joint, openings, a cylinder or a sphere key by key); null takes away",
+      "type": "object",
+      "properties": {
+        "box": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/box"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cylinder": {
+          "type": [
+            "object",
+            "array",
+            "null"
+          ],
+          "description": "some of { radius, height }, or [radius, height]"
+        },
+        "sphere": {
+          "type": [
+            "object",
+            "number",
+            "null"
+          ],
+          "description": "{ radius }, or the radius"
+        },
+        "plane": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/plane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "another one in its place"
+        },
+        "file": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/file"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "openings": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "description": "those that are different, each by some of its keys, or more; null for one that is not there"
+        },
+        "position": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "yaw": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/yaw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/rotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/scale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "static": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/static"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mass": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/mass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collision": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/collision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "joint": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "enum": [
+              "type",
+              "at",
+              "axis",
+              "range",
+              "start",
+              "damping",
+              "friction",
+              "stiffness",
+              "rest"
+            ]
+          },
+          "description": "those keys of its joint that are different; null: it has none, and stays where it is"
+        }
+      }
     },
     "position": {
       "description": "[x, y, z] m; or [x, y]: z worked out, so that it stands on what its parent has there (without a parent: on the floor), an asset by its placement",

@@ -30,7 +30,7 @@ import {
 } from "../src/shared/types";
 import { type Holder, holderOf, pointsOf, poseOfView } from "../src/shared/views";
 import { type EditorSceneState, type Placement, type ThingKind, type ThingRef } from "../src/shared/webview_protocol";
-import { forYaml, layoutForYaml } from "../src/world/io";
+import { forYaml, layoutForYaml } from "../src/world/written";
 import { expandWorld } from "../src/world/layout_expand";
 import { type AssetInfo } from "../src/shared/types";
 import { checkWorld } from "../src/world/schema";

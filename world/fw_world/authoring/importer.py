@@ -13,15 +13,17 @@ front facing -Y) and written once for every backend, with its size, thumbnail an
 from __future__ import annotations
 
 import hashlib
-import re
+import os
 import shutil
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from . import export, manifest, preview
+from . import export, manifest, preview, world_tools
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, QUANTISE_STEPS
+from .manifest import sanitize_id
 from .mesh import (
     Mesh,
     SourceInfo,
@@ -35,6 +37,7 @@ from .mesh import (
     top_surface,
 )
 
+PARTS = "parts"  # the folder of an asset with those that it is made of
 _GLTF_COMPANIONS = (".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2")
 _FLAT_COMPANIONS = (".mtl", ".bin", ".png", ".jpg", ".jpeg")
 
@@ -45,6 +48,7 @@ class ImportOptions:
 
     library_dir: str | Path
     asset_id: str | None = None  # the file's name
+    part_of: str | None = None  # the asset that is made of it, in whose folder it is then
     name: str | None = None
     category: str = "general"
     tags: list[str] = field(default_factory=list)
@@ -91,17 +95,17 @@ class ImportOptions:
         return out
 
     @property
+    def path(self) -> str:
+        """Its folder among the assets of the library, as a reference has it."""
+        return f"{self.part_of}/{PARTS}/{self.asset_id}" if self.part_of else str(self.asset_id)
+
+    @property
     def asset_dir(self) -> Path:
-        return Path(self.library_dir) / "assets" / str(self.asset_id)
+        return Path(self.library_dir) / "assets" / self.path
 
     @property
     def ref(self) -> str:
-        return f"{sanitize_id(Path(self.library_dir).name)}/{self.asset_id}"
-
-
-def sanitize_id(raw: str) -> str:
-    s = re.sub(r"[^a-z0-9_-]+", "_", raw.lower()).strip("_")
-    return s or "asset"
+        return f"{manifest.library_name(Path(self.library_dir))}/{self.path}"
 
 
 def _sha256(path: Path) -> str:
@@ -281,12 +285,19 @@ def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
     }
 
 
-def _recorded(raw: dict[str, Any], library_dir: Path, asset_id: str) -> ImportOptions:
-    """What an asset.yaml says of an asset, as the options that import it again."""
+def _place(asset_dir: Path) -> dict[str, Any]:
+    """Where an asset's folder is, as the options that import to there."""
+    if asset_dir.parent.name != PARTS:
+        return {"library_dir": asset_dir.parents[1], "asset_id": asset_dir.name}
+    whole = ImportOptions(**_place(asset_dir.parents[1]))
+    return {"library_dir": whole.library_dir, "asset_id": asset_dir.name, "part_of": whole.path}
+
+
+def _recorded(raw: dict[str, Any], asset_dir: Path) -> ImportOptions:
+    """What the asset.yaml in a folder says of the asset, as the options that import it again."""
     source = raw.get("source")
     return ImportOptions(
-        library_dir=library_dir,
-        asset_id=asset_id,
+        **_place(asset_dir),
         name=raw.get("name"),
         category=raw.get("category", "general"),
         tags=raw.get("tags") or [],
@@ -318,7 +329,7 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
     changes = _given(changes)
     sized = "scale" in changes or "scale_to" in changes  # one takes the other's place
     options = replace(
-        _recorded(raw, d.parent.parent, d.name),
+        _recorded(raw, d),
         up=imp.get("src_up"),
         unit=imp.get("meters_per_unit"),
         scale=None if sized else imp.get("scale"),
@@ -336,9 +347,11 @@ def _imported(raw: dict[str, Any]) -> bool:
     return raw.get("fw_asset") == manifest.FW_ASSET and bool((raw.get("import") or {}).get("file"))
 
 
-def _left_alone(raw: dict[str, Any], overwrite: bool) -> str | None:
+def _left_alone(raw: dict[str, Any], asset_dir: Path, overwrite: bool) -> str | None:
     """Why an asset of a library is not rebuilt; None: it is."""
-    if raw.get("fw_asset") != manifest.FW_ASSET:
+    if asset_dir.parent.name == PARTS and not _imported(raw):
+        return "not imported: the asset that is made of it places it by its model's own origin"
+    if raw.get("fw_asset") != manifest.FW_ASSET and "object" not in raw:
         return None
     if not overwrite:
         return "already fw_asset: 2"
@@ -347,11 +360,16 @@ def _left_alone(raw: dict[str, Any], overwrite: bool) -> str | None:
     return None
 
 
-def _rebuild(asset_dir: Path, raw: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
+def _rebuild(
+    asset_dir: Path, raw: dict[str, Any], rules: dict[str, Any], assets_root: str | None = None
+) -> dict[str, Any]:
     """An asset of a library anew: from its src/, or from the one model of one that was never imported. That is taken as
-    already facing -Y (the convention); it is re-centred in x/y with its base at z = 0."""
+    already facing -Y (the convention); it is re-centred in x/y with its base at z = 0. Of one that is made of others
+    the pictures."""
     from .packs import settings_for
 
+    if "object" in raw:
+        return world_tools.draw_asset(asset_dir, assets_root=assets_root)
     settings = _given(settings_for(rules, asset_dir.name))
     if _imported(raw):
         return reimport(asset_dir, **{k: settings.get(k) for k in ("placement", "collision", "layer")})
@@ -365,7 +383,7 @@ def _rebuild(asset_dir: Path, raw: dict[str, Any], rules: dict[str, Any]) -> dic
         "front": raw.get("front", "-Y"),
         "license": raw.get("license") or rules.get("license"),
     }
-    options = replace(_recorded(raw, asset_dir.parent.parent, asset_dir.name), **{**settings, **own})
+    options = replace(_recorded(raw, asset_dir), **{**settings, **own})
     with tempfile.TemporaryDirectory() as tmp:
         _copy_companions(src, Path(tmp), beside=True)
         r = import_asset(Path(tmp) / src.name, options)
@@ -375,22 +393,38 @@ def _rebuild(asset_dir: Path, raw: dict[str, Any], rules: dict[str, Any]) -> dic
     return r
 
 
-def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, overwrite: bool = False) -> dict[str, Any]:
+def _assets_in(folder: Path) -> Iterator[Path]:
+    """The folders of the assets in one, each after those that it is made of."""
+    for d in sorted(folder.iterdir()) if folder.is_dir() else []:
+        yield from _assets_in(d / PARTS)
+        if (d / "asset.yaml").exists():
+            yield d
+
+
+def upgrade(
+    library_dir: str | Path,
+    *,
+    rules: dict[str, Any] | None = None,
+    overwrite: bool = False,
+    assets_root: str | None = None,
+) -> dict[str, Any]:
     """Rebuilds a library's v1 assets (one model, maybe for one backend) as v2: every backend's model, views, placement.
-    overwrite: the v2 ones too, as the importer makes them now, but for those whose models are not an import's. rules: a
-    preset's (packs.py) defaults and rules, matched on the asset id, for placement, layer, ... One that cannot be rebuilt
-    is in `failed`, and the others go on."""
-    lib = Path(library_dir).resolve()
+    overwrite: the v2 ones too, as the importer makes them now, but for those whose models are not an import's; of one
+    that is made of others, those, and then its pictures (assets_root: where else they are looked for). rules: a preset's
+    (packs.py) defaults and rules, matched on the asset id, for placement, layer, ... One that cannot be rebuilt is in
+    `failed`, and the others go on."""
+    lib = Path(os.path.abspath(library_dir))  # of one that is linked, where it is linked: beside others
     done, skipped, failed = [], [], []
-    for d in sorted((lib / "assets").iterdir()) if (lib / "assets").is_dir() else []:
+    for d in _assets_in(lib / "assets"):
         raw = manifest.read_yaml(d / "asset.yaml")
         if not raw:
             continue
-        if why := _left_alone(raw, overwrite):
-            skipped.append({"asset": d.name, "why": why})
+        name = d.relative_to(lib / "assets").as_posix()
+        if why := _left_alone(raw, d, overwrite):
+            skipped.append({"asset": name, "why": why})
             continue
         try:
-            done.append(_rebuild(d, raw, rules or {}))
+            done.append(_rebuild(d, raw, rules or {}, assets_root))
         except Exception as e:
-            failed.append({"asset": d.name, "why": f"{type(e).__name__}: {e}"})
+            failed.append({"asset": name, "why": f"{type(e).__name__}: {e}"})
     return {"library": str(lib), "upgraded": done, "skipped": skipped, "failed": failed}

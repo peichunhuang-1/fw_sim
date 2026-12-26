@@ -43,7 +43,17 @@ if HAS_AUTHORING:
     import trimesh
     from PIL import Image
 
-    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, preview, templates
+    from fw_world.authoring import (
+        cli,
+        export,
+        importer,
+        manifest,
+        packs,
+        polyhaven,
+        preview,
+        templates,
+        world_tools,
+    )
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
@@ -365,6 +375,71 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(after["import"]["front"], before.get("front", "-Y"))
 
 
+@unittest.skipUnless(HAS_AUTHORING and HAS_WORLDC, "needs the authoring extra, node, and worldc.cjs (npm run build)")
+class MadeOfPartsTest(unittest.TestCase):
+    """Assets that are made of others (object in asset.yaml): their pictures, and those that they are made of."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "global"
+        shutil.copytree(FIXTURES / "libraries", self.root)
+        self.world = self.tmp / "w" / "world.yaml"
+        self.own = self.tmp / "w" / "libraries" / "mine"
+        self.own.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def red(self, picture: str) -> int:
+        """How many points of a picture are red, as the door of the cabinet is that nothing else says a colour for."""
+        rgb = np.asarray(Image.open(picture).convert("RGB")).astype(int)
+        return int(((rgb[..., 0] > 100) & (rgb[..., 1] < 90) & (rgb[..., 2] < 90)).sum())
+
+    def test_its_pictures_show_it_as_a_world_has_it(self):
+        cabinet = self.root / "madelib" / "assets" / "cabinet"
+        self.assertFalse((cabinet / "thumbnail.png").exists())
+        drawn = world_tools.draw_asset(cabinet)
+        self.assertEqual((drawn["ref"], drawn["bbox"], drawn["warnings"]), ("madelib/cabinet", [0.6, 0.44, 0.8], []))
+        self.assertEqual(Path(drawn["thumbnail"]), cabinet / "thumbnail.png")
+        self.assertGreater(self.red(drawn["thumbnail"]), 5000)  # its door, whose model has no colour of its own
+        with self.assertRaisesRegex(RuntimeError, "madelib/nothing.* not found"):
+            world_tools.draw_asset(cabinet.parent / "nothing")
+
+    def test_things_of_a_world_are_saved_with_their_pictures_and_rebuilt_where_they_stand(self):
+        chair = self.tmp / "chair.glb"
+        chair_glb(chair)
+        importer.import_asset(chair, importer.ImportOptions(library_dir=self.root / "kit", front="+X"))
+        self.world.write_text(
+            "fw_world: 1\nobjects:\n  cab: { asset: madelib/cabinet, position: [1, 0] }\n"
+            "  chair: { asset: kit/chair, position: [0, -1], parent: cab }\n"
+            "views:\n  eye: { parent: cab, position: [0, -3, 1], look_at: [0, 0, 1] }\n"
+        )
+        before = self.world.read_text()
+        saved = world_tools.save_asset(
+            self.world, ["cab"], self.own, "corner", assets_root=str(self.root), category="furniture", name=None
+        )
+        self.assertEqual((saved["ref"], self.world.read_text()), ("mine/corner", before))
+        self.assertEqual(saved["warnings"], ["eye is not in it: a view can be no part of an asset"])
+        d = self.own / "assets" / "corner"
+        raw = manifest.read_yaml(d / "asset.yaml")
+        self.assertEqual((raw["name"], raw["category"], manifest.check_asset(raw, "")), ("Corner", "furniture", []))
+        self.assertGreater(self.red(saved["thumbnail"]), 300)
+        size = saved["bbox"]
+        with self.assertRaisesRegex(RuntimeError, "there is an asset mine/corner already"):
+            world_tools.save_asset(self.world, ["cab"], self.own, "corner", assets_root=str(self.root))
+
+        # its chair was imported, and is again; its door is a model of somebody's own, which stays as it is
+        old = d / "parts" / "chair" / "model.usdc"
+        for f in (old, d / "thumbnail.png", d / "parts" / "chair" / "thumbnail.png"):
+            f.write_bytes(b"old")
+        res = importer.upgrade(self.own, overwrite=True)
+        self.assertEqual([r["ref"] for r in res["upgraded"]], ["mine/corner/parts/chair", "mine/corner"])
+        self.assertEqual([r["asset"] for r in res["skipped"]], ["corner/parts/door", "corner/parts/frame"])
+        self.assertEqual((res["failed"], res["upgraded"][1]["bbox"]), ([], size))
+        self.assertNotIn(b"old", [f.read_bytes() for f in (old, d / "thumbnail.png")])
+        self.assertEqual(sorted(f.name for f in (self.own / "assets").iterdir()), ["corner"])
+
+
 def nearest_one_by_one(faces: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
     """What preview.nearest finds, each face looked at by itself; and where that is certain: at no edge of any."""
     y, x = np.mgrid[0:height, 0:width] + 0.5
@@ -434,6 +509,23 @@ class PictureTest(unittest.TestCase):
             preview.draw(self.scene(floor), out, extent=(1.0, 2.0, 1.0, 2.0), grid=False)
             self.assertGreater(self.share(out, self.BLUE), 0.7)  # a part of it fills the picture
 
+    def test_a_worlds_colour_is_for_what_a_models_file_gives_none(self):
+        """As in the simulators."""
+        with tempfile.TemporaryDirectory() as tmp:
+            red, plain = (trimesh.creation.box(extents=[1, 1, 1]) for _ in range(2))
+            red.visual.face_colors = [255, 0, 0, 255]
+            scene = trimesh.Scene([red, plain.apply_translation([2, 0, 0])])
+            scene.export(str(Path(tmp) / "both.glb"))
+            for name, colors in (("both.glb", {(1, 0, 0), (0, 0, 1)}), ("plain.stl", {(0, 0, 1)})):
+                if name == "plain.stl":
+                    plain.export(str(Path(tmp) / name))
+                model = {"file": str(Path(tmp) / name), "position": [0, 0, 0], "color": [0, 0, 1, 0.5]}
+                drawn, problems = preview.world_scene(
+                    {"objects": {"it": {"group": {"part": model}, "position": [1, 0, 0]}}}
+                )
+                self.assertEqual(problems, [])
+                self.assertEqual({tuple(rgb) for rgb in drawn.mesh().face_rgb.round(3).tolist()}, colors)
+
     def test_a_thumbnail_is_see_through_around_the_model_and_shows_it_whole(self):
         with tempfile.TemporaryDirectory() as tmp:
             for size in (0.01, 30.0):
@@ -464,9 +556,49 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(manifest.model_for(models, "mujoco"), exp["mujoco"], ref)
             self.assertEqual(raw.get("placement", "floor"), exp["placement"], ref)
 
+    def test_the_json_schema_takes_every_asset_there_is(self):
+        """What `fw-sim spec asset` tells a model."""
+        import jsonschema
+        import yaml
+
+        def checker(name: str) -> jsonschema.Draft202012Validator:
+            schema = json.loads((ROOT / "spec" / name).read_text())
+            jsonschema.Draft202012Validator.check_schema(schema)
+            return jsonschema.Draft202012Validator(schema)
+
+        check, world = checker("asset.schema.json"), checker("world.schema.json")
+        files = [f for d in (FIXTURES / "libraries", templates.TEMPLATES) for f in d.rglob("asset.yaml")]
+        self.assertGreater(len(files), 20)
+        text = (ROOT / "spec" / "asset-library.md").read_text()
+        blocks = [yaml.safe_load(it) for it in re.findall(r"^```yaml\n(.*?)^```", text, re.DOTALL | re.MULTILINE)]
+        examples = [d for d in blocks if "fw_asset_lib" not in d]
+        self.assertEqual(
+            [[key for key in ("model", "object") if key in d] for d in examples], [["model"], ["object"], ["model"]]
+        )
+        for f, asset in [*((f, manifest.read_yaml(f)) for f in files), *(("asset-library.md", d) for d in examples)]:
+            self.assertEqual([e.message for e in check.iter_errors(asset)], [], f)
+            if "object" in asset:  # as an object of a world, where references are complete
+                whole = json.loads(re.sub(r'"\.+/', '"lib/it/', json.dumps(asset["object"])))
+                found = world.iter_errors({"fw_world": 1, "objects": {"it": whole}})
+                self.assertEqual([e.message for e in found], [], f)
+        for wrong in ({"name": "a"}, {"object": {"group": {}, "position": [0, 0]}}, {"object": {"file": "x.obj"}}):
+            self.assertFalse(check.is_valid(wrong), wrong)
+
     def test_check_asset_names_the_problem(self):
         errs = manifest.check_asset({"model": {"unreal": "x"}, "front": "up", "layer": 12}, "a")
         self.assertEqual(len(errs), 3)
+        for f in (FIXTURES / "libraries" / "madelib").rglob("asset.yaml"):  # a model, or made of others
+            self.assertEqual(manifest.check_asset(manifest.read_yaml(f), f.parent.name), [])
+
+    def test_a_library_is_called_by_its_folder_where_a_reference_can_begin_with_that(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            by_hand = Path(tmp) / "My Kit (old)"
+            by_hand.mkdir()
+            self.assertEqual(
+                [manifest.library_name(Path(tmp) / n) for n in ("Kit-2", by_hand.name)], ["Kit-2", "my_kit_old"]
+            )
+            (by_hand / "library.yaml").write_text("name: kit\n")
+            self.assertEqual(manifest.library_name(by_hand), "kit")
 
 
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
@@ -804,6 +936,10 @@ class CliTest(unittest.TestCase):
         kit.mkdir()
         door_glb(kit / "doorway.glb")
         self.assertIn("local_assets/doorway", says("asset", "import-pack", str(kit), "--preset", "kenney-furniture"))
+        shutil.copytree(FIXTURES / "libraries" / "madelib", self.tmp / "global" / "madelib")
+        self.assertRegex(says("asset", "list"), r"madelib/cabinet .*\n +moves: door \(hinge\)")
+        self.assertIn("(fw-sim asset draw madelib/cabinet)", says("asset", "views", "madelib/cabinet"))
+        self.assertIn("thumbnail.png", says("asset", "draw", "madelib/cabinet"))
         self.assertIn("kenney-furniture", says("asset", "presets"))
         self.assertRegex(says("sensor", "list", "--dir", str(self.tmp)), r"mid360 .* not cached")
         self.assertIn("fw-sim: fetch takes polyhaven:<id>", says("asset", "fetch", "chair", code=2))
@@ -857,6 +993,11 @@ class McpTest(unittest.TestCase):
         self.assertEqual([round(v, 3) for v in json.loads(res)["bbox"]], [0.36, 0.54, 0.9])
         self.assertTrue(json.loads(m.asset_views("local_assets/chair", world=str(w))[0])["views"])
         yaml_ = str(w / "world.yaml")
+        json.loads(m.world_set(yaml_, "objects", "lid", '{"box": [1, 1, 0.1], "joint": {"type": "hinge"}}'))
+        res, img = m.asset_save(yaml_, ["lid"], lib="mine", category="lids")
+        self.assertEqual((json.loads(res)["ref"], json.loads(res)["bbox"]), ("mine/lid", [1.0, 1.0, 0.1]))
+        self.assertTrue(Path(img.path).stat().st_size > 1000)
+        json.loads(m.world_set(yaml_, "objects", "lid", "null"))
         json.loads(m.world_set(yaml_, "objects", "chair", '{"asset": "local_assets/chair", "position": [1, 0]}'))
         json.loads(m.world_set(yaml_, "objects", "crate", '{"box": [1, 1, 1], "position": [1, 0.2]}'))
         check = json.loads(m.world_check(yaml_))
@@ -892,6 +1033,7 @@ class McpTest(unittest.TestCase):
                 "asset_inspect",
                 "asset_list",
                 "asset_reimport",
+                "asset_save",
                 "asset_views",
                 "guide",
                 "spec",
@@ -1050,7 +1192,24 @@ class LoadTestAndDocsTest(unittest.TestCase):
                 checked += 1
                 self.assertEqual([e.message for e in check.iter_errors({"fw_world": 1, **world})], [], f"{f}:\n{text}")
         self.assertGreater(checked, 12)
+        asset = {"asset": "lib/cabinet", "position": [1, 2]}
+        for right in (
+            {**asset, "parts": {"door": {"joint": {"start": 45}}, "left/door": {"joint": None}, "shelf": None}},
+            {**asset, "box": [6, 0.1, 2.5], "openings": {"door": {"at": [1, 0]}, "window": None}, "static": None},
+            {**asset, "parts": {"door": {"asset": "lib/other/parts/door", "color": None, "position": [0, 1]}}},
+            {"group": {"left": {**asset, "joint": {"range": None}}, "top": {"box": [1, 1, 1]}}},
+        ):
+            self.assertEqual(
+                [e.message for e in check.iter_errors({"fw_world": 1, "objects": {"a": right}})], [], right
+            )
         for wrong in (
+            {"objects": {"a": {**asset, "parts": {"door": {"on": "b"}}}}},
+            {"objects": {"a": {**asset, "parts": {"door": {"group": {}}}}}},
+            {"objects": {"a": {**asset, "parts": {"door/": None}}}},
+            {"objects": {"a": {**asset, "group": {}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "parts": {}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "joint": {"start": 45}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "sphere": 1}}},
             {"objects": {"a": {"box": [1, 1, 1], "parent": 3}}},
             {"objects": {"a": {"box": [1, 1, 1], "locked": "yes"}}},
             {"layout": {"a": {"room": {"size": [1, 1]}, "parent": ["b"]}}},

@@ -28,6 +28,7 @@ export interface Diagnostic {
     | "outside"
     // from the world check (src/world/check.ts)
     | "schema"
+    | "asset"
     | "layout"
     | "missing_asset"
     | "backend_model"
@@ -47,7 +48,8 @@ export interface Box {
   solid: boolean; // all of the box is filled
   fixed: boolean; // it never moves
   tree: string; // what it hangs together with (Frames.mechanism)
-  stands: boolean; // a model that stands on something (placement floor, on_top or unset): no joint holds it
+  thing: string; // what is put there as one: an asset with all that it is made of, else it by itself
+  stands: boolean; // that is an asset that stands on something (placement floor, on_top or unset): no joint holds it
   approx: boolean; // a size guessed (file: or an asset without bbox) or a tilt ignored
 }
 
@@ -56,6 +58,7 @@ export interface LintOptions {
   robotHeight?: number; // m (0.6)
   tolerance?: number; // m of overlap tolerated (0.02)
   rows?: Set<string>; // layout entries (rows, grids, roads): their items are separate objects, not one object's parts
+  wholes?: Map<string, string>; // the assets in it that are made of parts, by their paths (wholesOf)
 }
 
 function collides(o: WorldObject, a: AssetInfo | undefined): boolean {
@@ -63,20 +66,29 @@ function collides(o: WorldObject, a: AssetInfo | undefined): boolean {
   return !(c === false || c === "none");
 }
 
+/** The path of what there is at one, and those of all that it is in, the outermost first. */
+const pathsTo = (path: string): string[] => path.split("/").map((_, i, names) => names.slice(0, i + 1).join("/"));
+
 /** The objects of an expanded world as yawed boxes in its frame (groups flattened), each joint at its start. */
-export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<string, AssetInfo>): Box[] {
+export function worldBoxes(
+  objects: Record<string, WorldObject>,
+  assets: Map<string, AssetInfo>,
+  wholes = new Map<string, string>(),
+): Box[] {
   const known = (o: WorldObject) => assets.get(o.asset ?? "")?.bbox;
   const size = (o: WorldObject) => sizeOf(o, (model) => known(model) ?? [0.5, 0.5, 0.5]);
   const frames = new Frames(objects, assets, (name) => name);
   return Object.entries(objects).flatMap(([top, object]) => {
     const { parts, joints } = assemble(top, object, size, frames.parentOf(object, top));
+    const onJoint = (path: string) => pathsTo(path).some((it) => joints.some((j) => j.name === it));
     return parts.map((part): Box => {
       const { name, spec, pose } = part;
       const a = spec.asset ? assets.get(spec.asset) : undefined;
       const [x, y, z] = part.size;
       const middle: Vec3 = part.base ? [0, 0, z / 2] : [0, 0, 0];
       const upright = rotate(pose.q, [0, 0, 1])[2] >= Math.cos(Math.PI / 180);
-      const onJoint = joints.some((j) => name === j.name || name.startsWith(`${j.name}/`));
+      const thing = pathsTo(name).find((path) => wholes.has(path)) ?? name;
+      const { placement = "floor" } = assets.get(wholes.get(thing) ?? spec.asset ?? "") ?? {};
       return {
         name,
         c: compose(pose, { p: middle, q: HERE.q }).p,
@@ -85,9 +97,10 @@ export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<str
         collides: collides(spec, a),
         shape: !part.base,
         solid: !!spec.box && upright,
-        fixed: !onJoint && !object.parent && (spec.static ?? a?.static ?? true), // what keeps its parent here moves
+        fixed: !onJoint(name) && !object.parent && (spec.static ?? a?.static ?? true), // what keeps its parent here moves
         tree: frames.mechanism(name),
-        stands: !!spec.asset && !onJoint && ["floor", "on_top"].includes(a?.placement ?? "floor"),
+        thing,
+        stands: (!!spec.asset || wholes.has(thing)) && !onJoint(thing) && ["floor", "on_top"].includes(placement),
         approx: (part.base && !known(spec)) || !upright,
       };
     });
@@ -197,9 +210,9 @@ function checkPairwiseBoxes(
   out: Found[],
 ): void {
   const parent = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf("/")));
-  // the parts of one object (a group's children: a rack's posts and shelves) are meant to touch
+  // the parts of one object (a group's children: a rack's posts and shelves) are meant to touch, those of an asset too
   const parts = (a: Box, b: Box) =>
-    parent(a.name) !== "" && parent(a.name) === parent(b.name) && !rows.has(parent(a.name));
+    a.thing === b.thing || (parent(a.name) !== "" && parent(a.name) === parent(b.name) && !rows.has(parent(a.name)));
   /** What helps where the first is on a joint and does not say on what: with that it does not collide. */
   const hung = (it: Box, on: Box): string[] => {
     const [top] = it.name.split("/");
@@ -274,24 +287,29 @@ function checkHeights(boxes: Box[], tol: number, out: Found[]): void {
   const top = (b: Box) => b.c[2] + b.h[2];
   /** Whether `b` may stand on `s`: on its top, or within it (on a rack's board, on a desk below its shelf). */
   const holds = (s: Box, b: Box): boolean =>
-    s !== b && bottom(b) >= bottom(s) - near && bottom(b) <= top(s) + near && footprintOverlap(s, b) > tol;
-  for (const b of boxes) {
-    if (!b.stands || b.approx) continue;
-    const base = bottom(b);
-    const flatGround = !b.collides && top(b) >= -tol && b.h[2] < 0.25; // a road tile sunk to its top
-    if (base < -tol && !flatGround) {
+    bottom(b) >= bottom(s) - near && bottom(b) <= top(s) + near && footprintOverlap(s, b) > tol;
+  const flatGround = (b: Box) => !b.collides && top(b) >= -tol && b.h[2] < 0.25; // a road tile sunk to its top
+  const lowest = (some: Box[]) => Math.min(...some.map(bottom));
+  const things = new Map<string, Box[]>();
+  for (const b of boxes) if (b.stands) things.set(b.thing, [...(things.get(b.thing) ?? []), b]);
+  for (const [name, own] of things) {
+    if (own.some((b) => b.approx)) continue;
+    const base = lowest(own);
+    const sunk = own.filter((b) => bottom(b) < -tol && !flatGround(b));
+    const feet = own.filter((b) => bottom(b) <= base + near);
+    if (sunk.length) {
       out.push({
         severity: "warning",
         code: "sunk",
-        message: `${b.name}: its base is at z ${fmt(base)}, below the floor: set z to 0 (or placement: ground in its asset.yaml if it is flat ground)`,
-        objects: [b.name],
+        message: `${name}: its base is at z ${fmt(lowest(sunk))}, below the floor: set z to 0 (or placement: ground in its asset.yaml if it is flat ground)`,
+        objects: [name],
       });
-    } else if (base > tol && !boxes.some((s) => holds(s, b))) {
+    } else if (base > tol && !boxes.some((s) => s.thing !== name && feet.some((b) => holds(s, b)))) {
       out.push({
         severity: "warning",
         code: "floating",
-        message: `${b.name}: its base is at z ${fmt(base)} with nothing under it: set z to 0, or to the top of what it stands on`,
-        objects: [b.name],
+        message: `${name}: its base is at z ${fmt(base)} with nothing under it: set z to 0, or to the top of what it stands on`,
+        objects: [name],
       });
     }
   }
@@ -332,7 +350,7 @@ export function lintWorld(w: Pick<World, "objects" | "robots">, assets: Map<stri
   const tol = opt.tolerance ?? 0.02;
   const rr = opt.robotRadius ?? 0.35;
   const rh = opt.robotHeight ?? 0.6;
-  const boxes = worldBoxes(w.objects, assets);
+  const boxes = worldBoxes(w.objects, assets, opt.wholes);
   const out: Found[] = [];
   const rows = opt.rows ?? new Set<string>();
 

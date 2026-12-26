@@ -40,7 +40,8 @@ An imported asset (`fw_asset: 2`) is:
 
 - A **primitive's** `position` (box, cylinder, sphere, plane) is its **centre**. A box `[1, 1, 0.5]` on the floor
   is at z = 0.25.
-- An **asset's** `position` is its **base centre** (its own origin). An asset on the floor is at z = 0.
+- An **asset's** `position` is its **base centre** (its own origin). An asset on the floor is at z = 0. (One that is made
+  of others has the origin of what it is made of: a group's, or a box's centre.)
 - **`position: [x, y]`** (two numbers) lets fw_sim work z out: an asset stands there by its placement (below), a
   primitive on its lowest point. Without a `parent` they stand on the floor.
 - A **group**'s children are positioned relative to the group (its position, yaw and rotation).
@@ -142,6 +143,32 @@ objects:
 - What fills a path (`layout: along:` with `stretch`) has openings along that path (layout.md), and the doorways of a
   `room` are such frames, too.
 
+## `parts`: what is different about the parts of an asset
+
+An asset is one model, or it is made of others (asset.yaml `object`, asset-library.md): a cabinet of a frame and a door on
+a hinge. `fw-sim asset list` tells the parts that move, `fw-sim --json asset list` all of them with what is said of each. A
+world places both kinds alike, and may say of a part what is to be different here, by its path:
+
+```yaml
+objects:
+  cabinet:
+    asset: my_library/cabinet
+    position: [1, 2]
+    parts:
+      door: { joint: { start: -30, friction: 0.5 } }    # 30 degrees open, and it stays where it is left
+      door/handle: null                                 # without this one, which is in the door
+  shut: { asset: my_library/cabinet, position: [3, 2], parts: { door: { joint: null } } }    # its door does not move
+  cup: { cylinder: [0.04, 0.1], position: [0, 0], parent: cabinet/frame }                    # on its frame
+```
+
+- What is said takes the place of what the asset says, key by key and however deep: the joint above keeps its axis and its
+  range. `null` takes away what the asset says, or a whole part. A list is one value.
+- A part may be given any key of an object but `on`, `parent`, `locked` and `parts`: also a `position`, which is in the frame
+  of what it is in, or another `asset`. A path that is not there is an error that names the parts there are.
+- What is said beside `asset:` is of all of it, as with any object (`scale`, `color`, `static: false`, a `joint`), and takes
+  the place of what the asset says too: of an asset that is a wall, `box: [6, 0.1, 2.5]` makes a longer wall.
+- The asset itself never changes by that. The World Editor writes the same: what is changed of a part goes into `parts`.
+
 ## Placement (asset.yaml `placement`)
 
 | placement | what | z when position is [x, y] |
@@ -155,6 +182,11 @@ objects:
 Flat things never share a height: `layer` orders them (lawn 0 < pavement 1 < road 2 < marking 3), 2 mm apart, so the
 renderer does not flicker between them (z-fighting). A room's floor (`layout: room`) is layer 0.
 
+## Colour
+
+`color: [r, g, b]` or `[r, g, b, a]`, each from 0 to 1. It is for a shape, and for what a model's file gives no colour: a
+model's own colours stay. What a group says of `color` and of `collision` holds for all in it that say none of their own.
+
 ## Collision
 
 asset.yaml `collision`: `box` (its bounding box: buildings, furniture), `convex_hull`, `coacd` (convex parts: an arch,
@@ -164,7 +196,8 @@ world.yaml may override it.
 ## What moves
 
 `static: false` with a `mass` makes an object something a robot can push. A group with `static: false` moves in one piece,
-and its `mass` is that of all its parts. What has it as its `parent` is held by it and weighs its own `mass` on top.
+and its `mass` is that of all its parts; without one, each part and each group in it weighs what that says. What has it as
+its `parent` is held by it and weighs its own `mass` on top.
 
 `joint:` puts an object, or a whole group, on a hinge or a slide:
 

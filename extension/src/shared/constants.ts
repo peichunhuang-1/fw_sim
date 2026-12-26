@@ -37,7 +37,8 @@ export const DRAWN_MODEL_SUFFIXES = [
   ".usdc",
   ".usdz",
 ] as const;
-export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
+/** "<library>/<asset_id>"; of one in the folder of another "<library>/<asset_id>/parts/<its folder>". */
+export const ASSET_REF = /^[a-z0-9_-]+(\/[a-z0-9_-]+)+$/;
 
 /** How large the World Editor shows a model whose size is not known (m). */
 export const DEFAULT_OBJECT_BBOX: [number, number, number] = [0.8, 0.8, 0.8];

@@ -18,7 +18,9 @@ An Asset Library is a directory (or Git repository) holding reusable 3D props, f
     └── <asset_id>/
         ├── asset.yaml        # Display name, category, model file, bbox, default physics
         ├── thumbnail.png     # Optional preview thumbnail for World Editor
-        └── model.glb         # Raw original model (.glb / .obj / .stl / .usd / .urdf / .xml)
+        ├── model.glb         # Raw original model (.glb / .obj / .stl / .usd / .urdf / .xml)
+        └── parts/            # Of one that is made of others (object:), the models of these
+            └── <part>/       # An asset of its own: asset.yaml, model, pictures
 ```
 
 ### `library.yaml`
@@ -67,8 +69,56 @@ import: { file: src/desk.glb, sha256: ..., src_up: Y, meters_per_unit: 1, front:
 
 `src/` keeps the original file: `fw-sim asset reimport <ref> --front +X` rebuilds every model from it.
 `fw-sim asset upgrade <library>` turns a library's v1 assets into v2; with `--overwrite` it rebuilds those that were
-imported too, each from its `src/`. What an import does not work out itself (`clearance`, keys of your own) stays, and so
-do the models of an asset that no import made. Version 1 still reads:
+imported too, each from its `src/`, the ones in `parts/` as well. What an import does not work out itself (`clearance`,
+keys of your own) stays, and so do the models of an asset that no import made. `fw-sim asset draw <ref>` makes only the
+pictures anew (`thumbnail.png`, and `views.png` with its four sides).
+
+### What an asset is made of: `object`
+
+An asset is one model, or it is made of others: a cabinet with doors on hinges, a wall with a window in it, a table with
+its chairs. `object` says of what, as world.yaml writes an object (`fw-sim spec world`), only without where it is:
+
+```yaml
+fw_asset: 2
+name: Cabinet
+category: furniture
+bbox: [0.6, 0.44, 0.8]
+object:
+  group:
+    frame: { asset: ./parts/frame, position: [0, 0.01, 0] }
+    door:
+      asset: ./parts/door                                               # parts/door/asset.yaml, in this asset's folder
+      position: [0, -0.21, 0]
+      joint: { type: hinge, at: [-0.3, 0, 0], range: [-110, 0] }
+```
+
+- A world places it like any other asset (`asset: my_library/cabinet`). It then stands for what `object` says: what has a
+  joint moves, `cabinet/door` can be a `parent`, and the simulators get its parts. What is to be different in that world,
+  the world says beside it (`parts:`, conventions.md).
+- `object` may be anything that an object of a world is (`group`, `box` with `openings`, another `asset`, ...), with a
+  `joint`, `static`, `mass`, `color` and so on. Not `position`, `yaw`, `rotation`, `on`, `parent` and `locked` at its top:
+  the world says these. And no `file:`: a model in it is an asset too.
+- A reference that begins with a dot starts from the asset's own folder: `./parts/door` is in it, `../desk` is the asset
+  beside it in the same library. Others are as in a world, `<library>/<asset_id>`. Only the whole is listed as an asset of
+  the library, not what is in `parts/`.
+- Its origin is that of `object`: a group's own, a box's centre. Best is the middle of its base, with its front facing -Y,
+  as with a model. `bbox` is worked out where it is not given: how large all of it is, with each joint at its start.
+- `name`, `category`, `tags`, `front`, `placement` and `clearance` are about all of it. `static`, `mass`, `collision`,
+  `surface_height` and `layer` belong to one model, so they are in the asset.yaml of a part or in `object`. If there is a
+  `model` beside `object`, it is not used.
+
+Two ways to make one, besides writing it: in the World Editor select what it is to be, then **Save as asset**; or
+
+```sh
+fw-sim asset save ~/worlds/lab/world.yaml wall --lib my_library --id doorway     # the wall, and the door that hangs in it
+```
+
+Both take the things that are named with all that is in their frames (`parent`), copy the models into `parts/` and draw the
+pictures. The world stays as it is. The asset then needs nothing else that is installed.
+
+### Version 1
+
+It still reads:
 
 ```yaml
 name: Wooden Desk

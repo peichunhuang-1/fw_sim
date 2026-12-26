@@ -1,0 +1,5 @@
+fw_asset: 2
+name: Frame
+model: model.obj
+bbox: [0.6, 0.42, 0.8]
+collision: box

@@ -33,7 +33,7 @@ views:                      # 觀眾視角：不是模擬的一部分，存檔�
 
 | 要查什麼 | 在哪裡 |
 |---|---|
-| 軸向、單位、朝向、位置、父子關係（`parent`）、碰撞、會動的東西（`static`、`mass`、`joint`） | [spec/conventions.md](../../spec/conventions.md) |
+| 軸向、單位、朝向、位置、父子關係（`parent`）、素材的零件（`parts`）、顏色、碰撞、會動的東西（`static`、`mass`、`joint`） | [spec/conventions.md](../../spec/conventions.md) |
 | `layout:`：路、一排、房間、貨架 | [spec/layout.md](../../spec/layout.md) |
 | 每個鍵的型別 | [spec/world.schema.json](../../spec/world.schema.json) |
 | 素材庫與 `asset.yaml` | [spec/asset-library.md](../../spec/asset-library.md) |

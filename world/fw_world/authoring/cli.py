@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .catalog import SPEC_TOPICS, default_assets_root, find_asset, list_assets, resolve_asset_dir, spec_text
+from .catalog import SPEC_TOPICS, default_assets_root, find_asset, list_assets, spec_text
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, VIEW_NAMES
 
 # What fw-sim --help prints, as written: a string, not the docstring, which ruff format re-indents
@@ -23,8 +23,10 @@ USAGE = """fw-sim: build worlds without reading fw_sim's source. Every command t
   fw-sim asset inspect <file> [--views out.png]      a model's size, up axis, unit; its four sides to find its front
   fw-sim asset import <file> --world DIR --lib NAME --front -Y [--scale-to height=2.1 | --scale F] [...]
   fw-sim asset reimport <ref> --world DIR [--front +X] [--scale-to ...]   rebuild from its source with changes
+  fw-sim asset save <world.yaml> <thing>... [--id ID] [--lib NAME]        things of a world as one asset, with joints
   fw-sim asset list [--world DIR] [--category C] [--search TEXT]          what can be placed, its size and front
   fw-sim asset views <ref> [--world DIR]             the picture of its four sides
+  fw-sim asset draw <ref> [--world DIR]              its pictures anew
   fw-sim asset import-pack <zip|dir> --preset P --world DIR --lib NAME    a whole kit (e.g. a Kenney kit)
   fw-sim asset upgrade <library dir> [--preset P]    v1 assets (one model) to v2 (every backend, views, placement)
   fw-sim asset upgrade <library dir> --overwrite     v2 ones too: their models and pictures anew, from src/
@@ -84,6 +86,11 @@ def fmt_assets(assets: list[dict[str, Any]]) -> str:
         bb = " ".join(f"{x:.2f}" for x in b) if b else "unknown"
         sh = f"{a['surface_height']:.2f}" if a.get("surface_height") is not None else ""
         lines.append(f"{a['ref']:40s} {bb:22s} {a.get('placement') or '':9s} {sh:7s} {a['category']}")
+        moves = [
+            f"{path} ({part['joint']['type']})" for path, part in (a.get("parts") or {}).items() if "joint" in part
+        ]
+        lines += [f"  moves: {', '.join(moves)}"] if moves else []
+        lines += [f"  cannot be used: {a['flaw']}"] if a.get("flaw") else []
     lines.append("all face -Y at yaw 0 (spec/conventions.md); bbox centred in x/y, base at z = 0")
     return "\n".join(lines)
 
@@ -136,7 +143,7 @@ def _asset_reimport(args: argparse.Namespace) -> None:
 
     a = find_asset(args.ref, args.world, args.assets_root)
     res = importer.reimport(
-        resolve_asset_dir(a),
+        a["dir"],
         front=args.front,
         scale=args.scale,
         scale_to=args.scale_to,
@@ -153,7 +160,35 @@ def _asset_reimport(args: argparse.Namespace) -> None:
 def _asset_views(args: argparse.Namespace) -> None:
     a = find_asset(args.ref, args.world, args.assets_root)
     pic = a.get("views") or a.get("thumbnail")
-    emit(args, a, pic or f"{args.ref} has no views.png (fw-sim asset upgrade its library, or reimport it)")
+    emit(args, a, pic or f"{args.ref} has no views.png (fw-sim asset draw {args.ref})")
+
+
+def _asset_draw(args: argparse.Namespace) -> None:
+    from . import world_tools
+
+    res = world_tools.draw_asset(
+        find_asset(args.ref, args.world, args.assets_root)["dir"], assets_root=args.assets_root
+    )
+    emit(args, res, _fmt_kv(res))
+
+
+def _asset_save(args: argparse.Namespace) -> None:
+    from . import world_tools
+
+    args.world = str(Path(args.file).resolve().parent)
+    res = world_tools.save_asset(
+        args.file,
+        args.things,
+        library_dir(args),
+        args.id,
+        overwrite=args.overwrite,
+        assets_root=args.assets_root,
+        name=args.name,
+        category=args.category,
+        tags=args.tags.split(",") if args.tags else None,
+        placement=args.placement,
+    )
+    emit(args, res, _fmt_kv(res))
 
 
 def _asset_list(args: argparse.Namespace) -> None:
@@ -165,7 +200,10 @@ def _asset_upgrade(args: argparse.Namespace) -> None:
     from . import importer, packs
 
     res = importer.upgrade(
-        args.dir, rules=packs.get_preset(args.preset) if args.preset else None, overwrite=args.overwrite
+        args.dir,
+        rules=packs.get_preset(args.preset) if args.preset else None,
+        overwrite=args.overwrite,
+        assets_root=args.assets_root,
     )
     lines = [f"{r['ref']:40s} {r['bbox']} {r['placement']}" for r in res["upgraded"]]
     lines += [f"{what} {one['asset']}: {one['why']}" for what in ("skipped", "failed") for one in res[what]]
@@ -238,6 +276,8 @@ _ASSET_ACTIONS: dict[str, Callable[[argparse.Namespace], None]] = {
     "import": _asset_import,
     "reimport": _asset_reimport,
     "views": _asset_views,
+    "draw": _asset_draw,
+    "save": _asset_save,
     "list": _asset_list,
     "upgrade": _asset_upgrade,
     "presets": _asset_presets,
@@ -282,7 +322,8 @@ def cmd_world(args: argparse.Namespace) -> int:
         )
         return 0
     if args.action == "set":
-        res = worldc.run("set", str(Path(args.file).resolve()), args.section, args.name, args.value)
+        f = str(Path(args.file).resolve())
+        res = worldc.run("set", f, args.section, args.name, args.value, assets_root=args.assets_root)
         emit(args, res, f"set {args.section}.{args.name} in {res.get('file')}")
         return 0
     if args.action == "new":
@@ -390,11 +431,14 @@ def build_parser() -> argparse.ArgumentParser:
         )
         x.add_argument("--layer", type=int, help="ground pieces: higher draws over lower (lawn 0, pavement 1, road 2)")
 
-    def where(x: argparse.ArgumentParser) -> None:
-        x.add_argument("--world", help="the world folder: its libraries/ (project scope)")
+    def library(x: argparse.ArgumentParser) -> None:
         x.add_argument("--lib", help="library name (default local_assets)")
         x.add_argument("--lib-dir", help="a library folder anywhere")
         x.add_argument("--global", dest="global_scope", action="store_true", help="into the global libraries")
+
+    def where(x: argparse.ArgumentParser) -> None:
+        x.add_argument("--world", help="the world folder: its libraries/ (project scope)")
+        library(x)
 
     imp = asub.add_parser("import", help="import a model: normalised, for every backend, with its size and front")
     imp.add_argument("file")
@@ -419,6 +463,21 @@ def build_parser() -> argparse.ArgumentParser:
     vw = asub.add_parser("views", help="an installed asset's four sides (its front is the -Y panel)")
     vw.add_argument("ref")
     vw.add_argument("--world")
+
+    dr = asub.add_parser("draw", help="an installed asset's pictures anew: thumbnail.png and views.png")
+    dr.add_argument("ref")
+    dr.add_argument("--world")
+
+    sv = asub.add_parser("save", help="things of a world, with all that is in their frames, as one asset")
+    sv.add_argument("file", help="the world.yaml, which stays as it is")
+    sv.add_argument("things", nargs="+", help="objects and layout entries, by their names")
+    library(sv)
+    sv.add_argument("--id", help="the asset's id (default: the first thing's name)")
+    sv.add_argument("--name")
+    sv.add_argument("--category")
+    sv.add_argument("--tags", help="comma-separated")
+    sv.add_argument("--placement", choices=list(PLACEMENTS))
+    sv.add_argument("--overwrite", action="store_true", help="in the place of the asset of that id")
 
     ls = asub.add_parser("list", help="installed assets: ref, size, placement, front")
     ls.add_argument("--world")

@@ -9,6 +9,7 @@ import { makeCommandRegistrar } from "./common";
 import { registerImportAssetCommand } from "./import_asset_command";
 import { registerLibraryCommands } from "./library_commands";
 import { registerObjectCommands } from "./object_commands";
+import { registerSaveAssetCommand } from "./save_asset_command";
 
 export function registerAssetCommands(
   ctx: vscode.ExtensionContext,
@@ -28,4 +29,5 @@ export function registerAssetCommands(
   registerLibraryCommands(cmd, { ctl, out, refreshWorldUi, currentWorldFolder });
   registerImportAssetCommand(cmd, { ctl, worldDir, out, refreshWorldUi, currentWorldFolder });
   registerObjectCommands(cmd, { ctl, editor, out, refreshWorldUi });
+  registerSaveAssetCommand(cmd, { ctl, worldDir, out, refreshWorldUi });
 }

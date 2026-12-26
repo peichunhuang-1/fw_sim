@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { test } from "node:test";
+import { ASSET_REF } from "../src/shared/constants";
 import {
   type Limits,
   LAYOUT,
@@ -65,7 +66,7 @@ function schemaOf(row: Row): Schema {
       return row.none ? { oneOf: [{ const: false }, color] } : color;
     }
     case "asset":
-      return { type: "string", pattern: "^[a-z0-9_-]+/[a-z0-9_-]+$" };
+      return { type: "string", pattern: ASSET_REF.source.replaceAll("\\/", "/") };
     case "robot":
       return { type: "string", pattern: "^[a-z0-9_]+$" };
     case "object":
@@ -94,16 +95,36 @@ function plain(schema: unknown): unknown {
   const { $ref, description: _words, ...rest } = schema as Schema;
   if ($ref === "#/$defs/worldObject") return OBJECT_SCHEMA;
   if (rest.type === "boolean" && rest.default === false) delete rest.default;
-  const def = typeof $ref === "string" ? (plain(all.$defs[$ref.replace("#/$defs/", "")]) as Schema) : {};
+  const at = (path: string) => path.split("/").reduce<unknown>((of, key) => (of as Schema)[key], all);
+  const def = typeof $ref === "string" ? (plain(at($ref.replace("#/", ""))) as Schema) : {};
   return { ...def, ...Object.fromEntries(Object.entries(rest).map(([key, v]) => [key, plain(v)])) };
 }
 
 test("the schema has the keys of an object that the tables have, each within the same limits", () => {
-  const { properties } = all.$defs.worldObject as { properties: Record<string, Schema> };
-  const rows: Table = { ...SHAPES, ...OBJECT };
+  const { properties } = all.$defs.wholeObject as { properties: Record<string, Schema> };
+  const { asset, ...shapes } = SHAPES;
+  const rows: Table = { ...shapes, ...OBJECT };
   const others = ["file", "group", "position", "on", "parent", "locked"];
   assert.deepEqual(Object.keys(properties).sort(), [...Object.keys(rows), ...others].sort());
   for (const [key, row] of Object.entries(rows)) assert.deepEqual(plain(properties[key]), schemaOf(row), key);
+  const beside = (all.$defs.assetObject as { properties: Record<string, Schema> }).properties;
+  assert.deepEqual(plain(beside.asset), schemaOf(asset));
+});
+
+test("over what an asset says it lays the same keys: null for each, and a table by some of its own", () => {
+  const { properties } = all.$defs.different as { properties: Record<string, Schema> };
+  const rows: Table = { ...SHAPES, ...OBJECT };
+  assert.deepEqual(Object.keys(properties).sort(), [...Object.keys(rows), "file", "position"].sort());
+  const laid = (row: Row): Schema => {
+    if (row.is === "map") return { type: ["object", "null"], propertyNames: { pattern: "^[a-z][a-z0-9_]*$" } };
+    if (row.is !== "table") return { oneOf: [schemaOf(row), { type: "null" }] };
+    const keys = Object.keys(row.of);
+    const short = keys.length > 1 ? "array" : "number";
+    return row.short
+      ? { type: ["object", short, "null"] }
+      : { type: ["object", "null"], propertyNames: { enum: keys } };
+  };
+  for (const [key, row] of Object.entries(rows)) assert.deepEqual(plain(properties[key]), laid(row), key);
 });
 
 test("the schema has the kinds of layout entries that the tables have, with the same keys and limits", () => {

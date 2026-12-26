@@ -1,7 +1,7 @@
 // The right-hand pane: what is selected, what world.yaml says of it, and what can be done with it.
 // Every dynamic string is HTML-escaped.
 
-import { type AssemblyJoint, extentOf, jointEnds, objectAt, withObjectAt } from "../../shared/assembly";
+import { type AssemblyJoint, extentOf, jointEnds } from "../../shared/assembly";
 import { escapeHtml, roundNum } from "../../shared/format";
 import type { LayoutEntry, WorldObject, WorldRobot, WorldView } from "../../shared/types";
 import { type Holder, holderName } from "../../shared/views";
@@ -30,6 +30,9 @@ export interface InspectorDeps {
 }
 
 const KIND = { object: "Object", layout: "Layout", robot: "Robot", view: "View" } as const;
+const SAVE =
+  `<div class="section-divider"></div><button id="btnSave" class="btn" title="Puts it in an asset library, with all ` +
+  `that is in its frame and its joints, to place more of it">Save as asset…</button>`;
 const SLIDE_SPAN = 1; // m: how far a slide's slider goes to each side when the slide has no range
 
 /** A labelled field of several number inputs beside each other, each with a name of its own. */
@@ -54,9 +57,10 @@ function typeOf(world: Shown, ref: ThingRef): string {
     const kind = ["road", "along", "room", "grid"].find((it) => it in entry);
     return `${kind}, ${world.assembly(ref).parts.length} parts`;
   }
-  const o = entry as WorldObject;
+  const o = world.objectAt(ref.name) as WorldObject;
+  const { asset } = entry as WorldObject;
   const shape = (["box", "cylinder", "sphere", "plane", "file"] as const).find((kind) => o[kind] !== undefined);
-  return `${o.asset ? `asset (${o.asset})` : (shape ?? "group")}${o.joint ? ` on a ${o.joint.type}` : ""}`;
+  return `${asset ? `asset (${asset})` : (shape ?? "group")}${o.joint ? ` on a ${o.joint.type}` : ""}`;
 }
 
 export class Inspector {
@@ -220,8 +224,10 @@ export class Inspector {
         ? arrange("distributeX", "Space X", "Their middles as far from each other along x") +
           arrange("distributeY", "Space Y", "Their middles as far from each other along y")
         : "") +
-      `</div>`;
+      `</div>` +
+      (refs.some(isSolid) ? SAVE : "");
     this.bindBelonging(world, refs);
+    this.bindSave(refs);
     this.onEach("one", (i) => {
       select(st, [refs[Number(i)]]);
       deps.selected();
@@ -236,12 +242,16 @@ export class Inspector {
 
   /** What it is, what is wrong with it, and what is in its frame. */
   private about(world: Shown, ref: ThingRef): string {
-    const { parent, on, autoZ, joint } = world.entry(ref) as WorldObject;
+    const { parent, on, autoZ, asset } = world.entry(ref) as WorldObject;
+    const { joint, group } = (ref.kind === "object" && world.objectAt(ref.name)) || {};
     const own = topOf(asHolder(ref));
     const inIt = world.below([ref]).filter((it) => topOf(world.holderOf(it)) === own);
     const height = on ? `on top of ${on}` : autoZ ? `automatic (${parent ? "what is below it" : "placement"})` : "";
     const lines = [
       `Type: <strong>${escapeHtml(typeOf(world, ref))}</strong>`,
+      ...(asset && group
+        ? ["Made of parts. What you change of them is kept in this world: the asset stays as it is."]
+        : []),
       ...(height ? [`Height: ${escapeHtml(height)}`] : []),
       ...(world.isHeld(ref)
         ? [
@@ -290,8 +300,9 @@ export class Inspector {
   private fieldsOf(world: Shown, ref: ThingRef): Field<Written> {
     const entry = world.entry(ref) as Written;
     const around: Around = {
-      assets: world.snapshot.assets.map((asset) => asset.ref),
+      installed: world.snapshot.assets.map((asset) => asset.ref),
       robots: Object.keys(world.snapshot.scene.robots),
+      assets: world.assets,
       open: this.open,
       unset: (o) => ({
         static: world.model(o)?.static ?? true,
@@ -306,12 +317,8 @@ export class Inspector {
     };
     const { part = ref.name } = this.st;
     const place = { height: roundNum(world.height(ref, part)) };
-    const ofObject = (whole: WorldObject): Field<Written> => {
-      const { el, read } = objectFields(objectAt({ [ref.name]: whole }, part)!, "f", around, place);
-      return { el, read: () => withObjectAt(whole, part, read()) };
-    };
     const fields: Field<Written> = {
-      object: () => ofObject(entry as WorldObject),
+      object: () => objectFields(entry as WorldObject, part, "f", around, place),
       layout: () => layoutFields(entry as LayoutEntry, "f", around, place),
       robot: () => robotFields(entry as WorldRobot, "f"),
       view: () => viewFields(entry as WorldView, "f", around),
@@ -347,12 +354,20 @@ export class Inspector {
           ]) +
           `<button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button>`
         : "") +
-      `<div class="empty-note">Shift+click other things to line them up or space them evenly.</div>`
+      `<div class="empty-note">Shift+click other things to line them up or space them evenly.</div>` +
+      SAVE
     );
+  }
+
+  private bindSave(things: ThingRef[]): void {
+    const command = "fwSim.saveAsAsset";
+    const save = this.el.querySelector("#btnSave");
+    save?.addEventListener("click", () => this.deps.post({ type: "openCommand", command, things }));
   }
 
   private bindArrangement(world: Shown, ref: ThingRef): void {
     const { post } = this.deps;
+    this.bindSave([ref]);
     this.onClick("btnBack", () => post({ type: "backAgainst", ref, alone: this.alone(world) }));
     if (ref.kind !== "object") return;
     byId<HTMLInputElement>("arrN").step = "1";
@@ -397,9 +412,8 @@ export class Inspector {
       );
     };
     // the groups in between too: a drawer with its knob is on one joint
-    const whole = { [name]: world.entry(ref) as WorldObject };
     const paths = Object.keys(frames)
-      .filter((path) => path !== name && objectAt(whole, path))
+      .filter((path) => path !== name && world.objectAt(path))
       .sort();
     const list = paths.length
       ? `<div class="field"><span class="label">Parts (or click one on the canvas)</span><div class="parts">${paths.map(row).join("")}</div></div>`
@@ -438,11 +452,8 @@ export class Inspector {
       };
       const usable = () => input.value !== "" && input.checkValidity();
       const from = (start: number): Edit | undefined => {
-        const written = st.world?.snapshot.scene.objects[ref.name];
-        const o = written && objectAt({ [ref.name]: written }, joint);
-        if (!written || !o?.joint) return undefined;
-        const entry = withObjectAt(written, joint, { ...o, joint: { ...o.joint, start } });
-        return { type: "update", ref, entry, stays: "none" };
+        const entry = st.world?.changed(joint, (o) => (o.joint ? { ...o, joint: { ...o.joint, start } } : o));
+        return entry && { type: "update", ref, entry, stays: "none" };
       };
       input.addEventListener("input", () => {
         if (!usable()) return;

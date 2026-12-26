@@ -8,32 +8,7 @@ import type { AlongSpec, RoomSpec } from "../../src/shared/types";
 import { png } from "../model_files";
 import { caughtUp, drag, expect, test } from "./fixtures";
 import { freePort, mockProblem, PageServer, type TestWorld } from "./host";
-
-const PPM = 48; // pixels per metre, before any zoom
-
-/** Where the point (x, y) of the world is on the page, the view as it opens: (0, 0) in the canvas's middle, y up. */
-async function at(page: Page, x: number, y: number): Promise<[number, number]> {
-  const box = (await page.locator("#canvasWrap").boundingBox())!;
-  return [box.x + box.width / 2 + x * PPM, box.y + box.height / 2 - y * PPM];
-}
-const inspector = (page: Page) => page.locator("#inspector");
-/** An input of the inspector by its name. */
-const field = (page: Page, name: string) => inspector(page).getByLabel(name, { exact: true });
-const select = async (page: Page, x: number, y: number) => page.mouse.click(...(await at(page, x, y)));
-/** Drags from one point of the world to another, with a key held. */
-async function dragOver(page: Page, from: [number, number], to: [number, number], key?: string): Promise<void> {
-  if (key) await page.keyboard.down(key);
-  await drag(page, await at(page, ...from), await at(page, ...to));
-  if (key) await page.keyboard.up(key);
-}
-/** Waits until all that is to be drawn is: the pointer finds only that. */
-const drawn = (page: Page) =>
-  page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-/** What the canvas looks like. */
-async function picture(page: Page): Promise<string> {
-  await drawn(page);
-  return (await page.locator("#canvasWrap").screenshot()).toString("base64");
-}
+import { at, dragOver, drawn, field, inspector, picture, PPM, select, slide } from "./on_plan";
 
 const TWO_BOXES = `# the lab
 fw_world: 1
@@ -219,17 +194,6 @@ test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, sho
 });
 
 const DOOR = `${TWO_BOXES.replace("robots:", "  door: # to the yard\n    position: [0, 2, 0]\n    group:\n      frame: { box: [0.1, 0.1, 2], position: [-0.05, 0, 1] }\n      leaf:\n        box: [1, 0.04, 2]\n        position: [0.5, 0, 1]\n        joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110] } # opens to the yard\n      flap: { box: [0.2, 0.2, 0.1], position: [-0.5, 0, 0.1], joint: { type: slide, axis: [0, 1, 0], start: 0.1 } }\nrobots:")}`;
-
-/** The slider of a joint, set to a value and let go, or only moved there. */
-const slide = (page: Page, name: string, value: number, letGo = true) =>
-  page.getByRole("slider", { name }).evaluate(
-    (el: HTMLInputElement, [v, done]) => {
-      el.value = String(v);
-      el.dispatchEvent(new Event("input", { bubbles: true }));
-      if (done) el.dispatchEvent(new Event("change", { bubbles: true }));
-    },
-    [value, letGo] as const,
-  );
 
 test.describe("a door", () => {
   let doors: TestWorld;
@@ -799,6 +763,7 @@ test.describe("a house", () => {
     await page.keyboard.press("ArrowUp");
     await page.locator("#btnApply").click();
     await expect.poll(() => wall().position).toEqual([0, 2, 1.3]);
+    await caughtUp(page, host);
     // half of what goes together is nothing
     await field(page, "Box size Y (m)").fill("");
     await page.locator("#btnApply").click();
@@ -1026,7 +991,7 @@ test("a long list of assets scrolls and leaves the search above it its height", 
     fs.cpSync(path.join(library, "crate"), path.join(library, `crate${i}`), { recursive: true });
   const other = many.editor();
   const host = await show(new PageServer(() => other.open()));
-  await expect(page.locator("#assetList .palette-item")).toHaveCount(43);
+  await expect(page.locator('#assetList [data-ref^="fixlib/crate"]')).toHaveCount(41);
   const pictures = page.locator("#assetList img");
   await expect.poll(() => pictures.count()).toBeGreaterThan(5);
   await caughtUp(page, host);

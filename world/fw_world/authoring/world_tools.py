@@ -1,12 +1,16 @@
-"""Checking and drawing a world: what `fw-sim world check|render` and the MCP tools run."""
+"""Checking and drawing a world, or an asset as a world has it, and saving things of a world as an asset: what `fw-sim
+world check|render`, `fw-sim asset draw|save` and the MCP tools run."""
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 from typing import Any
 
 from .. import world_schema
-from . import preview, worldc
+from . import manifest, preview, worldc
+from .mesh import bbox_list
 
 
 def check(
@@ -74,3 +78,59 @@ def render(
         "problems": len(res.get("errors", [])) + len(res.get("warnings", [])),
         "flagged": sorted(flagged),
     }
+
+
+def draw_asset(asset_dir: str | Path, *, assets_root: str | None = None) -> dict[str, Any]:
+    """Makes the pictures of an asset anew, from its folder in a library: as all of it is in a world. What it is made of
+    is looked for beside that library and, where that is one of a world's, among those of all worlds (assets_root)."""
+    d = Path(os.path.abspath(asset_dir))  # of a library that is linked, where it is linked
+    libraries = d.parents[2]
+    ref = f"{manifest.library_name(d.parents[1])}/{d.name}"
+    world = str(libraries.parent) if libraries.name == "libraries" else None
+    root = assets_root if world else str(libraries)
+    ir = worldc.run("wire", asset=ref, world=world, assets_root=root, backend="isaac")
+    scene, not_drawn = preview.world_scene(ir, labels=False)
+    if not scene.tris:
+        raise ValueError(f"{ref} has nothing in it that can be drawn: {'; '.join(not_drawn)}")
+    mesh = scene.mesh()
+    pictures = {"thumbnail": d / "thumbnail.png", "views": d / "views.png"}
+    preview.thumbnail(pictures["thumbnail"], mesh)
+    preview.side_views(pictures["views"], mesh, title=d.name, below="")
+    return {
+        "ref": ref,
+        "dir": str(d),
+        "bbox": bbox_list(mesh),
+        "placement": manifest.read_yaml(d / "asset.yaml").get("placement", "floor"),
+        **{what: str(file) for what, file in pictures.items()},
+        "warnings": [f"not in the pictures: {what}" for what in not_drawn],
+    }
+
+
+def save_asset(
+    world_yaml: str | Path,
+    things: list[str],
+    library_dir: str | Path,
+    asset_id: str | None = None,
+    *,
+    overwrite: bool = False,
+    assets_root: str | None = None,
+    **about: Any,
+) -> dict[str, Any]:
+    """Things of a world, by their names, with all that stands in their frames, as one asset of a library, with its
+    pictures; about: what its asset.yaml says for those who look for one (name, category, tags, placement). The world
+    stays as it is."""
+    asked = {
+        "things": things,
+        "library": os.path.abspath(library_dir),
+        "id": asset_id or things[0],
+        "replace": overwrite,
+        "about": {k: v for k, v in about.items() if v is not None},
+    }
+    f = str(Path(world_yaml).resolve())
+    saved = worldc.run("save", f, json.dumps(asked), assets_root=assets_root)
+    left = [f"{one['name']} is not in it: a {one['kind']} can be no part of an asset" for one in saved.pop("left")]
+    try:
+        drawn = draw_asset(saved["dir"], assets_root=assets_root)
+    except (ValueError, OSError, RuntimeError) as e:  # it is an asset for all that
+        return {**saved, "warnings": [*left, f"no pictures of it: {e}"]}
+    return {**saved, **drawn, "warnings": left + drawn["warnings"]}

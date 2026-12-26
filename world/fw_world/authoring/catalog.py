@@ -1,4 +1,4 @@
-"""Shared asset-catalog, spec-lookup, and asset-directory helpers for both the fw-sim CLI and MCP server."""
+"""What is installed and what the rules are, for both the fw-sim CLI and the MCP server."""
 
 from __future__ import annotations
 
@@ -59,11 +59,3 @@ def find_asset(ref: str, world: str | None, assets_root: str | None = None) -> d
         if a["ref"] == ref:
             return a
     raise ValueError(f"asset {ref} not found (fw-sim asset list{' --world ' + world if world else ''})")
-
-
-def resolve_asset_dir(asset: dict[str, Any]) -> Path:
-    """Walks up from a listed asset's model path to the folder containing its `asset.yaml`."""
-    asset_dir = Path(next(iter(asset["models"].values()))).parent
-    while not (asset_dir / "asset.yaml").exists() and asset_dir != asset_dir.parent:
-        asset_dir = asset_dir.parent
-    return asset_dir

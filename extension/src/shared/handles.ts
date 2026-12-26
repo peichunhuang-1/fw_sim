@@ -456,8 +456,8 @@ class Site {
       const { xs, ys, zs } = extentOf(own, frames[this.path]);
       return [xs, ys, zs];
     }
-    const size = each(this.held.sizeOf(o), (v, i) => v * this.groups[i]);
-    const [x, y, z] = size.map((v) => v / 2);
+    const scale = each(this.groups, (v, i) => v * (o.scale?.[i] ?? 1));
+    const [x, y, z] = this.held.sizeOf({ ...o, scale }).map((v) => v / 2);
     return [[-x, x], [-y, y], (o.asset ?? o.file) ? [0, 2 * z] : [-z, z]]; // a model stands on its origin
   }
 

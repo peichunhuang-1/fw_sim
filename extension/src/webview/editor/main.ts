@@ -147,9 +147,11 @@ window.addEventListener("message", (ev: MessageEvent<HostToEditorMessage>) => {
     if (hand()?.busy) missed = { ...m, select: m.select ?? missed?.select };
     else take(m);
   } else if (m.type === "focus") {
-    if (!st.world?.has(m.ref)) return;
-    select(st, [m.ref]);
-    const { p } = st.world.pose(m.ref);
+    const { world } = st;
+    if (!world?.has(m.ref)) return;
+    const part = m.part && world.objectAt(m.part) ? m.part : undefined; // the list it is from may be an older one
+    select(st, [m.ref], part);
+    const { p } = (part && world.assembly(m.ref).frames[part]) || world.pose(m.ref);
     [st.view.cx, st.view.cy] = p;
     selected();
     draw();

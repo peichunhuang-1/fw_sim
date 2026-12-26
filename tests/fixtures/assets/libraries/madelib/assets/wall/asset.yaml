@@ -1,0 +1,7 @@
+# any object can be one, and how large it is need not be said
+fw_asset: 2
+name: Wall with a door
+category: building
+object:
+  box: [4, 0.1, 2.5]
+  openings: { door: { size: [0.9, 2.1], at: [0, -0.2] } }

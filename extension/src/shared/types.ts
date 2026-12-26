@@ -52,6 +52,12 @@ export interface Gap {
   size: Vec3;
 }
 
+/** What is different of a part of an asset from what the asset says: laid over that (shared/laid.ts), as world.yaml writes
+ * an object; null: it is not there. */
+export type Patch = Record<string, unknown> | null;
+
+/** An object, as world.yaml has it. Beside `asset` it says what is different from what the asset says, null and a joint
+ * without its type among it: what all of it comes to is worked out where the assets are known (world/made_of.ts). */
 export interface WorldObject extends Placed {
   box?: Vec3;
   openings?: Record<string, Opening>; // of a box, before its scale
@@ -59,6 +65,7 @@ export interface WorldObject extends Placed {
   sphere?: { radius: number };
   plane?: [number, number];
   asset?: string; // "<library>/<asset_id>"
+  parts?: Record<string, Patch>; // of an asset that is made of parts, by their paths in it: "door/handle"
   file?: string; // relative or absolute 3D model path
   group?: Record<string, WorldObject>;
   /** Of what a layout entry stands for (world/layout_expand.ts): the openings in all of it. They are frames too. */
@@ -76,9 +83,15 @@ export interface WorldObject extends Placed {
   autoZ?: boolean; // world.yaml gave position as [x, y]: z is worked out (world/tree.ts)
 }
 
+/** An object as it is written in world.yaml and asset.yaml: with [x, y] where its height is worked out. */
+export type WrittenObject = Omit<WorldObject, "position" | "autoZ" | "group"> & {
+  position?: Vec3 | Vec2;
+  group?: Record<string, WrittenObject>;
+};
+
 export type AssetScope = "project" | "global";
 
-/** What its asset.yaml says of a model, as far as where things stand depends on it. */
+/** What its asset.yaml says of an asset, as far as where things stand depends on it. */
 export interface AssetInfo {
   bbox?: Vec3;
   placement?: string;
@@ -86,6 +99,10 @@ export interface AssetInfo {
   collision?: unknown;
   layer?: number;
   static?: boolean;
+  /** What it is made of, where it is not one model; its references are as those of a world. */
+  object?: WrittenObject;
+  /** Why it cannot be used: what is wrong with what its asset.yaml says it is made of. */
+  flaw?: string;
 }
 
 export interface WorldLibraryDecl {

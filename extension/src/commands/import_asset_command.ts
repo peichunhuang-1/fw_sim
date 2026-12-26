@@ -3,7 +3,8 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { importSingleAsset, sanitizeId } from "../assets/installer";
+import { importSingleAsset } from "../assets/installer";
+import { sanitizeId } from "../assets/store";
 import { AuthoringError, ensureAuthoringPython, runAuthoring } from "../authoring/cli_bridge";
 import { importArgs } from "../authoring/import_args";
 import { showImportPanel } from "../authoring/import_panel";

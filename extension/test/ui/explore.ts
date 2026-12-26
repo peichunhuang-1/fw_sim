@@ -59,6 +59,16 @@ objects:
   shelf: { file: shelf.glb, position: [-0.5, 3.6, 0], yaw: 180 }
   chest: { asset: fixlib/crate, position: [0.2, 0], parent: shelf, color: [0.2, 0.6, 0.3], scale: [0.5, 0.5, 1] }
   post: { cylinder: { radius: 0.1, height: 1 }, position: [0.2, 0.3], parent: fence/gap }
+  cab: { asset: madelib/cabinet, position: [-5.4, 2.8], parts: { door: { joint: { start: -30 } } } }
+  hook: { sphere: { radius: 0.05 }, position: [0.2, -0.1, 0.5], parent: cab/door }
+  nook: { asset: madelib/kitchen, position: [-2.8, -1], parts: { desk: { yaw: 10 }, left/frame: { color: [0, 1, 0] } } }
+  back: { asset: madelib/wall, position: [-2, 4.4], openings: { window: { at: [1.4, 0.3], size: [0.7, 0.7] } } }
+  flap: { box: [0.6, 0.05, 0.6], position: [0, 0], parent: back/window, joint: { type: hinge, at: [-0.3, 0, 0] } }
+  pair:
+    group:
+      one: { asset: madelib/cabinet, position: [0, 0], joint: { type: slide, axis: [1, 0, 0], range: [0, 0.5] } }
+      two: { asset: madelib/cabinet, position: [0, 0.8], yaw: 180, parts: { door: { joint: null } } }
+    position: [-5.4, 0.2]
 layout:
   hall:
     room: { size: [3, 3], doors: [{ wall: s, at: 0.5 }, { wall: e, at: -0.6, width: 0.7, height: 1.8 }] }
@@ -73,6 +83,7 @@ layout:
   row:
     along: { object: { box: [0.3, 0.3, 0.6], position: [0, 0, 0.3] }, path: [[0, 0], [2, 0]], every: 1 }
     position: [2, -1.5, 0]
+  cabinets: { grid: { origin: [0, 0], count: [2, 1], step: [0.8, 1], asset: madelib/cabinet }, position: [1, -0.6] }
 robots:
   r1: { robot: rover, position: [0, -2, 0], yaw: 0 }
   r2: { robot: rover, position: [0, 0, 0.5], yaw: 0, parent: a }

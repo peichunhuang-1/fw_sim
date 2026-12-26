@@ -5,16 +5,17 @@ to read fw_sim's source: every rule is in `fw-sim spec` (conventions, world, ass
 step below can be checked with a command that says what is wrong and how to fix it.
 
 The same tools are on MCP (`fw-sim mcp`: guide, spec, asset_list, asset_inspect, asset_import, asset_reimport,
-asset_views, world_new, world_check, world_render, world_set, world_test), with pictures returned as images.
+asset_save, asset_views, world_new, world_check, world_render, world_set, world_test), with pictures returned as images.
 
 In VS Code the same tools sit behind commands (palette, "fw sim:"), installing their Python environment on first use:
 **Create a world here** (blank or a template), **Import 3D Asset File** (the four sides to click the front on, a real
-size, placement), **Import an Asset Kit** (a Kenney zip with its preset), **Get a Model from Poly Haven**, **Upgrade
-Asset Library**, **Check World** (also on every save, into the Problems panel), **Draw World as a Picture**,
-**Load-Test World**, and **Set Up the fw-sim MCP Server** (writes `.mcp.json` so an AI assistant gets the tools). The
-World Editor draws layout entries, marks objects with problems, shows each asset's front (a bar on its -Y edge), gives
-things a `parent` they go with, has grips for sizes, openings, paths and joints and a field for each key of world.yaml, and
-Back against the nearest side, Align and Space (shift+click) and Repeat in a row (which writes a `layout: along:` entry).
+size, placement), **Import an Asset Kit** (a Kenney zip with its preset), **Get a Model from Poly Haven**, **Save as
+Asset**, **Upgrade Asset Library**, **Check World** (also on every save, into the Problems panel), **Draw World as a
+Picture**, **Load-Test World**, and **Set Up the fw-sim MCP Server** (writes `.mcp.json` so an AI assistant gets the
+tools). The World Editor draws layout entries, marks objects with problems, shows each asset's front (a bar on its -Y
+edge), gives things a `parent` they go with, has grips for sizes, openings, paths and joints and a field for each key of
+world.yaml, and Back against the nearest side, Align and Space (shift+click) and Repeat in a row (which writes a `layout:
+along:` entry).
 
 ## The rules in five lines (spec/conventions.md)
 
@@ -40,8 +41,9 @@ fw-sim asset list --world ~/worlds/lab
 # kenney_furniture/desk         1.54 0.82 0.81     floor     0.81    furniture
 ```
 
-`surface` is where things stand on it (`parent: desk` puts a screen at 0.81 m). `fw-sim asset views <ref>` (MCP:
-asset_views) shows its four sides: its front is the "-Y" panel.
+`surface` is where things stand on it (`parent: desk` puts a screen at 0.81 m). A line `moves: door (hinge)` below an asset
+names its parts that move (step 4). `fw-sim asset views <ref>` (MCP: asset_views) shows its four sides: its front is the
+"-Y" panel.
 
 ## 3. Add a 3D model (only if what you need is not there)
 
@@ -100,6 +102,13 @@ A door or a window in a wall is an opening in a box, or a `doors:` entry of a ro
 `parent` and hangs there on a `joint`. A drawer is a part of a cupboard's group with a `joint`
 (`fw-sim spec conventions`: `openings`, What moves).
 
+An asset may be made of parts, some of them on joints: a cabinet with a door. Beside it `parts:` says what is different here,
+by the part's path: `parts: { door: { joint: { start: 45 } } }` opens it, `parts: { door: null }` leaves it out.
+
+What is to stand in several places, make once and save as an asset: `fw-sim asset save <world.yaml> wall --id doorway`
+takes the wall with all that is in its frame (`parent`), its door and that one's handle; then place `local_assets/doorway`.
+Is it only to stand in a line or a grid, `layout:` does without (`object:` in place of `asset:`).
+
 A room that is no rectangle, a corridor, a fence: `along:` with `closed`, `stretch` and `openings` (spec/layout.md).
 
 Placing against a wall: a room `size: [8, 6]` at the origin has its inside from x -4..4, y -3..3. A desk (bbox
@@ -144,4 +153,5 @@ off or explodes; `lab.png` is the simulator's own picture. `--docker` runs it in
 is missing (`asset_inspect` → look at the views → `asset_import` with `front` and `scale_to` → look at the returned
 views: the -Y panel shows the front). 4. Write world.yaml: rooms, roads and rows with `layout:`, single objects with
 `[x, y]` positions, in the frame of what they belong to (`parent`); compute wall-side positions from bbox (step 4).
+What stands in several places, build once and `asset_save` it.
 5. `world_check`; fix every error and warning; repeat. 6. `world_render` top and iso; compare with what was asked; fix. 7. `world_test`.

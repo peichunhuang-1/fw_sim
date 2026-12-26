@@ -11,6 +11,7 @@ import { type World, type WorldObject } from "../shared/types";
 import { loadWorld } from "./io";
 import { expandWorld } from "./layout_expand";
 import { type Diagnostic, lintOpenings, lintWorld } from "./lint";
+import { wholesOf } from "./made_of";
 
 /** Every object, group children as parent/child. */
 export function walkObjects(
@@ -70,7 +71,9 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   const infos = assetInfos(w.folder, root);
   let ew: World;
   try {
-    ew = expandWorld(w, infos);
+    ew = expandWorld(w, infos, (name, message) => {
+      errors.push({ severity: "error", code: "asset", message, objects: [name] });
+    });
   } catch (e) {
     return {
       ok: false,
@@ -79,7 +82,8 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
     };
   }
   walkObjects(ew.objects, "", (name, o) => {
-    if (o.asset) {
+    const { flaw, object } = infos.get(o.asset ?? "") ?? {}; // of one that cannot be used that has been said
+    if (o.asset && !flaw && !object) {
       try {
         const r = resolveAsset(o.asset, w.folder, root, opts.backend, libs);
         const why = unloadable(r.modelPath, opts.backend);
@@ -130,7 +134,7 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   }
   // a room is one thing with its walls; what the others lay out is many
   const rows = Object.entries(w.layout ?? {}).flatMap(([name, entry]) => ("room" in entry ? [] : [name]));
-  const diagnostics = lintWorld(ew, infos, { rows: new Set(rows) });
+  const diagnostics = lintWorld(ew, infos, { rows: new Set(rows), wholes: wholesOf(w, ew, infos) });
   const all = [...errors, ...diagnostics, ...lintOpenings(w)];
   return {
     ok: !all.some((d) => d.severity === "error"),

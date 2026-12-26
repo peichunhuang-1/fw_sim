@@ -12,8 +12,9 @@ import {
   type Written,
 } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
-import { changeSection, editWorldFile, forYaml, layoutForYaml, loadWorld } from "../world/io";
+import { changeSection, editWorldFile, loadWorld } from "../world/io";
 import { checkEntry } from "../world/schema";
+import { forYaml, layoutForYaml } from "../world/written";
 import { SECTIONS } from "./scene_tree";
 
 /** Builds a serializable snapshot for the World Editor webview from World + installed libraries. */

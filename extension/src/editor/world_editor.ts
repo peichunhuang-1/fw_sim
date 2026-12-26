@@ -49,7 +49,7 @@ export class WorldEditor {
   private ready = false;
   /** By world.yaml: a window with several folders can open another one. */
   private readonly histories = new Map<string, EditorHistory>();
-  private pendingFocus: ThingRef | undefined;
+  private pendingFocus: { ref: ThingRef; part?: string } | undefined;
   /** What a paused world is yet to be shown of a drag: the last place of each thing, not every one on its way. */
   private readonly toShow = new Map<string, Placement>();
   private showing = false;
@@ -96,9 +96,10 @@ export class WorldEditor {
     this.onSceneChanged = fn;
   }
 
-  open(focus?: ThingRef): void {
+  /** Shows it, with a thing selected, or a part of an object by its path ("door/leaf"). */
+  open(focus?: ThingRef, part?: string): void {
     this.ctl.worldFile(); // throws WorldProblem if no world is open
-    this.pendingFocus = focus;
+    this.pendingFocus = focus && { ref: focus, part };
     if (this.panel) {
       this.panel.reveal(vscode.ViewColumn.Active);
       if (this.ready) this.focusPending();
@@ -121,7 +122,7 @@ export class WorldEditor {
   }
 
   private focusPending(): void {
-    if (this.pendingFocus) void this.post({ type: "focus", ref: this.pendingFocus });
+    if (this.pendingFocus) void this.post({ type: "focus", ...this.pendingFocus });
     this.pendingFocus = undefined;
   }
 
@@ -384,7 +385,7 @@ export class WorldEditor {
           return;
         case "openCommand":
           if (!EDITOR_COMMANDS.includes(m.command)) throw new Error(`the editor has no command ${String(m.command)}`);
-          await vscode.commands.executeCommand(m.command);
+          await vscode.commands.executeCommand(m.command, m.things);
           this.pushSnapshot();
           return;
         case "wantFile":

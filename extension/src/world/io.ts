@@ -22,8 +22,6 @@ import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import {
   type LayoutEntry,
-  type LayoutItem,
-  type Vec3,
   type World,
   type WorldLibraryDecl,
   type WorldObject,
@@ -31,6 +29,7 @@ import {
   type WorldView,
 } from "../shared/types";
 import { checkWorld } from "./schema";
+import { forYaml, layoutForYaml } from "./written";
 
 export function loadWorld(file: string): World {
   let text: string;
@@ -101,36 +100,9 @@ views:                      # spectator cameras (the Views panel); they change a
 `;
 }
 
-/** WorldObject shape as serialized to world.yaml (allows 2D [x, y] position when height is automatic). */
-export type YamlWorldObject = Omit<WorldObject, "position" | "autoZ" | "group"> & {
-  position: Vec3 | [number, number];
-  group?: Record<string, YamlWorldObject>;
-};
-
-/** An object as world.yaml writes it: an automatic height back to [x, y] (and nested groups the same). */
-export function forYaml(o: WorldObject): YamlWorldObject {
-  const { autoZ, group, ...rest } = o;
-  const out: YamlWorldObject = {
-    ...rest,
-    position: autoZ || o.on ? [o.position[0], o.position[1]] : o.position, // its height is worked out
-  };
-  if (group) out.group = Object.fromEntries(Object.entries(group).map(([k, c]) => [k, forYaml(c)]));
-  return out;
-}
-
-/** The same for a layout entry: where all of it is, and what stands at its spots. */
-export function layoutForYaml({ autoZ, ...e }: LayoutEntry): Record<string, unknown> {
-  const item = (spec: LayoutItem) => ({ ...spec, ...(spec.object ? { object: forYaml(spec.object) } : {}) });
-  return {
-    ...e,
-    ...("along" in e ? { along: item(e.along) } : "grid" in e ? { grid: item(e.grid) } : {}),
-    ...(autoZ && e.position ? { position: e.position.slice(0, 2) } : {}),
-  };
-}
-
 /** The document with { a: 1 } and [1, 2, 3], as world.yaml is written by hand, and an entry on one line, however long.
  * (The yaml package pads both or neither, so that one edit would change every list of the file.) */
-function handwritten(doc: Document): string {
+export function handwritten(doc: Document): string {
   const pad = (flowCollectionPadding: string) => (_key: unknown, node: YAMLMap | YAMLSeq) => {
     const { toString } = node;
     node.toString = (ctx, ...rest) => toString.call(node, ctx && { ...ctx, flowCollectionPadding }, ...rest);
@@ -164,9 +136,9 @@ export function writeWorldFile(file: string, text: string): void {
   fs.writeFileSync(real, text);
 }
 
-/** Edits world.yaml, keeping its comments and all that the edit leaves alone; one that changes nothing writes
- * nothing. */
-export function editWorldFile(file: string, edit: (doc: Document) => void): World {
+/** Edits world.yaml, keeping its comments and all that the edit leaves alone; one that changes nothing writes nothing.
+ * `check` is asked about what it is then, besides checkWorld: where it throws nothing is written. */
+export function editWorldFile(file: string, edit: (doc: Document) => void, check?: (world: World) => void): World {
   const text = fs.readFileSync(file, "utf8");
   const doc = parseDocument(text);
   if (doc.errors.length) throw new WorldError(`${file}: ${doc.errors[0].message}`);
@@ -174,6 +146,7 @@ export function editWorldFile(file: string, edit: (doc: Document) => void): Worl
   edit(doc);
   const after = doc.toJS() as unknown;
   const world = checkWorld(after, file); // never writes a world it would refuse
+  check?.(world);
   if (!isDeepStrictEqual(after, before)) writeWorldFile(file, handwritten(doc));
   return world;
 }
@@ -238,8 +211,9 @@ export function setEntry(
   key: "robots" | "objects" | "views" | "libraries" | "layout",
   name: string,
   entry: WorldRobot | WorldObject | WorldView | WorldLibraryDecl | LayoutEntry | undefined,
+  check?: (world: World) => void,
 ): void {
-  editWorldFile(file, (doc) => {
+  const edit = (doc: Document): void => {
     const m = section(doc, key);
     if (entry === undefined) {
       m.delete(name);
@@ -254,5 +228,6 @@ export function setEntry(
     const node = doc.createNode(written);
     node.flow = true;
     m.set(name, node);
-  });
+  };
+  editWorldFile(file, edit, check);
 }
