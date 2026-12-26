@@ -163,8 +163,7 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   await expect(field(page, "Collision")).toHaveValue(""); // the asset's
   await expect(field(page, "Static")).toBeChecked(); // as its asset.yaml says
   const color = field(page, "Colour, and how solid it is (0 to 1)");
-  await expect(color).toHaveClass(/left-out/);
-  await expect(color).toHaveAttribute("title", "the model's own");
+  await expect(color).toBeHidden(); // a model keeps its own
   await page.locator("#btnApply").click();
   await field(page, "Collision").selectOption("coacd");
   await page.locator("#btnApply").click();
@@ -172,11 +171,14 @@ test("Apply leaves to an asset what it says itself", async ({ page }) => {
   expect(world.yaml).toContain("desk: { asset: fixlib/desk, position: [0, 0], yaw: 0, collision: coacd }");
   await page.locator("#assetSearch").fill("nothing like it");
   await expect(page.locator("#assetList")).toHaveText("No installed assets match filter.");
-  await color.fill("#00ff00");
-  await expect(color).not.toHaveClass(/left-out/);
-  await expect(color).toHaveAttribute("title", "");
+  // one that is written all the same is there, to be taken away
+  fs.writeFileSync(world.file, world.yaml.replace("collision: coacd", "color: [0, 1, 0]"));
+  editor.reload();
+  await expect(color).toHaveValue("#00ff00");
+  await page.getByRole("button", { name: "Colour: none of its own" }).click();
   await page.locator("#btnApply").click();
-  await expect.poll(() => world.now.objects.desk.color).toEqual([0, 1, 0]);
+  await expect.poll(() => world.now.objects.desk.color).toBeUndefined();
+  await expect(color).toBeHidden();
 });
 
 test("Apply leaves a door its hinge and its mass", async ({ page, makeWorld, show }) => {

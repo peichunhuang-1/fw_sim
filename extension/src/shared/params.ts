@@ -183,7 +183,12 @@ export const OBJECT = {
     // a shape is as large as its own numbers say, unless it has these too
     when: ({ box, cylinder, sphere, plane, scale }) => !!scale || !(box ?? cylinder ?? sphere ?? plane),
   },
-  color: { is: "color", label: "Colour", alpha: true },
+  color: {
+    is: "color",
+    label: "Colour",
+    alpha: true,
+    when: ({ asset, file, color }) => !!color || !(asset ?? file), // a model keeps its own
+  },
   collision: { is: "choice", label: "Collision", of: [...COLLISION_MODES, true, false] },
   static: { ...flag("Static"), when: ({ joint }) => !joint }, // on a joint it moves
   mass: { is: "number", label: "Mass", unit: "kg", above: 0, step: 0.5, when: (o) => !!o.joint || o.static === false },
