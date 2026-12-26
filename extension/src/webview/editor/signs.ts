@@ -5,11 +5,12 @@ import type { ThingKind } from "../../shared/webview_protocol";
 import type { Point } from "./labels";
 
 export interface Sign {
-  /** How far it goes from its middle (m), and at least (px): what is drawn goes 1. */
+  /** How far it goes from its middle (m), from wherever it is seen, as all else: what is drawn goes 1. */
   size: number;
-  least: number;
   /** From where to where up from its middle, drawn like the above. */
   thick: [from: number, to: number];
+  /** It stands for what is no part of the world: a view does not see it. */
+  unseen?: boolean;
   outline: Point[];
   /** What is drawn on that. */
   mark: Point[];
@@ -29,7 +30,6 @@ const both = (half: Point[]): Point[] => [...half, ...half.map(([x, y]): Point =
 export const SIGNS: { readonly [K in ThingKind]?: Sign } = {
   robot: {
     size: 0.3,
-    least: 10,
     thick: [0, 0.8], // it stands on its origin
     outline: CIRCLE,
     mark: both([[0.8, 0], [-0.45, 0.48], [-0.2, 0]]), // prettier-ignore
@@ -38,9 +38,9 @@ export const SIGNS: { readonly [K in ThingKind]?: Sign } = {
   },
   // a camera: its lens is to the front
   view: {
-    size: 0,
-    least: 12,
+    size: 0.25,
     thick: [-0.4, 0.4],
+    unseen: true,
     outline: both([[1, 0.62], [0.3, 0.22], [0.3, 0.55], [-1, 0.55]]), // prettier-ignore
     mark: both([[0.86, 0.36], [0.44, 0.12]]), // prettier-ignore
     fill: "#b69cf5",

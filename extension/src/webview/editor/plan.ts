@@ -209,7 +209,7 @@ export class Plan {
       item.ys = spanOf(sign.outline.map(([, y]) => y));
       const of = (points: Point[], fill: string) => ({ points: flat(points), closed: true, fill });
       // above all shapes
-      draw(new Line({ ...of(sign.outline, sign.fill), hitStrokeWidth: 0, listening }), Infinity, ref.name);
+      draw(new Line({ ...of(sign.outline, sign.fill), hitStrokeWidth: NEAR, listening }), Infinity, ref.name);
       draw(new Line({ ...of(sign.mark, sign.ink), listening: false }), Infinity);
     }
     const gaps = gapsOf(assembly).map(seen);
@@ -257,10 +257,9 @@ export class Plan {
     for (const node of [...item.nodes.map(({ node }) => node), ...item.marks]) node.setAttrs(at);
   }
 
-  /** What is 1 in its drawing, in metres: from far off a sign is larger than what it stands for. */
+  /** What is 1 in its drawing, in metres. */
   private scaleOf({ ref }: Item): number {
-    const sign = SIGNS[ref.kind];
-    return sign ? Math.max(sign.size, sign.least / this.st.view.ppm) : 1;
+    return SIGNS[ref.kind]?.size ?? 1;
   }
 
   private markSelected(): void {
@@ -357,7 +356,6 @@ export class Plan {
     fit(stage, container);
     const [width, height] = [stage.width(), stage.height()];
     stage.setAttrs({ scaleX: ppm, scaleY: ppm, x: width / 2 - cx * ppm, y: height / 2 + cy * ppm });
-    for (const item of this.items) if (SIGNS[item.ref.kind]) this.place(item);
     this.lookAtGrips();
     stage.batchDraw();
     this.writeSoon();

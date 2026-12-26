@@ -60,7 +60,7 @@ const AS_VIEW = new Quaternion().setFromRotationMatrix(
 const ARROW = 90; // px, how long the arrows are
 const RING = 75; // px, the radius of the rings
 
-/** What stands for a thing in the preview, as large as it is seen from there. */
+/** What stands for a thing in the preview. */
 interface Sign {
   ref: ThingRef;
   of: Group;
@@ -212,6 +212,7 @@ export class Preview3d {
     this.cover = new Cover(solids);
     this.signs = (world?.things() ?? []).flatMap((ref) => {
       const of = world && signOf(ref, world, isSelected(st, ref) ? this.selectedEdges : undefined);
+      if (SIGNS[ref.kind]?.unseen) of?.traverse(({ layers }) => layers.set(MARKS));
       return of ? [{ ref, of }] : [];
     });
     this.named = world ? this.nameAll(world, solids) : [];
@@ -273,12 +274,6 @@ export class Preview3d {
     return [...ofSolids, ...ofSigns];
   }
 
-  /** How large a sign is seen from here, in metres: from far off larger than what it stands for. */
-  private sizeOf({ ref, of }: Sign): number {
-    const { size, least } = SIGNS[ref.kind] ?? { size: 1, least: 0 };
-    return Math.max(size, least / this.eye.scaleAt(of.position.toArray()));
-  }
-
   /** What a view sees, on that canvas: WebGL has but the one here, so it is drawn in a corner of that and copied, before
    * anything else is drawn there. */
   private look({ of, on }: Look): void {
@@ -290,7 +285,6 @@ export class Preview3d {
     viewer.updateProjectionMatrix();
     viewer.position.set(...p);
     viewer.quaternion.set(...q).multiply(AS_VIEW);
-    for (const sign of this.signs) sign.of.scale.setScalar(SIGNS[sign.ref.kind]?.size ?? 1); // as in the world
     const { width, height } = Object.assign(on, pixelsOf(on));
     if (canvas.width < width || canvas.height < height) this.fit(on);
     const ratio = renderer.getPixelRatio(); // it counts in the page's
@@ -324,7 +318,6 @@ export class Preview3d {
     camera.far = 1000;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    for (const sign of this.signs) sign.of.scale.setScalar(this.sizeOf(sign));
     renderer.render(this.scene, camera);
     this.showGrips();
     this.writeNames();
@@ -344,7 +337,7 @@ export class Preview3d {
       if (!seen) return [];
       const [x, y] = seen.at;
       const sign = this.signs.find((it) => same(it.ref, ref));
-      const over: Point[] = [[x, sign ? y - this.sizeOf(sign) * this.eye.scaleAt(seen.spot.toArray()) : y]];
+      const over: Point[] = [[x, sign ? y - (SIGNS[ref.kind]?.size ?? 0) * this.eye.scaleAt(seen.spot.toArray()) : y]];
       return [{ ...label, over, ...(label.first ? { clear: this.grips.lines } : {}) }];
     });
     this.names.write(labels, this.theme.bg3d, 1); // what is higher up is another thing, further off

@@ -220,7 +220,7 @@ function solidSign(kind: ThingKind) {
 }
 const SOLID_SIGNS = { robot: solidSign("robot"), view: solidSign("view") };
 
-/** The sign of a thing that has one, 1 large. */
+/** The sign of a thing that has one. */
 export function signOf(ref: ThingRef, world: Shown, edges: LineMaterial | undefined): Group | undefined {
   const sign = ref.kind === "robot" || ref.kind === "view" ? SOLID_SIGNS[ref.kind] : undefined;
   if (!sign) return undefined;
@@ -228,6 +228,7 @@ export function signOf(ref: ThingRef, world: Shown, edges: LineMaterial | undefi
   const group = new Group();
   group.position.set(...p);
   group.quaternion.set(...q);
+  group.scale.setScalar(SIGNS[ref.kind]?.size ?? 1);
   const body = new Mesh(sign.body, sign.fill);
   foundOn.set(body, [{ ref, part: ref.name }]);
   group.add(body, new Mesh(sign.mark, sign.ink));

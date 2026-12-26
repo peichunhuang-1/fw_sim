@@ -5,6 +5,7 @@ import type { WorldEditor } from "../../src/editor/world_editor";
 import { drag, expect, test } from "./fixtures";
 import { PageServer, type TestWorld } from "./host";
 import { colorAt } from "./in_3d";
+import { drawn } from "./on_plan";
 
 // red is 4.9 m before the views, green 2 m to the left of it, blue right above; what they see is as wide as it is far
 const WORLD = `fw_world: 1
@@ -116,3 +117,49 @@ test("the preview below is as it was, and what is under the picture can be reach
   await drag(page, [corner.x + 60, corner.y + 60], [corner.x + 90, corner.y + 60]); // that turns the preview
   await expect.poll(async () => (await look(page).boundingBox())!.x).toBe(x);
 });
+
+for (const mode of ["2d", "3d"] as const) {
+  test(`on the ${mode} view a camera grows and shrinks as all else does, however far off`, async ({
+    page,
+    makeWorld,
+    show,
+  }) => {
+    const one = makeWorld(`fw_world: 1
+name: one
+views:
+  it: { position: [0, 0, 0.5], look_at: [3, 0, 0.5] }
+`);
+    const other = one.editor();
+    await show(new PageServer(() => other.open()));
+    await expect(page.locator("#hudCounts")).toContainText("1 view");
+    await page.locator(`#mode${mode}`).click();
+    const box = (await page.locator("#canvasWrap").boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    /** How many pixels of the line up and down through its middle have its colour. */
+    const high = async (): Promise<number> => {
+      await drawn(page);
+      const png = await page.screenshot({ clip: { x, y: box.y, width: 1, height: box.height } });
+      return page.evaluate(async (data) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const context = new OffscreenCanvas(1, image.height).getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        const { data: all } = context.getImageData(0, 0, 1, image.height);
+        const own = Array.from({ length: image.height }, (_, i) => [...all.slice(4 * i, 4 * i + 3)]);
+        return own.filter(([r, g, b]) => b > 90 && b > 1.2 * r && r > g).length;
+      }, png.toString("base64"));
+    };
+    const zoom = async (by: number) => {
+      for (let i = 0; i < 40; i++) await page.mouse.wheel(0, by);
+    };
+    const first = await high();
+    await page.mouse.wheel(0, 100); // the least there is
+    await expect.poll(high).toBeLessThan(first);
+    await zoom(-100);
+    await expect.poll(high).toBeGreaterThan(3 * first);
+    await zoom(100);
+    await expect.poll(high).toBeLessThan(0.5 * first);
+  });
+}
