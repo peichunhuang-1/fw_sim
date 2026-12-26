@@ -336,6 +336,10 @@ test("lint: what stands on something needs it there: a screen on a desk, a mug w
   assert.deepEqual(floating({ rack: at("rack", 0, 0), mug: at("mug", 0, 0, 2.3) }), ["mug"]);
   assert.deepEqual(floating({ hutch: at("hutch", 0, 0), screen: { ...at("screen", 0, 0), on: "hutch" } }), []);
   assert.deepEqual(floating({ picture: at("picture", 0, 0, 1.5) }), []); // it hangs
+  const hinge = { type: "hinge", at: [-0.5, 0, 0] };
+  assert.deepEqual(floating({ leaf: { ...at("desk", 0, 0, 1), joint: hinge } }), []); // its joint holds it
+  const leaf = { position: [0, 0, 1], joint: hinge, group: { panel: at("desk", 0, 0), handle: at("mug", 0, 0, 1) } };
+  assert.deepEqual(floating({ door: { position: [0, 0, 0], group: { leaf } } }), []); // and all that is on it
 });
 
 test("asset.yaml v1 and v2 from the shared fixtures (tests/fixtures/assets, test_authoring.py reads the same)", () => {

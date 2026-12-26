@@ -61,6 +61,7 @@ class ImportOptions:
     layer: int | None = None
     license: str | None = None
     source: dict[str, Any] | str | None = None
+    also: dict[str, Any] = field(default_factory=dict)  # what else asset.yaml says, of which an import knows nothing
     overwrite: bool = False
 
     def checked(self, src: Path) -> ImportOptions:
@@ -233,7 +234,7 @@ def _manifest(src: Path, o: ImportOptions, mesh: Mesh, factor: float, models: di
         m["license"] = o.license
     if o.source:
         m["source"] = o.source if isinstance(o.source, dict) else {"url": o.source}
-    return m
+    return {**o.also, **m}
 
 
 def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
@@ -297,6 +298,7 @@ def _recorded(raw: dict[str, Any], library_dir: Path, asset_id: str) -> ImportOp
         layer=raw.get("layer"),
         license=raw.get("license"),
         source=source if isinstance(source, dict) or not source else {"text": source},
+        also=raw,
         overwrite=True,
     )
 
@@ -312,7 +314,7 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
     raw = manifest.read_yaml(d / "asset.yaml")
     imp = raw.get("import") or {}
     if not imp.get("file") or not (d / imp["file"]).exists():
-        raise ValueError(f"{d}: no src/ file recorded (not imported with fw-sim asset import); import it again")
+        raise ValueError(f"the file it was imported from is not there: {imp.get('file') or 'none is recorded'}")
     changes = _given(changes)
     sized = "scale" in changes or "scale_to" in changes  # one takes the other's place
     options = replace(
@@ -330,48 +332,65 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
         return import_asset(copy / src.name, replace(options, **changes))
 
 
-def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, overwrite: bool = False) -> dict[str, Any]:
-    """Rebuilds a library's v1 assets (one model, maybe for one backend) as v2: every backend's model, views,
-    placement. Their model is taken as already facing -Y (the convention); it is re-centred in x/y with its base at
-    z = 0. rules: a preset's (packs.py) defaults and rules, matched on the asset id, for placement, layer, ..."""
+def _imported(raw: dict[str, Any]) -> bool:
+    return raw.get("fw_asset") == manifest.FW_ASSET and bool((raw.get("import") or {}).get("file"))
+
+
+def _left_alone(raw: dict[str, Any], overwrite: bool) -> str | None:
+    """Why an asset of a library is not rebuilt; None: it is."""
+    if raw.get("fw_asset") != manifest.FW_ASSET:
+        return None
+    if not overwrite:
+        return "already fw_asset: 2"
+    if not _imported(raw) and len(manifest.models_of(raw)) > 1:
+        return "not imported: its models are somebody's own"
+    return None
+
+
+def _rebuild(asset_dir: Path, raw: dict[str, Any], rules: dict[str, Any]) -> dict[str, Any]:
+    """An asset of a library anew: from its src/, or from the one model of one that was never imported. That is taken as
+    already facing -Y (the convention); it is re-centred in x/y with its base at z = 0."""
     from .packs import settings_for
 
+    settings = _given(settings_for(rules, asset_dir.name))
+    if _imported(raw):
+        return reimport(asset_dir, **{k: settings.get(k) for k in ("placement", "collision", "layer")})
+    rel = manifest.model_for(manifest.models_of(raw), None)
+    if not rel or not (asset_dir / rel).exists():
+        raise ValueError("no model file")
+    src = asset_dir / rel
+    says_up = src.suffix.lower() in (".usd", ".usda", ".usdc", ".glb", ".gltf")
+    own = {  # what the asset says of itself comes before the preset's rules, which are about the kit's own files
+        "up": None if says_up else raw.get("up_axis"),
+        "front": raw.get("front", "-Y"),
+        "license": raw.get("license") or rules.get("license"),
+    }
+    options = replace(_recorded(raw, asset_dir.parent.parent, asset_dir.name), **{**settings, **own})
+    with tempfile.TemporaryDirectory() as tmp:
+        _copy_companions(src, Path(tmp), beside=True)
+        r = import_asset(Path(tmp) / src.name, options)
+    for old in ("model.usd", "model.usda", "model.usdc", "model.obj", "model.stl"):
+        if (asset_dir / old).exists() and old not in r["models"].values():
+            (asset_dir / old).unlink()
+    return r
+
+
+def upgrade(library_dir: str | Path, *, rules: dict[str, Any] | None = None, overwrite: bool = False) -> dict[str, Any]:
+    """Rebuilds a library's v1 assets (one model, maybe for one backend) as v2: every backend's model, views, placement.
+    overwrite: the v2 ones too, as the importer makes them now, but for those whose models are not an import's. rules: a
+    preset's (packs.py) defaults and rules, matched on the asset id, for placement, layer, ... One that cannot be rebuilt
+    is in `failed`, and the others go on."""
     lib = Path(library_dir).resolve()
-    done, skipped = [], []
+    done, skipped, failed = [], [], []
     for d in sorted((lib / "assets").iterdir()) if (lib / "assets").is_dir() else []:
         raw = manifest.read_yaml(d / "asset.yaml")
         if not raw:
             continue
-        settings = _given(settings_for(rules, d.name)) if rules else {}
-        if raw.get("fw_asset") == manifest.FW_ASSET:
-            if not overwrite:
-                skipped.append({"asset": d.name, "why": "already fw_asset: 2"})
-                continue
-            if (raw.get("import") or {}).get("file"):  # rebuilt from its own source
-                changes = {k: settings.get(k) for k in ("placement", "collision", "layer")}
-                done.append(reimport(d, **changes))
-                continue
-        rel = manifest.model_for(manifest.models_of(raw), None)
-        if not rel or not (d / rel).exists():
-            skipped.append({"asset": d.name, "why": "no model file"})
+        if why := _left_alone(raw, overwrite):
+            skipped.append({"asset": d.name, "why": why})
             continue
-        src = d / rel
-        says_up = src.suffix.lower() in (".usd", ".usda", ".usdc", ".glb", ".gltf")
-        own = {  # what the asset says of itself comes before the preset's rules, which are about the kit's own files
-            "up": None if says_up else raw.get("up_axis"),
-            "front": raw.get("front", "-Y"),
-            "license": raw.get("license") or (rules or {}).get("license"),
-        }
-        options = replace(_recorded(raw, lib, d.name), **{**settings, **own})
-        with tempfile.TemporaryDirectory() as tmp:
-            _copy_companions(src, Path(tmp), beside=True)
-            try:
-                r = import_asset(Path(tmp) / src.name, options)
-            except Exception as e:
-                skipped.append({"asset": d.name, "why": f"{type(e).__name__}: {e}"})
-                continue
-        for old in ("model.usd", "model.usda", "model.usdc", "model.obj", "model.stl"):
-            if (d / old).exists() and old not in r["models"].values():
-                (d / old).unlink()
-        done.append(r)
-    return {"library": str(lib), "upgraded": done, "skipped": skipped}
+        try:
+            done.append(_rebuild(d, raw, rules or {}))
+        except Exception as e:
+            failed.append({"asset": d.name, "why": f"{type(e).__name__}: {e}"})
+    return {"library": str(lib), "upgraded": done, "skipped": skipped, "failed": failed}

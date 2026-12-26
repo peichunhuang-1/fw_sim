@@ -288,7 +288,7 @@
       },
       {
         "command": "fwSim.upgradeLibrary",
-        "title": "Upgrade Asset Library for Every Backend…",
+        "title": "Upgrade Asset Library (rebuild its models and pictures)…",
         "category": "fw sim",
         "icon": "$(arrow-up)"
       },
@@ -718,6 +718,11 @@
           "command": "fwSim.promoteLibraryToGlobal",
           "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library.project/",
           "group": "1_scope@1"
+        },
+        {
+          "command": "fwSim.upgradeLibrary",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library./",
+          "group": "2_assets@1"
         },
         {
           "command": "fwSim.updateLibrary",

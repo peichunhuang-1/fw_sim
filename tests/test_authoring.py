@@ -265,6 +265,9 @@ class ImportTest(unittest.TestCase):
         }
         r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=1", **said))
         yaml = Path(r["dir"]) / "asset.yaml"
+        by_hand = {"clearance": {"front": 0.6}, "note": "from the old barn"}  # an import knows nothing of these
+        manifest.write_asset(yaml.parent, {**manifest.read_yaml(yaml), **by_hand})
+        said |= by_hand
         before = manifest.read_yaml(yaml)
         self.assertEqual({k: before[k] for k in said}, said)
         importer.reimport(r["dir"])
@@ -319,6 +322,32 @@ class ImportTest(unittest.TestCase):
         self.assertIn("old/crate", refs)  # the v1 one
         self.assertEqual(manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")["fw_asset"], 2)
         self.assertEqual({s["asset"] for s in res["skipped"]}, {"desk", "road"})  # v2 already
+
+    def test_upgrade_rebuilds_all_that_can_be_when_told_to(self):
+        for name in ("a", "b", "c"):
+            importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, asset_id=name))
+        assets = self.lib / "assets"
+        shutil.rmtree(assets / "a" / "src")  # it cannot be: the ones after it are, for all that
+        for name in ("a", "b", "c"):
+            (assets / name / "thumbnail.png").write_bytes(b"old")
+        self.assertEqual(len(importer.upgrade(self.lib)["skipped"]), 3)
+        res = importer.upgrade(self.lib, overwrite=True)
+        self.assertEqual([r["ref"].split("/")[1] for r in res["upgraded"]], ["b", "c"])
+        self.assertEqual((res["skipped"], [one["asset"] for one in res["failed"]]), ([], ["a"]))
+        self.assertRegex(res["failed"][0]["why"], "is not there: src/door.glb")
+        rebuilt = [(assets / name / "thumbnail.png").read_bytes() != b"old" for name in ("a", "b", "c")]
+        self.assertEqual(rebuilt, [False, True, True])
+
+    def test_upgrade_leaves_alone_models_that_no_import_made(self):
+        lib = self.tmp / "own"
+        shutil.copytree(FIXTURES / "libraries" / "fixlib", lib)
+        before = {
+            f: f.read_bytes() for name in ("desk", "road") for f in (lib / "assets" / name).rglob("*") if f.is_file()
+        }
+        res = importer.upgrade(lib, overwrite=True)
+        self.assertEqual(([r["ref"] for r in res["upgraded"]], res["failed"]), (["own/crate"], []))
+        self.assertEqual({one["asset"] for one in res["skipped"]}, {"desk", "road"})
+        self.assertEqual({f: f.read_bytes() for f in before}, before)
 
     def test_upgrade_with_a_presets_rules(self):
         """They say what an asset is for; where its front is, and what it says of itself, is the asset's own."""

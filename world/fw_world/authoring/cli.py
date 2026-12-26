@@ -27,6 +27,7 @@ USAGE = """fw-sim: build worlds without reading fw_sim's source. Every command t
   fw-sim asset views <ref> [--world DIR]             the picture of its four sides
   fw-sim asset import-pack <zip|dir> --preset P --world DIR --lib NAME    a whole kit (e.g. a Kenney kit)
   fw-sim asset upgrade <library dir> [--preset P]    v1 assets (one model) to v2 (every backend, views, placement)
+  fw-sim asset upgrade <library dir> --overwrite     v2 ones too: their models and pictures anew, from src/
   fw-sim asset presets                               the kit presets import-pack knows
   fw-sim asset search <words>                        Poly Haven's CC0 models (needs the internet)
   fw-sim asset fetch polyhaven:<id> --world DIR [--lib polyhaven] [--front -Y] [--scale-to ...]
@@ -166,12 +167,9 @@ def _asset_upgrade(args: argparse.Namespace) -> None:
     res = importer.upgrade(
         args.dir, rules=packs.get_preset(args.preset) if args.preset else None, overwrite=args.overwrite
     )
-    emit(
-        args,
-        res,
-        "\n".join(f"{r['ref']:40s} {r['bbox']} {r['placement']}" for r in res["upgraded"])
-        + "".join(f"\nskipped {s['asset']}: {s['why']}" for s in res["skipped"]),
-    )
+    lines = [f"{r['ref']:40s} {r['bbox']} {r['placement']}" for r in res["upgraded"]]
+    lines += [f"{what} {one['asset']}: {one['why']}" for what in ("skipped", "failed") for one in res[what]]
+    emit(args, res, "\n".join(lines))
 
 
 def _asset_presets(args: argparse.Namespace) -> None:

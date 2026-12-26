@@ -16,10 +16,9 @@ import { findMissingLibraries } from "../assets/store";
 import { readConfig } from "../config";
 import { type AssetScope } from "../shared/types";
 import { ui } from "../ui/dialogs";
-import { type AssetTreeItem } from "../views/assets_view";
 import { type WorldController } from "../world_controller";
 import { loadWorld, setEntry } from "../world/io";
-import { type CommandRegistrar, pickLibraryScope } from "./common";
+import { type CommandRegistrar, libraryFromArg, pickLibraryScope } from "./common";
 
 export interface LibraryCommandContext {
   ctl: WorldController;
@@ -101,10 +100,6 @@ async function installArchiveLib(
   ctx.out.appendLine(`extracted library '${res.name}' (${scope}) to ${res.dir}`);
   ctx.refreshWorldUi();
   void ui.info(`fw sim: extracted asset library '${res.name}' (${scope})`);
-}
-
-function libraryFromArg(arg: unknown) {
-  return (arg as AssetTreeItem | undefined)?.library;
 }
 
 export function registerLibraryCommands(cmd: CommandRegistrar, ctx: LibraryCommandContext): void {

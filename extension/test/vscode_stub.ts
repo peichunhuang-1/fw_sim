@@ -113,7 +113,16 @@ export const window = {
   showOpenDialog: async (..._a: unknown[]) => undefined,
 };
 
-export const commands = { executeCommand: async (..._a: unknown[]) => undefined };
+type Command = (...args: unknown[]) => unknown;
+/** The commands that the extension has, by their ids. */
+export const registered = new Map<string, Command>();
+export const commands = {
+  registerCommand: (id: string, run: Command) => {
+    registered.set(id, run);
+    return { dispose: () => undefined };
+  },
+  executeCommand: async (..._a: unknown[]) => undefined,
+};
 
 export class CancellationError extends Error {}
 

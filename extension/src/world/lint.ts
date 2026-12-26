@@ -47,7 +47,7 @@ export interface Box {
   solid: boolean; // all of the box is filled
   fixed: boolean; // it never moves
   tree: string; // what it hangs together with (Frames.mechanism)
-  stands: boolean; // a model that stands on something (placement floor, on_top or unset)
+  stands: boolean; // a model that stands on something (placement floor, on_top or unset): no joint holds it
   approx: boolean; // a size guessed (file: or an asset without bbox) or a tilt ignored
 }
 
@@ -87,7 +87,7 @@ export function worldBoxes(objects: Record<string, WorldObject>, assets: Map<str
         solid: !!spec.box && upright,
         fixed: !onJoint && !object.parent && (spec.static ?? a?.static ?? true), // what keeps its parent here moves
         tree: frames.mechanism(name),
-        stands: !!spec.asset && ["floor", "on_top"].includes(a?.placement ?? "floor"),
+        stands: !!spec.asset && !onJoint && ["floor", "on_top"].includes(a?.placement ?? "floor"),
         approx: (part.base && !known(spec)) || !upright,
       };
     });

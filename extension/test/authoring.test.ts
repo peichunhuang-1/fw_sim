@@ -10,34 +10,37 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { listLibraries } from "../src/assets/store";
 import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
 import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
+import { registerAuthoringCommands } from "../src/commands/authoring_commands";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
 import type { World, WorldObject, WorldView } from "../src/shared/types";
 import { compose, HERE, poseOf } from "../src/shared/pose";
 import { pointsOf } from "../src/shared/views";
 import type { EditorToHostMessage, ThingRef } from "../src/shared/webview_protocol";
+import { ui } from "../src/ui/dialogs";
 import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
 import { worldKey } from "../src/world/wire";
 import { setupWorldWatcher } from "../src/world/world_watcher";
-import { settings, watchers } from "./vscode_stub";
+import { registered, settings, watchers } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-authoring-"));
 
-/** A stand-in for python: prints what FAKE_OUT says and exits with FAKE_CODE (its arguments go to FAKE_ARGS). */
+/** A stand-in for python, which has every module: prints `stdout` and exits with `code` (its arguments: args.txt). */
 function fakePython(dir: string, stdout: string, code: number, stderr = ""): string {
   const p = path.join(dir, "python");
   fs.writeFileSync(path.join(dir, "out.txt"), stdout);
   fs.writeFileSync(path.join(dir, "err.txt"), stderr);
   fs.writeFileSync(
     p,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args.txt"\nenv > "${dir}/env.txt"\ncat "${dir}/out.txt"\ncat "${dir}/err.txt" >&2\nexit ${code}\n`,
+    `#!/bin/sh\n[ "$1" = -c ] && echo "[]" && exit\nprintf '%s\\n' "$@" > "${dir}/args.txt"\nenv > "${dir}/env.txt"\ncat "${dir}/out.txt"\ncat "${dir}/err.txt" >&2\nexit ${code}\n`,
   );
   fs.chmodSync(p, 0o755);
   return p;
@@ -742,6 +745,71 @@ test("lockstep that stands still says what it waits for, and a box that ended is
     missingText({ ...l, left: ["drive"] }),
     "drive said hello and has ended: fw's output says why.\nNo hello yet from io.",
   );
+});
+
+test("Upgrade Asset Library: asks which assets, for the library of a row or one that is picked, and says what stayed", async () => {
+  const d = tmp();
+  const fixlib = path.join(REPO, "tests", "fixtures", "assets", "libraries", "fixlib"); // a crate of v1, two of v2
+  for (const name of ["fixlib", "other"]) fs.cpSync(fixlib, path.join(d, "libraries", name), { recursive: true });
+  const [log, told, asked]: [string[], string[], string[][]] = [[], [], []];
+  let [answer, redrawn] = [1 as number | undefined, 0];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const say = async (text: string) => void told.push(text);
+  Object.assign(ui, {
+    info: say,
+    warn: async (text: string) => say(`warning: ${text}`),
+    pickItem: async (rows: { label: string }[]) => rows.find((row) => row.label === "other"),
+    confirmChoice: async (text: string, ...choices: string[]) => {
+      asked.push([text.split("\n").at(-1) ?? "", ...choices]);
+      return answer === undefined ? undefined : choices[answer];
+    },
+  });
+  const args = path.join(d, "args.txt");
+  const upgrade = async (res: object, row?: object) => {
+    fs.rmSync(args, { force: true });
+    Object.assign(settings, { assetsRoot: "", pythonPath: fakePython(d, JSON.stringify(res), 0) });
+    await registered.get("fwSim.upgradeLibrary")?.(row);
+    return fs.existsSync(args) ? fs.readFileSync(args, "utf8").trim().split("\n").slice(3) : undefined;
+  };
+  try {
+    registerAuthoringCommands(
+      { subscriptions: [], extensionPath: d } as never,
+      { state: { worldFile: path.join(d, "world.yaml") } } as never,
+      {} as never,
+      { appendLine: (line: string) => log.push(line), append: () => undefined } as never,
+      (_what, f) =>
+        async (...a) =>
+          void (await f(...a)),
+      () => redrawn++,
+    );
+    const dirOf = (name: string) => path.join(d, "libraries", name);
+    const library = listLibraries(d, path.join(d, "none")).find((lib) => lib.name === "fixlib");
+    const v2 = ["desk", "road"].map((asset) => ({ asset, why: "already fw_asset: 2" }));
+
+    const some = await upgrade({ upgraded: [{}], skipped: v2, failed: [] }, { library });
+    assert.deepEqual(some, ["asset", "upgrade", dirOf("fixlib")]);
+    assert.deepEqual(asked.pop(), [dirOf("fixlib"), "Rebuild all 3", "Only the 1 in the old format"]);
+    assert.deepEqual([told.pop(), redrawn], ["fw sim: rebuilt 1 asset of fixlib", 1]);
+
+    answer = 0;
+    const failed = [{ asset: "crate", why: "ValueError: no model file" }];
+    const all = await upgrade({ upgraded: [{}, {}], skipped: [], failed });
+    assert.deepEqual(all, ["asset", "upgrade", dirOf("other"), "--overwrite"]);
+    assert.equal(told.pop(), "warning: fw sim: rebuilt 2 assets of other, but not crate");
+    assert.equal(log.at(-1), "other/crate is as it was: ValueError: no model file");
+    const own = ["a", "b", "c", "d", "e", "f"].map((asset) => ({ asset, why: "its own" }));
+    await upgrade({ upgraded: [], skipped: own, failed: [] });
+    assert.equal(told.pop(), "fw sim: rebuilt 0 assets of other, but not a, b, c, d, e and 1 more");
+
+    answer = undefined;
+    assert.equal(await upgrade({}, { library }), undefined, "nothing is run");
+    assert.deepEqual([told, redrawn], [[], 3]);
+  } finally {
+    Object.assign(ui, dialogs);
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, before);
+  }
 });
 
 test("while the first pictures compile their shaders the state says so and a request waits instead of failing", async () => {

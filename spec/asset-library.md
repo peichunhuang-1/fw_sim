@@ -66,7 +66,9 @@ import: { file: src/desk.glb, sha256: ..., src_up: Y, meters_per_unit: 1, front:
 ```
 
 `src/` keeps the original file: `fw-sim asset reimport <ref> --front +X` rebuilds every model from it.
-`fw-sim asset upgrade <library>` turns a library's v1 assets into v2. Version 1 still reads:
+`fw-sim asset upgrade <library>` turns a library's v1 assets into v2; with `--overwrite` it rebuilds those that were
+imported too, each from its `src/`. What an import does not work out itself (`clearance`, keys of your own) stays, and so
+do the models of an asset that no import made. Version 1 still reads:
 
 ```yaml
 name: Wooden Desk
