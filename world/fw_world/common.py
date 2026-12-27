@@ -42,6 +42,8 @@ def punctual() -> None:
     sys.setswitchinterval(1e-4)
     if sys.platform.startswith("linux"):
         libc = ctypes.CDLL(None)
+        libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        libc.prctl.restype = ctypes.c_int
         libc.prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
         _go_first(libc)
 
@@ -56,6 +58,8 @@ def _go_first(libc: Any) -> None:
         return
     nice, turn_ns = os.getpriority(os.PRIO_PROCESS, 0), 100_000
     attr = struct.pack("=IIQiIQQQ", 48, policy, SCHED_FLAG_RESET_ON_FORK, nice, 0, turn_ns, 0, 0)  # struct sched_attr
+    libc.syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    libc.syscall.restype = ctypes.c_long
     libc.syscall(number, 0, attr, 0)
 
 

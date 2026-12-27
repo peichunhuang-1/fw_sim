@@ -38,6 +38,7 @@ fw_sim 是一個 VS Code 擴充功能：它在 Docker 裡跑 Isaac Sim、MuJoCo 
 - [座標、單位、位置、會動的東西](../spec/conventions.md)
 - [`layout:`](../spec/layout.md)
 - [素材庫](../spec/asset-library.md)
+- [編輯與匯入素材指南](../spec/authoring-guide.md)
 - [各後端讀哪一份模型](../spec/backends.md)
 - [控制通道的協定](../spec/control-protocol-v2.md)
 

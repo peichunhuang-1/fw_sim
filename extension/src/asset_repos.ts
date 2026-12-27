@@ -207,6 +207,13 @@ async function settle(kind: AssetKind, root: string, staging: string, made: () =
 
 // ---------------------------------------------------------------- where they come from
 
+/** Rejects empty or `-`-prefixed git arguments so user input cannot be interpreted as git flags. */
+function assertSafeGitArg(kind: string, value: string): void {
+  if (!value || value.startsWith("-")) {
+    throw new AssetGitError(`invalid git ${kind} ${JSON.stringify(value)}: must not be empty or start with '-'`);
+  }
+}
+
 /** Clones `url` (at `ref`: a branch, tag or commit; else the remote's default branch) into the root. */
 export async function cloneAsset(
   kind: AssetKind,
@@ -214,6 +221,8 @@ export async function cloneAsset(
   ref = "",
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {
+  assertSafeGitArg("url", url);
+  if (ref) assertSafeGitArg("ref", ref);
   await checkTools();
   const root = rootOf(kind, env);
   removeStaleStaging(root);
@@ -439,6 +448,7 @@ export async function discardAsset(dir: string): Promise<void> {
 
 /** Switches to a branch, tag or commit; `create`: a new branch from here. Refused with changes not committed. */
 export async function checkoutAsset(dir: string, ref: string, create = false): Promise<void> {
+  assertSafeGitArg("ref", ref);
   if ((await gitOk(dir, ["status", "--porcelain"])) !== "") {
     throw new AssetGitError(`${dir} has changes that are not committed: commit or discard them before switching`);
   }
@@ -470,13 +480,15 @@ export async function refsOf(dir: string): Promise<string[]> {
 }
 
 export async function tagAsset(dir: string, tag: string): Promise<void> {
+  assertSafeGitArg("tag", tag);
   await git(dir, ["tag", "--", tag]);
 }
 
 /** Sets origin's URL (adds origin when there is none). */
 export async function setRemote(dir: string, url: string): Promise<void> {
+  assertSafeGitArg("url", url);
   const has = await gitOk(dir, ["remote", "get-url", "origin"]);
-  await git(dir, has ? ["remote", "set-url", "origin", url] : ["remote", "add", "origin", url]);
+  await git(dir, has ? ["remote", "set-url", "origin", "--", url] : ["remote", "add", "--", "origin", url]);
 }
 
 /** Asks the remotes what they have now, for a deletion; why they could not be asked, or undefined. */

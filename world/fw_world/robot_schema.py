@@ -26,7 +26,9 @@ NAME = re.compile(r"^[a-z0-9_]+$")  # robot.yaml's name, its entries' names, ins
 ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _"  # robot.yaml's name, an instance's name
 NAME_RULE = "a name uses only a-z, 0-9 and _"  # a sensor's or an actuator's name
 MODEL_SUFFIXES = (".urdf", ".usd", ".usda", ".usdc")
-ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only, the same path on fw's side: /robots/<name>
+ROBOTS_ROOT = (
+    os.environ.get("FW_SIM_ROBOTS_ROOT") or "/robots"
+)  # mounted read-only, same path on fw's side: /robots/<name>
 
 
 class RobotError(ValueError):
@@ -480,7 +482,13 @@ def check_robot(
         )
     model = doc.get("model")
     if not isinstance(model, str) or not model.lower().endswith(model_suffixes):
-        raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")
+        if tuple(model_suffixes) == MODEL_SUFFIXES:
+            allowed = ".urdf or .usd"
+        elif len(model_suffixes) == 1:
+            allowed = model_suffixes[0]
+        else:
+            allowed = f"{', '.join(model_suffixes[:-1])} or {model_suffixes[-1]}"
+        raise RobotError(f"{path}: model must be a {allowed} file, got {_show(model)}")
 
     seen: set[str] = set()
     warnings: list[str] = []

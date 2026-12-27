@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Iterable
 from typing import Any
 
@@ -33,7 +34,7 @@ TOPICS = {
 # The instances' data topics (sensors, truth, commands): reliable, volatile, keep_last DATA_DEPTH in both modes
 # (sim-protocol.md); the depth holds at least one step's messages of a topic
 DATA_DEPTH = 10
-ROS_DISTRO = "humble"
+ROS_DISTRO = os.environ.get("ROS_DISTRO") or "humble"
 MODES = ("realtime", "lockstep")  # the world runs in the one the connecting fw launch says in its hello
 
 

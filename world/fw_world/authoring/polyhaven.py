@@ -10,7 +10,10 @@ views say otherwise.
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import tempfile
+import urllib.parse
 import urllib.request
 from dataclasses import replace
 from pathlib import Path
@@ -20,6 +23,7 @@ from . import importer
 
 API = "https://api.polyhaven.com"
 UA = {"User-Agent": "fw-sim-asset-tools"}
+_ASSET_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
 def _get(url: str) -> Any:
@@ -34,7 +38,9 @@ def search(
     data = (
         index
         if index is not None
-        else _get(f"{API}/assets?type=models" + (f"&categories={category}" if category else ""))
+        else _get(
+            f"{API}/assets?type=models" + (f"&categories={urllib.parse.quote(category, safe='')}" if category else "")
+        )
     )
     ws = [w.lower() for w in words.split() if w]
     out = []
@@ -67,6 +73,8 @@ def gltf_files(files: dict[str, Any], resolution: str = "1k") -> tuple[str, dict
 def fetch(ref: str, options: importer.ImportOptions, resolution: str = "1k") -> dict[str, Any]:
     """Downloads the model `ref` (polyhaven:<id>) and imports it, under the name and category it has there."""
     aid = ref.split(":", 1)[1] if ref.startswith("polyhaven:") else ref
+    if not _ASSET_ID.fullmatch(aid):
+        raise ValueError(f"invalid Poly Haven asset id {aid!r}: must match ^[A-Za-z0-9_-]+$")
     info = _get(f"{API}/info/{aid}")
     url, includes = gltf_files(_get(f"{API}/files/{aid}"), resolution)
     with tempfile.TemporaryDirectory() as tmp:
@@ -77,8 +85,8 @@ def fetch(ref: str, options: importer.ImportOptions, resolution: str = "1k") -> 
             if dest != tmp_root and tmp_root not in dest.parents:
                 raise ValueError(f"polyhaven:{aid}: unsafe relative path {rel!r}")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=120) as r:
-                dest.write_bytes(r.read())
+            with urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=120) as r, dest.open("wb") as f:
+                shutil.copyfileobj(r, f)
         options = replace(
             options,
             asset_id=aid,

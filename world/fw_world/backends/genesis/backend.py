@@ -167,7 +167,7 @@ class GenesisBackend(SceneBackedSimBackend):
                     "the Genesis backend needs the genesis-world package (pip install 'genesis-world>=0.3')"
                 ) from e
             self._gs = genesis
-        gs = self._gs
+        gs: Any = self._gs
         if not gs._initialized:
             gs.init(backend=getattr(gs, "cpu" if self._device == "auto" else self._device), theme="raw")
         return gs
