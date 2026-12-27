@@ -420,8 +420,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     a = sub.add_parser("asset", help="import, list and fix 3D assets")
     asub = a.add_subparsers(dest="action", required=True)
+    kinds = "a glTF, OBJ, STL, PLY, Collada (.dae), USD, URDF or MJCF (.xml) file"
     ins = asub.add_parser("inspect", help="size, up axis, unit, joints and four-side views of a model file")
-    ins.add_argument("file")
+    ins.add_argument("file", help=kinds)
     ins.add_argument("--views", help="where to write the four-side picture (default <file>_views.png)")
     ins.add_argument(
         "--up", choices=["Y", "Z"], help="the file's up axis, when the guess is wrong (it lies on its side)"
@@ -459,7 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
         library(x)
 
     imp = asub.add_parser("import", help="import a model: normalised, for every backend, with its size and front")
-    imp.add_argument("file")
+    imp.add_argument("file", help=kinds)
     where(imp)
     placing(imp)
     moving(imp)

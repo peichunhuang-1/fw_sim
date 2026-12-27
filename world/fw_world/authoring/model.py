@@ -1,27 +1,37 @@
 """What is in a model file: its shapes, the rigid bodies that they are of, and the joints between these. Every kind of file
 has a reader that makes a `Model` of it, in the file's own axes and units, and all that an import does goes on from there:
 with the whole of it as one mesh (`load`), or with the parts that move (mechanism.py).
+
+The readers are mesh_model.py, usd_model.py, urdf_model.py and mjcf_model.py.
 """
 
 from __future__ import annotations
 
 import math
+import os
+import re
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
 from .. import rayscene as rs
 from .constants import DEFAULT_RGB
-from .mesh import Mesh, SourceInfo, joined, linear_to_srgb
+from .mesh import Mesh, SourceInfo, joined
 from .solids import Solid
 
-MESH_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply")
+MESH_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply", ".dae")
 USD_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
-MODEL_SUFFIXES = MESH_SUFFIXES + USD_SUFFIXES
+XML_SUFFIXES = (".urdf", ".xml", ".mjcf")  # a URDF or an MJCF: what is in it says which
+MODEL_SUFFIXES = MESH_SUFFIXES + USD_SUFFIXES + XML_SUFFIXES
 MOST_NAMES = 5  # in one sentence
+# of a picture on a triangle: a look at every so many pixels, at most so many each way, and so many looks at a time
+EACH, FINEST, AT_ONCE = 2, 16, 1 << 20
+# two triangles that meet are of one side with less of a bend between them than 1 degree, and where their corners are less
+# far apart on the picture than this part of the edge
+FLAT, NEAR = math.cos(math.radians(1)), 0.05
 
 
 @dataclass(eq=False)
@@ -64,7 +74,7 @@ class Joint:
     range: tuple[float, float] | None = None  # the same
     stiffness: float = 0.0  # N m/rad, or N/m: of a spring that pulls it to `rest`
     rest: float = 0.0  # as `drawn`
-    damping: float | None = None  # N m s/rad, or N s/m; None: the file says nothing of it
+    damping: float = 0.0  # N m s/rad, or N s/m
     friction: float = 0.0  # N m, or N
 
     def moved(self, m: np.ndarray) -> Joint:
@@ -100,6 +110,10 @@ class Model:
     bodies: dict[str, Body] = field(default_factory=dict)  # each by a name that no other has
     joints: list[Joint] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)  # what is in the file and not here, in words
+    # The other files that it was read from (copies.py): those that are found by where they lie to it, each by the way there,
+    # which may go up (..); and by what it calls them those that are not, each with the ones that go with it
+    files: list[Path] = field(default_factory=list)
+    elsewhere: dict[str, list[Path]] = field(default_factory=dict)
 
     @property
     def mesh(self) -> Mesh:
@@ -117,19 +131,39 @@ class Model:
 
 def read(path: str | Path) -> Model:
     """What is in a model file."""
-    p = Path(path)
-    suffix = p.suffix.lower()
-    if suffix not in MODEL_SUFFIXES:
-        raise ValueError(f"{p}: unsupported model format '{suffix}' (supported: {', '.join(MODEL_SUFFIXES)})")
-    reader: Callable[[Path], Model] = _with_trimesh
-    if suffix in USD_SUFFIXES:
-        from .usd_model import read as reader
-    model = reader(p)
+    p = Path(os.path.abspath(path))
+    model = _reader(p)(p)
     if not any(it.seen for it in model.pieces):  # its shapes are only there to collide: better than nothing
         model.pieces = [replace(it, seen=True) for it in model.pieces]
     if not any(len(it.mesh.faces) for it in model.pieces):
         raise ValueError("; ".join([f"{p}: no triangles in it", *model.left_out]))
     return model
+
+
+def _reader(path: Path) -> Callable[[Path], Model]:
+    """What reads a file of that kind. Each needs packages of its own."""
+    suffix = path.suffix.lower()
+    if suffix in MESH_SUFFIXES:
+        from .mesh_model import read as reader
+    elif suffix in USD_SUFFIXES:
+        from .usd_model import read as reader
+    elif suffix not in XML_SUFFIXES:
+        raise ValueError(f"{path}: unsupported model format '{suffix}' (supported: {', '.join(MODEL_SUFFIXES)})")
+    elif (root := _first_element(path)) == "robot":
+        from .urdf_model import read as reader
+    elif root == "mujoco":
+        from .mjcf_model import read as reader
+    else:
+        why = "a piece of others: import the one that includes it" if root == "mujocoinclude" else "no URDF and no MJCF"
+        raise ValueError(f"{path}: {why} (it begins with <{root}>)")
+    return reader
+
+
+def _first_element(path: Path) -> str:
+    """The name of what all of an XML file is in, whatever else is wrong with that."""
+    text = re.sub(rb"<!--.*?-->|<[?!].*?>", b"", path.read_bytes(), flags=re.DOTALL)
+    found = re.search(rb"<([^\s/>]+)", text)
+    return found.group(1).decode(errors="replace") if found else ""
 
 
 def load(path: str | Path) -> tuple[Mesh, SourceInfo]:
@@ -139,10 +173,44 @@ def load(path: str | Path) -> tuple[Mesh, SourceInfo]:
 
 
 def listed(names: list[str], verb: str, verb_of_many: str) -> str:
-    """The start of a sentence about what has these names, as "a, b and 4 more are"."""
-    more = len(names) - MOST_NAMES
+    """The start of a sentence about what has these names, as "a, b (3 of them) and 4 more are"."""
+    each = [name if n == 1 else f"{name} ({n} of them)" for name, n in Counter(names).items()]
+    more = len(each) - MOST_NAMES
     rest = f" and {more} more" if more > 0 else ""
-    return f"{', '.join(names[:MOST_NAMES])}{rest} {verb if len(names) == 1 else verb_of_many}"
+    return f"{', '.join(each[:MOST_NAMES])}{rest} {verb if len(names) == 1 else verb_of_many}"
+
+
+class LeftOut:
+    """What is in a file and is not in the model of it, or not as the file has it: a line for each thing that is so, with the
+    names of all that it is true of."""
+
+    def __init__(self) -> None:
+        self._names: dict[tuple[str, str, str], list[str]] = {}  # by the words after them
+        self._unread: Counter[str] = Counter()  # the kinds of shapes that are not read
+
+    def say(self, name: str, verb: str, verb_of_many: str, what: str) -> None:
+        self._names.setdefault((verb, verb_of_many, what), []).append(name)
+
+    def still(self, name: str, kind: str) -> None:
+        """A joint that is a fixed one here."""
+        self.say(name, "is", "are", f"of a kind that does not move here: {kind}")
+
+    def alone(self, name: str, kind: str) -> None:
+        """What has joints move together."""
+        self.say(name, "couples", "couple", f"joints ({kind}): here each moves by itself")
+
+    def missing(self, name: str) -> None:
+        self.say(name, "is", "are", "not there, which the file refers to")
+
+    def unread(self, kind: str) -> None:
+        self._unread[kind] += 1
+
+    @property
+    def lines(self) -> list[str]:
+        out = [f"{listed(names, one, many)} {what}" for (one, many, what), names in self._names.items()]
+        for kind, n in sorted(self._unread.items()):
+            out.append(f"{n} shape{'s' if n > 1 else ''} of a type that is not read: {kind}")
+        return out
 
 
 def coloured(verts: np.ndarray, faces: np.ndarray, rgb: np.ndarray) -> Mesh:
@@ -151,54 +219,69 @@ def coloured(verts: np.ndarray, faces: np.ndarray, rgb: np.ndarray) -> Mesh:
     return Mesh(np.asarray(verts, dtype=float), faces, np.where(plain[:, None], DEFAULT_RGB, rgb), plain)
 
 
-def _trimesh_face_colors(mesh: Any, linear: bool) -> np.ndarray:
-    """sRGB face colours in [0, 1]: a texture sampled at each face's mean uv (times its base colour), or the material
-    or vertex/face colours; nan when there is none. `linear`: the file has all but its pictures so, as glTF does."""
-    from trimesh.visual.color import ColorVisuals  # pyright: ignore[reportMissingImports]
-    from trimesh.visual.texture import TextureVisuals  # pyright: ignore[reportMissingImports]
-
-    n = len(mesh.faces)
-    v = mesh.visual
-    if isinstance(v, TextureVisuals) and v.material is not None:
-        mat = v.material
-        factor = getattr(mat, "baseColorFactor", None)
-        if factor is None:
-            diffuse = getattr(mat, "diffuse", None)
-            factor = diffuse if diffuse is not None else [255, 255, 255, 255]
-        factor = np.asarray(factor, dtype=float)
-        if factor.max() > 1.0:
-            factor = factor / 255.0
-        if linear:
-            factor = linear_to_srgb(factor)
-        tex = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
-        if tex is not None and v.uv is not None and len(v.uv) == len(mesh.vertices):
-            img = np.asarray(tex.convert("RGB"), dtype=float) / 255.0
-            h, w = img.shape[:2]
-            uv = v.uv[mesh.faces].mean(axis=1)
-            uv = uv - np.floor(uv)  # repeat
-            px = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
-            py = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
-            return img[py, px] * factor[:3]
-        return np.tile(factor[:3], (n, 1))
-    if isinstance(v, ColorVisuals) and v.kind is not None:
-        rgb = np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
-        return linear_to_srgb(rgb) if linear else rgb
-    return np.full((n, 3), np.nan)
+def _within(n: int) -> np.ndarray:
+    """The middles of the n * n triangles that one can be cut into, by how near they are to each of its corners."""
+    i, j = (it.ravel() for it in np.mgrid[:n, :n])
+    upright, turned = i + j < n, i + j < n - 1
+    i, j = (np.concatenate([it[upright] + 1 / 3, it[turned] + 2 / 3]) / n for it in (i, j))
+    return np.stack([i, j, 1 - i - j], axis=1)
 
 
-def _with_trimesh(path: Path) -> Model:
-    import trimesh  # pyright: ignore[reportMissingImports]
+def _sides(points: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """The flat side that each of some triangles is of, by a number: those that meet in an edge without a bend, and in
+    about the same place of the picture."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
 
-    # always a scene: a mesh is one with a single node; a point cloud or a 2-D path (trimesh.load gives those as they
-    # are, with no graph) is one with no triangles, said above
-    scene = trimesh.load_scene(str(path))
-    gltf = path.suffix.lower() in (".glb", ".gltf")
-    pieces = []
-    for node in scene.graph.nodes_geometry:
-        tf, gname = scene.graph[node]
-        g = scene.geometry[gname]
-        if isinstance(g, trimesh.Trimesh) and len(g.faces):
-            mesh = coloured(np.asarray(g.vertices), np.asarray(g.faces), _trimesh_face_colors(g, linear=gltf))
-            pieces.append(Piece(mesh.moved(np.asarray(tf).T)))
-    # glTF 2.0: Y up, metres; OBJ / STL / PLY say nothing
-    return Model(pieces, SourceInfo("Y", 1.0) if gltf else SourceInfo())
+    n = len(points)
+    across = np.ptp(points.reshape(-1, 3), axis=0).max() or 1.0
+    corner = np.unique((points.reshape(-1, 3) / across).round(5), axis=0, return_inverse=True)[1].reshape(n, 3)
+    edges, ends = (np.stack([it, np.roll(it, -1, axis=1)], axis=2) for it in (corner, corners))
+    edges, ends = edges.reshape(-1, 2), ends.reshape(-1, 2, 2)  # of each edge its two corners, and where they are on it
+    turned = edges[:, 0] > edges[:, 1]
+    edges[turned], ends[turned] = edges[turned, ::-1], ends[turned, ::-1]
+    order = np.lexsort(edges.T)
+    one, other = np.stack([order[:-1], order[1:]])[:, (edges[order[1:]] == edges[order[:-1]]).all(axis=1)]
+    apart = np.linalg.norm(ends[one] - ends[other], axis=2).max(axis=1)
+    near = apart <= NEAR * np.linalg.norm(ends[one, 1] - ends[one, 0], axis=1)
+    normals = np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0])
+    normals /= np.maximum(np.linalg.norm(normals, axis=1), 1e-300)[:, None]
+    one, other = one[near] // 3, other[near] // 3
+    flat = (normals[one] * normals[other]).sum(axis=1) > FLAT
+    links = coo_matrix((np.ones(flat.sum()), (one[flat], other[flat])), shape=(n, n))
+    return connected_components(links, directed=False)[1]
+
+
+def sampled(pixels: np.ndarray, uv: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """What a picture, (rows, columns, 3 or, with how much of it is to be seen, 4), has on each of some triangles on the
+    mean. uv: (n, 3, 2), where they are on it, (0, 0) being its upper left and (1, 1) its lower right corner; it repeats.
+    points: (n, 3, 3), where they are.
+
+    A flat side has one colour, that of all of it, and what triangles it is made of is not to be seen: only one that is
+    farther from that colour than what is on them is on the mean from theirs keeps its own."""
+    high, wide = pixels.shape[:2]
+    corners = np.nan_to_num(uv) * [wide, high]
+    fine = np.clip(np.ceil(np.ptp(corners, axis=1).max(axis=1) / EACH), 1, FINEST).astype(int)
+    mean, spread = np.empty((len(corners), 3)), np.zeros(len(corners))
+    for n in np.unique(fine):
+        parts, which = _within(n), np.flatnonzero(fine == n)
+        for some in np.array_split(which, math.ceil(len(which) * len(parts) / AT_ONCE)):
+            x, y = np.moveaxis(np.floor(parts @ corners[some]).astype(np.int64), -1, 0)
+            there = pixels[y % high, x % wide].astype(float)
+            seen = there[..., 3] if there.shape[-1] == 4 else np.ones(x.shape)
+            seen = np.where(seen.any(axis=1, keepdims=True), seen, 1.0)
+            seen = (seen / seen.sum(axis=1, keepdims=True))[..., None]
+            mean[some] = (there[..., :3] * seen).sum(axis=1)
+            spread[some] = ((there[..., :3] - mean[some][:, None]) ** 2 * seen).sum(axis=(1, 2))
+    large = np.flatnonzero(fine > 1)
+    if len(large):
+        (x1, y1), (x2, y2) = np.moveaxis(corners[large, 1:] - corners[large, :1], 0, -1)
+        side, area = _sides(points[large], corners[large]), np.abs(x1 * y2 - x2 * y1) + 1e-6
+
+        def of_side(values: np.ndarray) -> np.ndarray:
+            return (np.bincount(side, area * values) / np.bincount(side, area))[side]
+
+        whole = np.stack([of_side(it) for it in mean[large].T], axis=1)
+        alike = ((mean[large] - whole) ** 2).sum(axis=1) <= of_side(spread[large])
+        mean[large[alike]] = whole[alike]
+    return mean

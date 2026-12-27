@@ -16,7 +16,7 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 from ... import kinematics as km
 from ... import rayscene as rs
 from ...core.asset_cache import content_hash, default_cache_root
-from ...core.bodies import EMPTY, HERE, Body, Joint, Pose, as_a_block, poses
+from ...core.bodies import EMPTY, HERE, Body, Joint, Pose, as_a_block, play, poses
 from ...core.mjcf import PLANE_THICKNESS
 from ...core.usd_shapes import select_physx, triangles
 
@@ -29,6 +29,7 @@ APPROXIMATION = {  # an object's `collision` -> PhysX's approximation of its mes
     "box": "boundingCube",
 }
 CREEP = 1e-3  # degrees/s or m/s: a joint slower than this is held by less than its whole friction
+NEAR = 0.02  # m: from how far off PhysX looks at what may touch, which is its own default
 AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
 
 
@@ -225,6 +226,7 @@ class Moving:
     joints: dict[str, JointFrames] = field(default_factory=dict)
     files: dict[str, ModelFile] = field(default_factory=dict)
     fixed: list[tuple[str, str]] = field(default_factory=list)  # two bodies that move as one
+    still: list[str] = field(default_factory=list)  # bodies of model files that are fixed to the world
     mechanisms: list[list[str]] = field(default_factory=list)  # the prims whose bodies do not collide with one another
     groups: list[tuple[str, float, list[str]]] = field(default_factory=list)  # a body, and what those parts of it weigh
 
@@ -252,13 +254,13 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
     moving, where = Moving(), poses(roots)
     prims: dict[str, Usd.Prim] = {}
     held: dict[str, list[str]] = {}  # by body: the prims of the model files that stand beside it
-    weights: dict[str, float] = {}  # by carrier: what its parts say that they weigh
+    weights: dict[str, float] = {}  # by carrier: what it is said to weigh, or else its parts; 0: nothing is said
     for i, body in enumerate(b for root in roots for b in root.tree()):
         whole = body.carrier is body
         under = path if whole else str(prims[body.carrier.name].GetPath())
         prim = prims[body.name] = UsdGeom.Xform.Define(stage, f"{under}/{_last(body.name)}_{i}").GetPrim()
         _pose(prim, where[body.name] if whole else body.on_carrier())
-        carrier, shapes = str(prims[body.carrier.name].GetPath()), []
+        carrier, shapes, own = str(prims[body.carrier.name].GetPath()), [], 0.0
         if whole:
             moving.bodies[body.name] = carrier
         for k, part in enumerate(body.parts):
@@ -280,16 +282,17 @@ def build_bodies(stage: Usd.Stage, path: str, roots: list[Body]) -> Moving:
             moving.parts[part.name] = (carrier, body.on_carrier(part.on))
             if body.moves and part.spec.get("mass") is not None:
                 _set_mass(shape, part.spec["mass"])
-                weights[carrier] = weights.get(carrier, 0.0) + part.spec["mass"]
+                own += part.spec["mass"]
             shapes.append(str(shape.GetPath()))
         if body.moves and whole:
             UsdPhysics.RigidBodyAPI.Apply(prim)
         if body.moves and body.mass is not None:
             moving.groups.append((carrier, body.mass, shapes))
+        weights[carrier] = weights.get(carrier, 0.0) + (body.mass or own)
     for body in (b for root in roots for b in root.tree() if b.moves and b.carrier is b):
         carrier = str(prims[body.name].GetPath())
         if body.name not in held and not colliding(prims[body.name]):
-            _weigh_as_a_block(prims[body.name], weights.get(carrier))
+            _weigh_as_a_block(prims[body.name], weights[carrier])
     for root in roots:
         _add_joints(stage, path, root, prims, moving)
         tree = list(root.tree())
@@ -342,7 +345,7 @@ def _set_mass(prim: Usd.Prim, mass: float) -> None:
     _weigh(prim.GetStage(), colliding(prim), mass)
 
 
-def _weigh_as_a_block(prim: Usd.Prim, mass: float | None) -> None:
+def _weigh_as_a_block(prim: Usd.Prim, mass: float) -> None:
     """A body on which nothing collides: PhysX has no other mass and inertia for it than those that it is given."""
     cache = UsdGeom.XformCache()
     back = np.linalg.inv(body_matrix(cache, prim))
@@ -448,6 +451,23 @@ def adopt_models(stage: Usd.Stage, moving: Moving) -> None:
         _weigh(stage, pieces or [body], mass)
     for roots in moving.mechanisms:
         _collide_not(stage, roots)
+    _leave_play(stage, moving)
+
+
+def _leave_play(stage: Usd.Stage, moving: Moving) -> None:
+    """What is on joints of what stands still collides as so much smaller (bodies.play): PhysX lets all else that deep into
+    it. It heeds a rest offset only beside a contact offset."""
+    cache, still = UsdGeom.XformCache(), {"", *(one for path in moving.still for one in moving.as_one(path))}
+    hung = [body for joint in moving.joints.values() if joint.parent in still for body in moving.carried(joint.child)]
+    for body in map(stage.GetPrimAtPath, dict.fromkeys(hung)):
+        open_instances(body)
+        for prim in map(stage.GetPrimAtPath, colliding(body)):
+            if (shape := triangles(prim)) is None:
+                continue
+            size = np.ptp(shape[0], axis=0) * np.linalg.norm(world_matrix(cache, prim)[:3, :3], axis=1)
+            prim.AddAppliedSchema("PhysxCollisionAPI")
+            for name, value in (("contactOffset", NEAR), ("restOffset", -play(float(size.min())))):
+                prim.CreateAttribute(f"physxCollision:{name}", Sdf.ValueTypeNames.Float).Set(value)
 
 
 def _weigh(stage: Usd.Stage, paths: list[str], mass: float) -> None:
@@ -516,6 +536,8 @@ def _adopt_model(stage: Usd.Stage, name: str, file: ModelFile, moving: Moving) -
         on = [str(target) for side in sides for target in side[0].GetTargets()]
         if fixed and len(on) == 2:
             moving.fixed.append((on[0], on[1]))
+        elif fixed:
+            moving.still += on
     if held and not anchored:
         for i, path in enumerate(path for path in own if path not in hung):
             joint = UsdPhysics.FixedJoint.Define(stage, f"{file.path}/fw_fixed_{i}")
@@ -525,6 +547,8 @@ def _adopt_model(stage: Usd.Stage, name: str, file: ModelFile, moving: Moving) -
                 joint.CreateBody0Rel().SetTargets([holder])
                 p, q = km.relative(*world_pose(cache, stage.GetPrimAtPath(holder)), p, q)
                 moving.fixed.append((holder, path))
+            else:
+                moving.still.append(path)
             joint.CreateLocalPos0Attr(Gf.Vec3f(*p.tolist()))
             joint.CreateLocalRot0Attr(_quatf(q))
     base = next((path for path in own if path not in hung), own[0])

@@ -75,6 +75,21 @@ keys of your own) stays, and so do the models of an asset that no import made. A
 asset as it was. `fw-sim asset draw <ref>` makes only the pictures anew (`thumbnail.png`, and `views.png` with its four
 sides).
 
+### What can be imported
+
+| File | Read by | What an import takes of it |
+|---|---|---|
+| `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.dae` | trimesh | what it looks like |
+| `.usd`, `.usda`, `.usdc`, `.usdz` | OpenUSD | that, what it collides as, its masses and its joints (UsdPhysics) |
+| `.urdf` | fw_sim | the same |
+| `.xml`, `.mjcf` (MJCF) | MuJoCo | the same |
+
+- Colours are those of the materials, faces or corners. A picture (texture) is not kept: a face has the colour that the
+  picture has there on the mean.
+- The files that it is made of go to `src/` too: meshes, pictures, what an MJCF includes. The meshes of a URDF are looked
+  for beside it; `package://` also in the folders above it and in `ROS_PACKAGE_PATH` and `AMENT_PREFIX_PATH`. What is not
+  there is left out, and the import says so. A xacro has to be made into a URDF first, by the program `xacro`.
+
 ### What an asset is made of: `object`
 
 An asset is one model, or it is made of others: a cabinet with doors on hinges, a wall with a window in it, a table with
@@ -121,21 +136,28 @@ pictures. The world stays as it is. The asset then needs nothing else that is in
 
 ### A file with joints
 
-A USD file that has joints (UsdPhysics) is imported as such an asset, and moves in every simulator:
+A USD, a URDF or an MJCF that has joints is imported as such an asset, and moves in every simulator:
 
 ```sh
 fw-sim asset inspect cabinet.usd        # moves: door (hinge, -110 to 0 deg), drawer (slide, 0 to 0.3 m)
 fw-sim asset import cabinet.usd --world ~/worlds/lab
 ```
 
-- The model is what a reference to the file brings: its default prim if it names one. What is beside that, such as a ground
-  or a table to show it on, is left out, and the import says so.
+- Of a USD, the model is what a reference to the file brings: its default prim if it names one. What is beside that, such as
+  a ground or a table to show it on, is left out, and the import says so. So is the ground without an end of an MJCF.
 - Each rigid body is a part, named as in the file. Those that a fixed joint holds together are one. What is of no body, or
-  loose in the file, is of the part that all the others hang on.
-- A joint keeps its axis, its range, and what a drive says of a spring and damping. What the file has open starts open.
+  loose in the file, is of the part that all the others hang on. One that the file has no looks for shows what it collides
+  as.
+- A joint keeps its axis, its range, its spring, damping and friction. One that has neither of the last two in the file
+  gets the damping by which it loses most of its speed in half a second, be it a gate or a finger: in N m s/rad twice the
+  inertia of what is on it about its axis (kg m^2), or in N s/m twice the mass of that (kg). What the file has open starts
+  open. A body with several joints (MJCF) is on one after another. An end more than 1000 m away is none.
 - `collision` is `pieces` if nothing else is said, so things can be put in a drawer.
-- `mass`: what the file says; `--mass` is all of it, shared out over the parts.
-- What a world cannot have stands still, and the import says which (`warnings`): ball joints, joints that go round in a loop.
+- `mass`: what the file says; `--mass` is all of it, shared out over the parts. What has no shape, a body between two joints,
+  weighs a hundredth of what hangs on it where the file says nothing.
+- What a world cannot have is left out, and the import says so (`warnings`). Ball joints, and joints that go round in a loop,
+  stand still. What has joints move together (`mimic`, a tendon, an equality) is gone, and each moves by itself. So are the
+  motors.
 - `--no-joints` makes one model of all of it, that does not move. `fw-sim asset reimport <ref> --joints` brings them back.
 
 `import.made` in asset.yaml tells whether `object` or a part's asset.yaml was changed by hand since. If so, `reimport` and

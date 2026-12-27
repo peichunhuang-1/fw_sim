@@ -26,7 +26,7 @@ from ...core.interfaces import (
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import FRICTION_IMPEDANCE, PLANE_THICKNESS, mechanism_model, object_model, written
+from ...core.mjcf import FRICTION_IMPEDANCE, PLANE_THICKNESS, given_way, mechanism_model, object_model, written
 from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
@@ -189,6 +189,7 @@ class GenesisBackend(SceneBackedSimBackend):
         for root in roots:
             if root.alone and root.free and root.parts[0].spec.get("mass") is not None:
                 self._weigh(gs, self._bodies[root.name].entity, float(root.parts[0].spec["mass"]))
+        self._give_way(scene.sim.rigid_solver)
         self._find_objects(gs, roots)
         self._joints_to_start()
         self._pull_springs()
@@ -208,7 +209,7 @@ class GenesisBackend(SceneBackedSimBackend):
             return scene.add_entity(self._object_morph(gs, o), surface=self._object_surface(gs, o))
         import mujoco  # Genesis reads MJCF with it, so it is there
 
-        model = mechanism_model(mujoco, root, lambda text: self.warn_once(text, text))
+        model = mechanism_model(mujoco, root, lambda text: self.warn_once(text, text), masks=True)
         p, q = root.home
         file = written(model, default_cache_root() / "genesis" / "objects")
         return scene.add_entity(
@@ -219,6 +220,17 @@ class GenesisBackend(SceneBackedSimBackend):
         """Give a free object its mass: without what hangs on its joints. Of an MJCF, object_model has done it."""
         if not isinstance(entity.morph, gs.morphs.MJCF):
             self._scene.sim.rigid_solver.set_links_mass(mass, [entity.links[0].idx], scale_inertia=True)
+
+    @staticmethod
+    def _give_way(solver: Any) -> None:
+        """What nothing can move from its place is weighed as MuJoCo's is (given_way)."""
+        info = getattr(solver, "dyn_info", None)  # Genesis has no function for that, and not in every version this
+        if info is None or not solver.links:
+            return
+        weights = info.links.invweight
+        parents, dofs = zip(*((link.parent_idx, link.n_dofs) for link in solver.links))
+        given = given_way(weights.to_numpy(), parents, dofs, _numpy(solver.get_links_mass()))
+        weights.from_numpy(given.astype(np.float32))
 
     def _find_objects(self, gs: Any, roots: list[Body]) -> None:
         """Where world.yaml's objects are in the scene. The links and joints of a model file go by "<object>/<name>"."""

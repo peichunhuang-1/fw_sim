@@ -3,7 +3,7 @@ front facing -Y) and written once for every backend, with its size, thumbnail an
 
 <library>/assets/<id>/
     asset.yaml           fw_asset: 2 (manifest.py)
-    src/<original>       the file as given: reimport rebuilds everything from it
+    src/                 the file as given, with those that it was read from: reimport rebuilds everything from it
     model.usdc           Isaac (UsdPreviewSurface per colour)
     model.glb            default (standard glTF: Y up, front +Z)
     mujoco/model.xml     MuJoCo and Genesis (a visual geom per colour, collision geoms)
@@ -28,7 +28,8 @@ from typing import Any
 
 import numpy as np
 
-from . import export, manifest, preview, solids, world_tools
+from ..core.bodies import as_a_block
+from . import copies, export, manifest, preview, solids, world_tools
 from .constants import COLLISIONS, FRONTS, PLACEMENTS, QUANTISE_STEPS
 from .manifest import sanitize_id
 from .mechanism import ITSELF, Part, parts_of
@@ -43,12 +44,17 @@ from .mesh import (
     to_conventions,
     top_surface,
 )
-from .model import USD_SUFFIXES, Joint, Model, Piece, read
+from .model import Joint, Model, Piece, read
 from .solids import Solid
 
 PARTS = "parts"  # the folder of an asset with those that it is made of
-_GLTF_COMPANIONS = (".bin", ".png", ".jpg", ".jpeg", ".webp", ".ktx2")
-_FLAT_COMPANIONS = (".mtl", ".bin", ".png", ".jpg", ".jpeg")
+# What is nothing but a joint between two others weighs so much of what hangs on it, where the file does not say it: the
+# less it is, the more that moves as in the file, but with a thousandth it does not stay in its place in Isaac Sim
+LIGHT = 0.01
+# What nothing slows in its file, neither damping nor friction, gets the damping by which it loses most of its speed in so
+# long, be it a gate or a finger. What a world gives where nothing is said suits a door, and a small wheel would not turn;
+# with none a chain of small things swings ever faster in the simulators, until all of it blows up
+COASTS = 0.5  # s
 
 
 @dataclass(frozen=True)
@@ -126,29 +132,6 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _copy_companions(src: Path, dst_dir: Path, *, beside: bool = False) -> None:
-    """Copies a model and the textures, materials, buffers and other files that go with it into `dst_dir`. `beside`: also
-    what lies beside a model of a kind that names no companions (a v1 asset's folder)."""
-    suffix = src.suffix.lower()
-    if suffix in USD_SUFFIXES:
-        from .usd_model import copy_with_references
-
-        copy_with_references(src, dst_dir)
-    else:
-        shutil.copy2(src, dst_dir / src.name)
-    if suffix == ".gltf":
-        found = [f for f in src.parent.rglob("*") if f.suffix.lower() in _GLTF_COMPANIONS]
-    elif suffix == ".obj" or beside:
-        found = [f for f in src.parent.iterdir() if f.suffix.lower() in _FLAT_COMPANIONS]
-    else:
-        return
-    for f in found:
-        if f != src and f.is_file() and not (beside and f.name == "thumbnail.png"):
-            dest = dst_dir / f.relative_to(src.parent)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, dest)
-
-
 def _sizing(model: Model, mesh: Mesh, up: str | None, unit: float | None) -> tuple[str, str, float, str]:
     """A file's up axis and its metres per unit, each with where that is from: given, its own word, or a guess."""
     how = "given" if up else "the file" if model.info.up else "a guess"
@@ -224,9 +207,15 @@ def _rounded(values: Any, digits: int = 5) -> list[float | int]:
     return [int(v) if v == int(v) else v for v in all_]
 
 
+def _in_six(value: float) -> float | int:
+    """The same in six figures, however small it is."""
+    out = float(f"{value:.6g}")
+    return int(out) if out == int(out) else out
+
+
 def _mass_of(model: Model) -> float | None:
     """What a file says that all of it weighs (kg)."""
-    return round(sum(body.mass or 0.0 for body in model.bodies.values()), 4) or None
+    return _in_six(sum(body.mass or 0.0 for body in model.bodies.values())) or None
 
 
 def _solids(pieces: Sequence[Piece], collision: str, own: bool, filled: list[Mesh]) -> list[Solid]:
@@ -288,12 +277,11 @@ def _joint(joint: Joint, origin: np.ndarray) -> dict[str, Any]:
     [nearest, start, rest] = _rounded([nearest, start, rest])
     if start != nearest:
         out["start"] = start
-    if joint.damping is not None:
-        out["damping"] = float(f"{joint.damping:.6g}")
-    if joint.friction:
-        out["friction"] = float(f"{joint.friction:.6g}")
-    if joint.stiffness:
-        out["stiffness"] = float(f"{joint.stiffness:.6g}")
+    out["damping"] = _in_six(max(joint.damping, 0.0))  # none, too: without a word a world has some
+    if joint.friction > 0:
+        out["friction"] = _in_six(joint.friction)
+    if joint.stiffness > 0:
+        out["stiffness"] = _in_six(joint.stiffness)
         if rest != nearest:
             out["rest"] = rest
     return out
@@ -309,6 +297,25 @@ def _write_parts(asset_dir: Path, whole: Part, o: ImportOptions, own: bool, fill
         full = {name: of or solids.DENSITY * sum(it.volume for it in hits[name]) for name, of in mass.items()}
         all_ = sum(full.values())
         mass = {name: o.mass * of / all_ if all_ else None for name, of in full.items()}
+    blocks: dict[str, tuple[float, np.ndarray, np.ndarray]] = {}  # as_a_block of each
+    for part in reversed(parts):  # what hangs on it comes after it
+        if not part.pieces and not mass[part.name]:
+            mass[part.name] = LIGHT * sum(blocks[it.name][0] for on_it in part.parts for it in on_it.tree())
+        at = part.joint.at if part.joint else np.zeros(3)
+        ends = [it.reach for it in hits[part.name]] or [(it.mesh.lo, it.mesh.hi) for it in part.pieces] or [(at, at)]
+        of = mass[part.name] or solids.DENSITY * sum(it.volume for it in hits[part.name])
+        blocks[part.name] = as_a_block(np.min(ends, axis=(0, 1)), np.max(ends, axis=(0, 1)), of)
+
+    def slowed(joint: Joint, part: Part) -> Joint:
+        """With what slows it where the file has nothing that does (COASTS): by the mass of all that is on it, or the
+        inertia of that about its axis."""
+        if joint.damping > 0 or joint.friction > 0:
+            return joint
+        moves = 0.0
+        for of, middle, inertia in (blocks[it.name] for it in part.tree()):
+            arm = np.cross(middle - joint.at, joint.axis)
+            moves += of if joint.kind == "slide" else float(joint.axis**2 @ inertia + of * arm @ arm)
+        return replace(joint, damping=float(f"{moves / COASTS:.3g}"))
 
     def made(part: Part) -> tuple[dict[str, Any], np.ndarray]:
         """The model of a part, and where its origin is in all of it; a part that is nothing but a joint has none."""
@@ -323,8 +330,8 @@ def _write_parts(asset_dir: Path, whole: Part, o: ImportOptions, own: bool, fill
         name = part.name.replace("_", " ").title()
         of = mass[part.name]
         on = _stands_on(o, look, float(origin[2])) if part is whole else {}
-        weighs = {"mass": round(of, 4)} if of else {}
-        manifest.write_asset(folder, {"fw_asset": manifest.FW_ASSET, "name": name, **about, **on, **weighs, **_AXES})
+        said = {"mass": _in_six(of)} if of else {}
+        manifest.write_asset(folder, {"fw_asset": manifest.FW_ASSET, "name": name, **about, **on, **said, **_AXES})
         return {"asset": f"./{PARTS}/{part.name}"}, origin
 
     def written(part: Part, around: np.ndarray) -> dict[str, Any]:
@@ -332,7 +339,9 @@ def _write_parts(asset_dir: Path, whole: Part, o: ImportOptions, own: bool, fill
         model, origin = made(part)
         place: dict[str, Any] = {"position": _rounded(origin - around)}
         if part.joint:
-            place["joint"] = _joint(part.joint, origin)
+            place["joint"] = _joint(slowed(part.joint, part), origin)
+        if not model and (of := mass[part.name]):
+            place["mass"] = _in_six(of)
         if not part.parts:
             return {**model, **place}
         itself = {ITSELF: {**model, "position": [0, 0, 0]}} if model else {}
@@ -383,7 +392,7 @@ def _in_place_of(asset_dir: Path) -> Iterator[Path]:
             asset_dir.rmdir()
 
 
-def _about(src: Path, o: ImportOptions, factor: float) -> dict[str, Any]:
+def _about(asset_dir: Path, src: Path, o: ImportOptions, factor: float) -> dict[str, Any]:
     """What asset.yaml says of an asset imported from `src`, its own copy of the file, with the options as used, whatever it
     is made of."""
     m: dict[str, Any] = {
@@ -394,7 +403,7 @@ def _about(src: Path, o: ImportOptions, factor: float) -> dict[str, Any]:
         **_AXES,
         "placement": o.placement,
         "import": {
-            "file": f"src/{src.name}",
+            "file": src.relative_to(asset_dir).as_posix(),
             "sha256": _sha256(src),
             "src_up": o.up,
             "meters_per_unit": o.unit,
@@ -432,9 +441,7 @@ def import_asset(file: str | Path, options: ImportOptions) -> dict[str, Any]:
     manifest.ensure_library(Path(o.library_dir), o.ref.split("/")[0], description="Imported with fw-sim asset import")
     filled: list[Mesh] = []
     with _in_place_of(o.asset_dir) as d:
-        (d / "src").mkdir()
-        _copy_companions(src, d / "src")
-        about = _about(d / "src" / src.name, o, factor)
+        about = _about(d, copies.copy(src, raw, d / "src"), o, factor)
         if whole is not None and in_parts:
             about |= {**_write_parts(d, whole, o, own, filled), "bbox": bbox_list(mesh)}
             given = {"collision": o.collision, "mass": o.mass, "surface_height": o.surface_height, "layer": o.layer}
@@ -535,11 +542,10 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
         front=imp.get("front", "-Y"),
         joints=imp.get("joints", True),
     )
-    src = d / imp["file"]
     with tempfile.TemporaryDirectory() as tmp:  # src/ is rewritten: import from a copy, companions and all
-        copy = Path(tmp) / "src"
-        shutil.copytree(src.parent, copy)
-        return import_asset(copy / src.name, replace(options, **changes))
+        top = Path(*Path(imp["file"]).parent.parts[:1])
+        shutil.copytree(d / top, Path(tmp) / top, dirs_exist_ok=True)
+        return import_asset(Path(tmp) / imp["file"], replace(options, **changes))
 
 
 def _imported(raw: dict[str, Any]) -> bool:
@@ -578,16 +584,15 @@ def _rebuild(
     if not rel or not (asset_dir / rel).exists():
         raise ValueError("no model file")
     src = asset_dir / rel
-    says_up = src.suffix.lower() in (".usd", ".usda", ".usdc", ".glb", ".gltf")
+    model = read(src)
     own = {  # what the asset says of itself comes before the preset's rules, which are about the kit's own files
-        "up": None if says_up else raw.get("up_axis"),
+        "up": None if model.info.up else raw.get("up_axis"),
         "front": raw.get("front", "-Y"),
         "license": raw.get("license") or rules.get("license"),
     }
     options = replace(_recorded(raw, asset_dir), **{**settings, **own})
     with tempfile.TemporaryDirectory() as tmp:
-        _copy_companions(src, Path(tmp), beside=True)
-        r = import_asset(Path(tmp) / src.name, options)
+        r = import_asset(copies.copy(src, model, Path(tmp)), options)
     for old in ("model.usd", "model.usda", "model.usdc", "model.obj", "model.stl"):
         if (asset_dir / old).exists() and old not in r["models"].values():
             (asset_dir / old).unlink()

@@ -47,8 +47,9 @@ names its parts that move (step 4). `fw-sim asset views <ref>` (MCP: asset_views
 
 ## 3. Add a 3D model (only if what you need is not there)
 
-Models: glTF/GLB (best), OBJ, STL, USD. Good free (CC0) sources: Kenney (kenney.nl: download the kit's zip in a
-browser), Poly Haven (polyhaven.com/models), Quaternius. Record the license (`--license CC0-1.0 --source <url>`).
+Models: glTF/GLB (best), OBJ, STL, PLY, Collada (.dae), USD, URDF, MJCF (.xml). Good free (CC0) sources: Kenney (kenney.nl:
+download the kit's zip in a browser), Poly Haven (polyhaven.com/models), Quaternius. Record the license (`--license CC0-1.0
+--source <url>`).
 
 ```sh
 fw-sim asset inspect chair.glb                 # size, up axis, unit; writes chair_views.png (its four sides)
@@ -67,11 +68,11 @@ It is now `props/chair`, facing -y, 0.9 m tall, with a model for every backend. 
 Flat things (roads, rugs, paths): `--placement ground --layer 2` (no collision; sunk so their surface is just above
 the floor). Tables, desks, counters: `--surface-height auto`. Things that sit on others: `--placement on_top`.
 
-It collides as one box, or, if a USD file has colliders of its own, as these. What other things are to go under or into (a
-table with chairs, a shelf) wants `--collision pieces`.
+It collides as one box, or, if a USD, a URDF or an MJCF has colliders of its own, as these. What other things are to go under
+or into (a table with chairs, a shelf) wants `--collision pieces`.
 
-A USD file whose doors and drawers are on joints keeps them (`moves` in the output names them, `warnings` what could not be
-kept): the asset has parts then, see step 4. `--no-joints` if it is not to move.
+One of these files whose doors and drawers are on joints keeps them (`moves` in the output names them, `warnings` what could
+not be kept): the asset has parts then, see step 4. `--no-joints` if it is not to move.
 
 A whole kit: `fw-sim asset presets` lists the kits fw-sim knows (scale, categories, placement by file name), then
 `fw-sim asset import-pack kenney_furniture-kit.zip --preset kenney-furniture --world ~/worlds/lab --lib kenney_furniture`.

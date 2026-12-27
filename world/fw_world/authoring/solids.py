@@ -92,7 +92,7 @@ class Solid:
         if self.kind == "box":
             half = np.array(self.size) @ turn
         elif self.kind == "cylinder":
-            half = long[0] * turn[2] + radius * np.sqrt(np.clip(1 - turn[2] ** 2, 0, 1))
+            half = long[0] * turn[2] + radius * np.hypot(turn[0], turn[1])
         else:
             half = radius + (long[0] * turn[2] if long else 0.0)
         return np.array([middle - half, middle + half])
@@ -172,11 +172,12 @@ def _with_volume(points: np.ndarray) -> np.ndarray:
 
 
 def _outermost(points: np.ndarray, most: int) -> np.ndarray:
-    """At most so many of points, each the outermost in one of as many directions that are spread evenly."""
-    k = np.arange(most) + 0.5
-    z, turn = 1 - 2 * k / most, np.pi * (1 + 5**0.5) * k
+    """At most so many of points, each the outermost in one of as many directions: along x, y and z, so that the size stays
+    what it is, and in others that are spread evenly."""
+    k = np.arange(most - 6) + 0.5
+    z, turn = 1 - 2 * k / len(k), np.pi * (1 + 5**0.5) * k
     r = np.sqrt(1 - z**2)
-    directions = np.stack([r * np.cos(turn), r * np.sin(turn), z], axis=1)
+    directions = np.vstack([np.eye(3), -np.eye(3), np.stack([r * np.cos(turn), r * np.sin(turn), z], axis=1)])
     return points[np.unique((points @ directions.T).argmax(axis=0))]
 
 

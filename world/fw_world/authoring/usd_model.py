@@ -4,11 +4,9 @@ says of its colliders, bodies and joints. The bodies and the joints are read by 
 
 from __future__ import annotations
 
-import itertools
 import math
 import os
 import shutil
-from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -22,8 +20,9 @@ from .. import kinematics as km
 from .. import rayscene as rs
 from ..core.bodies import HERE, Pose
 from ..core.usd_shapes import select_physx, triangles
+from .copies import laid_out
 from .mesh import Mesh, SourceInfo, linear_to_srgb
-from .model import USD_SUFFIXES, Body, Joint, Model, Piece, coloured, listed
+from .model import USD_SUFFIXES, Body, Joint, LeftOut, Model, Piece, coloured
 from .solids import Solid, box_around, hull, sphere_around
 
 # What the inputs of shaders call the colour of a surface: UsdPreviewSurface, Omniverse's own, MaterialX
@@ -56,12 +55,13 @@ def read(path: Path) -> Model:
     stage.SetEditTarget(stage.GetSessionLayer())  # what is chosen here is not the file's
     for prim in stage.GetPseudoRoot().GetChildren():
         select_physx(prim)
-    model = _Stage(stage).model()
-    *_, missing = UsdUtils.ComputeAllDependencies(str(path))
-    lost = {name for name in missing if Path(name).suffix.lower() in USD_SUFFIXES}
-    if lost:
-        names = sorted(os.path.relpath(name, path.parent) if os.path.isabs(name) else name for name in lost)
-        model.left_out.append(f"{listed(names, 'is', 'are')} not there, which the file refers to")
+    file = _Stage(stage)
+    layers, others, missing = UsdUtils.ComputeAllDependencies(str(path))
+    for name in sorted(os.path.relpath(name, path.parent) if os.path.isabs(name) else name for name in missing):
+        if Path(name).suffix.lower() in USD_SUFFIXES:
+            file.left_out.missing(name)
+    model = file.model()
+    model.files = sorted(_on_the_disk(layers, others) - {path})
     return model
 
 
@@ -72,11 +72,7 @@ def copy_with_references(path: Path, folder: Path) -> None:
     with what is below it. (UsdUtils.LocalizeAsset does nearly this, but what a copy in such a folder refers to is not
     found.)"""
     layers, files = _refers_to(path)
-    numbers = (Path(str(n)) for n in itertools.count() if not (path.parent / str(n)).exists())
-    to = {path.parent: Path()}
-    for old in sorted({it.parent for it in files} - {path.parent}):
-        above = next((it for it in old.parents if it in to), None)
-        to[old] = to[above] / old.relative_to(above) if above else next(numbers)
+    to = laid_out(path.parent, (it.parent for it in files))
     for file in files:
         (folder / to[file.parent]).mkdir(parents=True, exist_ok=True)
         shutil.copy2(file, folder / to[file.parent])
@@ -95,7 +91,11 @@ def _package(file: str) -> str:
 def _refers_to(stage: Path) -> tuple[list[Sdf.Layer], set[Path]]:
     """The layers that a stage is made of, and all files that it needs, itself too, as far as they are there."""
     layers, others, _ = UsdUtils.ComputeAllDependencies(str(stage))
-    return layers, {Path(_package(it)) for it in (*(layer.realPath for layer in layers), *others)}
+    return layers, _on_the_disk(layers, others)
+
+
+def _on_the_disk(layers: list[Sdf.Layer], others: list[str]) -> set[Path]:
+    return {Path(_package(it)) for it in (*(layer.realPath for layer in layers), *others)}
 
 
 def _refer(layer: Sdf.Layer, file: Path, folder: Path, to: dict[Path, Path]) -> None:
@@ -147,8 +147,7 @@ class _Stage:
         self.cache = UsdGeom.XformCache(self.time)
         self.colors: dict[str, np.ndarray | None] = {}  # of the materials, by their paths
         self.colliders: dict[str, list[Piece]] = {}  # in the world, by the path of the prim that says that they are
-        self.unread: Counter[str] = Counter()  # the types of shapes that are not read
-        self.lost: dict[tuple[str, str, str], list[str]] = {}  # what is not kept: the names, by the words after them
+        self.left_out = LeftOut()
         self.physics = self._parsed()
         found = self.physics.get("RigidBody", [])
         self.places = {str(d.primPath): (np.array(d.position, dtype=float), _quat(d.rotation)) for d in found}
@@ -175,21 +174,14 @@ class _Stage:
         }
         joints = list(self._joints())
         self._say_what_is_outside()
-        left_out = [f"{listed(names, one, many)} {what}" for (one, many, what), names in self.lost.items()]
-        for kind, n in sorted(self.unread.items()):
-            left_out.append(f"{n} shape{'s' if n > 1 else ''} of a type that is not read: {kind}")
-        return Model(pieces, info, bodies, joints, left_out)
-
-    def _say(self, name: str, verb: str, verb_of_many: str, what: str) -> None:
-        """Has it said of something in the file, along with all others that this is true of."""
-        self.lost.setdefault((verb, verb_of_many, what), []).append(name)
+        return Model(pieces, info, bodies, joints, self.left_out.lines)
 
     def _say_what_is_outside(self) -> None:
         its = f"what the file says is its model ({self.root.GetName()})"
         for at in _upwards(self.root):
             for other in at.GetParent().GetChildren():
                 if other != at and any(map(self._is_seen, Usd.PrimRange(other, Usd.TraverseInstanceProxies()))):
-                    self._say(other.GetName(), "is", "are", f"outside of {its}, and left out")
+                    self.left_out.say(other.GetName(), "is", "are", f"outside of {its}, and left out")
 
     # -- shapes --------------------------------------------------------------------------------------------------------
 
@@ -285,7 +277,7 @@ class _Stage:
         elif (found := triangles(prim, self.time)) is not None:
             verts, faces = found
         else:
-            self.unread[str(kind)] += 1
+            self.left_out.unread(str(kind))
             return None
         return coloured(verts, faces, self._colors(prim, faces, corners, of))
 
@@ -356,7 +348,7 @@ class _Stage:
             fitted = box_around if how == "boundingCube" else sphere_around
             return fitted(mesh.verts * scale).moved(np.diag([*1 / scale, 1.0]))
         if kind == "Plane":
-            self._say(prim.GetName(), "is", "are", "a ground without an end: it does not collide")
+            self.left_out.say(prim.GetName(), "is", "are", "a ground without an end: it does not collide")
             return None
 
         def number(name: str) -> float:
@@ -424,15 +416,14 @@ class _Stage:
             others = [] if _is(prim, UsdPhysics.Joint) or not kind.endswith("Joint") else [kind]  # PhysX's own: gears
             others += [it for it in prim.GetPrimTypeInfo().GetAppliedAPISchemas() if "MimicJoint" in it]
             if others:
-                what = f"joints ({others[0].split(':')[0]}): here each moves by itself"
-                self._say(prim.GetName(), "couples", "couple", what)
+                self.left_out.alone(prim.GetName(), others[0].split(":")[0])
 
     def _joint(self, kind: str, d: Any) -> Joint:
         name = str(d.primPath).rsplit("/", 1)[-1]
         parent, child = (str(body) if str(body) in self.bodies else "" for body in (d.body0, d.body1))
         found, axis, limit, drive = self._way(name, kind, d)
         if found != "fixed" and not (parent or child):
-            self._say(name, "joins", "join", "no bodies: nothing moves on it")
+            self.left_out.say(name, "joins", "join", "no bodies: nothing moves on it")
         if found == "fixed" or not (parent or child) or (limit and limit.lower >= limit.upper):
             return Joint(name, "fixed", parent, child)
         on = self._side(d.body0, d.localPose0Position, d.localPose0Orientation)
@@ -461,8 +452,7 @@ class _Stage:
             limits, drives = ({it.first.name: it.second for it in some} for some in (d.jointLimits, d.jointDrives))
             found, axis, limit, drive = WAYS[way[:-1]], way[-1], limits.get(way), drives.get(way)
         else:
-            what = OTHER_KINDS.get(kind, "a joint that lets several things move")
-            self._say(name, "is", "are", f"of a kind that does not move here: {what}")
+            self.left_out.still(name, OTHER_KINDS.get(kind, "a joint that lets several things move"))
             return "fixed", "X", None, None
         return found, axis, limit if limit and limit.enabled else None, drive if drive and drive.enabled else None
 
@@ -482,7 +472,7 @@ class _Stage:
         joint.stiffness, joint.damping = float(drive.stiffness) * unit, float(drive.damping) * unit
         joint.rest = float(drive.targetPosition)
         if drive.targetVelocity and drive.damping:
-            self._say(joint.name, "has", "have", "a motor that keeps it going: here nothing drives it")
+            self.left_out.say(joint.name, "has", "have", "a motor that keeps it going: here nothing drives it")
 
     def _load(self, joint: Joint) -> float:
         """What a joint moves: the mass of its body, or the inertia of that about the axis, in the file's units."""

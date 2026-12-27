@@ -6,7 +6,6 @@
 
 | 計畫 | 還沒做的 |
 |---|---|
-| [World Editor 的通用架構](2026-12-25-plan-editor-one-tree.md) | E-3：匯入 URDF、MJCF 時保留關節 |
 | [事件編輯](2026-12-25-plan-events.md) | 全部：什麼情況下，什麼東西怎麼動（門把轉過幾度才能推門） |
 | [輕量視角，以及會動的東西的後續](2026-12-24-plan-light-views-and-moving-objects.md) | viser 視角（暫緩）、真 VS Code 裡的門、用 fw 的控制器推門、門片分開的家具、發行 |
 | [效能](2026-12-24-plan-performance.md) | 第 5 節：一次跑很多個世界、即時優先權、電源模式提醒 |
@@ -17,6 +16,7 @@
 
 **做完的，留作紀錄：**
 
+- [World Editor 的通用架構](2026-12-25-plan-editor-one-tree.md)
 - [跟上 fw 的新寫法](2026-11-28-plan-fw-robots.md)
 - [觀眾相機與世界資料夾](2026-11-28-plan-viewer-and-world-folder.md)
 - [程式碼品質重構](2026-12-10-plan-code-quality-refactor.md)

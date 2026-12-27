@@ -13,7 +13,7 @@ import type { ThingRef } from "../shared/webview_protocol";
 import { handwritten } from "../world/io";
 import { assetProblems } from "../world/made_of";
 import { forYaml } from "../world/written";
-import { ensureLibraryYaml, writeModelAsset } from "./installer";
+import { ensureLibraryYaml, NAMES_OTHER_FILES, writeModelAsset } from "./installer";
 import { assetsByRef, infosOf, libraryName, listLibraries, loadAsset, sanitizeId } from "./store";
 import type { AssetManifest, InstalledAsset } from "./types";
 
@@ -38,7 +38,6 @@ export interface SavedAsset {
 }
 
 const PARTS = "parts"; // the folder of an asset with those that it is made of
-const NAMES_OTHER_FILES = [".urdf", ".xml", ".mjcf", ".usd", ".usda", ".usdc", ".dae"]; // and which, only their loader knows
 const HEAD = ` fw_sim asset (fw_asset: 2, spec/asset.schema.json), saved from a world. It is made of what object says, as
  world.yaml writes an object; its models are the assets in ${PARTS}/.`;
 

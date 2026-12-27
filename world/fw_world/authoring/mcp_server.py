@@ -71,10 +71,11 @@ def asset_list(world: str | None = None, category: str | None = None, search: st
 
 @server.tool()
 def asset_inspect(file: str, up: str | None = None, unit: float | None = None) -> list[Any]:
-    """A model file before importing it: raw size, up axis and unit (said by the file or guessed), size in metres, moves
-    (what is on a joint in it: doors, drawers), mass (kg, if it says that), warnings (what of it an import cannot keep),
-    and a picture of its four sides: the side showing its front is the --front to import it with. When the model lies on
-    its side in the picture, inspect again with the other up ("Y" or "Z"); unit = metres per file unit."""
+    """A model file (glTF, OBJ, STL, PLY, Collada, USD, URDF, MJCF) before importing it: raw size, up axis and unit (said
+    by the file or guessed), size in metres, moves (what is on a joint in it: doors, drawers), mass (kg, if it says that),
+    warnings (what of it an import cannot keep), and a picture of its four sides: the side showing its front is the
+    --front to import it with. When the model lies on its side in the picture, inspect again with the other up ("Y" or
+    "Z"); unit = metres per file unit."""
     views = _tmp_path(f"{Path(file).stem}_views")
     res = importer.inspect(file, views, up=up, unit=unit)
     return [_j(res), Image(path=str(views))]
@@ -105,12 +106,13 @@ def asset_import(
     source: str | None = None,
     overwrite: bool = False,
 ) -> list[Any]:
-    """Import a model into <world>/libraries/<lib>: Z up, metres, base at z = 0, centred, its front turned to -Y,
-    written for every backend (USD, glTF, MJCF). front: where its front faces in asset_inspect's views (-Y, +X, +Y,
-    -X). scale_to: its real size, e.g. "height=2.1" (or width= depth= max=). placement: floor | ground (flat: roads,
-    lawns; no collision) | wall | on_top | ceiling. surface_height: m above its base that things stand on (a table), or
-    "auto" to find its top. collision: box | convex_hull | pieces (what is hollow stays so: a shelf, a drawer; what
-    nothing is said of if the file has joints or its own colliders) | coacd | none. What is on a joint in the file (a USD's doors and drawers) moves here too: moves says what, by the names that
+    """Import a model (what asset_inspect takes) into <world>/libraries/<lib>: Z up, metres, base at z = 0, centred, its
+    front turned to -Y, written for every backend (USD, glTF, MJCF). front: where its front faces in asset_inspect's
+    views (-Y, +X, +Y, -X). scale_to: its real size, e.g. "height=2.1" (or width= depth= max=). placement: floor | ground
+    (flat: roads, lawns; no collision) | wall | on_top | ceiling. surface_height: m above its base that things stand on
+    (a table), or "auto" to find its top. collision: box | convex_hull | pieces (what is hollow stays so: a shelf, a
+    drawer; what nothing is said of if the file has joints or its own colliders) | coacd | none. What is on a joint in
+    the file (the doors and drawers of a USD, a URDF or an MJCF) moves here too: moves says what, by the names that
     `parts:` takes in world.yaml, e.g. parts: {door: {joint: {start: 60}}}; joints=False makes one still piece of it.
     Returns its ref, bbox and its four sides as now imported: check the -Y panel shows its front."""
     options = importer.ImportOptions(

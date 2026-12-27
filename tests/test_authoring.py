@@ -308,7 +308,7 @@ class ImportTest(unittest.TestCase):
         before = there()
         full = OSError("no space left on device")
         ends = (
-            (importer, "_copy_companions", full),
+            (importer.copies, "copy", full),
             (export, "write_mjcf", full),
             (preview, "side_views", KeyboardInterrupt()),
         )
@@ -340,15 +340,20 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(m.ngeom, 3)  # and its collision box
 
     @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
-    def test_mjcf_merges_a_colour_on_a_lone_triangle(self):
+    def test_mjcf_has_every_colour_that_is_to_be_seen(self):
+        """On a lone triangle too, of which MuJoCo makes no mesh as it is, but not one on what has no area."""
         import mujoco
 
-        box = trimesh.creation.box(extents=[1, 1, 1])
-        rgb = np.tile([0.5, 0.5, 0.5], (len(box.faces), 1))
-        rgb[0] = [1, 0, 0]  # one triangle of its own colour: 3 vertices, which MuJoCo refuses
-        out, mesh = self.tmp / "m", Mesh(np.asarray(box.vertices), np.asarray(box.faces), rgb)
+        box, n = trimesh.creation.box(extents=[1, 1, 1]), 8
+        line, speck = [[0, 0, 0], [1, 1, 1], [2, 2, 2]], [[90, 0, 0], [90.000001, 0, 0], [90, 0.000001, 0]]
+        verts = np.vstack([box.vertices, line, speck])  # the speck: as large as a file's numbers for it are exact
+        faces = np.vstack([box.faces, [[n, n + 1, n + 2], [n + 3, n + 4, n + 5], [0, 0, 1]]])
+        white, red, green, blue, black = [1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]
+        rgb = np.array([red, *[white] * (len(box.faces) - 1), green, blue, black], dtype=float)
+        out, mesh = self.tmp / "m", Mesh(verts, faces, rgb)
         export.write_mjcf(out, mesh, name="b", solids=solids.of_meshes([mesh], "box"))
-        mujoco.MjModel.from_xml_path(str(out / "model.xml"))
+        m = mujoco.MjModel.from_xml_path(str(out / "model.xml"))
+        self.assertEqual(sorted(m.geom_rgba[m.geom_contype == 0, :3].tolist()), [red, white])
 
     def test_upgrade_rebuilds_a_v1_asset(self):
         lib = self.tmp / "old"

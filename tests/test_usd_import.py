@@ -1,6 +1,6 @@
 """What an import makes of a USD file, by examples: the shapes, colours, colliders, masses and joints that are read of it
 (authoring/usd_model.py), the parts that these make (mechanism.py), and what is written of them (importer.py). That each
-part is where the file has it, for any mechanism, is in test_usd_mechanisms.py."""
+part is where the file has it, for any mechanism, is in test_mechanisms.py."""
 
 from __future__ import annotations
 
@@ -534,7 +534,7 @@ class Joints(FromUsd):
             (got.name, got.kind, got.parent, got.child, got.range), ("hinge", "hinge", "/wall", "/door", (-90, 20))
         )
         np.testing.assert_allclose([got.axis, got.at], [(0, 0, 1), (0.05, 0, 0)], atol=1e-7)
-        self.assertEqual((got.drawn, got.stiffness, got.damping, got.friction), (0, 0, None, 0))
+        self.assertEqual((got.drawn, got.stiffness, got.damping, got.friction), (0, 0, 0, 0))
         got = self.joint(joint("Prismatic", "slide", "/wall", "/door", axis("X", 0, 0.4), on=(0.3, 0, 0)))
         self.assertEqual(got.kind, "slide")
         np.testing.assert_allclose((*got.range, got.drawn), (0, 0.4, 0.2), atol=1e-6)
@@ -572,7 +572,7 @@ class Joints(FromUsd):
         got = self.joint(slide, unit=0.01, kilogramsPerUnit=0.5)
         np.testing.assert_allclose((got.stiffness, got.damping, got.rest), (1, 0.5, 3), rtol=1e-6)
         off = hinge.replace("targetPosition = 30", "targetPosition = 30\nfloat drive:angular:physics:maxForce = 0")
-        self.assertEqual((self.joint(off).stiffness, self.joint(off).damping), (0, None), "it cannot do anything")
+        self.assertEqual((self.joint(off).stiffness, self.joint(off).damping), (0, 0), "it cannot do anything")
 
     def test_a_drive_that_says_how_much_faster_it_makes_what_it_moves(self):
         door = body(
@@ -840,8 +840,9 @@ class Import(FromUsd):
             ],
         )
         whole = self.yaml(folder)
-        hinge = {"type": "hinge", "at": [-0.28, 0.02, 0], "range": [-110, 0]}
-        rails = {"type": "slide", "axis": [0, 1, 0], "range": [-0.3, 0]}
+        # nothing slows them in the file: the door has 0.266 kg m^2 about its hinge, and the drawer weighs 11.4 kg
+        hinge = {"type": "hinge", "at": [-0.28, 0.02, 0], "range": [-110, 0], "damping": 0.532}
+        rails = {"type": "slide", "axis": [0, 1, 0], "range": [-0.3, 0], "damping": 22.8}
         self.assertEqual(
             whole["object"],
             {

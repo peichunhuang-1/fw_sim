@@ -5,11 +5,12 @@
 世界是一個資料夾，根目錄有 `world.yaml`。用 VS Code 開那個資料夾（**File → Open Folder**），再執行 **fw sim: Create a world here (blank or from a template)…**。檔案的規則見[世界資料夾](../reference/world-folder.md)。
 
 - **Create a world here** 可以選空白，或從範本開始：`room`（有家具的房間）、`street`（街道）、`warehouse`（倉庫）。範本會連同它用到的素材庫一起複製過來。
-- **匯入模型**：在命令面板執行 **fw sim: Import 3D Asset File…**，選 `.glb`、`.gltf`、`.obj`、`.stl` 或 `.usd`。
+- **匯入模型**：在命令面板執行 **fw sim: Import 3D Asset File…**，選 `.glb`、`.gltf`、`.obj`、`.stl`、`.dae`、`.usd`、`.urdf` 或 MJCF（`.xml`）。
   - 畫面上會出現模型的四個面，點選正面所在的那一格，再填上真實尺寸（例如高度 0.75 m）和擺放方式。有些 USD 的單位標錯，顯示的尺寸會差 100 倍，填上真實的高度就對了。
   - 匯入後會替每個 backend 各存一份模型：Isaac 用 USD，MuJoCo 和 Genesis 用 MJCF，其他用 glTF。
   - 每個素材都轉成正面朝 -Y、底部貼在 z = 0。
-  - USD 裡有關節的（門、抽屜），視窗會列出哪些會動，匯入後在每個模擬器裡都能開，見[匯入會動的模型](doors-and-drawers.md#匯入會動的模型)。
+  - 貼圖不會保留：每個面只留下貼圖在那裡的平均顏色。
+  - 檔案裡有關節的（USD、URDF、MJCF 的門和抽屜），視窗會列出哪些會動，匯入後在每個模擬器裡都能開，見[匯入會動的模型](doors-and-drawers.md#匯入會動的模型)。
   - **Collision** 是它碰撞時的形狀。一般的家具選 `box`，就是一個外框。椅子要推得進桌子底下、東西要放得進櫃子，就選 `pieces`。檔案自己帶碰撞形狀的（USD 常有），一開始就選好 `pieces`，用的就是它的形狀。全部的選項見 [spec/conventions.md](../../spec/conventions.md#collision)。
   - 第一次使用時會問你要不要安裝 authoring 環境（下載約 150 MB，裝好約 700 MB）。
 - **一次匯入整套**：先下載 Kenney 的 zip，再執行 **Import an Asset Kit…**，挑對應的 preset，比例和分類會自動套用。

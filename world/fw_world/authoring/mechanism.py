@@ -18,6 +18,7 @@ from .model import Joint, Model, Piece, listed
 
 ON_ONE_LINE = 1e-3  # m: two hinges this near to one axis are one
 NARROW = 1e-4  # degrees or m: a joint that can go no further is none
+FAR = 1000.0  # m: what can slide farther than that has no end there
 ITSELF = "body"  # the model of a part that others hang on, among these
 
 
@@ -49,7 +50,7 @@ class _Mechanism:
         for body, about in model.bodies.items():
             if about.still:
                 self._fix("", body)
-        moving = self._without_twins(self._that_move(model.joints))
+        moving = self._without_twins(self._that_move(list(map(_with_ends, model.joints))))
         self.joints = self._without_loops(self._that_move(moving))
         self.names = {ITSELF}
 
@@ -141,11 +142,14 @@ class _Mechanism:
         world, *others = self._trees()  # the world is the first of all
         roots = sorted(map(self._root, others), key=self._size, reverse=True)
         is_one = len(world) > 1 or any(body and to == "" for body, to in self.one.items())
-        loose = roots if is_one else roots[1:]
-        names = [self.model.bodies[root].name for root in loose if self._size(root)]
-        for root in roots:
+        kept, loose = ([], roots) if is_one else (roots[:1], roots[1:])
+        names = [self.model.bodies[self._largest_in(root)].name for root in loose if self._size(root)]
+        for root in kept:
             self._fix("", root)
-        whole = self._part("", self._largest_in(""), None, np.eye(4))
+        called = self._largest_in("")
+        for root in loose:
+            self._fix("", root)
+        whole = self._part("", called or self._largest_in(""), None, np.eye(4))
         if names:
             self.lost.append(f"{listed(names, 'is', 'are')} loose in the file, and here a part of {whole.name}")
         if empty := _without_a_shape(whole):
@@ -198,6 +202,15 @@ def _without_a_shape(part: Part) -> list[str]:
     return [*out, *(it.name for it in empty)]
 
 
+def _with_ends(joint: Joint) -> Joint:
+    """The same with ends that are numbers. One that is said to be nowhere, as inf or as 1e16, is FAR for a slide; a hinge
+    goes all the way round then (_started)."""
+    if joint.kind != "slide" or not joint.range:
+        return joint
+    low, high = (min(max(end, -FAR), FAR) for end in joint.range)
+    return replace(joint, range=None if (low, high) == (-FAR, FAR) else (low, high))
+
+
 def _less(span: tuple[float, float], by: float) -> tuple[float, float]:
     return span[0] - by, span[1] - by
 
@@ -223,24 +236,25 @@ def _both(a: Joint, b: Joint) -> Joint | None:
 
     spans = [span for span in (a.range, b.range and tuple(sorted(map(seen, b.range)))) if span]
     stiffness = a.stiffness + b.stiffness
-    damping = [it for it in (a.damping, b.damping) if it is not None]
     return replace(
         a,
         range=(max(low for low, _ in spans), min(high for _, high in spans)) if spans else None,
         stiffness=stiffness,
         rest=(a.stiffness * a.rest + b.stiffness * seen(b.rest)) / stiffness if stiffness else a.rest,
-        damping=sum(damping) if damping else None,
+        damping=a.damping + b.damping,
         friction=a.friction + b.friction,
     )
 
 
 def _zero(joint: Joint) -> float:
-    """Where the 0 of a joint is to be, as the file has it: a world has the range of a hinge within half a turn each
-    way."""
-    if joint.kind != "hinge" or not joint.range:
+    """Where the 0 of a joint is to be, as the file has it: a world has the range of a hinge within half a turn each way,
+    and so where one starts that has none."""
+    if joint.kind != "hinge":
         return 0.0
+    if not joint.range or joint.range[1] - joint.range[0] > 360:
+        return 360.0 * round(joint.drawn / 360)
     low, high = joint.range
-    return 0.0 if (low >= -180 and high <= 180) or high - low > 360 else (low + high) / 2
+    return 0.0 if low >= -180 and high <= 180 else (low + high) / 2
 
 
 def _started(joint: Joint) -> Joint:

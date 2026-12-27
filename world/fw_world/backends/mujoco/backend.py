@@ -28,7 +28,7 @@ from ...core.interfaces import (
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import add_shape, mechanism_model, object_model
+from ...core.mjcf import add_shape, given_way, mechanism_model, object_model, read_spec
 from ...core.scene import Instance
 from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
@@ -172,7 +172,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _add_robot_to_spec(self, mj: Any, spec: Any, inst: Instance) -> None:
         robot = inst.robot
-        r_spec = mj.MjSpec.from_file(robot["model"])
+        r_spec = read_spec(mj, robot["model"])
         first_body = r_spec.worldbody.first_body()
         if first_body is not None and not first_body.joints:
             first_body.add_freejoint(name="root_free")
@@ -255,6 +255,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             self._add_robot_to_spec(mj, spec, inst)
 
         m = self._model = spec.compile()
+        m.body_invweight0[:] = given_way(m.body_invweight0, m.body_parentid, m.body_dofnum, m.body_mass)
         self._data, self._frozen, self._spare = mj.MjData(m), None, []
         seen = (m.geom_group < 3) & (m.geom_rgba[:, 3] > 0)  # MuJoCo's rays pass through what is not
         m.geom_rgba[~seen, 3] = 1.0

@@ -17,9 +17,6 @@ import { ui } from "../ui/dialogs";
 import { type WorldController } from "../world_controller";
 import { type CommandRegistrar, pickLibraryScope } from "./common";
 
-/** Model files the authoring tools import (sized, turned, for every backend); URDF / MJCF are copied as they are. */
-const AUTHORING_SUFFIXES = [".glb", ".gltf", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc", ".usdz"];
-
 /** Imports through `fw-sim asset import` after the dialog, with what that has said of the file: undefined when closed, null
  * without the tools. */
 async function importWithAuthoring(
@@ -103,7 +100,7 @@ export function registerImportAssetCommand(
       canSelectFiles: true,
       canSelectMany: false,
       openLabel: "Import 3D Model",
-      title: "Select a 3D model (.glb, .obj, .stl, .usd, .urdf, .xml)",
+      title: "Select a 3D model (.glb, .obj, .stl, .dae, .usd, .urdf, MJCF .xml)",
       filters: { "3D Models": ASSET_MODEL_SUFFIXES.map((s) => s.slice(1)) },
     });
     if (!file) return;
@@ -124,9 +121,8 @@ export function registerImportAssetCommand(
       validateInput: (v) => (NAME.test(sanitizeId(v)) ? undefined : NAME_RULE),
     });
     if (!assetId) return;
-    const imported = AUTHORING_SUFFIXES.includes(path.extname(file).toLowerCase())
-      ? await importWithAuthoring(worldDir, out, file, scope, worldFolder, sanitizeId(libraryName), sanitizeId(assetId))
-      : null;
+    const [lib, id] = [sanitizeId(libraryName), sanitizeId(assetId)];
+    const imported = await importWithAuthoring(worldDir, out, file, scope, worldFolder, lib, id);
     if (imported === undefined) return; // closed the dialog
     let made: Pick<ImportedAsset, "ref" | "warnings"> | undefined = imported?.made;
     if (!made) {

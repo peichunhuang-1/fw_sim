@@ -653,6 +653,8 @@ VANE = {
     "mass": 1.0,
     "joint": {"type": "hinge", "axis": [0, 1, 0], "at": [-0.2, 0, 0], "range": [0, 60], "damping": 0.05},
 }
+OPENS = {"stiffness": 1.0, "rest": 90, "damping": 0.05}
+WHEEL = {"sphere": 0.05, "mass": 0.3, "joint": {"type": "hinge", "axis": [0, 1, 0], "range": [0, 90], **OPENS}}
 MOVING = {
     # a door across r1's way, 1 m wide, on its hinge at y = -0.5
     "door": {
@@ -669,9 +671,9 @@ MOVING = {
             },
         },
     },
-    # one object alone on a hinge, which falls until its range ends
+    # one object alone on a hinge, a thin sheet, which falls until its range ends
     "hatch": {
-        "box": [0.5, 0.5, 0.02],
+        "box": [0.5, 1.0, 0.001],
         "position": [0.0, 5.0, 2.0],
         "mass": 1.0,
         "joint": {"type": "hinge", "axis": [0, 1, 0], "at": [-0.25, 0, 0], "range": [0, 60], "damping": 0.05},
@@ -724,6 +726,20 @@ MOVING = {
                 "mass": 0.5,
                 "joint": {"type": "hinge", "at": [-0.1, 0.0, 0.0], "range": [-90, 90]},
             },
+            # on two hinges, with nothing between them but what that weighs
+            "neck": {
+                "position": [0.0, 0.0, 0.1],
+                "mass": 0.3,
+                "joint": {"type": "hinge", "range": [-10, 10]},
+                "group": {
+                    "eye": {
+                        "sphere": 0.02,
+                        "mass": 0.2,
+                        "position": [0.0, 0.0, 0.05],
+                        "joint": {"type": "hinge", "axis": [1, 0, 0], "at": [0.0, 0.0, -0.05], "range": [-20, 20]},
+                    },
+                },
+            },
         },
     },
     "bell": {"parent": "lamp/arm", "sphere": 0.03, "position": [0.1, 0.0, -0.05], "mass": 0.1},
@@ -735,6 +751,34 @@ MOVING = {
     "wall": {"box": [0.1, 0.4, 0.4], "position": [4.0, 8.0, 2.0]},
     "flag": {**VANE, "parent": "wall", "position": [0.2, 0.0, 0.0]},
     "sill": {"parent": "wall", "box": [0.1, 0.4, 0.1], "position": [0.35, 0.0, -0.2]},
+    # on joints of what stands still, and half a millimetre in the ground, but for one that is in it deeper: springs open them
+    "van": {
+        "position": [4.0, 3.0, 0.0],
+        "group": {
+            "bed": {"box": [0.3, 0.1, 0.04], "position": [0.0, 0.0, 0.08]},
+            "wheel": {**WHEEL, "position": [0.0, 0.1, 0.0495]},
+            "sunk": {**WHEEL, "position": [0.0, -0.1, 0.047]},
+            "door": {
+                "box": [0.4, 0.02, 0.6],
+                "position": [0.4, 0.0, 0.2995],
+                "mass": 2.0,
+                "joint": {"type": "hinge", "at": [-0.2, 0.0, 0.0], "range": [0, 90], **OPENS},
+            },
+            "step": {
+                "box": [0.2, 0.2, 0.05],
+                "position": [-0.3, 0.0, 0.0245],
+                "mass": 1.0,
+                "joint": {
+                    "type": "slide",
+                    "axis": [-1, 0, 0],
+                    "range": [0, 0.3],
+                    "stiffness": 40,
+                    "rest": 0.3,
+                    "damping": 5,
+                },
+            },
+        },
+    },
 }
 
 
@@ -818,9 +862,15 @@ class MovingContract(unittest.TestCase):
                 "lift": ("slide", [0, 0.5]),
                 "cart/drawer": ("slide", [0, 0.4]),
                 "lamp/arm": ("hinge", [-90, 90]),
+                "lamp/neck": ("hinge", [-10, 10]),
+                "lamp/neck/eye": ("hinge", [-20, 20]),
                 "left": ("hinge", [0, 60]),
                 "right": ("hinge", [0, 60]),
                 "flag": ("hinge", [0, 60]),
+                "van/wheel": ("hinge", [0, 90]),
+                "van/sunk": ("hinge", [0, 90]),
+                "van/door": ("hinge", [0, 90]),
+                "van/step": ("slide", [0, 0.3]),
             },
         )
         starts = [own[name]["position"] for name in ("door/leaf", "hatch", "lift", "cart/drawer")]
@@ -901,6 +951,16 @@ class MovingContract(unittest.TestCase):
             self.assertGreater(self.joint("flag"), 5)
             self.assertLess(self.joint("flag"), 40, "the sill holds it")
 
+    def test_what_is_on_a_joint_of_what_stands_still_is_not_held_by_what_it_only_just_touches(self):
+        self.needs_dynamics()
+        self.run_for(1.5)
+        at = {name: self.joint(f"van/{name}") for name in ("wheel", "door", "step", "sunk")}
+        self.assertGreater(at["wheel"], 85, at)
+        self.assertGreater(at["door"], 75, at)
+        self.assertGreater(at["step"], 0.28, at)
+        if self.name != "isaac":  # PhysX jams it; the others would, or throw it about, without core/mjcf.py's given_way
+            self.assertGreater(at["sunk"], 40, "what is in the ground is braked by it, and no more")
+
     def test_a_group_that_is_not_static_moves_in_one_piece(self):
         self.needs_dynamics()
         self.run_for(1.5)
@@ -941,7 +1001,17 @@ class MovingContract(unittest.TestCase):
         np.testing.assert_allclose(self.where("lamp/foot"), [-0.3, -6.7, 0.93], atol=2e-3)
         np.testing.assert_allclose(self.where("bell"), [-0.5, -6.7, 1.17], atol=2e-3, err_msg="and shut again")
         if self.dynamics:
-            self.assertAlmostEqual(self.whole_mass("cart/body"), 12.0 + 1.1 + 0.7 + 2.0 + 0.5 + 0.1, delta=0.01)
+            weights = {
+                "cart": 12.0,
+                "drawer": 1.1,
+                "tray": 0.7,
+                "lamp": 2.0,
+                "arm": 0.5,
+                "bell": 0.1,
+                "neck": 0.3,
+                "eye": 0.2,
+            }
+            self.assertAlmostEqual(self.whole_mass("cart/body"), sum(weights.values()), delta=0.01)
             self.run_for(1.5)
             fell = 0.5 - (self.where("cart/body")[2] - 0.2)
             self.assertAlmostEqual(fell, 0.5, delta=0.03, msg="it stands on the ground")
@@ -1321,6 +1391,42 @@ class EditContract(unittest.TestCase):
         self.b.reset()
         run_for(4.0)
         self.assertAlmostEqual(joint("opener"), -20, delta=1, msg="after a reset, too")
+
+    def test_a_mechanism_of_many_parts_collides_with_others_and_not_with_itself(self):
+        """Each drawer slides between the next two, on which it lies. The last runs into the bar of another mechanism."""
+        if not self.dynamics:
+            self.skipTest("this backend has no dynamics")
+        self.doCleanups()
+        boards = {
+            "floor": {"box": [0.4, 0.4, 0.02], "position": [0, 0, 0.01]},
+            "front": {"box": [0.4, 0.02, 0.1], "position": [0, -0.19, 0.05]},
+            "back": {"box": [0.4, 0.02, 0.1], "position": [0, 0.19, 0.05]},
+        }
+        rails = {"type": "slide", "axis": [0, -1, 0], "range": [0, 0.3], "stiffness": 200, "rest": 0.3, "damping": 20}
+        drawers = {
+            f"drawer_{i}": {"group": boards, "mass": 1.0, "position": [0, 0, 0.1 * i + 0.01], "joint": rails}
+            for i in range(10)
+        }
+        sides = {
+            side: {"box": [0.02, 0.4, 1.0], "position": [x, 0, 0.5]} for side, x in (("left", -0.2), ("right", 0.2))
+        }
+        held = {"type": "slide", "axis": [0, 1, 0], "range": [-0.1, 0.1], "stiffness": 5000, "damping": 200}
+        bar = {"box": [0.4, 0.02, 0.05], "mass": 1.0, "position": [0, 0, 0.96], "joint": held}
+        objects = {
+            "chest": {"group": {**sides, **drawers}, "position": [3, 0, 0]},
+            "barrier": {
+                "group": {"post": {"box": [0.05, 0.05, 0.9], "position": [0.3, 0, 0.45]}, "bar": bar},
+                "position": [3, -0.31, 0],
+            },
+        }
+        self.start(objects=objects)
+        self.b.reset()
+        for _ in range(round(1.5 / DT)):
+            self.b.step(DT)
+        at = {name: joint.describe()["position"] for name, joint in self.b.object_joints().items()}
+        for i in range(9):
+            self.assertAlmostEqual(at[f"chest/drawer_{i}"], 0.3, delta=0.01, msg=at)
+        self.assertAlmostEqual(at["chest/drawer_9"], 0.107, delta=0.01, msg=f"0.1 m away, on a spring: {at}")
 
     def test_a_model_is_as_hollow_as_its_own_colliders(self):
         """What it looks like is a block: it is the boxes in its file that hold a ball, whether it stands still or not."""

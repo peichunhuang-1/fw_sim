@@ -91,7 +91,9 @@ function show(r: InspectResult, image: string): void {
   byId("moves").textContent = [...moves.slice(0, 8), ...(moves.length > 8 ? [`${moves.length - 8} more`] : [])].join(
     ", ",
   );
-  byId("warnings").textContent = (r.warnings ?? []).join("\n");
+  byId("warnings").replaceChildren(
+    ...(r.warnings ?? []).map((text) => Object.assign(document.createElement("li"), { textContent: text })),
+  );
   upEl.value = r.up;
   unitEl.value = String(r.meters_per_unit);
   if (image) viewsEl.src = image;

@@ -86,6 +86,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   input[type="number"] { width: 88px; }
   .size-readout { font-size: 14px; font-weight: 600; color: var(--fg); }
   .warn { color: var(--warn); font-size: 12px; }
+  .warn ul { margin: 0; padding-left: 16px; }
   .actions {
     display: flex; align-items: center; gap: 8px; padding-top: 8px;
     border-top: 1px solid var(--hairline);
@@ -95,7 +96,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   <div class="head">
     <h2>${escapeHtml(path.basename(r.file))}</h2>
     <div class="muted num" id="facts"></div>
-    <div class="warn" id="warnings" role="status"></div>
+    <div class="warn" role="status"><ul id="warnings"></ul></div>
   </div>
   <div class="preview-frame"><img id="views" alt="Four orthographic sides of the model"></div>
   <section class="card">

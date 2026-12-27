@@ -18,6 +18,8 @@ import { registerAuthoringCommands } from "../src/commands/authoring_commands";
 import { registerImportAssetCommand } from "../src/commands/import_asset_command";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
+import { managedPythonPath } from "../src/runtime/env_manager";
+import { ASSET_MODEL_SUFFIXES } from "../src/shared/constants";
 import type { World, WorldObject, WorldView } from "../src/shared/types";
 import { compose, HERE, poseOf } from "../src/shared/pose";
 import { pointsOf } from "../src/shared/views";
@@ -834,16 +836,71 @@ test("Upgrade Asset Library: asks which assets, for the library of a row or one 
   }
 });
 
+test("without the tools a model is copied as it is, with a warning if it can be made of others", async () => {
+  const d = tmp();
+  const told: string[] = [];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const envs = process.env.FW_SIM_ENVS_DIR;
+  const say = async (...words: string[]) => void told.push(words.join(" | "));
+  let picked = "";
+  Object.assign(ui, {
+    info: say,
+    warn: (...words: string[]) => say("warning", ...words),
+    pickFile: async () => path.join(d, picked),
+    pickItem: async (rows: unknown[]) => rows[0],
+    ask: async ({ value }: { value: string }) => value,
+  });
+  registerImportAssetCommand((id, _what, f) => void registered.set(id, f), {
+    ctl: { state: {} } as never,
+    worldDir: d,
+    out: { appendLine: () => undefined } as never,
+    refreshWorldUi: () => undefined,
+    currentWorldFolder: () => d,
+  });
+  const importIt = async (file: string) => {
+    fs.writeFileSync(path.join(d, (picked = file)), "<robot/>");
+    await registered.get("fwSim.importAssetFile")?.();
+    return told.splice(0);
+  };
+  try {
+    process.env.FW_SIM_ENVS_DIR = path.join(d, "envs");
+    for (const key of Object.keys(settings)) delete settings[key];
+    const [all, urdf] = await importIt("arm.urdf");
+    assert.match(all, /need their own Python environment \(.*150 MB to download.* \| Install$/);
+    assert.match(
+      urdf,
+      /^warning \| fw sim: imported 'local_assets\/arm' \(project\): a \.urdf file can be made of others/,
+    );
+    assert.ok(fs.existsSync(path.join(d, "libraries", "local_assets", "assets", "arm", "model.urdf")));
+
+    // an environment of an earlier version, which has all but two of the packages of this one
+    const python = managedPythonPath("authoring");
+    fs.mkdirSync(path.dirname(python), { recursive: true });
+    fs.writeFileSync(python, `#!/bin/sh\necho '["collada", "mujoco"]'\n`, { mode: 0o755 });
+    const [more, stl] = await importIt("cube.stl");
+    assert.match(more, /need packages that are not in their Python environment yet \(collada, mujoco\).* \| Install$/);
+    assert.equal(stl, "fw sim: imported 'local_assets/cube' (project)");
+  } finally {
+    Object.assign(ui, dialogs);
+    Object.assign(settings, before);
+    if (envs === undefined) delete process.env.FW_SIM_ENVS_DIR;
+    else process.env.FW_SIM_ENVS_DIR = envs;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
 test("Import 3D Asset File and a kit: what an import warns of, and what it leaves out, is told once and is in the log", async () => {
   const d = tmp();
   const [log, told]: [string[], string[]] = [[], []];
   const dialogs = { ...ui };
   const before = { ...settings };
   const say = async (...words: string[]) => void told.push(words.join(" | "));
+  let picked = "lamp.usda";
   Object.assign(ui, {
     info: say,
     warn: (...words: string[]) => say("warning", ...words),
-    pickFile: async () => path.join(d, "lamp.usda"),
+    pickFile: async () => path.join(d, picked),
     pickItem: async (rows: unknown[]) => rows[0],
     ask: async ({ value }: { value: string }) => value,
   });
@@ -879,6 +936,10 @@ test("Import 3D Asset File and a kit: what an import warns of, and what it leave
     assert.equal(await importIt([string]), `${news} | Place in world`, "the dialog has said it");
     assert.equal(log.at(-1), `local_assets/lamp: ${string}`);
     assert.equal(await importIt([string, filled]), `warning | ${news}: ${filled} | Place in world`);
+    for (const suffix of ASSET_MODEL_SUFFIXES) {
+      picked = `lamp${suffix}`;
+      assert.equal(await importIt([]), `${news} | Place in world`, "by the tools, whatever it is written as");
+    }
 
     registerAuthoringCommands(
       { subscriptions: [], extensionPath: d } as never,

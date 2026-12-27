@@ -125,6 +125,9 @@ export interface ImportSingleAssetOptions {
   category?: string;
 }
 
+/** Models that can be made of other files, and of which only what loads them knows. */
+export const NAMES_OTHER_FILES = [".urdf", ".xml", ".mjcf", ".usd", ".usda", ".usdc", ".dae"];
+
 /** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials. */
 function companionsOf(model: string): string[] {
   const folder = path.dirname(model);
@@ -180,18 +183,22 @@ export function writeModelAsset(
   return destModel;
 }
 
-/** Imports a single 3D file (.glb/.obj/.stl/.usd/.urdf/.xml) into a managed library folder with asset.yaml. */
+/** Imports a single 3D file as it is into a managed library folder with asset.yaml, without the authoring tools. */
 export function importSingleAsset(
   modelFilePath: string,
   opts: ImportSingleAssetOptions,
-): { ref: string; libraryDir: string; assetDir: string; modelPath: string } {
+): { ref: string; libraryDir: string; assetDir: string; modelPath: string; warnings: string[] } {
   const libName = sanitizeId(opts.libraryName || "local_assets");
   const assetId = sanitizeId(opts.assetId || path.basename(modelFilePath, path.extname(modelFilePath)));
   const libraryDir = path.join(scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot), libName);
   const assetDir = path.join(libraryDir, "assets", assetId);
   const modelPath = writeModelAsset(modelFilePath, assetDir, { name: assetId, category: opts.category });
   ensureLibraryYaml(libraryDir, libName, { description: "Imported local 3D assets" });
-  return { ref: `${libName}/${assetId}`, libraryDir, assetDir, modelPath };
+  const suffix = path.extname(modelPath);
+  const warnings = NAMES_OTHER_FILES.includes(suffix)
+    ? [`a ${suffix} file can be made of others, and only itself was copied: the authoring tools copy those too`]
+    : [];
+  return { ref: `${libName}/${assetId}`, libraryDir, assetDir, modelPath, warnings };
 }
 
 function copyLibraryBetweenScopes(

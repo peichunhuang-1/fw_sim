@@ -5,8 +5,9 @@ one body with all that is in it, and weighs its `mass`, or what its parts do; wh
 body. What has a joint anywhere else hangs on the fixed things of its group. An object with a `parent` is given in the
 frame of that one, or of a part of it ("door/leaf"): a joint of its own is on that, moving or not, and without one it goes
 with what moves, fixed on it. All that hangs together so, a mechanism, does not collide with itself: a door leaf in its
-wall and a drawer in its cupboard touch all the time, and it is the joint's range that stops them. What only stands in the
-frame of a thing that stands still, a chair in its room, is a thing of its own.
+wall and a drawer in its cupboard touch all the time, and it is the joint's range that stops them. Towards everything else
+what is on a joint of a thing that stands still has some play (play). What only stands in the frame of a thing that stands
+still, a chair in its room, is a thing of its own.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ HERE: Pose = (np.zeros(3), np.array([0.0, 0.0, 0.0, 1.0]))
 DAMPING = 1.0  # of a joint whose spec gives none: N m s/rad or N s/m
 DENSITY = 1000.0  # kg/m^3: of what does not say what it weighs
 EMPTY = np.full(3, 0.1)  # m: a body with nothing on it, between two joints, weighs what a block of this size does
+PLAY = 0.001  # m
 
 
 def object_quat(spec: Mapping[str, Any]) -> np.ndarray:
@@ -47,6 +49,13 @@ def as_a_block(lo: Any, hi: Any, mass: float | None = None) -> tuple[float, np.n
     size = np.maximum(np.subtract(hi, lo), 0.01)
     mass = mass or DENSITY * float(np.prod(size))
     return mass, np.add(lo, hi) / 2, mass / 12 * (np.sum(size**2) - size**2)
+
+
+def play(thinnest: float) -> float:
+    """How much smaller all round (m) what is on a joint of something that stands still collides as than it is: PLAY, or
+    less for what is thin. It can go only where the joint lets it, so what touches it from anywhere else holds it fast, in
+    every simulator: a door would not open that is a hair in the floor, as the rounded numbers of a file have it."""
+    return min(PLAY, thinnest / 20.0)
 
 
 OBJECT_COLOR = (0.30, 0.62, 0.82)  # of an object whose spec gives none

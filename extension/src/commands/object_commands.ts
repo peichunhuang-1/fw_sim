@@ -145,7 +145,7 @@ export function registerObjectCommands(
           },
           {
             label: "$(file) 3D File",
-            description: "Reference a local .glb/.obj/.stl/.usd/.xml file",
+            description: "Reference a local .glb/.obj/.stl/.usd/.urdf/.xml file",
             id: "file" as const,
           },
         ],

@@ -12,7 +12,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "world")]
-from backend_contract import write_cube
+from backend_contract import FLAP_USD, write_cube
 from fw_world import kinematics as km
 from fw_world import rayscene as rs
 from fw_world.core.bodies import HERE, assemble, flatten_objects, joints, placed_parts, poses
@@ -361,6 +361,64 @@ class Physics(Stage):
                 np.testing.assert_allclose(body.GetDiagonalInertiaAttr().Get(), inertia, rtol=1e-5)
                 np.testing.assert_allclose(body.GetCenterOfMassAttr().Get(), middle, atol=1e-6)
                 self.stage.RemovePrim("/o")
+
+    def test_what_is_on_a_joint_of_what_stands_still_has_play(self):
+        """PhysX is told how deep all else may be in it. In MuJoCo it is smaller by that (tests/test_mjcf.py)."""
+
+        def play(spec):
+            """Of the colliders that have some, by their object or link."""
+            moving = stage_of.build_bodies(self.stage, "/o", assemble({"o": object_spec("o", spec)}))
+            stage_of.adopt_models(self.stage, moving)
+            told = {}
+            for prim in Usd.PrimRange(self.stage.GetPrimAtPath("/o")):
+                if rest := prim.GetAttribute("physxCollision:restOffset"):
+                    self.assertTrue(stage_of.collides(prim), prim)
+                    self.assertIn("PhysxCollisionAPI", prim.GetPrimTypeInfo().GetAppliedAPISchemas())
+                    self.assertGreater(
+                        prim.GetAttribute("physxCollision:contactOffset").Get(), 0, "else it is not heeded"
+                    )
+                    path = [part for part in str(prim.GetPath()).split("/") if part not in ("shape", "drawn")]
+                    told[path[-1].rstrip("_0123456789")] = round(rest.Get(), 6)
+            self.stage.RemovePrim("/o")
+            return told
+
+        def file(name, *changes):
+            text = FLAP_USD
+            for old, new in changes:
+                self.assertEqual(text.count(old), 1, old)
+                text = text.replace(old, new)
+            (self.folder / f"{name}.usda").write_text(text)
+            return str(self.folder / f"{name}.usda")
+
+        shape = FLAP_USD[
+            FLAP_USD.rindex('        def Cube "shape"') : FLAP_USD.index('    def PhysicsFixedJoint "to_world"')
+        ]
+        shape = shape[: shape.rindex("    }")]
+        drawn = '        def Xform "drawn" (\n instanceable = true\n prepend references = </flap/parts>\n)\n{\n}\n'
+        anchor = '    def PhysicsFixedJoint "to_world"\n    {\n        rel physics:body1 = </flap/post>\n    }\n'
+        cap = 'def Xform "cap" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {}\ndef PhysicsFixedJoint "on_post"\n{\n'
+        cap += "rel physics:body0 = </flap/post>\nrel physics:body1 = </flap/cap>\n}\n"
+        flap = file("flap")
+        for name, path in {
+            "fixed to the world by its file": flap,
+            "by us": file("loose", (anchor, "")),
+            "on what is fixed to that": file(
+                "cap", ("body0 = </flap/post>", "body0 = </flap/cap>"), (anchor, anchor + cap)
+            ),
+            "in an instance": file("instance", (shape, drawn), (anchor, anchor + f'over "parts"\n{{\n{shape}}}\n')),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(play({"file": path}), {"lid": -0.001})
+                self.assertEqual(play({"file": path, "static": False}), {})
+
+        sheet = {"box": [1, 0.002, 1], "yaw": 30}  # 2 mm thin
+        leaf = {"joint": {"type": "hinge"}, "group": {"panel": {"box": [1, 0.1, 1]}, "sheet": sheet}}
+        parts = {"frame": {"box": [1, 1, 1]}, "leaf": leaf, "flap": {"file": flap}}
+        on_joints = {"panel": -0.001, "sheet": -0.0001, "lid": -0.001}
+        self.assertEqual(play({"group": parts}), on_joints)
+        whole = {**on_joints, "frame": -0.001, "post": -0.001}
+        self.assertEqual(play({"group": parts, "joint": {"type": "slide"}}), whole)
+        self.assertEqual(play({"group": parts, "static": False}), {}, "it gives way as a whole")
 
     def test_colliders_come_with_the_body_they_are_part_of(self):
         self.build("crate", box=[1, 1, 1], static=False)

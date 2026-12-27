@@ -164,9 +164,7 @@ test("a file without joints does not speak of any", async ({ page, show }) => {
 test("what an import would leave out is said before it is done", async ({ page, show }) => {
   const warnings = ["lid is on a ball joint: what it holds does not move", "another <thing>"];
   await show(importPage({ ...CHAIR, warnings }, never).page);
-  await expect(page.getByRole("status")).toHaveText(
-    "lid is on a ball joint: what it holds does not move another <thing>",
-  );
+  await expect(page.getByRole("status").getByRole("listitem")).toHaveText(warnings);
   await expect(page.getByRole("status")).toBeInViewport();
 });
 

@@ -19,6 +19,7 @@ from .solids import Solid
 
 USD_MAX_COLORS = 32
 MJCF_MAX_COLORS = 16
+NO_AREA = 1e-13  # m^2: the smallest triangle with corners on whole micrometres has five times that
 
 
 def write_usd(path: str | Path, mesh: Mesh, solids: Sequence[Solid] = ()) -> None:
@@ -118,7 +119,8 @@ def _write_obj(path: Path, verts: np.ndarray, faces: np.ndarray) -> None:
     used = np.unique(faces)
     remap = np.full(len(verts), -1, dtype=np.int64)
     remap[used] = np.arange(len(used))
-    lines = [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in verts[used]]
+    corners = verts[np.resize(used, max(len(used), 4))]  # MuJoCo wants four, of a lone triangle too: the first again
+    lines = [f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in corners]
     lines += [f"f {a + 1} {b + 1} {c + 1}" for a, b, c in remap[faces]]
     path.write_text("\n".join(lines) + "\n")
 
@@ -150,13 +152,9 @@ def write_mjcf(out_dir: str | Path, mesh: Mesh, *, name: str, solids: Sequence[S
     for old in out.glob("*.obj"):
         old.unlink()
     palette, idx = quantise_colors(mesh.face_rgb, MJCF_MAX_COLORS)
-    # MuJoCo wants at least 4 vertices in a mesh: a colour on fewer (a lone triangle) joins the nearest other colour
-    big = [i for i in range(len(palette)) if len(np.unique(mesh.faces[idx == i])) >= 4]
-    if big:
-        for i in range(len(palette)):
-            if i not in big and np.any(idx == i):
-                j = big[int(((palette[big] - palette[i]) ** 2).sum(axis=1).argmin())]
-                idx = np.where(idx == i, j, idx)
+    # what has no area is not to be seen, and MuJoCo makes no mesh of it: as it reads the numbers of _write_obj
+    a, b, c = mesh.verts.round(6).astype(np.float32).astype(float)[mesh.faces].transpose(1, 0, 2)
+    areas = np.bincount(idx, np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2, minlength=len(palette))
 
     root = ET.Element("mujoco", {"model": name})
     ET.SubElement(root, "compiler", {"meshdir": ".", "angle": "radian"})
@@ -164,11 +162,10 @@ def write_mjcf(out_dir: str | Path, mesh: Mesh, *, name: str, solids: Sequence[S
     body_el = ET.SubElement(root, "worldbody")
 
     for i, rgb in enumerate(palette):
-        faces = mesh.faces[idx == i]
-        if not len(faces):
+        if areas[i] < NO_AREA:
             continue
         fname = f"visual_{i}.obj"
-        _write_obj(out / fname, mesh.verts, faces)
+        _write_obj(out / fname, mesh.verts, mesh.faces[idx == i])
         ET.SubElement(asset_el, "mesh", {"name": f"visual_{i}", "file": fname, "inertia": "shell"})
         r, g, b = (float(x) for x in rgb)
         ET.SubElement(

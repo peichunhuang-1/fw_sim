@@ -36,6 +36,7 @@
 
 | 現象 | 原因與處理 |
 |---|---|
+| 門、抽屜、輪子動不了 | 它陷進地板或旁邊的東西，超過 1 mm 就會卡住。把它移出來。 |
 | 門轉一點就被彈回來 | 門擦到群組外的牆。留一道比門厚一半還寬的縫，或把牆也放進門的群組。 |
 | `static is not for an object with a joint` | 有 `joint` 的物件本來就會動，把 `static` 拿掉。 |
 | `rest … needs stiffness` | `rest` 是彈簧拉回去的位置，要和 `stiffness` 一起寫。 |

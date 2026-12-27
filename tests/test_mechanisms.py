@@ -1,6 +1,7 @@
-"""Any mechanism of a USD file is the same one after an import (authoring/usd_model.py, mechanism.py, importer.py): at
-every position of its joints each body is where the file would have it. Hypothesis draws them: bodies on hinges and slides,
-on the world, on one another or loose, by joints that are written from either side, in any units, with either axis up."""
+"""Any mechanism of a USD, a URDF or an MJCF is the same one after an import (authoring/*_model.py, mechanism.py,
+importer.py): at every position of its joints each body is where the file would have it. Hypothesis draws them: bodies on
+hinges and slides, on the world, on one another or loose; in a USD by joints that are written from either side, in any
+units, with either axis up, and in an MJCF by several for one body, where MuJoCo says where that is."""
 
 from __future__ import annotations
 
@@ -12,7 +13,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
-from dataclasses import dataclass
+import warnings
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "world"))
 
 try:
+    import mujoco
     import numpy as np
     from hypothesis import given, settings
     from hypothesis import strategies as st
@@ -58,6 +61,27 @@ def corners(half: Any) -> np.ndarray:
 BOX = [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]
 
 
+def said(*values: Any) -> str:
+    """Numbers as XML has them: older MuJoCos take none that is as near to 0 as 1e-310."""
+    return " ".join(repr(round(float(it), 15)) for it in np.concatenate([np.atleast_1d(value) for value in values]))
+
+
+def turn_of(m: np.ndarray) -> Rotation:
+    return Rotation.from_matrix(m[:3, :3].T)
+
+
+def origin(m: np.ndarray) -> str:
+    """Of a URDF."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # that there is another way to say the same turn
+        return f'<origin xyz="{said(m[3, :3])}" rpy="{said(turn_of(m).as_euler("xyz"))}"/>'
+
+
+def placed(m: np.ndarray) -> str:
+    """Of an MJCF."""
+    return f'pos="{said(m[3, :3])}" quat="{said(np.roll(turn_of(m).as_quat(), 1))}"'
+
+
 @dataclass
 class Held:
     """A body, in metres: a box, and the joint that holds it on one that is before it."""
@@ -72,7 +96,7 @@ class Held:
     here: np.ndarray  # the joint, on what holds the body
     there: np.ndarray  # and on the body
     swapped: bool  # the file has the body as the first of the two
-    each_way: bool  # and the joint as one that says for each axis what it lets move
+    each_way: bool  # and the joint as one that says for each axis what it lets move, if it is a USD
     drawn: float  # degrees or m
     range: tuple[float, float] | None
 
@@ -82,6 +106,11 @@ class Held:
         if self.kind == "slide":
             by = pose(at=AXES[self.axis] * value)
         return np.linalg.inv(self.there) @ (np.linalg.inv(by) if self.swapped else by) @ self.here
+
+    @property
+    def goes(self) -> np.ndarray:
+        """Its axis as what moves it on what holds it, in the frame of the joint."""
+        return -AXES[self.axis] if self.swapped else AXES[self.axis]
 
 
 @dataclass
@@ -114,6 +143,51 @@ class Machine:
         return -1 if on == -1 else body
 
     def write(self, path: Path) -> None:
+        if path.suffix == ".usda":
+            self.write_usd(path)
+        else:
+            path.write_text(self.urdf() if path.suffix == ".urdf" else self.mjcf())
+
+    def urdf(self) -> str:
+        """The frame of a link is that of its joint, which is at 0 where it is drawn."""
+        kinds = {"hinge": "revolute", "slide": "prismatic", "fixed": "fixed"}
+        out = ['<link name="world"/>']
+        frames = [np.linalg.inv(it.there) for it in self.bodies]
+        for i, it in enumerate(self.bodies):
+            looks = f'<material name=""><color rgba="{said(color(i), 1)}"/></material>'
+            box = f'<geometry><box size="{said(np.multiply(it.half, 2))}"/></geometry>'
+            out.append(f'<link name="b{i}"><visual>{origin(it.shape @ frames[i])}{box}{looks}</visual></link>')
+            kind = "floating" if it.on == -2 else kinds[it.kind]
+            limit = ""
+            if it.range:
+                low, high = np.subtract(it.range, it.drawn) * (math.radians(1) if it.kind == "hinge" else 1)
+                limit = f'<limit lower="{said(low)}" upper="{said(high)}" effort="1" velocity="1"/>'
+            elif kind == "revolute":
+                kind = "continuous"
+            there = it.there @ it.at(it.drawn) @ (frames[it.on] if it.on >= 0 else np.eye(4))
+            ends = f'<parent link="{f"b{it.on}" if it.on >= 0 else "world"}"/><child link="b{i}"/>'
+            axis = f'<axis xyz="{said(it.goes)}"/>'
+            out.append(f'<joint name="j{i}" type="{kind}">{origin(there)}{ends}{axis}{limit}</joint>')
+        return f'<robot name="it">{"".join(out)}</robot>'
+
+    def mjcf(self) -> str:
+        def body(i: int) -> str:
+            it = self.bodies[i]
+            joint = ""
+            if it.on == -2:
+                joint = "<freejoint/>"
+            elif it.kind != "fixed" and (it.range is None or it.range[0] < it.range[1]):
+                limit = f'range="{said(it.range)}"' if it.range else ""
+                where = f'axis="{said(it.goes @ it.there[:3, :3])}" pos="{said(it.there[3, :3])}"'
+                joint = f'<joint type="{it.kind}" ref="{said(it.drawn)}" {where} {limit}/>'
+            box = f'<geom type="box" size="{said(it.half)}" {placed(it.shape)} rgba="{said(color(i), 1)}"/>'
+            on_it = "".join(body(j) for j, other in enumerate(self.bodies) if other.on == i)
+            return f'<body name="b{i}" {placed(it.at(it.drawn))}>{joint}{box}{on_it}</body>'
+
+        on_none = "".join(body(i) for i, it in enumerate(self.bodies) if it.on < 0)
+        return f"<mujoco><worldbody>{on_none}</worldbody></mujoco>"
+
+    def write_usd(self, path: Path) -> None:
         stage = Usd.Stage.CreateNew(str(path))
         UsdGeom.SetStageUpAxis(stage, self.up)
         UsdGeom.SetStageMetersPerUnit(stage, self.unit)
@@ -171,8 +245,8 @@ class Machine:
 
 
 def color(i: int) -> np.ndarray:
-    """Of body i: one of those that a model may have as they are."""
-    return np.array([4 * i + 4, 16, 28 - 4 * i]) / 32
+    """Of body i: one of those that a model may have as they are, and not the grey that an MJCF has for none."""
+    return np.array([4 * i + 4, 8, 28 - 4 * i]) / 32
 
 
 lengths = st.floats(-1, 1, allow_nan=False).map(lambda v: round(v, 3))
@@ -217,6 +291,57 @@ machines = st.builds(
     st.sampled_from([1.0, 0.01, 0.001, 0.3048]),
     st.lists(st.floats(0, 1), min_size=5, max_size=5),
 )
+
+
+@dataclass
+class Moves:
+    """A joint of an MJCF."""
+
+    kind: str
+    axis: tuple[float, ...]
+    pos: tuple[float, ...]
+    ref: float  # degrees or m, as the others
+    range: tuple[float, float] | None
+    rest: float
+    to: float  # where it is then
+
+
+@dataclass
+class Jointed:
+    """A body of an MJCF."""
+
+    on: int  # -1: on the world
+    at: np.ndarray
+    half: tuple[float, ...]
+    shape: np.ndarray
+    joints: list[Moves]
+    loose: bool
+
+
+@st.composite
+def moves(draw: Any) -> Moves:
+    kind = draw(st.sampled_from(["hinge", "slide"]))
+    most = {"hinge": 200, "slide": 1}[kind]
+    ref, rest, below, above, part = (draw(st.floats(low, 1)) for low in (-1, -1, 0.01, 0.01, 0))
+    low, high = (ref - below) * most, (ref + above) * most
+    limited = draw(st.booleans())
+    return Moves(
+        kind,
+        draw(vectors.filter(lambda it: np.linalg.norm(it) > 0.1)),
+        draw(vectors),
+        ref * most,
+        (low, high) if limited else None,
+        rest * most,
+        low + part * (high - low),
+    )
+
+
+def jointed(i: int) -> Any:
+    on = st.integers(-1, i - 1)
+    halves = st.tuples(*[st.floats(0.02, 0.5).map(lambda v: round(v, 3))] * 3)
+    return st.builds(
+        Jointed, on, poses, halves, poses, st.lists(moves(), max_size=3), st.integers(0, 4).map(lambda v: not v)
+    )
 
 
 def upright(up: str) -> np.ndarray:
@@ -265,6 +390,8 @@ class AnyMechanism(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
+        self.addCleanup(mujoco.set_mju_user_warning, mujoco.get_mju_user_warning())
+        mujoco.set_mju_user_warning(lambda _: None)  # of joints that cannot be simulated together: none of these is
         for name in ("thumbnail", "side_views"):
             patch = unittest.mock.patch.object(importer.preview, name)
             patch.start()
@@ -274,18 +401,22 @@ class AnyMechanism(unittest.TestCase):
         away = np.linalg.norm(got[:, None] - want[None], axis=2)
         self.assertLess(max(away.min(axis=0).max(), away.min(axis=1).max()), NEAR, message)
 
-    @settings(max_examples=100, deadline=None)
-    @given(machines)
-    def test_each_body_is_where_the_file_would_have_it(self, machine):
-        file = self.tmp / "it.usda"
+    def add(self, file: Path) -> tuple[dict[str, Any], Imported]:
+        done = importer.import_asset(file, importer.ImportOptions(library_dir=self.tmp / "lib", overwrite=True))
+        return done, Imported(Path(done["dir"]))
+
+    @settings(max_examples=200, deadline=None)
+    @given(machines, st.sampled_from([".usda", ".urdf", ".xml"]))
+    def test_each_body_is_where_the_file_would_have_it(self, machine, kind):
+        file = self.tmp / f"it{kind}"
         file.unlink(missing_ok=True)
         layer = Sdf.Layer.Find(str(file))
         if layer:
             layer.Clear()
+        if kind != ".usda":
+            machine = replace(machine, up="Z", unit=1.0)
         machine.write(file)
-        options = importer.ImportOptions(library_dir=self.tmp / "lib", overwrite=True)
-        done = importer.import_asset(file, options)
-        it = Imported(Path(done["dir"]))
+        done, it = self.add(file)
 
         turn = upright(machine.up)
         shown = [
@@ -311,7 +442,7 @@ class AnyMechanism(unittest.TestCase):
             path, joint = found
             unit = math.radians(1) if body.kind == "hinge" else 1.0
             self.assertEqual(joint.kind, body.kind)
-            shift = 0.0
+            shift = body.drawn - joint.start / unit
             if joint.range:
                 low, high = (end / unit for end in joint.range)
                 self.assertAlmostEqual(high - low, wide, places=3)
@@ -328,6 +459,59 @@ class AnyMechanism(unittest.TestCase):
             back = np.eye(4) if stays is None else np.linalg.inv(after[stays]) @ before[stays]
             want = through(corners(body.half), body.shape @ after[i] @ back)
             self.assert_there(got[i], want @ turn - middle, f"b{i} with the joints at {values}")
+
+    @settings(max_examples=100, deadline=None)
+    @given(st.integers(1, 5).flatmap(lambda n: st.tuples(*(jointed(i) for i in range(n)))))
+    def test_a_body_with_several_joints_is_where_mujoco_has_it(self, bodies):
+        """These are one after another, in the order of the file; and what is loose there stays where it is."""
+
+        def body(i: int) -> str:
+            it = bodies[i]
+            joints = ""
+            for k, j in enumerate(it.joints):
+                where = f'axis="{said(j.axis)}" pos="{said(j.pos)}" ref="{said(j.ref)}"'
+                ends = f'range="{said(j.range)}"' if j.range else ""
+                spring = f'stiffness="1" springref="{said(j.rest)}"'
+                joints += f'<joint name="j{i}_{k}" type="{j.kind}" {where} {ends} {spring}/>'
+            if it.loose and it.on < 0:
+                joints = "<freejoint/>"
+            box = f'<geom type="box" size="{said(it.half)}" {placed(it.shape)} rgba="{said(color(i), 1)}"/>'
+            on_it = "".join(body(j) for j, other in enumerate(bodies) if other.on == i)
+            return f'<body name="b{i}" {placed(it.at)}>{joints}{box}{on_it}</body>'
+
+        file = self.tmp / "it.xml"
+        on_none = "".join(body(i) for i, it in enumerate(bodies) if it.on < 0)
+        file.write_text(f"<mujoco><worldbody>{on_none}</worldbody></mujoco>")
+        model = mujoco.MjModel.from_xml_path(str(file))
+        state = mujoco.MjData(model)
+
+        def now() -> list[np.ndarray]:
+            mujoco.mj_kinematics(model, state)
+            geoms = [model.body(f"b{i}").geomadr[0] for i in range(len(bodies))]
+            return [
+                corners(b.half) @ state.geom_xmat[g].reshape(3, 3).T + state.geom_xpos[g] for b, g in zip(bodies, geoms)
+            ]
+
+        shown = np.vstack(now())
+        low, high = shown.min(axis=0), shown.max(axis=0)
+        middle = np.array([(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, low[2]])
+        _, it = self.add(file)
+        for want, got in zip(now(), dict(sorted(it.points({}).items())).values()):
+            self.assert_there(got, want - middle, "as the file is drawn")
+        at = {}
+        for i, b in enumerate(bodies):
+            for k, moves in enumerate(() if b.loose and b.on < 0 else b.joints):
+                path, joint = it.joints[f"b{i}" if k == len(b.joints) - 1 else f"j{i}_{k}"]
+                unit = math.radians(1) if moves.kind == "hinge" else 1.0
+                shift = moves.ref - joint.start / unit
+                self.assertAlmostEqual(joint.rest / unit + shift, moves.rest, places=3)
+                if joint.range:
+                    np.testing.assert_allclose(np.array(joint.range) / unit + shift, moves.range, atol=1e-3)
+                at[path] = (moves.to - shift) * unit
+                state.qpos[model.joint(f"j{i}_{k}").qposadr[0]] = moves.to * unit
+        self.assertEqual(len(at), len(it.joints))
+        for i, (want, got) in enumerate(zip(now(), dict(sorted(it.points(at).items())).values())):
+            self.assert_there(got, want - middle, f"b{i} with the joints at {at}")
 
 
 if __name__ == "__main__":

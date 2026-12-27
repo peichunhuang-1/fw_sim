@@ -252,8 +252,12 @@ objects:
   or with the other leaf there; a drawer with its cupboard. Only `range` stops it. It collides with all else, what has the
   same `parent` but no joint too: a chair stops the door of the room it stands in.
   `parent: room` is all of the room, `parent: room/wall_s` that part alone.
-- A model file keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on MuJoCo
-  and Genesis. With `static: true` its base is fixed.
+- What is on a joint of something that stands still collides as 1 mm smaller all round than it looks, or by a twentieth of
+  its thickness where that is less: a door that only just touches the floor, or the cupboard next to it, opens. One that is
+  deeper in it is stuck.
+- A model file (`file:`) keeps the joints it brings along: URDF on Isaac Sim, MuJoCo and Genesis, USD on Isaac Sim, MJCF on
+  MuJoCo and Genesis. With `static: true` its base is fixed. Imported as an asset, each of them moves on all three
+  (asset-library.md).
   Such a model may also be a part of a group that moves: its base is then fixed on the group.
 - A paused world opens a door on `set_object_joint` (control-protocol-v2.md).
 - The mock computes no forces: there things move only when told to (`update_object_pose`, `set_object_joint`).
