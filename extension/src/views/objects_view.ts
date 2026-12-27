@@ -192,7 +192,7 @@ export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {
   constructor(private readonly ctl: WorldController) {
     super();
     this.lastWorldFile = ctl.state.worldFile;
-    ctl.on("change", () => {
+    this.listen(ctl, "change", () => {
       if (ctl.state.worldFile !== this.lastWorldFile) {
         this.lastWorldFile = ctl.state.worldFile;
         this.cache = undefined;

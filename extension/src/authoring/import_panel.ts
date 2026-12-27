@@ -40,9 +40,9 @@ export function showImportPanel(
       else if (m.type === "reinspect") {
         try {
           const res = await reinspect(m.up, m.unit);
-          post({ type: "inspected", data: res, image: imageData(res.views) });
+          post({ type: "inspected", data: res, image: imageData(res.views), seq: m.seq });
         } catch (e) {
-          post({ type: "error", message: errorMessage(e) });
+          post({ type: "error", message: errorMessage(e), seq: m.seq });
         }
       }
     });

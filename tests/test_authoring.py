@@ -1049,7 +1049,8 @@ class McpTest(unittest.TestCase):
         json.loads(m.world_new(str(w), template="empty", name="lab"))
         info, pic = m.asset_inspect(str(self.glb))
         self.assertEqual(json.loads(info)["up"], "Y")
-        self.assertTrue(Path(pic.path).exists())
+        self.assertIsNotNone(pic.data)
+        self.assertTrue(pic.data.startswith(b"\x89PNG") and len(pic.data) > 1000)
         res, _ = m.asset_import(
             str(self.glb),
             str(w),
@@ -1079,7 +1080,8 @@ class McpTest(unittest.TestCase):
         self.assertEqual([(e["code"], e["objects"]) for e in check["errors"]], [("inside", ["chair", "crate"])])
         out, img = m.world_render(yaml_, view="iso")
         self.assertIn("chair", json.loads(out)["flagged"])
-        self.assertTrue(Path(img.path).stat().st_size > 1000)
+        self.assertIsNotNone(img.data)
+        self.assertTrue(img.data.startswith(b"\x89PNG") and len(img.data) > 1000)
 
     def test_serves_over_stdio(self):
         import anyio

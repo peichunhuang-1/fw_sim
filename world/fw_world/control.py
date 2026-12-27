@@ -39,12 +39,17 @@ class ControlServer:
 
     def listen(self, host: str, port: int) -> int:
         """Open the port (0: any free one) and return it."""
-        srv = self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind((host, port))
-        srv.listen(4)
-        srv.setblocking(False)
-        self._sel.register(srv, selectors.EVENT_READ)
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind((host, port))
+            srv.listen(4)
+            srv.setblocking(False)
+            self._sel.register(srv, selectors.EVENT_READ)
+        except Exception:
+            srv.close()
+            raise
+        self._srv = srv
         return srv.getsockname()[1]
 
     def poll(self, handle: Callable[[dict[str, Any]], Any]) -> None:
@@ -65,19 +70,24 @@ class ControlServer:
                 self._read(c, handle)
 
     def _read(self, c: _Client, handle: Callable[[dict[str, Any]], Any]) -> None:
-        try:
-            data = c.sock.recv(65536)
-        except (BlockingIOError, InterruptedError):
-            return
-        except OSError:
-            data = b""
-        if not data:
-            self._drop(c)
-            return
-        *lines, c.received = (c.received + data).split(b"\n")
-        for line in lines:
-            if line.strip():
-                self._send(c, self._answer(line, handle))
+        while c in self._clients:
+            try:
+                data = c.sock.recv(65536)
+            except (BlockingIOError, InterruptedError):
+                return
+            except OSError:
+                self._drop(c)
+                return
+            if not data:
+                self._drop(c)
+                return
+            if len(c.received) + len(data) > MOST_UNREAD:
+                self._drop(c)
+                return
+            *lines, c.received = (c.received + data).split(b"\n")
+            for line in lines:
+                if line.strip():
+                    self._send(c, self._answer(line, handle))
 
     @staticmethod
     def _answer(line: bytes, handle: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:

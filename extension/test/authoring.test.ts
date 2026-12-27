@@ -430,8 +430,13 @@ test("World Editor: edits made while the world is being paused for the first one
       await send({ type: "undo" });
       assert.deepEqual(Object.keys(loadWorld(file).objects), left);
     }
+    assert.equal(loadWorld(file).objects.a.position[0], 0);
     assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
-    assert.equal(asked.find(([cmd]) => cmd !== "pause")?.[0], "apply"); // nothing before it was paused
+    assert.equal(asked[0]?.[0], "pause"); // nothing before it was paused
+    assert.deepEqual(
+      asked.slice(0, 4).map(([cmd]) => cmd),
+      ["pause", "update_object_pose", "apply", "apply"],
+    );
     assert.deepEqual(lines, []);
   } finally {
     fs.rmSync(d, { recursive: true, force: true });

@@ -766,9 +766,18 @@ class WorldServer(ABC):
             self._next_wall = time.monotonic()
 
     def close(self) -> None:
-        self.settle()
-        self.views.close_all()
-        for t in self.topics.values():
-            t.close()
-        self.control.close()
-        self.ros.close()
+        first_err: Exception | None = None
+        for step in (
+            self.settle,
+            self.views.close_all,
+            *(t.close for t in list(self.topics.values())),
+            self.control.close,
+            self.ros.close,
+        ):
+            try:
+                step()
+            except Exception as e:
+                if first_err is None:
+                    first_err = e
+        if first_err is not None:
+            raise first_err

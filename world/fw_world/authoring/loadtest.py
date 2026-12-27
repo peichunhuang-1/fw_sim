@@ -101,10 +101,22 @@ def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) 
         robots = {}
         for ns, r in s1.robots.items():
             p = r.root_pose.position
-            robots[ns] = {"position": [round(x, 3) for x in p], "fell": p[2] < -0.5}
+            r_bad = any(not math.isfinite(x) for x in p)
+            r0 = s0.robots.get(ns)
+            r_dist = None if r_bad or r0 is None else math.dist(r0.root_pose.position, p)
+            robots[ns] = {
+                "position": [round(x, 3) if math.isfinite(x) else None for x in p],
+                "fell": (not r_bad) and p[2] < -0.5,
+                "exploded": r_bad,
+                "flew_off": (not r_bad) and (abs(p[2]) > 10 or (r_dist is not None and r_dist > 5)),
+            }
         out: dict[str, Any] = {
-            "ok": not any(m["what"] in ("exploded (NaN)", "fell through the floor", "flew off") for m in moved)
-            and not any(r["fell"] for r in robots.values()),
+            "ok": not any(
+                m["what"] in ("exploded (NaN)", "fell through the floor", "flew off")
+                or (m["distance"] is not None and m["distance"] > 0.5)
+                for m in moved
+            )
+            and not any(r["fell"] or r["exploded"] or r["flew_off"] for r in robots.values()),
             "backend": backend,
             "loaded": True,
             "objects": len(s1.objects),
@@ -172,15 +184,19 @@ def run_docker(ir: dict[str, Any], *, backend: str, steps: int, render: str | No
     image = _image(backend)
     with tempfile.TemporaryDirectory(prefix="fw-sim-test-") as tmp:
         (Path(tmp) / "ir.json").write_text(json.dumps(ir))
+        out_json = Path(tmp) / "result.json"
+        name = f"fw-sim-test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         mounts = {str(WORLD_CODE), *_paths_in(ir)}
         argv = [
             "docker",
             "run",
             "--rm",
             "--name",
-            f"fw-sim-test-{os.getpid()}-{uuid.uuid4().hex[:8]}",
+            name,
             "--network",
             "none",
+            "--entrypoint",
+            "",
             "-v",
             f"{tmp}:{tmp}",
         ]
@@ -199,12 +215,22 @@ def run_docker(ir: dict[str, Any], *, backend: str, steps: int, render: str | No
             backend,
             "--steps",
             str(steps),
+            "--out",
+            str(out_json),
         ]
         if out_png:
             argv += ["--render", out_png]
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
         try:
-            res = json.loads(r.stdout.strip().splitlines()[-1])
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=300, check=False)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(Exception):
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15, check=False)
+            raise
+        try:
+            if out_json.is_file():
+                res = json.loads(out_json.read_text(encoding="utf-8"))
+            else:
+                res = json.loads(r.stdout.strip().splitlines()[-1])
         except (json.JSONDecodeError, IndexError):
             return {"ok": False, "backend": backend, "loaded": False, "error": (r.stderr or r.stdout)[-3000:]}
         if render and out_png and Path(out_png).exists():
@@ -226,6 +252,11 @@ def run(
 ) -> dict[str, Any]:
     from . import worldc
 
+    robots_root = robots_root or os.environ.get("FW_SIM_ROBOTS_ROOT")
+    if not robots_root:
+        candidate = Path(os.environ.get("FW_ASSETS_DIR", str(Path.home() / ".local/share/fw/assets"))) / "robots"
+        if candidate.is_dir():
+            robots_root = str(candidate)
     ir = worldc.run(
         "wire", str(Path(world_yaml).resolve()), assets_root=assets_root, robots_root=robots_root, backend=backend
     )
@@ -253,7 +284,11 @@ def format_result(res: dict[str, Any]) -> str:
     ]
     lines += [f"  {m['object']}: {m['what']} {m['from']} -> {m['to']}" for m in res["moved"]]
     for ns, r in res.get("robots", {}).items():
-        lines.append(f"  robot {ns}: at {r['position']}{' FELL' if r['fell'] else ''}")
+        flags = [
+            label for label, key in (("EXPLODED", "exploded"), ("FELL", "fell"), ("FLEW OFF", "flew_off")) if r.get(key)
+        ]
+        suffix = f" {' '.join(flags)}" if flags else ""
+        lines.append(f"  robot {ns}: at {r['position']}{suffix}")
     lines += [f"  note: {n}" for n in res.get("notes", [])]
     if res.get("image"):
         lines.append(f"  picture: {res['image']}")
@@ -268,9 +303,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--backend", default="mujoco")
     p.add_argument("--steps", type=int, default=500)
     p.add_argument("--render")
+    p.add_argument("--out")
     a = p.parse_args(argv)
     res = run_ir(json.loads(Path(a.ir).read_text()), backend=a.backend, steps=a.steps, render=a.render)
-    print(json.dumps(res))
+    payload = json.dumps(res)
+    if a.out:
+        Path(a.out).write_text(payload, encoding="utf-8")
+    print(payload)
     return 0 if res.get("ok") else 1
 
 

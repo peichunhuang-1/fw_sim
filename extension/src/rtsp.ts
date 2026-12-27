@@ -15,6 +15,7 @@ export interface AccessUnit {
 }
 
 const START = Buffer.from([0, 0, 0, 1]);
+const MAX_RTSP_BUF = 16 << 20;
 
 /** µs of the world's clock to a tick of RTP's 90 kHz: its stamps run at half speed (STAMP_RATE, isaac/views.py). */
 const US_PER_TICK = (2 * 1e6) / 90_000;
@@ -148,6 +149,10 @@ export class RtspClient extends EventEmitter {
       timeoutMessage: `${this.url}: no connection within ${timeoutMs / 1000} s`,
       selfConnectMessage: `nothing listens on ${port}`,
     });
+    if (this.closed) {
+      s.destroy();
+      throw new Error("RTSP client closed");
+    }
     this.sock = s;
     s.on("data", (d: Buffer) => this.data(d));
     s.on("close", () => this.finish(this.closed ? undefined : "the world's stream ended"));
@@ -167,25 +172,38 @@ export class RtspClient extends EventEmitter {
         if (timer) clearTimeout(timer);
       }
     };
-    await timed(this.request("OPTIONS", this.url), "OPTIONS");
-    const d = await timed(this.request("DESCRIBE", this.url, { Accept: "application/sdp" }), "DESCRIBE");
-    const sps = spsOf(d.body);
-    this.emit("codec", sps ? codecOf(sps) : "avc1.4d401e");
-    const setup = await timed(
-      this.request("SETUP", controlOf(d.body, d.headers["content-base"] ?? this.url), {
-        Transport: "RTP/AVP/TCP;unicast;interleaved=0-1",
-      }),
-      "SETUP",
-    );
-    this.session = (setup.headers.session ?? "").split(";")[0];
-    await timed(
-      this.request("PLAY", this.url, { Session: this.session, Range: "npt=0.000-" }, () => {
-        this.playing = true;
-      }),
-      "PLAY",
-    );
-    // the server's sessions time out without a word from the client (60 s): a word every 20 s
-    this.keepAlive = setInterval(() => this.send("OPTIONS", this.url, { Session: this.session }), 20_000);
+    const checkOpen = () => {
+      if (this.closed) throw new Error("RTSP client closed");
+    };
+    try {
+      await timed(this.request("OPTIONS", this.url), "OPTIONS");
+      checkOpen();
+      const d = await timed(this.request("DESCRIBE", this.url, { Accept: "application/sdp" }), "DESCRIBE");
+      checkOpen();
+      const sps = spsOf(d.body);
+      this.emit("codec", sps ? codecOf(sps) : "avc1.4d401e");
+      const setup = await timed(
+        this.request("SETUP", controlOf(d.body, d.headers["content-base"] ?? this.url), {
+          Transport: "RTP/AVP/TCP;unicast;interleaved=0-1",
+        }),
+        "SETUP",
+      );
+      checkOpen();
+      this.session = (setup.headers.session ?? "").split(";")[0];
+      await timed(
+        this.request("PLAY", this.url, { Session: this.session, Range: "npt=0.000-" }, () => {
+          this.playing = true;
+        }),
+        "PLAY",
+      );
+      checkOpen();
+      // the server's sessions time out without a word from the client (60 s): a word every 20 s
+      this.keepAlive = setInterval(() => this.send("OPTIONS", this.url, { Session: this.session }), 20_000);
+      this.keepAlive.unref?.();
+    } catch (e) {
+      this.close();
+      throw e;
+    }
   }
 
   private send(method: string, target: string, headers: Record<string, string> = {}) {
@@ -218,6 +236,11 @@ export class RtspClient extends EventEmitter {
   }
 
   private data(d: Buffer) {
+    if (this.buf.length + d.length > MAX_RTSP_BUF) {
+      this.sock?.destroy();
+      this.finish("RTSP stream buffer overflow");
+      return;
+    }
     this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
     for (;;) {
       if (!this.buf.length) return;

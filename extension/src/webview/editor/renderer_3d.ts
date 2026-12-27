@@ -94,7 +94,9 @@ export class Preview3d {
     },
     scaleAt: (p) => {
       const depth = -new Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse).z;
-      return this.canvas.clientHeight / (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360));
+      const h = this.canvas.clientHeight;
+      if (h <= 0 || depth <= this.camera.near) return 1;
+      return h / (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360));
     },
     sight: (at) => {
       const { origin, direction } = this.lookThrough(at).ray;
@@ -250,6 +252,8 @@ export class Preview3d {
       if (it instanceof LineSegments2) it.geometry.dispose();
       else if (!(it instanceof Group)) (it as InstancedMesh | GridHelper | AxesHelper).dispose();
     }
+    for (const box of this.boxes) box.dispose();
+    this.boxes = [];
     this.drawn.clear();
   }
 
@@ -286,6 +290,8 @@ export class Preview3d {
     viewer.position.set(...p);
     viewer.quaternion.set(...q).multiply(AS_VIEW);
     const { width, height } = Object.assign(on, pixelsOf(on));
+    if (width <= 0 || height <= 0) return;
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (canvas.width < width || canvas.height < height) this.fit(on);
     const ratio = renderer.getPixelRatio(); // it counts in the page's
     const corner = [0, 0, width / ratio, height / ratio] as const;
@@ -311,6 +317,7 @@ export class Preview3d {
     const { renderer, camera, controls, canvas } = this;
     this.fit(canvas);
     const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+    if (w <= 0 || h <= 0) return;
     camera.aspect = w / h;
     camera.fov = 2 * rad2deg(Math.atan(h / (1.9 * Math.min(w, h))));
     // as far off as the scene allows: the depth buffer tells the more finely what lies on what

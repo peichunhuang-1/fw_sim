@@ -52,6 +52,8 @@ let lastShown = performance.now();
 const playout = new Playout<VideoFrame>();
 let lastFps = 0;
 let sizeKey = "";
+let streamGen = 0;
+let rafId = 0;
 let decodingImage = false;
 let pendingImage: { mime?: string; data: Uint8Array | ArrayLike<number> } | null = null;
 
@@ -101,7 +103,19 @@ statsEl.addEventListener("click", () => {
   renderStats();
 });
 
+function stopPlayoutLoop(): void {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
+
+function startPlayoutLoop(): void {
+  if (!rafId) rafId = requestAnimationFrame(showDue);
+}
+
 function closeDecoder(): void {
+  stopPlayoutLoop();
   if (!dec) return;
   try {
     dec.close();
@@ -140,11 +154,12 @@ function configureDecoder(): void {
     },
   });
   dec.configure({ codec: cfg.codec, codedWidth: cfg.width, codedHeight: cfg.height, optimizeForLatency: true });
+  startPlayoutLoop();
 }
 
 /** At each refresh of the screen: the picture that is due. While the mouse moves the camera, the newest at once. */
 function showDue(now: number): void {
-  requestAnimationFrame(showDue);
+  rafId = dec ? requestAnimationFrame(showDue) : 0;
   const frame = playout.take(now, now - lastMove < HURRY_MS);
   if (!frame || !ctx || !cfg) return frame?.close();
   if (canvas.width !== cfg.width || canvas.height !== cfg.height) {
@@ -156,7 +171,6 @@ function showDue(now: number): void {
   frame.close();
   shown++;
 }
-requestAnimationFrame(showDue);
 
 function reportSize(): void {
   const r = window.devicePixelRatio || 1;
@@ -245,6 +259,7 @@ canvas.addEventListener("contextmenu", (ev) => {
 function decodeNextImage(): void {
   if (decodingImage || !pendingImage || !ctx) return;
   const next = pendingImage;
+  const gen = streamGen;
   pendingImage = null;
   decodingImage = true;
   const raw = next.data instanceof Uint8Array ? next.data : new Uint8Array(next.data);
@@ -253,6 +268,10 @@ function decodeNextImage(): void {
   const blob = new Blob([copy], { type: next.mime || "image/png" });
   void createImageBitmap(blob)
     .then((bmp) => {
+      if (gen !== streamGen) {
+        bmp.close();
+        return;
+      }
       if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
         canvas.width = bmp.width;
         canvas.height = bmp.height;
@@ -277,6 +296,7 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
   const m = ev.data;
   switch (m.type) {
     case "stream":
+      streamGen++;
       pendingImage = null;
       failures = 0;
       clearTimeout(nextTry);
@@ -308,7 +328,13 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       }
       waitKey = false;
       const data = m.data instanceof Uint8Array ? m.data : new Uint8Array(m.data);
-      dec.decode(new EncodedVideoChunk({ type: m.key ? "key" : "delta", timestamp: m.ts, data }));
+      try {
+        dec.decode(new EncodedVideoChunk({ type: m.key ? "key" : "delta", timestamp: m.ts, data }));
+      } catch (err) {
+        errors++;
+        waitKey = true;
+        post({ type: "error", text: String(err) });
+      }
       return;
     }
     case "status":
@@ -321,7 +347,9 @@ window.addEventListener("message", (ev: MessageEvent<HostToViewerMessage>) => {
       return;
     case "camera": {
       const c = m.camera;
-      cam = c?.position ? { position: c.position, look_at: c.look_at, up: c.up, fov: c.fov } : null;
+      if (!grab || !c?.position) {
+        cam = c?.position ? { position: c.position, look_at: c.look_at, up: c.up, fov: c.fov } : null;
+      }
       saveEl.hidden = !cam || !c?.moved;
       if (!cam) grab = null;
       document.body.classList.toggle("free", Boolean(cam));

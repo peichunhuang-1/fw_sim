@@ -31,8 +31,8 @@ export class ViewsView extends ReactiveTreeProvider<ViewItem> {
     private readonly viewers: Viewers,
   ) {
     super();
-    ctl.on("change", () => this.fire());
-    viewers.on("change", () => this.fire());
+    this.listen(ctl, "change", () => this.fire());
+    this.listen(viewers, "change", () => this.fire());
   }
 
   /** Called when world.yaml changed. */

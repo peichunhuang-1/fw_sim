@@ -60,6 +60,8 @@ export class WorldEditor {
   private files: PageFiles | undefined;
   /** The last of these that it wanted is on its way: one after another, so that all else comes through between them. */
   private sending = Promise.resolve();
+  /** Serializes mutating edits (commit / undo / redo) so rapid webview actions never clobber world.yaml. */
+  private editQueue = Promise.resolve();
   private onSceneChanged: (() => void) | undefined;
   /** The controller state the last snapshot showed; ticks (k, t_ns, rtf) do not change it. */
   private shownKey: string | undefined;
@@ -197,28 +199,42 @@ export class WorldEditor {
     return worldKey(before) !== worldKey(after) && ensurePausedForEdit(this.ctl, what, notifyAutoPaused);
   }
 
+  private enqueueEdit<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.editQueue.then(work);
+    this.editQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   /** One edit of the scene: the world paused, world.yaml written, and the world brought in line with it. The things
    * `mutate` returns are selected then. */
-  private async commit(actionLabel: string, mutate: (tree: SceneTree) => ThingRef[] | void): Promise<void> {
-    const worldFile = this.ctl.worldFile();
-    this.toShow.clear();
-    const edit = () => {
-      const text = fs.readFileSync(worldFile, "utf8");
-      const before = parseWorld(text, worldFile);
-      const tree = new SceneTree(sceneOf(before), assetInfos(before.folder, readConfig().assetsRoot));
-      return { text, before, tree, select: mutate(tree)?.filter((ref) => tree.entry(ref)) };
-    };
-    let made = edit();
-    // from the file as it is then to the file as it will be, without a pause between: another edit may be under way
-    if (await this.pauseFor(actionLabel, made.before, { ...made.before, ...made.tree.scene })) made = edit();
-    const { text, before, tree, select } = made;
-    const written = applySceneStateToWorldFile(worldFile, tree.scene);
-    const after = fs.readFileSync(worldFile, "utf8");
-    if (after === text) return this.pushSnapshot(select); // Apply with nothing changed: no step for Undo
-    this.history(worldFile).record({ before: text, after });
-    await this.bringInLine(before, written);
-    this.onSceneChanged?.();
-    this.pushSnapshot(select);
+  private commit(actionLabel: string, mutate: (tree: SceneTree) => ThingRef[] | void): Promise<void> {
+    return this.enqueueEdit(async () => {
+      const worldFile = this.ctl.worldFile();
+      this.toShow.clear();
+      const edit = () => {
+        const text = fs.readFileSync(worldFile, "utf8");
+        const before = parseWorld(text, worldFile);
+        const tree = new SceneTree(sceneOf(before), assetInfos(before.folder, readConfig().assetsRoot));
+        return { text, before, tree, select: mutate(tree)?.filter((ref) => tree.entry(ref)) };
+      };
+      let made = edit();
+      // from the file as it is then to the file as it will be, without a pause between: another edit may be under way
+      if (await this.pauseFor(actionLabel, made.before, { ...made.before, ...made.tree.scene })) made = edit();
+      const { text, before, tree, select } = made;
+      const written = applySceneStateToWorldFile(worldFile, tree.scene);
+      const after = fs.readFileSync(worldFile, "utf8");
+      if (after === text) {
+        if (this.shown.size) await this.bringInLine(before, written);
+        return this.pushSnapshot(select); // Apply with nothing changed: no step for Undo
+      }
+      this.history(worldFile).record({ before: text, after });
+      await this.bringInLine(before, written);
+      this.onSceneChanged?.();
+      this.pushSnapshot(select);
+    });
   }
 
   /** The world, if it runs, follows what was written to world.yaml. */
@@ -285,32 +301,34 @@ export class WorldEditor {
     if (!found) void ui.info("fw sim: there is nothing beside it to put it against");
   }
 
-  private async handleUndoRedo(way: "undo" | "redo"): Promise<void> {
-    const worldFile = this.ctl.worldFile();
-    const history = this.history(worldFile);
-    const ends = () => {
-      const step = history.last(way);
-      return step && (way === "undo" ? [step.after, step.before] : [step.before, step.after]);
-    };
-    const worlds = (texts: string[]) => texts.map((text) => parseWorld(text, worldFile));
-    const first = ends();
-    if (!first) return;
-    const [was, is] = worlds(first);
-    await this.pauseFor(way, was, is);
-    const step = ends();
-    if (!step) return; // another one took it meanwhile
-    const [from, to] = step;
-    const before = loadWorld(worldFile);
-    if (fs.readFileSync(worldFile, "utf8") === from) writeWorldFile(worldFile, to);
-    // edited since by hand or from the sidebar: that stays, and only what this step changed is changed back
-    else {
-      const [changed, back] = worlds(step).map(sceneOf);
-      applySceneStateToWorldFile(worldFile, back, changed);
-    }
-    history.gone(way);
-    await this.bringInLine(before, loadWorld(worldFile));
-    this.onSceneChanged?.();
-    this.pushSnapshot();
+  private handleUndoRedo(way: "undo" | "redo"): Promise<void> {
+    return this.enqueueEdit(async () => {
+      const worldFile = this.ctl.worldFile();
+      const history = this.history(worldFile);
+      const ends = () => {
+        const step = history.last(way);
+        return step && (way === "undo" ? [step.after, step.before] : [step.before, step.after]);
+      };
+      const worlds = (texts: string[]) => texts.map((text) => parseWorld(text, worldFile));
+      const first = ends();
+      if (!first) return;
+      const [was, is] = worlds(first);
+      await this.pauseFor(way, was, is);
+      const step = ends();
+      if (!step) return; // another one took it meanwhile
+      const [from, to] = step;
+      const before = loadWorld(worldFile);
+      if (fs.readFileSync(worldFile, "utf8") === from) writeWorldFile(worldFile, to);
+      // edited since by hand or from the sidebar: that stays, and only what this step changed is changed back
+      else {
+        const [changed, back] = worlds(step).map(sceneOf);
+        applySceneStateToWorldFile(worldFile, back, changed);
+      }
+      history.gone(way);
+      await this.bringInLine(before, loadWorld(worldFile));
+      this.onSceneChanged?.();
+      this.pushSnapshot();
+    });
   }
 
   private async handleMessage(m: EditorToHostMessage): Promise<void> {

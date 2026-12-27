@@ -11,6 +11,7 @@ import {
   MeshLambertMaterial,
   type MeshStandardMaterial,
   type Object3D,
+  Texture,
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/addons/loaders/OBJLoader.js";
@@ -86,6 +87,29 @@ function matte(from: Given): Material {
   return Object.assign(look, FACES, { map, alphaMap, emissiveMap, emissiveIntensity, flatShading });
 }
 
+function disposeUnused(
+  root: Object3D,
+  keepGeoms: Set<BufferGeometry>,
+  keepMats: Set<Material>,
+  keepTextures: Set<Texture>,
+): void {
+  const seenMats = new Set<Material>();
+  root.traverse((it) => {
+    if (!(it instanceof Mesh)) return;
+    const geom = it.geometry as BufferGeometry | undefined;
+    if (geom && !keepGeoms.has(geom)) geom.dispose();
+    const mats = Array.isArray(it.material) ? it.material : it.material ? [it.material] : [];
+    for (const mat of mats as Material[]) {
+      if (keepMats.has(mat) || seenMats.has(mat)) continue;
+      seenMats.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value instanceof Texture && !keepTextures.has(value)) value.dispose();
+      }
+      mat.dispose();
+    }
+  });
+}
+
 /** The model in a file; throws if there is none to be drawn. */
 export async function readModel(suffix: string, bytes: Uint8Array): Promise<Model> {
   const file = new Uint8Array(bytes).buffer; // the bytes alone, whatever they are a part of
@@ -98,20 +122,41 @@ export async function readModel(suffix: string, bytes: Uint8Array): Promise<Mode
   upright.updateMatrixWorld(true);
 
   const looks = new Map<Material, Material>();
+  const keptGeoms = new Set<BufferGeometry>();
+  const keptMats = new Set<Material>();
+  const keptTextures = new Set<Texture>();
   const lookOf = (material: Material): Material => {
-    const look = looks.get(material) ?? matte(material);
-    looks.set(material, look);
+    let look = looks.get(material);
+    if (!look) {
+      look = matte(material);
+      looks.set(material, look);
+      keptMats.add(look);
+      const lambert = look as MeshLambertMaterial;
+      for (const tex of [lambert.map, lambert.alphaMap, lambert.emissiveMap]) {
+        if (tex) keptTextures.add(tex);
+      }
+    }
     return look;
   };
   const pieces: Piece[] = [];
   upright.traverseVisible((it) => {
     if (!(it instanceof Mesh)) return;
     const { geometry, material, matrixWorld: matrix } = it as Mesh<BufferGeometry, Look>;
-    const look = Array.isArray(material) ? material.map(lookOf) : lookOf(material);
-    pieces.push({ geometry, matrix, ...(own ? { look } : {}) });
+    keptGeoms.add(geometry);
+    if (own) {
+      const look = Array.isArray(material) ? material.map(lookOf) : lookOf(material);
+      pieces.push({ geometry, matrix, look });
+    } else {
+      pieces.push({ geometry, matrix });
+    }
   });
   const box = new Box3().setFromObject(upright, true);
-  if (box.isEmpty()) throw new Error("there is nothing in it to be drawn");
+  if (box.isEmpty()) {
+    letGo({ pieces, box });
+    disposeUnused(upright, new Set(), new Set(), new Set());
+    throw new Error("there is nothing in it to be drawn");
+  }
+  disposeUnused(upright, keptGeoms, keptMats, keptTextures);
   return { pieces, box };
 }
 

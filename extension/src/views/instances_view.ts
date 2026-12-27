@@ -55,7 +55,7 @@ export class InstancesView extends ReactiveTreeProvider<InstanceItem> {
     private readonly robots: Robots,
   ) {
     super();
-    ctl.on("change", () => this.fire());
+    this.listen(ctl, "change", () => this.fire());
   }
 
   getChildren(i?: InstanceItem): InstanceItem[] {

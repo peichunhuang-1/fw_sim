@@ -18,6 +18,8 @@ export interface ExecOptions {
   onStderr?: (chunk: string) => void;
   /** Strip ANSI escapes before forwarding to `onLine`. */
   stripAnsi?: boolean;
+  /** Skip empty/whitespace-only lines when calling `onLine`. */
+  skipBlank?: boolean;
   /** Abort signal; kills the child with `killSignal` (default SIGINT). */
   signal?: AbortSignal;
   killSignal?: NodeJS.Signals;
@@ -26,13 +28,21 @@ export interface ExecOptions {
 }
 
 export function execProcess(bin: string, args: readonly string[], opts: ExecOptions = {}): Promise<ExecResult> {
-  const { signal, onLine, onStderr, stripAnsi = false, killSignal = "SIGINT", nullExitCode = 1 } = opts;
+  const {
+    signal,
+    onLine,
+    onStderr,
+    stripAnsi = false,
+    skipBlank = false,
+    killSignal = "SIGINT",
+    nullExitCode = 1,
+  } = opts;
   if (signal?.aborted) return Promise.resolve({ code: nullExitCode, stdout: "", stderr: "" });
   return new Promise((resolve, reject) => {
     const p = spawn(bin, [...args], { cwd: opts.cwd, env: opts.env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
-    const splitter = onLine ? createLineSplitter(onLine, stripAnsi) : undefined;
+    const splitter = onLine ? createLineSplitter(onLine, { stripAnsi, skipBlank }) : undefined;
     p.stdout.setEncoding("utf8").on("data", (d: string) => {
       stdout += d;
       splitter?.feed(d);

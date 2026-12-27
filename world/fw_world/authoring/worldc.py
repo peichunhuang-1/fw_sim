@@ -45,8 +45,8 @@ def run(
         if v is not None:
             argv += [f"--{k.replace('_', '-')}", str(v)]
     env = dict(os.environ)
-    if env.get("FW_SIM_NODE", "").endswith(("code", "Code", "electron")):
-        env["ELECTRON_RUN_AS_NODE"] = "1"  # the extension passes VS Code's own binary as node
+    if env.get("FW_SIM_NODE"):
+        env["ELECTRON_RUN_AS_NODE"] = "1"  # harmless to node; required when FW_SIM_NODE is an Electron binary
     try:
         r = subprocess.run(argv, capture_output=True, text=True, env=env, timeout=60, check=False)
     except subprocess.TimeoutExpired as e:

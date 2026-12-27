@@ -354,6 +354,7 @@ test("WorldEditor serializes concurrent async edit messages without clobbering w
       ].join("\n") + "\n",
     );
     let pauseCalls = 0;
+    const outErrors: string[] = [];
     const ctl = {
       state: {
         worldFile,
@@ -362,9 +363,13 @@ test("WorldEditor serializes concurrent async edit messages without clobbering w
         config: { ...DEFAULTS, assetsRoot: path.join(tmp, "no-libs") },
         capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
       },
+      capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
       running: true,
       worldFile: () => worldFile,
       locate: () => worldFile,
+      log: () => undefined,
+      expand: (w: ReturnType<typeof loadWorld>) => expandWorld(w, new Map()),
+      noteApplied: () => undefined,
       on: () => ctl,
       off: () => ctl,
       request: async (cmd: string) => {
@@ -381,13 +386,19 @@ test("WorldEditor serializes concurrent async edit messages without clobbering w
     };
     const robots = new Robots(ctl as never);
     robots.apply = async () => [];
-    const editor = new WorldEditor(ctl as never, robots, { appendLine: () => undefined } as never);
+    const editor = new WorldEditor(ctl as never, robots, {
+      appendLine: (line: string) => {
+        if (/TypeError|Error/.test(line)) outErrors.push(line);
+      },
+    } as never);
     editor.open();
     const panel = panels[panels.length - 1];
     // Fire two independent edits back-to-back without awaiting the first
     panel.say({ type: "move", places: [{ kind: "object", name: "a", position: [1, 0, 0.5] }], alone: false });
     panel.say({ type: "move", places: [{ kind: "object", name: "b", position: [4, 0, 0.5] }], alone: false });
     await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual(outErrors, [], `WorldEditor logged unexpected errors: ${outErrors.join("; ")}`);
+    assert.equal(pauseCalls, 1, "serialized edits should pause once, not race two overlapping pause requests");
     const after = loadWorld(worldFile);
     assert.deepEqual(after.objects.a.position, [1, 0, 0.5], "first concurrent edit must not be clobbered");
     assert.deepEqual(after.objects.b.position, [4, 0, 0.5], "second concurrent edit must not be lost");

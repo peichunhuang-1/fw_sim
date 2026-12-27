@@ -27,6 +27,8 @@ export interface InspectorDeps {
   selected: () => void;
   /** A joint is moved here: the world looks otherwise. */
   moved: () => void;
+  /** Whether the 3D WebGL preview is actually active. */
+  has3d: () => boolean;
 }
 
 const KIND = { object: "Object", layout: "Layout", robot: "Robot", view: "View" } as const;
@@ -70,12 +72,17 @@ export class Inspector {
   private shown = "";
   /** Something was added or taken away in it: it does not show the world as that is. */
   private ahead = false;
+  private readonly previews: Previews;
+  /** Uncommitted joint preview currently sent to a paused simulator, with its committed start position. */
+  private previewedJoint: { joint: string; start: number } | undefined;
 
   constructor(
     private readonly el: HTMLElement,
     private readonly st: EditorState,
     private readonly deps: InspectorDeps,
-  ) {}
+  ) {
+    this.previews = new Previews(deps.post);
+  }
 
   private key(): string {
     const { world, selected, part } = this.st;
@@ -92,6 +99,7 @@ export class Inspector {
   }
 
   show(): void {
+    this.previews.stop();
     const { world, selected } = this.st;
     const [ref] = selected;
     const focused = this.el.contains(document.activeElement) ? document.activeElement?.id : "";
@@ -117,7 +125,7 @@ export class Inspector {
   private showNothing(world: Shown | null): void {
     const locked = world ? world.things().filter((ref) => world.isLocked(ref)) : [];
     const { snapshot } = world ?? {};
-    const is3d = this.st.mode === "3d";
+    const is3d = this.deps.has3d();
     const key = (keys: string, what: string) =>
       `<div>${keys
         .split(" ")
@@ -432,11 +440,24 @@ export class Inspector {
   /** The joints follow their sliders on the canvas and in a paused world; let go, world.yaml has it. What hangs on them
    * goes along. */
   private bindJoints(ref: ThingRef): void {
-    const { st, deps } = this;
+    const { st, deps, previews } = this;
     const inputs = [...this.el.querySelectorAll<HTMLInputElement>("input[data-joint]")];
-    const previews = new Previews(deps.post);
-    /** Held, and let go where it was: that is no change. */
+    const startByJoint = new Map<string, number>();
+    for (const input of inputs) {
+      const j = input.dataset.joint ?? "";
+      if (j && !startByJoint.has(j)) startByJoint.set(j, Number(input.value));
+    }
+    /** Held, and let go without committing: revert both local draft and any paused-sim preview. */
     const letGo = (): void => {
+      previews.stop();
+      if (this.previewedJoint) {
+        const { joint, start } = this.previewedJoint;
+        this.previewedJoint = undefined;
+        for (const el of inputs) {
+          if (el.dataset.joint === joint) el.value = String(start);
+        }
+        previews.showNow({ type: "previewJoint", joint, position: start });
+      }
       if (!st.draft) return;
       hold(st);
       deps.moved();
@@ -459,6 +480,9 @@ export class Inspector {
         if (!usable()) return;
         const position = read();
         if (other) other.value = String(position);
+        if (this.previewedJoint?.joint !== joint) {
+          this.previewedJoint = { joint, start: startByJoint.get(joint) ?? position };
+        }
         hold(st, from(position));
         deps.moved();
         previews.show({ type: "previewJoint", joint, position });
@@ -471,6 +495,7 @@ export class Inspector {
           letGo();
           return;
         }
+        this.previewedJoint = undefined;
         st.draft = undefined; // it is shown so until world.yaml has it
         deps.post(edit);
       });

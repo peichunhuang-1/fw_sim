@@ -159,6 +159,7 @@ export type WorldEvent =
   | { event: "view"; name: string; open: boolean; why?: string };
 
 const WORLD_EVENT_KINDS = new Set(["log", "world", "participants", "tick", "reset", "start", "view", "mode"]);
+const MAX_INBOUND_CHARS = 16 << 20;
 
 function isWorldEvent(m: unknown): m is WorldEvent {
   return (
@@ -225,6 +226,10 @@ export class WorldClient extends EventEmitter {
   }
 
   private data(d: string) {
+    if (this.buf.length + d.length > MAX_INBOUND_CHARS) {
+      this.close();
+      return;
+    }
     this.buf += d;
     let i: number;
     while ((i = this.buf.indexOf("\n")) >= 0) {
@@ -282,7 +287,12 @@ export class WorldClient extends EventEmitter {
   }
 
   close() {
-    this.sock?.destroy();
+    const sock = this.sock;
     this.sock = undefined;
+    this.buf = "";
+    const pending = [...this.pending.values()];
+    this.pending.clear();
+    for (const p of pending) p.reject(new Error("connection closed"));
+    sock?.destroy();
   }
 }

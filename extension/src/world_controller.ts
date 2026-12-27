@@ -94,6 +94,9 @@ export class WorldController extends EventEmitter {
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
+  private disposed = false;
+  private refreshInFlight: Promise<void> | undefined;
+  private refreshQueued = false;
   private lookAgain: ReturnType<typeof setTimeout> | undefined;
   private shadersPending = false; // the first pictures of the running world have shaders to compile
   private pictureTicks = 0;
@@ -138,6 +141,7 @@ export class WorldController extends EventEmitter {
   }
 
   private syncRuntime(config: WorldConfig): SimulatorRuntime {
+    if (["pulling", "starting", "stopping"].includes(this.state.phase)) return this.runtime;
     if (this.runtime.kind !== config.backend) {
       this.runtime.dispose?.();
       this.runtime = createRuntime(config.backend, this.docker);
@@ -268,7 +272,24 @@ export class WorldController extends EventEmitter {
   private readonly recent: string[] = [];
 
   /** Inspects the active runtime: availability, image/process state; attaches if already running. */
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.refreshInFlight) {
+      this.refreshQueued = true;
+      return this.refreshInFlight;
+    }
+    this.refreshInFlight = (async () => {
+      do {
+        this.refreshQueued = false;
+        await this.doRefresh();
+      } while (this.refreshQueued && !this.disposed);
+    })().finally(() => {
+      this.refreshInFlight = undefined;
+    });
+    return this.refreshInFlight;
+  }
+
+  private async doRefresh(): Promise<void> {
     clearTimeout(this.lookAgain);
     const config = readConfig();
     const rt = this.syncRuntime(config);
@@ -377,6 +398,7 @@ export class WorldController extends EventEmitter {
   }
 
   async start(): Promise<void> {
+    if (["starting", "stopping", "pulling"].includes(this.state.phase)) return;
     const config = readConfig();
     const problems = configProblems(config);
     if (problems.length) throw new Error(problems.join("; "));
@@ -631,6 +653,7 @@ export class WorldController extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    if (this.stopping) return;
     const config = this.state.config;
     const rt = this.runtime;
     this.stopping = true;
@@ -693,10 +716,12 @@ export class WorldController extends EventEmitter {
   }
 
   dispose() {
+    this.disposed = true;
     clearTimeout(this.lookAgain);
     this.client?.close();
     this.logProc?.kill();
     this.runtime.dispose?.();
+    this.removeAllListeners();
   }
 }
 

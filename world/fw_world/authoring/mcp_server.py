@@ -7,11 +7,8 @@ at what it built. Start it with `fw-sim mcp` (or `python -m fw_world.authoring m
 
 from __future__ import annotations
 
-import atexit
 import json
-import shutil
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Any
 
@@ -32,15 +29,6 @@ asset_save for what is to stand in several places); world_check after every chan
 to look at it."""
 
 server = MCPServer("fw-sim", instructions=INSTRUCTIONS)
-_TMP_DIR: Path | None = None
-
-
-def _tmp_path(stem: str, suffix: str = ".png") -> Path:
-    global _TMP_DIR
-    if _TMP_DIR is None:
-        _TMP_DIR = Path(tempfile.mkdtemp(prefix="fw-sim-mcp-"))
-        atexit.register(shutil.rmtree, _TMP_DIR, ignore_errors=True)
-    return _TMP_DIR / f"{stem}_{uuid.uuid4().hex[:8]}{suffix}"
 
 
 def _j(x: Any) -> str:
@@ -76,9 +64,12 @@ def asset_inspect(file: str, up: str | None = None, unit: float | None = None) -
     warnings (what of it an import cannot keep), and a picture of its four sides: the side showing its front is the
     --front to import it with. When the model lies on its side in the picture, inspect again with the other up ("Y" or
     "Z"); unit = metres per file unit."""
-    views = _tmp_path(f"{Path(file).stem}_views")
-    res = importer.inspect(file, views, up=up, unit=unit)
-    return [_j(res), Image(path=str(views))]
+    with tempfile.TemporaryDirectory(prefix="fw-sim-mcp-") as tmp:
+        views = Path(tmp) / f"{Path(file).stem}_views.png"
+        res = importer.inspect(file, views, up=up, unit=unit)
+        data = views.read_bytes()
+    res.pop("views", None)
+    return [_j(res), Image(data=data, format="png")]
 
 
 @server.tool()
@@ -242,9 +233,12 @@ def world_render(
 ) -> list[Any]:
     """A picture of the world: view top (x right, y up, names on objects, robots with their heading), iso, front,
     side; or azimuth/elevation in degrees. Objects with problems are outlined in red."""
-    out = _tmp_path(f"{Path(world_yaml).resolve().parent.name}_{view}")
-    res = world_tools.render(world_yaml, out, view=view, azimuth=azimuth, elevation=elevation)
-    return [_j(res), Image(path=str(out))]
+    with tempfile.TemporaryDirectory(prefix="fw-sim-mcp-") as tmp:
+        out = Path(tmp) / f"{Path(world_yaml).resolve().parent.name}_{view}.png"
+        res = world_tools.render(world_yaml, out, view=view, azimuth=azimuth, elevation=elevation)
+        data = out.read_bytes()
+    res.pop("image", None)
+    return [_j(res), Image(data=data, format="png")]
 
 
 @server.tool()
@@ -261,11 +255,14 @@ def world_test(world_yaml: str, backend: str = "mujoco", steps: int = 500) -> li
     that fall, fly off or sink, with a picture from the backend when it can render."""
     from . import loadtest
 
-    out = _tmp_path(f"{Path(world_yaml).resolve().parent.name}_{backend}")
-    res = loadtest.run(world_yaml, backend=backend, steps=steps, render=str(out))
+    with tempfile.TemporaryDirectory(prefix="fw-sim-mcp-") as tmp:
+        out = Path(tmp) / f"{Path(world_yaml).resolve().parent.name}_{backend}.png"
+        res = loadtest.run(world_yaml, backend=backend, steps=steps, render=str(out))
+        data = out.read_bytes() if res.get("image") and out.is_file() else None
+    res.pop("image", None)
     parts: list[Any] = [_j(res)]
-    if res.get("image"):
-        parts.append(Image(path=res["image"]))
+    if data is not None:
+        parts.append(Image(data=data, format="png"))
     return parts
 
 

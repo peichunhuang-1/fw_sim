@@ -42,7 +42,8 @@ function selected(): void {
   preview?.hide(look);
 }
 
-const inspector = new Inspector(byId("inspector"), st, { post, selected, moved: draw });
+const has3d = () => st.mode === "3d" && !!preview;
+const inspector = new Inspector(byId("inspector"), st, { post, selected, moved: draw, has3d });
 const mouse: HandDeps = {
   post,
   gridStep,
@@ -74,6 +75,7 @@ const palette = new Palette(st, {
 const controls = new Controls(st, {
   post,
   changed: () => {
+    if (st.mode === "3d" && preview === undefined) preview = openPreview();
     controls.show();
     if (!st.selected.length) inspector.show(); // the keys are others in 3D
     draw();
@@ -88,6 +90,10 @@ const controls = new Controls(st, {
     select(st, []);
     selected();
   },
+  cancelDrag: () => {
+    hand()?.cancel();
+  },
+  has3d,
 });
 
 let soon = 0;
@@ -119,10 +125,12 @@ function looking(): Look | undefined {
 function draw(): void {
   const is3d = st.mode === "3d";
   if (is3d && preview === undefined) preview = openPreview();
+  const active3d = is3d && !!preview;
   planEl.hidden = is3d;
-  solid.hidden = !is3d || !preview;
+  solid.hidden = !active3d;
   byId("grips").hidden = is3d && !preview;
   noWebgl.hidden = !is3d || !!preview;
+  byId("tools").hidden = !active3d;
   byId("hudCursor").hidden = is3d; // a place in the plan
   byId("hudHint").hidden = !noWebgl.hidden;
   const look = looking();

@@ -89,8 +89,10 @@ class BackendServer(WorldServer):
         return self.cmd_status(req)
 
     def close(self) -> None:
-        super().close()
-        self.renderer.close()
+        try:
+            super().close()
+        finally:
+            self.renderer.close()
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
@@ -119,6 +121,19 @@ def serve(server: WorldServer) -> None:
 def run_backend(backend: SimBackend, world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -> None:
     """Run `world` on `backend` until it ends."""
     ros = open_ros(args)
-    with contextlib.suppress(KeyboardInterrupt):
-        backend.startup(world)
-        serve(BackendServer(backend, world, config, ros))
+    started = False
+    served = False
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            backend.startup(world)
+            started = True
+            server = BackendServer(backend, world, config, ros)
+            served = True
+            serve(server)
+    finally:
+        if not served:
+            if started:
+                with contextlib.suppress(Exception):
+                    backend.shutdown()
+            with contextlib.suppress(Exception):
+                ros.close()

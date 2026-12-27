@@ -72,8 +72,10 @@ class Renderer:
         try:
             self.wait()
         finally:
-            self._thread.submit(self.backend.shutdown).result()
-            self._thread.shutdown()
+            try:
+                self._thread.submit(self.backend.shutdown).result()
+            finally:
+                self._thread.shutdown()
 
     # -- in a job ----------------------------------------------------------------------------------
     def _picture(self, render: Callable[[], T | None]) -> T | None:

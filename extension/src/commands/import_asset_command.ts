@@ -1,5 +1,6 @@
 // Single 3D model file import command (interactive authoring pipeline with fallback to direct copy).
 
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
@@ -52,7 +53,12 @@ async function importWithAuthoring(
     said = found.warnings ?? [];
     return found;
   };
-  const choice = await showImportPanel(await inspect(), inspect);
+  let choice;
+  try {
+    choice = await showImportPanel(await inspect(), inspect);
+  } finally {
+    fs.rmSync(viewsFile, { force: true });
+  }
   if (!choice) return undefined;
   const args = importArgs(
     file,

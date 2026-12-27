@@ -72,15 +72,21 @@ export function setupWorldWatcher(deps: WorldWatcherDeps): void {
   watcher.onDidChange((uri) => void changed(uri));
   watcher.onDidCreate((uri) => void changed(uri)); // a file renamed into its place is a new one
   watcher.onDidDelete(() => void ctl.refresh());
-  ctx.subscriptions.push(
-    watcher,
-    vscode.workspace.onDidChangeWorkspaceFolders(() => void ctl.refresh()),
-  );
-
   let wasPaused = false;
-  ctl.on("change", () => {
+  const onCtlChange = () => {
     const paused = ctl.running && !!ctl.state.status?.paused;
     if (paused && !wasPaused && ctl.state.worldChanged) void run("world.yaml", applyWorld)();
     wasPaused = paused;
-  });
+  };
+  ctl.on("change", onCtlChange);
+  ctx.subscriptions.push(
+    watcher,
+    vscode.workspace.onDidChangeWorkspaceFolders(() => void ctl.refresh()),
+    {
+      dispose: () => {
+        clearTimeout(soon);
+        ctl.off("change", onCtlChange);
+      },
+    },
+  );
 }

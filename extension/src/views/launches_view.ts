@@ -11,7 +11,7 @@ class LaunchItem extends BaseTreeItem<LaunchItem> {}
 export class LaunchesView extends ReactiveTreeProvider<LaunchItem> {
   constructor(private readonly ctl: WorldController) {
     super();
-    ctl.on("change", () => this.fire());
+    this.listen(ctl, "change", () => this.fire());
   }
 
   getChildren(i?: LaunchItem): LaunchItem[] {
