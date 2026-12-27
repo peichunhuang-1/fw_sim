@@ -15,6 +15,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from .. import rayscene as rs
+from ..common import WarnOnceMixin
 from ..core.bodies import Body, assemble, with_children
 from ..core.interfaces import ObjectJoint, SceneState, SimBackend
 from ..core.view_math import safe_look, view_pose
@@ -131,7 +132,7 @@ class BuiltJoint(NamedTuple):
     start: float
 
 
-class SceneBackedSimBackend(SimBackend):
+class SceneBackedSimBackend(SimBackend, WarnOnceMixin):
     """A backend whose scene is built from the record as a whole. An edit changes the record and builds it again; moving
     an object does not need that."""
 
@@ -141,7 +142,7 @@ class SceneBackedSimBackend(SimBackend):
         self._render_state: SceneState | None = None
         self._held: dict[str, dict[str, Any]] = {}  # ns -> {actuator: what it was told last}
         self._object_joints: dict[str, BuiltJoint] = {}  # object_joints' names; _build_scene finds them
-        self._warned: set[Any] = set()
+        self.warned: set[Any] = set()
 
     # -- each simulator's --------------------------------------------------------------------------
     @abstractmethod
@@ -220,11 +221,6 @@ class SceneBackedSimBackend(SimBackend):
             self._world, self.objects, self.instances = before
             self._rebuild()
             raise
-
-    def warn_once(self, key: Any, text: str) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            self.log(text, "warn")
 
     def upsert_object(self, name: str, spec: dict[str, Any]) -> dict[str, Any]:
         checked = self.check_object(name, spec)

@@ -3,6 +3,7 @@
 
 import { type AssemblyJoint, extentOf, jointEnds } from "../../shared/assembly";
 import { escapeHtml, roundNum } from "../../shared/format";
+import { LAYOUT_KINDS } from "../../shared/params";
 import type { LayoutEntry, WorldObject, WorldRobot, WorldView } from "../../shared/types";
 import { type Holder, holderName } from "../../shared/views";
 import {
@@ -56,7 +57,7 @@ function typeOf(world: Shown, ref: ThingRef): string {
   const entry = world.entry(ref) as WorldRobot | LayoutEntry | WorldObject;
   if ("robot" in entry) return entry.robot;
   if (ref.kind === "layout") {
-    const kind = ["road", "along", "room", "grid"].find((it) => it in entry);
+    const kind = LAYOUT_KINDS.find((it) => it in entry);
     return `${kind}, ${world.assembly(ref).parts.length} parts`;
   }
   const o = world.objectAt(ref.name) as WorldObject;

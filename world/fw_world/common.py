@@ -19,7 +19,7 @@ class WarnOnceMixin:
     """Logs each distinct warning key at most once per instance."""
 
     warned: set[Any]
-    log: Callable[[str, str], None]
+    log: Callable[..., None]
 
     def warn_once(self, key: Any, text: str) -> None:
         if key not in self.warned:

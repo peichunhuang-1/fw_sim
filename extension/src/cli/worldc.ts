@@ -12,6 +12,7 @@
 // Every command prints one JSON document on stdout; exit 0 when it could answer (check reports problems in it).
 
 import * as path from "node:path";
+import { parseArgs as parseCliArgs } from "node:util";
 import { robotsDir } from "../assets_dir";
 import { type SaveAs, saveAsset } from "../assets/save_asset";
 import { assetInfos, assetsByRef, infosOf, listLibraries, resolveAsset } from "../assets/store";
@@ -35,16 +36,22 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const [cmd = "", ...rest] = argv;
-  const pos: string[] = [];
+  const { positionals, values } = parseCliArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      backend: { type: "string" },
+      "assets-root": { type: "string" },
+      "robots-root": { type: "string" },
+      world: { type: "string" },
+      asset: { type: "string" },
+    },
+  });
   const flags: Record<string, string> = {};
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i];
-    if (a.startsWith("--")) {
-      flags[a.slice(2)] = rest[i + 1] ?? "";
-      i++;
-    } else pos.push(a);
+  for (const [k, v] of Object.entries(values)) {
+    if (typeof v === "string") flags[k] = v;
   }
-  return { cmd, pos, flags };
+  return { cmd, pos: positionals, flags };
 }
 
 const assetsRootOf = (f: Record<string, string>) => f["assets-root"] ?? process.env.FW_SIM_ASSETS_ROOT ?? "";

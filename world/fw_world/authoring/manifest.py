@@ -13,11 +13,12 @@ from typing import Any
 
 import yaml
 
+from ..backends import BACKENDS
 from ..common import is_finite_number
 from .constants import COLLISIONS, FRONTS, PLACEMENTS
 
 FW_ASSET = 2
-BACKEND_KEYS = ("default", "isaac", "mujoco", "genesis", "mock")
+BACKEND_KEYS = ("default", *BACKENDS)
 
 
 def read_yaml(path: Path) -> dict[str, Any]:

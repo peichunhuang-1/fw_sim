@@ -28,6 +28,7 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
+from ...common import WarnOnceMixin
 from ...core.asset_cache import default_cache_root
 from ...core.bodies import HERE, Pose, assemble, outermost, parents_first, placed, with_children
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
@@ -47,7 +48,7 @@ def _urdf_cache_dir() -> Path:
     return default_cache_root() / "isaac" / "urdf" / f"pid-{os.getpid()}"
 
 
-class IsaacPhysics(PhysicsEngine):
+class IsaacPhysics(PhysicsEngine, WarnOnceMixin):
     backend_name = "isaac"
     render_backend_name = "isaac"
 
@@ -70,7 +71,7 @@ class IsaacPhysics(PhysicsEngine):
         self._k = 0  # counts every change of where things are
         self._dt = 0.0  # the world's physics_dt
         self._simulate: Callable[[float, float], None]  # one step of so many seconds, at this time of Isaac's
-        self._warned: set[Any] = set()
+        self.warned: set[Any] = set()
         self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
     def capabilities(self) -> BackendCapabilities:
@@ -81,11 +82,6 @@ class IsaacPhysics(PhysicsEngine):
             f"physics on {SimulationManager.get_device()}, broadphase {SimulationManager.get_broadphase_type()}, "
             f"gpu dynamics {SimulationManager.is_gpu_dynamics_enabled()}"
         )
-
-    def warn_once(self, key: Any, text: str) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            self.log(text, "warn")
 
     # -- the stage ---------------------------------------------------------------------------------
     @property

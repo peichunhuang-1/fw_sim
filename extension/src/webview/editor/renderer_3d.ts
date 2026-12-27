@@ -49,7 +49,16 @@ import {
   solidsOf,
   UNIT,
 } from "./solids";
-import { type CanvasTheme, deg2rad, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
+import {
+  AXIS_COLORS,
+  type CanvasTheme,
+  deg2rad,
+  type EditorState,
+  isSelected,
+  movable,
+  rad2deg,
+  readCanvasTheme,
+} from "./state";
 
 const UP = new Vector3(0, 0, 1);
 const MARKS = 1; // the layer of what is drawn to edit the world by, and is no part of it: a view does not see it
@@ -221,7 +230,11 @@ export class Preview3d {
     const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
     grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
     grid.material.depthWrite = false;
-    const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
+    const axes = new AxesHelper(2).setColors(
+      new Color(AXIS_COLORS.X),
+      new Color(AXIS_COLORS.Y),
+      new Color(AXIS_COLORS.Z),
+    );
     axes.position.z = 0.01;
     const selected = solids.filter((s) => s.selected);
     const shapes = solids.filter((s) => !s.selected && !s.model);
