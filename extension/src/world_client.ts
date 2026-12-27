@@ -122,6 +122,15 @@ export function missingText(l: LaunchInfo): string {
 }
 
 /** "waiting for drive (it has ended)": what lockstep stands still for. "" while it runs. */
+/** A view's URL at `host`, where the world was reached: it serves its views itself, and the address it names may be one
+ * only it can use (127.0.0.1, when the extension runs on another machine). */
+export function viewAt(url: string, host: string | undefined): string {
+  if (!host) return url;
+  const u = new URL(url);
+  u.hostname = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+  return u.toString();
+}
+
 export function waitingText(status: Pick<WorldStatus, "waiting" | "paused"> | undefined): string {
   return status && !status.paused && status.waiting?.length ? `waiting for ${status.waiting.join(", ")}` : "";
 }
@@ -178,7 +187,7 @@ export class WorldClient extends EventEmitter {
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
   constructor(
-    private readonly host: string,
+    readonly host: string,
     private readonly port: number,
   ) {
     super();

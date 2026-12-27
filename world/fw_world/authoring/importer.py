@@ -385,6 +385,9 @@ def _asset_lock(asset_dir: Path) -> Iterator[None]:
     uid = getattr(os, "getuid", lambda: "")()
     lock_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"fw_sim_asset_locks-{uid}"
     lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = lock_dir.stat()
+    if uid != "" and (st.st_uid != uid or st.st_mode & 0o077):
+        raise RuntimeError(f"{lock_dir} is not this user's alone: remove it, and it is made anew")
     key = hashlib.sha256(str(asset_dir.resolve()).encode()).hexdigest()[:16]
     lock_path = lock_dir / f"{key}.lock"
     with lock_path.open("a+") as lock_file:

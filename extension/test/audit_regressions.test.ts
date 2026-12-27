@@ -23,10 +23,11 @@ import { DEFAULTS, configProblems } from "../src/settings";
 import { assemble, gapsOf } from "../src/shared/assembly";
 import { mapContainerAssetPath } from "../src/shared/paths";
 import { samePose, yawIn } from "../src/shared/pose";
+import { errorMessage } from "../src/shared/format";
 import { execProcess } from "../src/shared/process";
 import type { AlongSpec, WorldObject } from "../src/shared/types";
 import { WorldView } from "../src/views/world_view";
-import { WorldClient } from "../src/world_client";
+import { viewAt, WorldClient } from "../src/world_client";
 import { WorldController } from "../src/world_controller";
 import { BACKEND_FORMATS, checkWorldFile } from "../src/world/check";
 import { loadWorld } from "../src/world/io";
@@ -575,10 +576,74 @@ test("an edit is refused when it breaks a layout, and a layout broken before kee
       }),
     /does not fit/,
   );
+  assert.deepEqual(tree.scene.layout.good, room(1), "a refused edit leaves the scene as it was");
+  // a copy is an edit too: of the broken one it would be one more that does not work out
+  assert.throws(() => tree.duplicate([{ kind: "layout", name: "broken" }]), /does not fit/);
+  assert.deepEqual(Object.keys(tree.scene.layout), ["good", "broken"]);
+  assert.equal(tree.duplicate([{ kind: "layout", name: "good" }]).length, 1);
+});
+
+test("a view is played at the host the world was reached at, whatever address the world names", () => {
+  assert.equal(viewAt("rtsp://127.0.0.1:8554/fw_sim", "10.0.0.5"), "rtsp://10.0.0.5:8554/fw_sim");
+  assert.equal(viewAt("http://127.0.0.1:47830/stream", "::1"), "http://[::1]:47830/stream");
+  assert.equal(viewAt("http://127.0.0.1:47830/stream?w=1", "robot.local"), "http://robot.local:47830/stream?w=1");
+  assert.equal(viewAt("http://127.0.0.1:47830/stream", undefined), "http://127.0.0.1:47830/stream");
+});
+
+test("WorldController.start(): a Start while one is under way is that one, and a failed stop does not fail it", async () => {
+  const tmp = mkTmp("fw-ctl-start-");
+  const prevBackend = settings.backend;
+  settings.backend = "mock";
+  try {
+    fs.writeFileSync(path.join(tmp, "world.yaml"), "fw_world: 1\nname: r\n");
+    let checks = 0;
+    const runtime = {
+      kind: "mock",
+      label: "mock",
+      usesDocker: false,
+      // as long as a dialog the first Start shows: then it stops there
+      checkPrerequisites: async () => {
+        checks++;
+        await new Promise((r) => setTimeout(r, 40));
+        throw new Error("no prerequisites");
+      },
+      stop: async () => {
+        throw new Error("could not stop");
+      },
+      inspect: async () => ({ available: true, needsPrepare: false, running: false, containerState: "none" }),
+      endpoint: () => ({ host: "127.0.0.1", port: 28999 }),
+      followLogs: () => undefined,
+      isRunning: async () => false,
+      mapRobotYaml: (_n: string, f: string) => f,
+      mapSceneFile: (f: string) => f,
+    };
+    const ctl = new WorldController(tmp, { appendLine: () => undefined } as never, () => [tmp], runtime as never);
+    try {
+      const both = await Promise.allSettled([ctl.start(), ctl.start()]);
+      assert.equal(checks, 1, "the world was started twice");
+      assert.deepEqual(
+        both.map((r) => r.status === "rejected" && errorMessage(r.reason)),
+        ["no prerequisites", "no prerequisites"],
+      );
+      const stopping = ctl.stop();
+      const after = ctl.start();
+      await assert.rejects(stopping, /could not stop/);
+      await assert.rejects(after, /no prerequisites/); // its own Start's, not the stop's
+      assert.equal(checks, 2);
+    } finally {
+      ctl.dispose();
+    }
+  } finally {
+    if (prevBackend === undefined) delete settings.backend;
+    else settings.backend = prevBackend;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("what a file: can be on each backend is what that backend's CAPABILITIES say it loads", (t) => {
-  const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
+  const python = [process.env.FW_SIM_TEST_PYTHON, "python3", "python"].find(
+    (p) => p && spawnSync(p, ["--version"]).status === 0,
+  );
   if (!python) {
     if (process.env.CI) assert.fail("no python available in CI");
     return t.skip("no python");

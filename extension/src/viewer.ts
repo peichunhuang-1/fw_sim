@@ -17,7 +17,7 @@ import type { HostToViewerMessage, ViewCamera, ViewerStats, ViewerToHostMessage 
 import { ui } from "./ui/dialogs";
 import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
-import { waitingText, type ViewFrameStats } from "./world_client";
+import { viewAt, waitingText, type ViewFrameStats } from "./world_client";
 import type { WorldController } from "./world_controller";
 
 interface OpenView {
@@ -226,12 +226,13 @@ export class ViewerPanel {
     const stream = (codec: string) =>
       void this.post({ type: "stream", codec, width: r.width, height: r.height, pixelated: isCamera(this.name) });
     let client: StreamClient;
+    const url = viewAt(r.url, this.ctl.worldHost);
     if (r.transport === "mjpeg_http") {
-      client = new MjpegClient(r.url);
+      client = new MjpegClient(url);
       stream("image");
       client.on("frame", this.latestPicture(client));
     } else {
-      client = r.transport === "h264_http" ? new H264HttpClient(r.url) : new RtspClient(r.url);
+      client = r.transport === "h264_http" ? new H264HttpClient(url) : new RtspClient(url);
       client.on("codec", stream);
       client.on("au", (au: AccessUnit) => {
         this.count(au.data);

@@ -22,6 +22,20 @@ from urllib.parse import unquote
 
 import numpy as np
 
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locks
+    fcntl = None  # type: ignore[assignment]
+
+
+@contextlib.contextmanager
+def _publishing(target: Path) -> Iterator[None]:
+    """One process at a time puts a folder in place as `target`: the others then find it there."""
+    with (target.parent / f".{target.name}.lock").open("a+") as f:
+        if fcntl is not None:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield  # closing the file lets go of the lock
+
 
 @contextlib.contextmanager
 def _staged_dir(target: Path, complete: Callable[[Path], bool]) -> Iterator[Path]:
@@ -33,18 +47,16 @@ def _staged_dir(target: Path, complete: Callable[[Path], bool]) -> Iterator[Path
     tmp.mkdir(parents=True, exist_ok=True)
     try:
         yield tmp
-        try:
-            os.replace(tmp, target)
-        except OSError:
-            if not target.exists():
-                raise
-            if not complete(target):
-                aside = target.parent / f".{target.name}.old.{os.getpid()}.{threading.get_ident()}"
+        with _publishing(target):
+            if target.exists() and complete(target):
+                return
+            aside = target.parent / f".{target.name}.old.{os.getpid()}.{threading.get_ident()}"
+            if target.exists():
                 os.replace(target, aside)
-                try:
-                    os.replace(tmp, target)
-                finally:
-                    shutil.rmtree(aside, ignore_errors=True)
+            try:
+                os.replace(tmp, target)
+            finally:
+                shutil.rmtree(aside, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

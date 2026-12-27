@@ -21,7 +21,7 @@ READ_AT_ONCE = 1 << 20  # bytes of one client read in one poll: the world's loop
 class _Client:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
-        self.received = b""  # the start of a line whose end has not come yet
+        self.received = bytearray()  # the start of a line whose end has not come yet
         self.unsent = bytearray()
 
 
@@ -87,13 +87,17 @@ class ControlServer:
             if len(c.received) + len(data) > MOST_UNREAD:
                 self._drop(c)
                 return
-            *lines, c.received = (c.received + data).split(b"\n")
+            c.received += data
+            if b"\n" not in data:  # what came ends no line: nothing to split again
+                continue
+            *lines, rest = c.received.split(b"\n")
+            c.received = bytearray(rest)
             for line in lines:
                 if line.strip():
                     self._send(c, self._answer(line, handle))
 
     @staticmethod
-    def _answer(line: bytes, handle: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
+    def _answer(line: bytes | bytearray, handle: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
         try:
             req = json.loads(line)
         except ValueError:

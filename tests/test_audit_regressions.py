@@ -41,6 +41,17 @@ HAS_USD = importlib.util.find_spec("pxr") is not None
 HAS_AUTHORING = all(importlib.util.find_spec(m) is not None for m in ("trimesh", "pxr", "PIL", "matplotlib"))
 
 
+def waiting(sock: socket.socket) -> int:
+    """Bytes the kernel holds for `sock`, not read yet."""
+    import array
+    import fcntl
+    import termios
+
+    n = array.array("i", [0])
+    fcntl.ioctl(sock.fileno(), termios.FIONREAD, n)
+    return n[0]
+
+
 class RepoConsistencyTest(unittest.TestCase):
     def test_versions_match_across_manifests(self):
         pkg_ver = json.loads((ROOT / "extension" / "package.json").read_text())["version"]
@@ -144,11 +155,19 @@ class ServerAndConcurrencyTest(unittest.TestCase):
         port = srv.listen("127.0.0.1", 0)
         cli = socket.create_connection(("127.0.0.1", port), timeout=5.0)
         line = b'{"cmd": "status"}\n'
-        sender = threading.Thread(target=lambda: cli.sendall(line * ((4 << 20) // len(line))), daemon=True)
+        total = (4 << 20) // len(line)
+        sender = threading.Thread(target=lambda: cli.sendall(line * total), daemon=True)
         try:
             srv.poll(lambda _req: {})  # accepts it
+            (c,) = srv._clients
             sender.start()
-            time.sleep(0.3)  # the kernel holds what it was sent
+            # until there is more waiting than one poll may read, else even an unbounded one would read less; the kernel
+            # holds some 100 KiB of it, so here a poll may read one recv's worth
+            at_once = 1 << 16
+            deadline = time.monotonic() + 30
+            while waiting(c.sock) <= at_once + 4096:
+                self.assertLess(time.monotonic(), deadline, f"only {waiting(c.sock)} bytes came")
+                time.sleep(0.01)
             handled = 0
 
             def handle(_req):
@@ -156,18 +175,18 @@ class ServerAndConcurrencyTest(unittest.TestCase):
                 handled += 1
                 return {}
 
-            while handled == 0:
+            with mock.patch.object(control, "READ_AT_ONCE", at_once):
                 srv.poll(handle)
-            first = handled
-            self.assertLessEqual(first * len(line), control.READ_AT_ONCE + len(line))
-            while sender.is_alive() or handled < (4 << 20) // len(line):
+            # all it may read, and no more: lines are whole, so up to one line either side
+            self.assertLessEqual(abs(handled * len(line) - at_once), len(line))
+            while handled < total:
+                self.assertLess(time.monotonic(), deadline, f"{handled} of {total} handled")
                 srv.poll(handle)
-                if handled >= (4 << 20) // len(line):
-                    break
-            self.assertEqual(handled, (4 << 20) // len(line))
+            self.assertEqual(handled, total)
         finally:
             cli.close()
             srv.close()
+            sender.join(timeout=5)
 
     def test_http_views_uses_configured_host(self):
         srv, _ = harness.start(harness.world(views={"top": {"position": [3, 0, 2], "look_at": [0, 0, 0]}}))
@@ -398,7 +417,45 @@ class CacheAndLocksTest(unittest.TestCase):
             with _staged_dir(target, made) as stage:  # another made it meanwhile: that one stays
                 (stage / "model.xml").write_text("later")
             self.assertEqual((target / "model.xml").read_text(), "new")
-            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["key"])
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [".key.lock", "key"])  # nothing else left
+
+    def test_many_that_find_the_same_half_made_folder_leave_one_made(self):
+        for attempt in range(20):
+            with self.subTest(attempt=attempt), tempfile.TemporaryDirectory() as tmp:
+                errors, target = self.race_on_a_half_made_folder(Path(tmp), 8)
+                self.assertEqual(errors, [])
+                self.assertEqual(sorted(p.name for p in target.iterdir()), ["model.xml"])
+                self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), [".key.lock", "key"])
+
+    @staticmethod
+    def race_on_a_half_made_folder(tmp: Path, n: int) -> tuple[list[BaseException], Path]:
+        """`n` threads that each make the folder `key`, left half made, and publish it at once; what went wrong."""
+        from fw_world.core.asset_cache import _staged_dir
+
+        def made(d: Path) -> bool:
+            return (d / "model.xml").exists()
+
+        target = tmp / "key"
+        target.mkdir()
+        (target / "left.txt").write_text("half")
+        together, errors = threading.Barrier(n), []
+
+        def make(i: int) -> None:
+            try:
+                with _staged_dir(target, made) as stage:
+                    (stage / "model.xml").write_text(str(i))
+                    together.wait()
+                if not made(target):  # each finds it made once it is done
+                    raise AssertionError(f"{i} found it not made")
+            except BaseException as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=make, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return errors, target
 
     @unittest.skipUnless(hasattr(os, "getuid"), "POSIX")
     def test_import_locks_are_the_users_own(self):

@@ -96,6 +96,8 @@ export class WorldController extends EventEmitter {
   private stopping = false;
   /** The stop under way: another Stop waits for it, and a Start comes after it. */
   private stopped: Promise<void> | undefined;
+  /** The Start under way: another Start, as one made while it asks something, is that one. */
+  private started: Promise<void> | undefined;
   private disposed = false;
   private refreshInFlight: Promise<void> | undefined;
   private refreshQueued = false;
@@ -399,9 +401,16 @@ export class WorldController extends EventEmitter {
     }
   }
 
-  async start(): Promise<void> {
-    await this.stopped;
-    if (["starting", "pulling"].includes(this.state.phase)) return; // the Start under way is this one's too
+  start(): Promise<void> {
+    this.started ??= this.doStart().finally(() => {
+      this.started = undefined;
+    });
+    return this.started;
+  }
+
+  private async doStart(): Promise<void> {
+    await this.stopped?.catch(() => undefined); // how a stop failed is told to the one who stopped
+    if (["starting", "pulling"].includes(this.state.phase)) return; // a pull under way starts nothing
     const config = readConfig();
     const problems = configProblems(config);
     if (problems.length) throw new Error(problems.join("; "));
@@ -688,6 +697,11 @@ export class WorldController extends EventEmitter {
       });
       await this.refresh();
     }
+  }
+
+  /** Where the world was reached: it serves its views there too. */
+  get worldHost(): string | undefined {
+    return this.client?.host;
   }
 
   get running(): boolean {
