@@ -129,7 +129,9 @@ test.describe("a view of the mock world", () => {
     await drag(page, [600, 400], [700, 450]);
     fs.writeFileSync(world.file, WORLD.replace("orbit:", "other:"));
     await page.locator("#save").click();
-    await expect.poll(() => world.told).toEqual(["error: fw sim: world.yaml has no fixed view orbit any more"]);
+    await expect
+      .poll(() => world.told.splice(0))
+      .toEqual(["error: fw sim: world.yaml has no fixed view orbit any more"]);
     await expect(page.locator("#save")).toBeVisible();
   });
 

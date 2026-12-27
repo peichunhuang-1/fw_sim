@@ -1,0 +1,572 @@
+"""Reproducing regression tests for verified Python bugs, races, leaks, hardcoding, drift, and authoring shortcuts.
+
+Written Red-first before production fixes so every fix is verified objectively.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "world"), str(ROOT / "tests")]
+
+import contextlib
+
+import harness
+from fw_world import common, control, rayscene, robot_schema
+from fw_world.backends.base import WarpLidars
+from fw_world.backends.genesis.backend import GenesisBackend
+from fw_world.core import http_views
+from fw_world.core.server import ServerConfig
+
+HAS_MUJOCO = importlib.util.find_spec("mujoco") is not None
+HAS_USD = importlib.util.find_spec("pxr") is not None
+HAS_AUTHORING = all(importlib.util.find_spec(m) is not None for m in ("trimesh", "pxr", "PIL", "matplotlib"))
+
+
+class RepoConsistencyTest(unittest.TestCase):
+    def test_versions_match_across_manifests(self):
+        pkg_ver = json.loads((ROOT / "extension" / "package.json").read_text())["version"]
+        py_text = (ROOT / "pyproject.toml").read_text()
+        m = re.search(r'^version\s*=\s*"([^"]+)"', py_text, re.MULTILINE)
+        self.assertIsNotNone(m)
+        assert m is not None
+        self.assertEqual(m.group(1), pkg_ver, "pyproject.toml version drifted from extension/package.json")
+
+    def test_requirements_txt_match_pyproject(self):
+        import tomllib
+
+        data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        req_dir = ROOT / "world" / "requirements"
+
+        def read_reqs(name: str) -> set[str]:
+            lines = (req_dir / f"{name}.txt").read_text().splitlines()
+            out: set[str] = set()
+            for raw in lines:
+                line = raw.split("#", 1)[0].strip()
+                if not line or line.startswith("-r "):
+                    continue
+                out.add(line)
+            return out
+
+        self.assertEqual(read_reqs("base"), set(data["project"]["dependencies"]))
+        for extra in ("mock", "mujoco", "genesis", "authoring"):
+            self.assertEqual(
+                read_reqs(extra),
+                set(data["project"]["optional-dependencies"][extra]),
+                f"world/requirements/{extra}.txt drifted from pyproject.toml",
+            )
+
+    def test_pyproject_declares_package_data_for_authoring(self):
+        import tomllib
+
+        data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        pkg_data = data.get("tool", {}).get("setuptools", {}).get("package-data", {})
+        all_globs = [g for globs in pkg_data.values() for g in globs]
+        self.assertTrue(
+            any("worldc.cjs" in g for g in all_globs),
+            f"pyproject.toml must declare package-data including worldc.cjs, got {pkg_data}",
+        )
+
+    def test_package_sh_checks_worldc_cjs(self):
+        text = (ROOT / "scripts" / "package.sh").read_text()
+        self.assertIn("worldc.cjs", text, "scripts/package.sh must verify worldc.cjs is present in the .vsix")
+
+
+class ServerAndConcurrencyTest(unittest.TestCase):
+    def test_world_server_close_cleans_up_even_when_settle_raises(self):
+        srv, ros = harness.start(harness.world())
+        srv.open()
+        closed = {"views": False, "control": False}
+        orig_views = srv.views.close_all
+        orig_ctl = srv.control.close
+
+        def close_views():
+            closed["views"] = True
+            orig_views()
+
+        def close_ctl():
+            closed["control"] = True
+            orig_ctl()
+
+        srv.views.close_all = close_views  # type: ignore[method-assign]
+        srv.control.close = close_ctl  # type: ignore[method-assign]
+        srv.settle = mock.Mock(side_effect=RuntimeError("render boom"))  # type: ignore[method-assign]
+        with contextlib.suppress(RuntimeError):
+            srv.close()
+        self.assertTrue(closed["views"], "views.close_all() skipped when settle() raised")
+        self.assertTrue(closed["control"], "control.close() skipped when settle() raised")
+        self.assertTrue(ros.closed, "ros.close() skipped when settle() raised")
+
+    def test_control_server_rejects_oversized_inbound_line(self):
+        srv = control.ControlServer()
+        srv.listen("127.0.0.1", 0)
+        assert srv._srv is not None
+        port = srv._srv.getsockname()[1]
+        cli = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        try:
+            srv.poll(lambda _req: {})
+            # Send more than MOST_UNREAD without any newline delimiter
+            chunk = b"x" * (1 << 20)
+            for _ in range((control.MOST_UNREAD >> 20) + 2):
+                try:
+                    cli.sendall(chunk)
+                except OSError:
+                    break
+                srv.poll(lambda _req: {})
+                if not srv._clients:
+                    break
+            self.assertEqual(len(srv._clients), 0, "ControlServer allowed unbounded inbound buffer > MOST_UNREAD")
+        finally:
+            cli.close()
+            srv.close()
+
+    def test_http_views_uses_configured_host(self):
+        srv, _ = harness.start(harness.world(views={"top": {"position": [3, 0, 2], "look_at": [0, 0, 0]}}))
+        srv.cfg = ServerConfig(host="0.0.0.0", port=0, view_port=0)
+        seen_hosts: list[str] = []
+
+        class StubStream:
+            def __init__(self, host, port, *_a, **_kw):
+                seen_hosts.append(host)
+                self.port = port or 49999
+                self.transport = "mjpeg_http"
+                self.sent = 0
+                self.dropped = 0
+                self.clients = 0
+                self.width = 0
+                self.height = 0
+                self.codec = ""
+
+            def url(self):
+                return f"http://{seen_hosts[-1]}:{self.port}/stream"
+
+            def push_rgb(self, *_a, **_kw):
+                pass
+
+            def close(self):
+                pass
+
+        try:
+            with mock.patch.object(http_views, "FrameStreamServer", StubStream):
+                srv.views.open_view("top", 64, 48)
+            self.assertEqual(seen_hosts, ["0.0.0.0"], "HttpViews hardcoded 127.0.0.1 instead of ServerConfig.host")
+        finally:
+            srv.close()
+
+    def test_step_metrics_has_thread_safe_atomic_snapshot(self):
+        m = common.StepMetrics()
+        stop = threading.Event()
+        errors: list[str] = []
+
+        def writer():
+            while not stop.is_set():
+                m.render += 0.01
+                m.renders += 1
+
+        t = threading.Thread(target=writer, daemon=True)
+        t.start()
+        try:
+            for _ in range(500):
+                means = m.means(0.1)
+                m.reset()
+                if means["renders_per_s"] > 0 and means["render_ms"] == 0:
+                    errors.append(f"torn metrics: {means}")
+                    break
+                if means["render_ms"] > 0 and means["renders_per_s"] == 0:
+                    errors.append(f"torn metrics: {means}")
+                    break
+        finally:
+            stop.set()
+            t.join(timeout=2.0)
+        # Also verify StepMetrics actually carries a lock (deterministic structural check)
+        has_lock = any(isinstance(v, type(threading.Lock())) for v in vars(m).values())
+        self.assertTrue(has_lock and not errors, f"StepMetrics lacks thread synchronization lock (errors={errors})")
+
+    def test_protocol_ros_distro_not_hardcoded_when_env_set(self):
+        # Verify hello_problems or ROS_DISTRO respects ROS_DISTRO env var (not hardcoded "humble")
+        r = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.path.insert(0, 'world'); from fw_world import protocol; print(protocol.ROS_DISTRO)",
+            ],
+            cwd=str(ROOT),
+            env={**os.environ, "ROS_DISTRO": "jazzy"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(r.stdout.strip(), "jazzy", "protocol.ROS_DISTRO ignored ROS_DISTRO=jazzy environment variable")
+
+
+class BackendsAndRaysceneTest(unittest.TestCase):
+    def test_rayscene_capsule_has_no_internal_triangles(self):
+        radius, half_length = 0.5, 1.0
+        verts, faces = rayscene.capsule(radius, half_length)
+        # Every vertex of a true capsule surface must lie at distance == radius from the line segment (0,0,-L)..(0,0,+L)
+        z_clamped = np.clip(verts[:, 2], -half_length, half_length)
+        dist = np.sqrt(verts[:, 0] ** 2 + verts[:, 1] ** 2 + (verts[:, 2] - z_clamped) ** 2)
+        interior = int(np.sum(dist < radius - 1e-3))
+        self.assertEqual(
+            interior,
+            0,
+            f"rayscene.capsule has {interior} interior vertices (embedded cylinder caps / inner hemispheres)",
+        )
+        self.assertGreater(len(faces), 0)
+
+    def test_robot_schema_error_message_reflects_model_suffixes(self):
+        doc = {"fw_robot": 1, "name": "bot", "model": "mesh.png", "sensors": {}, "actuators": {}}
+        with self.assertRaises(robot_schema.RobotError) as ctx:
+            robot_schema.check_robot(doc, model_suffixes=(".xml", ".mjcf"))
+        self.assertIn(".mjcf", str(ctx.exception), "error message hardcoded .urdf/.usd instead of model_suffixes")
+
+    def test_genesis_backend_destroys_previous_scene_on_shutdown(self):
+        b = GenesisBackend()
+        destroyed = {"n": 0}
+        b._scene = SimpleNamespace(destroy=lambda: destroyed.__setitem__("n", destroyed["n"] + 1))
+        b.shutdown()
+        self.assertEqual(destroyed["n"], 1, "GenesisBackend.shutdown() must destroy gs.Scene to free GPU/GL resources")
+
+    def test_warp_lidars_exposes_close(self):
+        wl = WarpLidars(list, lambda *_: None)
+        self.assertTrue(hasattr(wl, "close") and callable(wl.close), "WarpLidars must provide close() to free GPU BVHs")
+
+    def test_isaac_urdf_import_path_not_hardcoded_shared_tmp(self):
+        text = (ROOT / "world" / "fw_world" / "backends" / "isaac" / "physics.py").read_text()
+        self.assertNotIn(
+            'IMPORTED = "/tmp/fw_sim/usd"',
+            text,
+            "Isaac URDF conversion path is hardcoded to shared /tmp/fw_sim/usd (multi-process collision)",
+        )
+
+    @unittest.skipUnless(HAS_MUJOCO, "mujoco is not installed")
+    def test_mujoco_object_named_model_is_not_mangled(self):
+        from fw_world.backends.mujoco.backend import MuJoCoBackend
+
+        b = MuJoCoBackend()
+        self.addCleanup(b.shutdown)
+        ir = harness.world(
+            robots={},
+            objects={
+                "sub": {
+                    "position": [2.0, 0.0, 0.5],
+                    "group": {
+                        "model": {
+                            "position": [0.0, 0.0, 0.0],
+                            "group": {
+                                "leaf": {
+                                    "box": [0.4, 0.1, 0.4],
+                                    "position": [0.2, 0.0, 0.0],
+                                    "mass": 1.0,
+                                    "joint": {"type": "hinge", "axis": [0, 0, 1], "range": [-90, 90]},
+                                }
+                            },
+                        }
+                    },
+                }
+            },
+        )
+        b.startup(ir)
+        self.assertIn(
+            "sub/model/leaf",
+            b._object_joints,
+            f"joint on 'sub/model/leaf' was mangled by .replace('/model/', '/'): {list(b._object_joints)}",
+        )
+
+    @unittest.skipUnless(HAS_MUJOCO, "mujoco is not installed")
+    def test_mujoco_render_view_does_not_read_live_data_or_mutate_shared_model(self):
+        from fw_world.backends.mujoco.backend import MuJoCoBackend
+
+        b = MuJoCoBackend()
+        self.addCleanup(b.shutdown)
+        ir = harness.world(
+            objects={"wall": {"box": [0.2, 2.0, 1.0], "position": [3.0, 0.0, 0.5]}},
+            views={"chase": {"follow": "r1", "offset": [-2.0, 0.0, 1.0], "look_at": [0.0, 0.0, 0.0], "fov": 75.0}},
+        )
+        b.startup(ir)
+        # Freeze snapshot with r1 at origin
+        b.freeze(0)
+        # Simulate main thread stepping r1 far away in live self._data while draw thread renders frozen snapshot
+        assert b._data is not None and b._model is not None
+        orig_fovy = float(b._model.vis.global_.fovy)
+        b._data.qpos[0] = 50.0
+        b._mj.mj_forward(b._model, b._data)
+
+        # Spy on resolve_view_pose during render_view
+        from fw_world.backends import mujoco as _mj_pkg  # noqa: F401
+        from fw_world.backends.mujoco import backend as mj_backend_mod
+
+        seen_eye: list[tuple[float, float, float]] = []
+        orig_resolve = mj_backend_mod.resolve_view_pose
+
+        def spy_resolve(scene, spec):
+            eye, target, up = orig_resolve(scene, spec)
+            seen_eye.append(tuple(float(v) for v in eye))
+            return eye, target, up
+
+        with mock.patch.object(mj_backend_mod, "resolve_view_pose", side_effect=spy_resolve):
+            b.render_view(ir["views"]["chase"], 64, 48, 0)
+
+        self.assertEqual(len(seen_eye), 1)
+        self.assertLess(
+            abs(seen_eye[0][0] - (-2.0)),
+            0.5,
+            f"render_view read LIVE self._data (eye={seen_eye[0]}) instead of frozen self._seen.data!",
+        )
+        self.assertEqual(
+            float(b._model.vis.global_.fovy),
+            orig_fovy,
+            "render_view mutated shared self._model.vis.global_.fovy on the draw thread!",
+        )
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs authoring extra")
+class AuthoringAuditTest(unittest.TestCase):
+    def test_loadtest_rejects_nan_exploding_robot_and_large_object_slide(self):
+        from fw_world.authoring import loadtest
+
+        # Fake backend whose robot explodes to NaN and whose box moves 2.0 m
+        class ExplodingBackend:
+            def startup(self, _ir):
+                self._step = 0
+
+            def step(self, _dt):
+                self._step += 1
+
+            def shutdown(self):
+                pass
+
+            def export_state(self, _k):
+                pos = (0.0, 0.0, 0.5) if self._step == 0 else (2.5, 0.0, 0.5)
+                rpos = (0.0, 0.0, 0.0) if self._step == 0 else (math.nan, math.nan, math.nan)
+                return SimpleNamespace(
+                    objects={"crate": SimpleNamespace(position=pos)},
+                    robots={"r1": SimpleNamespace(root_pose=SimpleNamespace(position=rpos))},
+                )
+
+        ir = {
+            "fw_world": 1,
+            "name": "t",
+            "physics_dt": 0.01,
+            "objects": {"crate": {"box": [0.5, 0.5, 0.5], "position": [0, 0, 0.5]}},
+            "robots": {"r1": {"robot_yaml": harness.ROVER, "position": [0, 0, 0]}},
+            "views": {},
+        }
+        with mock.patch.object(loadtest, "_backend", return_value=ExplodingBackend()):
+            res = loadtest.run_ir(ir, backend="mock", steps=5, render=None)
+        self.assertFalse(res["ok"], f"exploding NaN robot + 2.5m displaced crate must NOT pass as ok=True: {res}")
+
+    def test_loadtest_docker_kills_container_on_timeout(self):
+        from fw_world.authoring import loadtest
+
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **_kw):
+            calls.append(argv)
+            if argv[:2] == ["docker", "images"]:
+                return subprocess.CompletedProcess(argv, 0, "fw-sim-mujoco:humble-1\t2026-12-01\n", "")
+            if argv[:2] == ["docker", "run"]:
+                raise subprocess.TimeoutExpired(argv, 300)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(loadtest.shutil, "which", return_value="/usr/bin/docker"),
+            mock.patch.object(loadtest.subprocess, "run", side_effect=fake_run),
+            contextlib.suppress(subprocess.TimeoutExpired),
+        ):
+            loadtest.run_docker({"objects": {}, "robots": {}}, backend="mujoco", steps=5, render=None)
+        rm_calls = [c for c in calls if c[:3] == ["docker", "rm", "-f"]]
+        self.assertTrue(rm_calls, f"run_docker did not run 'docker rm -f <name>' on TimeoutExpired; calls={calls}")
+
+    def test_mechanism_preserves_multiturn_hinge_limits(self):
+        from fw_world.authoring import mechanism
+
+        j = mechanism.Joint(
+            name="valve",
+            kind="hinge",
+            parent="",
+            child="wheel",
+            axis=np.array([0.0, 0.0, 1.0]),
+            at=np.zeros(3),
+            range=(0.0, 720.0),
+            drawn=0.0,
+        )
+        out = mechanism._started(j)
+        self.assertEqual(out.range, (0.0, 720.0), "multi-turn hinge range (0, 720) must not be silently erased to None")
+
+    def test_solids_corner_limit_within_physx_255_and_thin_bowl_not_convex(self):
+        import trimesh
+
+        from fw_world.authoring import solids
+
+        self.assertLessEqual(
+            solids.MOST_CORNERS,
+            255,
+            f"solids.MOST_CORNERS={solids.MOST_CORNERS} exceeds PhysX PxConvexMeshDesc.vertexLimit (255)",
+        )
+        # Build an open thin-walled hemispherical bowl (0.4 m diameter, zero-thickness shell -> clearly hollow, not convex!)
+        sph = trimesh.creation.icosphere(subdivisions=2, radius=0.2)
+        keep = sph.triangles_center[:, 2] <= 0.0
+        bowl = solids.Mesh(np.asarray(sph.vertices, dtype=float), np.asarray(sph.faces[keep], dtype=int))
+        self.assertFalse(
+            solids._is_convex(bowl),
+            "thin curved hollow bowl was misclassified as convex by _is_convex (would bypass CoACD)",
+        )
+
+    def test_polyhaven_rejects_path_traversal_asset_id(self):
+        from fw_world.authoring import polyhaven
+
+        def fail_network(url: str):
+            raise AssertionError(f"polyhaven.fetch made HTTP request with unvalidated traversal id: {url}")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(polyhaven, "_get", side_effect=fail_network),
+            self.assertRaises(ValueError),
+        ):
+            polyhaven.fetch("../etc/passwd", Path(tmp))
+
+    def test_worldc_sets_electron_run_as_node_for_code_insiders(self):
+        from fw_world.authoring import worldc
+
+        captured: list[dict[str, str]] = []
+
+        def fake_run(_argv, **kw):
+            captured.append(dict(kw.get("env") or {}))
+            return subprocess.CompletedProcess([], 0, '{"ok": true}', "")
+
+        clean_env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
+        clean_env["FW_SIM_NODE"] = "/usr/bin/code-insiders"
+        with (
+            mock.patch.dict(os.environ, clean_env, clear=True),
+            mock.patch.object(worldc.subprocess, "run", side_effect=fake_run),
+        ):
+            worldc.run("assets")
+        self.assertEqual(
+            captured[0].get("ELECTRON_RUN_AS_NODE"),
+            "1",
+            "worldc.py failed to set ELECTRON_RUN_AS_NODE=1 for code-insiders",
+        )
+
+    def test_manifest_library_name_is_lowercase_asset_ref_compatible(self):
+        from fw_world.authoring import manifest
+
+        name = manifest.library_name(Path("/tmp/Kit-2"))
+        self.assertRegex(name, r"^[a-z0-9_-]+$", f"library_name('Kit-2')={name!r} is incompatible with ASSET_REF")
+
+    @unittest.skipUnless(HAS_MUJOCO, "mujoco is not installed")
+    def test_mjcf_preserves_explicit_mid_grey_and_warns_on_missing_texture(self):
+        from PIL import Image
+
+        from fw_world.authoring import mjcf_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            Image.new("RGB", (4, 4), (0, 255, 0)).save(tdir / "good.png")
+            xml = tdir / "it.xml"
+            xml.write_text(
+                """<mujoco model="m">
+                  <asset>
+                    <texture name="good_t" type="2d" file="good.png"/>
+                    <material name="good_m" texture="good_t"/>
+                    <texture name="bad_t" type="2d" file="missing.png"/>
+                    <material name="bad_m" texture="bad_t"/>
+                  </asset>
+                  <worldbody>
+                    <geom name="grey" type="box" size="0.5 0.5 0.5" rgba="0.5 0.5 0.5 1"/>
+                    <geom name="green" type="box" size="0.5 0.5 0.5" pos="2 0 0" material="good_m"/>
+                  </worldbody>
+                </mujoco>""",
+                encoding="utf-8",
+            )
+            m = mjcf_model.read(xml)
+            self.assertTrue(
+                any("missing.png" in w for w in m.left_out),
+                f"missing MJCF texture was silently dropped without warning in left_out: {m.left_out}",
+            )
+            # Explicit mid-grey geom must NOT have NaN color from NO_COLOR sentinel collision
+            grey_piece = m.pieces[0]
+            self.assertFalse(
+                np.isnan(grey_piece.mesh.face_rgb).all(),
+                "explicit rgba='0.5 0.5 0.5 1' was discarded by NO_COLOR sentinel",
+            )
+
+    @unittest.skipUnless(HAS_USD, "usd-core is not installed")
+    def test_usd_model_samples_or_warns_on_usd_uv_texture(self):
+        from PIL import Image
+
+        from fw_world.authoring import usd_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            Image.new("RGB", (4, 4), (255, 0, 0)).save(tdir / "red.png")
+            usda = tdir / "textured.usda"
+            usda.write_text(
+                """#usda 1.0
+(
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "Root" {
+    def Mesh "Quad" (prepend apiSchemas = ["MaterialBindingAPI"]) {
+        rel material:binding = </Root/Mat>
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(0,0,0), (1,0,0), (1,1,0), (0,1,0)]
+        texCoord2f[] primvars:st = [(0,0), (1,0), (1,1), (0,1)] (interpolation = "vertex")
+    }
+    def Material "Mat" {
+        token outputs:surface.connect = </Root/Mat/PBR.outputs:surface>
+        def Shader "PBR" {
+            uniform token info:id = "UsdPreviewSurface"
+            color3f inputs:diffuseColor.connect = </Root/Mat/Tex.outputs:rgb>
+            token outputs:surface
+        }
+        def Shader "Tex" {
+            uniform token info:id = "UsdUVTexture"
+            asset inputs:file = @./red.png@
+            float3 outputs:rgb
+        }
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            m = usd_model.read(usda)
+            rgb = m.pieces[0].mesh.face_rgb
+            sampled_red = bool(not np.isnan(rgb).all() and float(np.nanmean(rgb[:, 0])) > 0.8)
+            warned = any("tex" in w.lower() or "picture" in w.lower() or "red.png" in w.lower() for w in m.left_out)
+            self.assertTrue(
+                sampled_red or warned,
+                f"USD UsdUVTexture was silently dropped to grey without sampling OR warning (rgb={rgb[0]}, left_out={m.left_out})",
+            )
+
+    def test_mcp_server_cleans_up_temp_pngs_after_call(self):
+        from fw_world.authoring import mcp_server
+
+        # Verify mcp_server does not keep an unbounded module-level _TMP_DIR accumulating PNGs forever
+        self.assertFalse(
+            hasattr(mcp_server, "_TMP_DIR") and hasattr(mcp_server, "_tmp_path"),
+            "mcp_server still uses module-global _TMP_DIR/_tmp_path that leaks PNGs for process lifetime",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

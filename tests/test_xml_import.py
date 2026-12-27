@@ -643,8 +643,11 @@ class MjcfFiles(FromMjcf):
         )
         try:
             model = read(path)
-        except ValueError as e:  # an older MuJoCo looks for what is included in one place only
-            self.skipTest(str(e))
+        except ValueError as e:  # only skip on genuinely old MuJoCo (< 3.3), never hide regressions on >= 3.3
+            ver = tuple(int(p) for p in mujoco.__version__.split(".")[:2])
+            if ver < (3, 3):
+                self.skipTest(str(e))
+            raise
         self.assertEqual(self.colors(model), [BLUE, None])
         kit, own = ["kit/of/all.xml", "kit/of/assets.xml"], ["own/sea.png", "own/shapes/a.stl", "own/shapes/b & c.stl"]
         self.assertEqual(self.assert_found_in_a_copy(path), [*kit, *own, "scene/it.xml"])

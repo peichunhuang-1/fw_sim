@@ -260,9 +260,15 @@ test.describe("a door", () => {
     await page.getByRole("spinbutton", { name: "flap starts at (m)" }).fill("-0.25");
     await page.keyboard.press("Tab");
     await expect.poll(() => start("flap")).toBe(-0.25);
-    for (const before of [0.1, 0.1, 0.1]) {
+    for (const expected of [
+      [12.5, 0.1],
+      [90, 0.1],
+      [undefined, 0.1],
+    ] as const) {
+      const snaps = host.panel!.of("snapshot").length;
       await page.locator("#btnUndo").click();
-      await expect.poll(() => start("flap")).toBe(before);
+      await expect.poll(() => [start("leaf"), start("flap")]).toEqual([...expected]);
+      await expect.poll(() => host.panel?.of("snapshot").length).toBeGreaterThan(snaps);
       await caughtUp(page, host);
     }
     await expect(page.locator("#btnUndo")).toBeDisabled();
@@ -311,6 +317,7 @@ test("what is in the frame of a door's leaf goes with it, and with it what is in
   makeWorld,
   show,
 }, info) => {
+  test.skip(mockProblem !== undefined, mockProblem);
   const yaml = DOOR.replace(
     "robots:",
     `  handle: { sphere: { radius: 0.15 }, position: [0.35, -0.2, 0], parent: door/leaf }
@@ -321,10 +328,8 @@ robots:`,
   const other = doors.editor();
   const host = await show(new PageServer(() => other.open()));
   await expect(page.locator("#hudCounts")).toHaveText("5 objects · 1 robot");
-  if (!mockProblem) {
-    await doors.start(freePort(info.parallelIndex));
-    await expect(page.locator("#rtLabel")).toHaveText("mock · paused");
-  }
+  await doors.start(freePort(info.parallelIndex));
+  await expect(page.locator("#rtLabel")).toHaveText("mock · paused");
   await select(page, 0.2, 2); // the leaf, near its hinge
   const shut = await picture(page);
   await slide(page, "leaf starts at", 60, false);
@@ -339,12 +344,14 @@ robots:`,
   const [x, y] = [0.85 * Math.cos(Math.PI / 3) + 0.2 * Math.sin(Math.PI / 3), 0.85 * Math.sin(Math.PI / 3) - 0.1];
   await dragOver(page, [x, 2 + y], [x + 1, 2 + y]);
   await expect.poll(() => doors.now.objects.handle.position).not.toEqual([0.35, -0.2, 0]);
+  const [hx, hy, hz] = doors.now.objects.handle.position;
+  expect(hx).toBeGreaterThan(0.5); // dragged +1 m along world X, leaf rotated +60° -> +cos(60°) in leaf X
+  expect(hy).toBeLessThan(-0.7); // and -sin(60°) in leaf Y
+  expect(hz).toBeCloseTo(0, 3);
   await caughtUp(page, host);
   expect(doors.now.objects.tag).toEqual({ box: [0.3, 0.2, 0.1], position: [0, -0.3, 0], yaw: 30, parent: "handle" });
-  if (!mockProblem) {
-    const inWorld = async () => (await doors.ctl.request("status")).objects?.handle?.position; // built again
-    await expect.poll(inWorld).toEqual(doors.now.objects.handle.position);
-  }
+  const inWorld = async () => (await doors.ctl.request("status")).objects?.handle?.position; // built again
+  await expect.poll(inWorld).toEqual(doors.now.objects.handle.position);
   expect(doors.told).toEqual([]);
 });
 
@@ -1098,7 +1105,35 @@ test("things are lined up, spaced out, repeated and put against what is beside t
   await caughtUp(page, server);
   await select(page, -2, 0);
   await page.locator("#btnBack").click();
-  await expect.poll(() => world.told).toEqual([expect.stringMatching(/^info: .*nothing beside it/)]);
+  await expect.poll(() => world.told.splice(0)).toEqual([expect.stringMatching(/^info: .*nothing beside it/)]);
+  // Align X, Space X, Space Y with 3 objects (previously untested despite the test title)
+  await page.locator("#primPalette .palette-item").filter({ hasText: "Box" }).click();
+  await expect.poll(() => Object.keys(world.now.objects)).toContain("box");
+  await caughtUp(page, server);
+  await page.locator("#primPalette .palette-item").filter({ hasText: "Box" }).click();
+  await expect.poll(() => Object.keys(world.now.objects)).toContain("box_1");
+  await caughtUp(page, server);
+  await field(page, "Position X (m)").fill("4");
+  await field(page, "Position Y (m)").fill("3");
+  await page.locator("#btnApply").click();
+  await expect.poll(() => world.now.objects.box_1.position?.slice(0, 2)).toEqual([4, 3]);
+  await caughtUp(page, server);
+  await select(page, -2, 0);
+  await page.keyboard.down("Shift");
+  await select(page, 0, 0);
+  await select(page, 4, 3);
+  await page.keyboard.up("Shift");
+  await expect(inspector(page)).toContainText("3 selected");
+  await page.getByRole("button", { name: "Space X" }).click();
+  await expect.poll(() => world.now.objects.box.position?.[0]).toBeCloseTo(1, 3);
+  await caughtUp(page, server);
+  await page.getByRole("button", { name: "Space Y" }).click();
+  await expect.poll(() => world.now.objects.box.position?.[1]).toBeCloseTo(1.5, 3);
+  await caughtUp(page, server);
+  await page.getByRole("button", { name: "Align X" }).click();
+  await expect
+    .poll(() => [world.now.objects.box.position?.[0], world.now.objects.box_1.position?.[0]])
+    .toEqual([-2, -2]);
 });
 
 test("what is being typed stays when something else in world.yaml changes", async ({ page }) => {
@@ -1144,6 +1179,8 @@ test("the view: 3D and back, zoom about the pointer, pan, and back to the start"
   await page.mouse.move(...(await at(page, 2, 1)), { steps: 2 });
   await expect(cursor).toHaveText("x 2.00  y 1.00"); // what is under the pointer stays there
   await drag(page, await at(page, -3, 3), await at(page, -2, 3));
+  await page.mouse.move(...(await at(page, 0, 0)));
+  await expect(cursor).not.toHaveText(/^x -?0.00 {2}y -?0.00$/); // pan actually shifted the viewport
   await page.locator("#btnResetView").click();
   await page.mouse.move(...(await at(page, 0, 0)));
   await expect(cursor).toHaveText(/^x -?0.00 {2}y -?0.00$/);
@@ -1274,7 +1311,7 @@ test.describe("while the world runs", () => {
     await expect(page.locator("#rtLabel")).toHaveText("mock · running");
     await page.locator("#primPalette .palette-item").filter({ hasText: "Sphere" }).click();
     await expect(page.locator("#rtLabel")).toHaveText("mock · paused");
-    expect(world.told).toEqual([expect.stringMatching(/^warn: .*automatically paused to place sphere/)]);
+    expect(world.told.splice(0)).toEqual([expect.stringMatching(/^warn: .*automatically paused to place sphere/)]);
     await expect.poll(() => inWorld("sphere")).toMatchObject({ sphere: { radius: 0.35 } });
 
     await page.mouse.move(...(await at(page, -2, 0)));

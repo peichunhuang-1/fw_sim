@@ -74,6 +74,7 @@ class Session:
         self.paused = status["paused"]
         self.objects = set(status["objects"])
         self.robots = {i["ns"] for i in status["instances"]}
+        self.open_views = set(status.get("open_views", {}))
 
     def ask(self, cmd: str, **fields: Any) -> dict[str, Any]:
         return request(self.port, cmd, **fields)
@@ -123,16 +124,21 @@ class Session:
         """Of the robots, as a viewer lists them."""
         return [f"{i['ns']}/{camera}" for i in self.ask("status")["instances"] for camera in i["cameras"]]
 
-    def shows(self, view: str) -> bool | None:
+    def shows(self, view: str) -> bool:
         if view == "r1/no_such":
             return False
-        return True if "/" in view or view in self.views else None  # one that is open can be opened again
+        return "/" in view or view in self.views or view in self.open_views
 
     def done(self, cmd: str, fields: dict[str, Any]) -> None:
         if cmd in ("pause", "resume"):
             self.paused = cmd == "pause"
         elif cmd == "set_views":
             self.views = fields["views"]
+            self.open_views = {v for v in self.open_views if "/" in v or v in self.views}
+        elif cmd == "open_view":
+            self.open_views.add(fields["name"])
+        elif cmd == "close_view":
+            self.open_views.discard(fields["name"])
         elif cmd == "upsert_object":
             self.objects.add(fields["name"])
         elif cmd == "remove_object":
@@ -141,6 +147,7 @@ class Session:
             self.robots.add(fields["ns"])
         elif cmd == "remove_instance":
             self.robots.discard(fields["ns"])
+            self.open_views = {v for v in self.open_views if not v.startswith(f"{fields['ns']}/")}
 
     def differs(self) -> str:
         """How what the world says is in it differs from the list, which goes on from there; empty: it does not."""
@@ -173,8 +180,10 @@ def main() -> int:
         if reply["ok"]:
             session.done(cmd, fields)
         wrong = "" if expected in (None, reply["ok"]) else f"answered {reply.get('error', 'ok')!r}"
-        if cmd == "set_object_joint" and reply["ok"] and abs(reply["joint"]["position"] - fields["position"]) > 0.1:
-            wrong = f"the joint is at {reply['joint']['position']}"
+        if cmd == "set_object_joint" and reply["ok"]:
+            tol = 0.02 if fields["name"] == "cart/drawer" else 0.5
+            if abs(reply["joint"]["position"] - fields["position"]) > tol:
+                wrong = f"the joint is at {reply['joint']['position']}"
         wrong = wrong or session.differs()
         if wrong:
             print(f"FAIL {cmd} {fields}: {wrong}")

@@ -286,7 +286,7 @@ def run_at_random(machine: type[RuleBasedStateMachine], examples: int, steps: in
             stateful_step_count=steps,
             deadline=None,
             derandomize="FW_SIM_EXAMPLES" not in os.environ,
-            suppress_health_check=list(HealthCheck),
+            suppress_health_check=[HealthCheck.too_slow],
             database=None,
         ),
     )

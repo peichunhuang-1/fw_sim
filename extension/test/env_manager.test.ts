@@ -152,9 +152,13 @@ test("installBackendEnv cleans up partial venv when venv creation fails", async 
   }
 });
 
-test("probePythonHasPip detects pip-less venv and installBackendEnv recreates it", async () => {
+test("probePythonHasPip detects pip-less venv and installBackendEnv recreates it", async (t) => {
   const found = await findSuitablePython("mock");
-  if (!found) return;
+  if (!found) {
+    if (process.env.CI) assert.fail("no suitable python for mock backend in CI");
+    t.skip("no suitable python for mock backend");
+    return;
+  }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-venv-nopip-"));
   try {
     const envsRoot = path.join(tmp, "envs");

@@ -652,8 +652,18 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(packs.settings_for(p, "desk").get("surface_height"), "auto")
         self.assertIsNone(packs.settings_for(p, "desk_chair").get("surface_height"))
         self.assertEqual(packs.settings_for(p, "floor_lamp")["category"], "furniture")
+        self.assertEqual(packs.settings_for(p, "wall")["placement"], "wall")
+        self.assertNotEqual(packs.settings_for(p, "wall_lamp")["category"], "structure")
         roads = packs.get_preset("kenney-city-roads")
         self.assertEqual(packs.settings_for(roads, "road-straight")["layer"], 2)
+        self.assertNotEqual(packs.settings_for(roads, "bridge-pillar").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(roads, "bridge-pillar").get("collision"), "none")
+        sub = packs.get_preset("kenney-city-suburban")
+        self.assertNotEqual(packs.settings_for(sub, "fence-low").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(sub, "fence-low").get("collision"), "none")
+        nature = packs.get_preset("kenney-nature")
+        self.assertNotEqual(packs.settings_for(nature, "cliff_block").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(nature, "cliff_block").get("collision"), "none")
 
     def test_import_pack_from_a_folder(self):
         tmp = Path(tempfile.mkdtemp())
@@ -1179,6 +1189,11 @@ class LoadTestAndDocsTest(unittest.TestCase):
         for p in ("/libs/x/assets/a/mujoco", "/robots", str(loadtest.WORLD_CODE)):
             self.assertIn(f"{p}:{p}:ro", mounts)
         self.assertNotIn("-p", argv)  # no ports: the user's world keeps its own
+        self.assertIn(
+            "--entrypoint",
+            argv[: argv.index("fw-sim-mujoco:humble-2")],
+            "Dockerfile ENTRYPOINT launches fw_world; loadtest must override it with --entrypoint",
+        )
 
     def test_format_result(self):
         from fw_world.authoring import loadtest

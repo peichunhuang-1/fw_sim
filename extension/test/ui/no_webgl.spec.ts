@@ -19,6 +19,8 @@ test("the plan is as ever, and the 3D preview says what it needs", async ({ page
   await page.locator("#mode3d").click();
   await expect(note).toBeVisible();
   await expect(page.locator("#hudHint")).toBeHidden(); // there is nothing to orbit
+  await expect(page.locator("#tools")).toBeHidden(); // 3D gizmo tools must not show without WebGL
+  await expect(page.locator("#inspector")).not.toContainText("Arrows, to move it");
   await page.locator("#btnResetView").click();
   await page.locator("#mode2d").click();
   await expect(note).toBeHidden();

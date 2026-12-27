@@ -332,10 +332,7 @@ suite("fw sim in VS Code", () => {
       (n: number) => n >= 5,
       60_000,
     );
-    assert.deepStrictEqual(
-      errors.filter((e) => /view/.test(e)),
-      [],
-    );
+    assert.deepStrictEqual(errors, [], `unexpected error dialogs: ${errors.join(" | ")}`);
     ch.panel.dispose();
     assert.deepStrictEqual(await closedInWorld(), []);
 

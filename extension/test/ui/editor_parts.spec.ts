@@ -68,7 +68,9 @@ test("its parts are chosen by a second click or from the list, and what the asse
   await expect(y).toHaveValue("");
   await expect(y).toHaveAttribute("placeholder", "-0.21");
   await expect(field(page, "Mass (kg)")).toHaveValue("");
+  const snapsBefore = host.panel!.of("snapshot").length;
   await apply(page); // nothing is changed: nothing is written
+  await expect.poll(() => host.panel?.of("snapshot").length).toBe(snapsBefore + 1);
   await caughtUp(page, host);
   expect(home.yaml).toBe(HOME);
 });
@@ -112,12 +114,21 @@ test("what is changed of a part is written beside the asset, and what is as the 
   await field(page, "Position Y (m)").fill("-0.21"); // as it is in the asset
   await apply(page);
   await expect.poll(() => home.now.objects.cab.parts).toEqual({ door: { joint: { start: -60 } } });
-  for (const times of [3, 2, 1]) {
-    await caughtUp(page, host);
-    await expect(page.locator("#btnUndo")).toBeEnabled({ enabled: times > 0 });
+  const undoExpect: (Record<string, unknown> | undefined)[] = [
+    { door: { joint: { start: -60 }, mass: 7, position: [0, -0.25, 0] } },
+    { door: { joint: { start: -60 } } },
+    undefined,
+  ];
+  for (const expected of undoExpect) {
+    const before = host.panel!.of("snapshot").length;
+    await expect(page.locator("#btnUndo")).toBeEnabled();
     await page.locator("#btnUndo").click();
+    await expect.poll(() => home.now.objects.cab.parts).toEqual(expected);
+    await expect.poll(() => host.panel?.of("snapshot").length).toBeGreaterThan(before);
+    await caughtUp(page, host);
   }
-  await expect.poll(() => home.yaml).toBe(HOME);
+  await expect(page.locator("#btnUndo")).toBeDisabled();
+  expect(home.yaml).toBe(HOME);
 });
 
 test("a part's joint is taken away here alone, and is the asset's again when there is to be one", async ({ page }) => {
@@ -314,7 +325,7 @@ objects:
   await expect(inspector(page)).toContainText("In its frame: leaf");
   await inspector(page).getByRole("button", { name: "Save as asset…" }).click();
   await expect
-    .poll(() => world.told, { timeout: 20_000 })
+    .poll(() => world.told.splice(0), { timeout: 20_000 })
     .toEqual([expect.stringMatching(/^info: fw sim: saved mine\/doorway/)]);
   expect(world.yaml).toBe(at3);
 

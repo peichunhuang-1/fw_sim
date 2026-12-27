@@ -179,7 +179,8 @@ class Sessions(RuleBasedStateMachine):
 
     @rule(name=st.sampled_from(["top", "chase"]), at=POSITIONS)
     def a_view_is_moved(self, name: str, at: list[float]) -> None:
-        self.ask("move_view", name=name, position=at, look_at=[0, 0, 0])
+        done = self.ask("move_view", name=name, position=at, look_at=[0, 0, 0])
+        assert done == (name == "top"), f"move_view({name}) returned {done}"
 
     @rule(at=POSITIONS, chase=st.booleans())
     def world_yaml_has_other_views(self, at: list[float], chase: bool) -> None:
@@ -200,8 +201,28 @@ class Sessions(RuleBasedStateMachine):
     def the_scene_is_edited(self, edit: tuple[str, dict[str, Any]], pause: bool) -> None:
         if pause:
             self.ask("pause")
-        done = self.ask(edit[0], **edit[1])
-        assert self.srv.paused or not done
+        cmd, fields = edit
+        objs = self.srv.scene.objects
+        expected = False
+        if self.srv.paused:
+            if cmd == "upsert_object":
+                parent = fields["spec"].get("parent")
+                expected = parent is None or parent.split("/")[0] in objs
+            elif cmd == "update_object_pose":
+                name = fields["name"]
+                expected = name in objs and "parent" not in objs[name]
+            elif cmd == "set_object_joint":
+                expected = fields["name"].split("/")[0] in objs
+            elif cmd == "remove_object":
+                name = fields["name"]
+                held = any(o.get("parent", "").split("/")[0] == name for o in objs.values())
+                expected = name in objs and not held
+            elif cmd == "add_instance":
+                expected = fields["ns"] not in self.srv.topics and os.path.exists(fields["robot_yaml"])
+            elif cmd == "remove_instance":
+                expected = fields["ns"] in self.srv.topics
+        done = self.ask(cmd, **fields)
+        assert done == expected, f"{cmd}({fields}) while paused={self.srv.paused}: got {done}, expected {expected}"
 
     @precondition(lambda self: not self.up)
     @rule(mode=st.sampled_from(["realtime", "lockstep"]))

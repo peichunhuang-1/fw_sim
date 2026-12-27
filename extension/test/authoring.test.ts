@@ -158,7 +158,10 @@ test("the size the dialog shows is what the importer makes (turned to the front,
 
 test("the dialog's choices are flags the real `fw-sim asset import` parser takes, with the same values", (t) => {
   const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
-  if (!python) return t.skip("no python");
+  if (!python) {
+    if (process.env.CI) assert.fail("no python available in CI");
+    return t.skip("no python");
+  }
   const choice: ImportChoice = {
     front: "+X",
     up: "Y",
