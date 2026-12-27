@@ -379,9 +379,12 @@ def _made(asset_dir: Path, object_: Any) -> str:
 
 @contextmanager
 def _asset_lock(asset_dir: Path) -> Iterator[None]:
-    """Per-asset advisory file lock in temp dir so concurrent imports never clobber or pollute the library dir."""
-    lock_dir = Path(tempfile.gettempdir()) / "fw_sim_asset_locks"
-    lock_dir.mkdir(parents=True, exist_ok=True)
+    """Per-asset advisory file lock so concurrent imports never clobber each other. The locks are the user's own: beside
+    the library they would show in its git status, and in a folder that all share the first user to make it would keep
+    the others out."""
+    uid = getattr(os, "getuid", lambda: "")()
+    lock_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"fw_sim_asset_locks-{uid}"
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     key = hashlib.sha256(str(asset_dir.resolve()).encode()).hexdigest()[:16]
     lock_path = lock_dir / f"{key}.lock"
     with lock_path.open("a+") as lock_file:

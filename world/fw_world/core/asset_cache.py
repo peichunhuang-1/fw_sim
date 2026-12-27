@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -24,8 +24,9 @@ import numpy as np
 
 
 @contextlib.contextmanager
-def _staged_dir(target: Path) -> Iterator[Path]:
-    """Write into a process/thread-unique sibling directory and publish atomically into `target`."""
+def _staged_dir(target: Path, complete: Callable[[Path], bool]) -> Iterator[Path]:
+    """Write into a process/thread-unique sibling directory and publish it as `target`. A `target` that is `complete`
+    (another process made it meanwhile) is kept; one that is not (left half made) is replaced."""
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.parent / f".{target.name}.tmp.{os.getpid()}.{threading.get_ident()}"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -37,6 +38,13 @@ def _staged_dir(target: Path) -> Iterator[Path]:
         except OSError:
             if not target.exists():
                 raise
+            if not complete(target):
+                aside = target.parent / f".{target.name}.old.{os.getpid()}.{threading.get_ident()}"
+                os.replace(target, aside)
+                try:
+                    os.replace(tmp, target)
+                finally:
+                    shutil.rmtree(aside, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -99,7 +107,7 @@ def _convert_usd_to_mjcf(
             "assets get a model for every backend with `fw-sim asset upgrade <library folder>` (VS Code: fw sim: "
             f"Upgrade Asset Library); otherwise give a {alt_formats} model (or put 'usd2mjcf' on PATH)"
         )
-    with _staged_dir(out_dir) as stage:
+    with _staged_dir(out_dir, lambda d: _find_first(d, (".xml",)) is not None) as stage:
         stage_xml = stage / f"{src.stem}.xml"
         res = subprocess.run(
             ["usd2mjcf", str(src), str(stage_xml)],
@@ -145,7 +153,7 @@ def prepare_mujoco_asset(
             if cached_xml is not None:
                 return {"kind": "mjcf", "path": str(cached_xml), "cached": True, "converted": True}
             try:
-                with _staged_dir(out_dir) as stage:
+                with _staged_dir(out_dir, lambda d: _find_first(d, (".xml",)) is not None) as stage:
                     work_dir = stage / "src"
                     work_dir.mkdir(exist_ok=True)
                     shutil.copy2(src, work_dir / src.name)
@@ -196,7 +204,7 @@ def prepare_mujoco_asset(
         upright = np.eye(4)
         upright[:3, :3] = Y_TO_Z.T  # glTF is Y up; its own origin is kept
         meshes = [piece.mesh.moved(upright) for piece in read(src).pieces]
-        with _staged_dir(out_dir) as stage:
+        with _staged_dir(out_dir, lambda d: (d / "model.xml").exists()) as stage:
             write_mjcf(stage, joined(meshes), name=src.stem, solids=solids.of_meshes(meshes, mode))
         return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
 

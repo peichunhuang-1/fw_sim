@@ -94,6 +94,8 @@ export class WorldController extends EventEmitter {
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
+  /** The stop under way: another Stop waits for it, and a Start comes after it. */
+  private stopped: Promise<void> | undefined;
   private disposed = false;
   private refreshInFlight: Promise<void> | undefined;
   private refreshQueued = false;
@@ -398,7 +400,8 @@ export class WorldController extends EventEmitter {
   }
 
   async start(): Promise<void> {
-    if (["starting", "stopping", "pulling"].includes(this.state.phase)) return;
+    await this.stopped;
+    if (["starting", "pulling"].includes(this.state.phase)) return; // the Start under way is this one's too
     const config = readConfig();
     const problems = configProblems(config);
     if (problems.length) throw new Error(problems.join("; "));
@@ -652,8 +655,14 @@ export class WorldController extends EventEmitter {
     }
   }
 
-  async stop(): Promise<void> {
-    if (this.stopping) return;
+  stop(): Promise<void> {
+    this.stopped ??= this.doStop().finally(() => {
+      this.stopped = undefined;
+    });
+    return this.stopped;
+  }
+
+  private async doStop(): Promise<void> {
     const config = this.state.config;
     const rt = this.runtime;
     this.stopping = true;

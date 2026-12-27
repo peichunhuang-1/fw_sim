@@ -18,6 +18,7 @@ from isaacsim.core.utils.extensions import enable_extension  # pyright: ignore[r
 from pxr import Gf, UsdGeom
 
 from ... import protocol
+from ...common import reachable
 from ...core.sensor_math import DepthColorizer, turbo_lut
 from ...core.view_math import (
     DRAG_EVERY_S,
@@ -60,7 +61,7 @@ class Stream:
         )
 
         self.port, self.w, self.h = port, w, h
-        self.url = f"rtsp://{host}:{port}{MOUNT}"
+        self.url = f"rtsp://{reachable(host)}:{port}{MOUNT}"  # its server listens on all of them
         self._server = Server("rtsp")
         config = ServerConfig(width=w, height=h, target_fps=int(FPS_MAX), stream_port=port, rtsp_mount_point=MOUNT)
         if not self._server.start(config):

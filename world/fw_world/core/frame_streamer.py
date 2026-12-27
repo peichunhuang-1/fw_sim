@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from ..common import reachable
 from .encoders import GOP, H264Encoder, checked, encode_jpeg, encode_png, h264_available, jpeg_available
 
 H264_MIME = "application/x-fw-h264"
@@ -121,7 +122,7 @@ class FrameStreamServer:
         self._srv = _HTTPServer((host, port), _Handler)
         self._srv.stream = self
         self.port = int(self._srv.server_address[1])
-        self.url = f"http://{host}:{self.port}/stream"
+        self.url = f"http://{reachable(host)}:{self.port}/stream"
         self._encoder = threading.Thread(target=self._encode_loop, name=f"fw_sim enc :{self.port}", daemon=True)
         self._encoder.start()
         threading.Thread(target=self._srv.serve_forever, name=f"fw_sim http :{self.port}", daemon=True).start()

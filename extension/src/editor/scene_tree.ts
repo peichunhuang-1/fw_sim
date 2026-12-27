@@ -266,11 +266,28 @@ export class SceneTree {
   private keeping(stays: ThingRef[], change: () => ThingRef[] | void): void {
     const frames = this.frames(true);
     const were = stays.map((ref) => ({ ref, world: this.where(ref, frames) }));
+    const broken = this.brokenLayouts();
     const some = change() ?? stays;
     checkTree(this.scene, FILE);
+    // a layout that does not work out is left out of the frames, so that it keeps no other edit from being made; an
+    // edit that is what makes one not work out is refused
+    for (const [name, why] of this.brokenLayouts()) if (!broken.has(name)) throw new WorldError(why);
     for (const { ref, world } of this.fromOutside(were.filter((it) => some.includes(it.ref)))) {
       if (this.where(ref).some((pose, i) => !samePose(pose, world[i]))) this.put(ref, world, true);
     }
+  }
+
+  /** The layout entries that do not work out, and why. */
+  private brokenLayouts(): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const [name, e] of Object.entries(this.scene.layout)) {
+      try {
+        expandLayoutEntry(e, this.assets, `${FILE}: layout.${name}`);
+      } catch (error) {
+        out.set(name, error instanceof Error ? error.message : String(error));
+      }
+    }
+    return out;
   }
 
   /** What is in the frame of another after that one: it is given by where that one is. */

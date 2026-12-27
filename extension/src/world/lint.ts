@@ -37,7 +37,7 @@ export interface Diagnostic {
     | "missing_robot";
   message: string;
   objects: string[]; // object paths (group children as a/b), robot instances, or views
-  kinds?: ThingKind[]; // optional per-object ThingKind matching `objects` (disambiguates robots/views/objects)
+  kinds?: ThingKind[]; // of the first of `objects`, where they are no objects or layouts (robots, views)
 }
 
 export interface Box {
@@ -377,6 +377,7 @@ function checkRobotSpawns(
           code: "spawn_blocked",
           message: `robot ${ns} starts inside ${b.name} (at ${r.position.map(fmt).join(", ")}): move it ${fmt(xy + 0.05)} m clear`,
           objects: [ns, b.name],
+          kinds: ["robot"], // the other is an object or a layout's: by its name
           by: xy,
         });
       }

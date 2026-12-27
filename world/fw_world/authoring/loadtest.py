@@ -111,11 +111,7 @@ def run_ir(ir: dict[str, Any], *, backend: str, steps: int, render: str | None) 
                 "flew_off": (not r_bad) and (abs(p[2]) > 10 or (r_dist is not None and r_dist > 5)),
             }
         out: dict[str, Any] = {
-            "ok": not any(
-                m["what"] in ("exploded (NaN)", "fell through the floor", "flew off")
-                or (m["distance"] is not None and m["distance"] > 0.5)
-                for m in moved
-            )
+            "ok": not any(m["what"] in ("exploded (NaN)", "fell through the floor", "flew off") for m in moved)
             and not any(r["fell"] or r["exploded"] or r["flew_off"] for r in robots.values()),
             "backend": backend,
             "loaded": True,

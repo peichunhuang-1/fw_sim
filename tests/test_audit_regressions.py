@@ -15,9 +15,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import numpy as np
@@ -115,23 +117,54 @@ class ServerAndConcurrencyTest(unittest.TestCase):
 
     def test_control_server_rejects_oversized_inbound_line(self):
         srv = control.ControlServer()
-        srv.listen("127.0.0.1", 0)
-        assert srv._srv is not None
-        port = srv._srv.getsockname()[1]
-        cli = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+        port = srv.listen("127.0.0.1", 0)
+        cli = socket.create_connection(("127.0.0.1", port), timeout=30.0)
+
+        def send() -> None:  # more than MOST_UNREAD, and no newline
+            with contextlib.suppress(OSError):  # the server hung up on it
+                cli.sendall(b"x" * (control.MOST_UNREAD + (2 << 20)))
+
+        sender = threading.Thread(target=send, daemon=True)
         try:
-            srv.poll(lambda _req: {})
-            # Send more than MOST_UNREAD without any newline delimiter
-            chunk = b"x" * (1 << 20)
-            for _ in range((control.MOST_UNREAD >> 20) + 2):
-                try:
-                    cli.sendall(chunk)
-                except OSError:
-                    break
+            srv.poll(lambda _req: {})  # accepts it
+            self.assertEqual(len(srv._clients), 1)
+            sender.start()
+            deadline = time.monotonic() + 30.0
+            while srv._clients and time.monotonic() < deadline:
                 srv.poll(lambda _req: {})
-                if not srv._clients:
-                    break
             self.assertEqual(len(srv._clients), 0, "ControlServer allowed unbounded inbound buffer > MOST_UNREAD")
+        finally:
+            cli.close()
+            sender.join(5.0)
+            srv.close()
+
+    def test_control_server_reads_a_bounded_amount_of_one_client_per_poll(self):
+        # the world's loop polls between its steps: one client that keeps sending must not keep it from them
+        srv = control.ControlServer()
+        port = srv.listen("127.0.0.1", 0)
+        cli = socket.create_connection(("127.0.0.1", port), timeout=5.0)
+        line = b'{"cmd": "status"}\n'
+        sender = threading.Thread(target=lambda: cli.sendall(line * ((4 << 20) // len(line))), daemon=True)
+        try:
+            srv.poll(lambda _req: {})  # accepts it
+            sender.start()
+            time.sleep(0.3)  # the kernel holds what it was sent
+            handled = 0
+
+            def handle(_req):
+                nonlocal handled
+                handled += 1
+                return {}
+
+            while handled == 0:
+                srv.poll(handle)
+            first = handled
+            self.assertLessEqual(first * len(line), control.READ_AT_ONCE + len(line))
+            while sender.is_alive() or handled < (4 << 20) // len(line):
+                srv.poll(handle)
+                if handled >= (4 << 20) // len(line):
+                    break
+            self.assertEqual(handled, (4 << 20) // len(line))
         finally:
             cli.close()
             srv.close()
@@ -169,6 +202,15 @@ class ServerAndConcurrencyTest(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_a_view_on_every_address_is_told_by_one_that_can_be_reached(self):
+        from fw_world.core.frame_streamer import FrameStreamServer
+
+        s = FrameStreamServer("0.0.0.0", 0)
+        try:
+            self.assertEqual(s.url, f"http://127.0.0.1:{s.port}/stream")
+        finally:
+            s.close()
+
     def test_step_metrics_has_thread_safe_atomic_snapshot(self):
         m = common.StepMetrics()
         stop = threading.Event()
@@ -198,21 +240,23 @@ class ServerAndConcurrencyTest(unittest.TestCase):
         has_lock = any(isinstance(v, type(threading.Lock())) for v in vars(m).values())
         self.assertTrue(has_lock and not errors, f"StepMetrics lacks thread synchronization lock (errors={errors})")
 
-    def test_protocol_ros_distro_not_hardcoded_when_env_set(self):
-        # Verify hello_problems or ROS_DISTRO respects ROS_DISTRO env var (not hardcoded "humble")
+    def test_what_the_world_tells_fw_does_not_follow_the_environment(self):
+        # fw's sim-protocol.md: the world uses Humble's message definitions, and robot_dir is /robots/<name>, whatever the
+        # shell the world was started from has in it
         r = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import sys; sys.path.insert(0, 'world'); from fw_world import protocol; print(protocol.ROS_DISTRO)",
+                "import sys; sys.path.insert(0, 'world'); from fw_world import protocol, robot_schema;"
+                "print(protocol.ROS_DISTRO, robot_schema.ROBOTS_ROOT)",
             ],
             cwd=str(ROOT),
-            env={**os.environ, "ROS_DISTRO": "jazzy"},
+            env={**os.environ, "ROS_DISTRO": "jazzy", "FW_SIM_ROBOTS_ROOT": "/home/someone/robots"},
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertEqual(r.stdout.strip(), "jazzy", "protocol.ROS_DISTRO ignored ROS_DISTRO=jazzy environment variable")
+        self.assertEqual(r.stdout.split(), ["humble", "/robots"])
 
 
 class BackendsAndRaysceneTest(unittest.TestCase):
@@ -243,9 +287,11 @@ class BackendsAndRaysceneTest(unittest.TestCase):
         b.shutdown()
         self.assertEqual(destroyed["n"], 1, "GenesisBackend.shutdown() must destroy gs.Scene to free GPU/GL resources")
 
-    def test_warp_lidars_exposes_close(self):
+    def test_warp_lidars_close_lets_go_of_their_scene(self):
         wl = WarpLidars(list, lambda *_: None)
-        self.assertTrue(hasattr(wl, "close") and callable(wl.close), "WarpLidars must provide close() to free GPU BVHs")
+        wl._scene, wl._stale, wl._rays = object(), False, 1024  # as after a scan on the GPU
+        wl.close()
+        self.assertEqual((wl._scene, wl._stale, wl._rays), (None, True, 0))  # its BVHs go with the scene
 
     def test_isaac_urdf_import_path_not_hardcoded_shared_tmp(self):
         text = (ROOT / "world" / "fw_world" / "backends" / "isaac" / "physics.py").read_text()
@@ -336,29 +382,68 @@ class BackendsAndRaysceneTest(unittest.TestCase):
         )
 
 
+class CacheAndLocksTest(unittest.TestCase):
+    def test_a_half_made_cache_folder_is_replaced_and_a_made_one_kept(self):
+        from fw_world.core.asset_cache import _staged_dir
+
+        def made(d: Path) -> bool:
+            return (d / "model.xml").exists()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "key"
+            target.mkdir()
+            (target / "left.txt").write_text("half")  # by one that was killed
+            with _staged_dir(target, made) as stage:
+                (stage / "model.xml").write_text("new")
+            self.assertEqual(sorted(p.name for p in target.iterdir()), ["model.xml"])
+            with _staged_dir(target, made) as stage:  # another made it meanwhile: that one stays
+                (stage / "model.xml").write_text("later")
+            self.assertEqual((target / "model.xml").read_text(), "new")
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["key"])
+
+    @unittest.skipUnless(hasattr(os, "getuid"), "POSIX")
+    def test_import_locks_are_the_users_own(self):
+        from fw_world.authoring import importer
+
+        with tempfile.TemporaryDirectory() as tmp, importer._asset_lock(Path(tmp) / "lib" / "assets" / "a"):
+            locks = [
+                p
+                for p in Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()).iterdir()
+                if p.name == f"fw_sim_asset_locks-{os.getuid()}"
+            ]
+            self.assertEqual(len(locks), 1)
+            st = locks[0].stat()
+            self.assertEqual((st.st_uid, st.st_mode & 0o777), (os.getuid(), 0o700))
+            self.assertFalse((Path(tmp) / "lib" / "assets" / ".a.lock").exists())
+
+
 @unittest.skipUnless(HAS_AUTHORING, "needs authoring extra")
 class AuthoringAuditTest(unittest.TestCase):
-    def test_loadtest_rejects_nan_exploding_robot_and_large_object_slide(self):
+    def test_loadtest_fails_on_an_exploded_robot_and_not_on_an_object_that_only_moved(self):
+        # spec/authoring-guide.md: `world test` reports what does not load, falls, flies off or explodes
         from fw_world.authoring import loadtest
 
-        # Fake backend whose robot explodes to NaN and whose box moves 2.0 m
-        class ExplodingBackend:
-            def startup(self, _ir):
-                self._step = 0
+        def backend(robot_to: tuple[float, float, float]) -> Any:
+            class Backend:
+                def startup(self, _ir):
+                    self._step = 0
 
-            def step(self, _dt):
-                self._step += 1
+                def step(self, _dt):
+                    self._step += 1
 
-            def shutdown(self):
-                pass
+                def shutdown(self):
+                    pass
 
-            def export_state(self, _k):
-                pos = (0.0, 0.0, 0.5) if self._step == 0 else (2.5, 0.0, 0.5)
-                rpos = (0.0, 0.0, 0.0) if self._step == 0 else (math.nan, math.nan, math.nan)
-                return SimpleNamespace(
-                    objects={"crate": SimpleNamespace(position=pos)},
-                    robots={"r1": SimpleNamespace(root_pose=SimpleNamespace(position=rpos))},
-                )
+                def export_state(self, _k):
+                    moved = self._step > 0
+                    return SimpleNamespace(
+                        objects={"crate": SimpleNamespace(position=(2.5, 0.0, 0.5) if moved else (0.0, 0.0, 0.5))},
+                        robots={
+                            "r1": SimpleNamespace(root_pose=SimpleNamespace(position=robot_to if moved else (0, 0, 0)))
+                        },
+                    )
+
+            return Backend()
 
         ir = {
             "fw_world": 1,
@@ -368,9 +453,14 @@ class AuthoringAuditTest(unittest.TestCase):
             "robots": {"r1": {"robot_yaml": harness.ROVER, "position": [0, 0, 0]}},
             "views": {},
         }
-        with mock.patch.object(loadtest, "_backend", return_value=ExplodingBackend()):
-            res = loadtest.run_ir(ir, backend="mock", steps=5, render=None)
-        self.assertFalse(res["ok"], f"exploding NaN robot + 2.5m displaced crate must NOT pass as ok=True: {res}")
+        for robot_to, ok in (((math.nan, math.nan, math.nan), False), ((0.0, 0.0, 0.0), True)):
+            with (
+                self.subTest(robot_to=robot_to),
+                mock.patch.object(loadtest, "_backend", return_value=backend(robot_to)),
+            ):
+                res = loadtest.run_ir(ir, backend="mock", steps=5, render=None)
+                self.assertEqual(res["ok"], ok, res)
+                self.assertEqual([m["what"] for m in res["moved"]], ["moved"])
 
     def test_loadtest_docker_kills_container_on_timeout(self):
         from fw_world.authoring import loadtest
@@ -517,13 +607,11 @@ class AuthoringAuditTest(unittest.TestCase):
             )
             # Explicit mid-grey geom must NOT have NaN color from NO_COLOR sentinel collision
             grey_piece = m.pieces[0]
-            self.assertFalse(
-                np.isnan(grey_piece.mesh.face_rgb).all(),
-                "explicit rgba='0.5 0.5 0.5 1' was discarded by NO_COLOR sentinel",
-            )
+            np.testing.assert_allclose(grey_piece.mesh.face_rgb, 0.5)  # an explicit grey is a colour, not "none given"
+            np.testing.assert_allclose(m.pieces[1].mesh.face_rgb[:, 1], 1.0)  # the texture that is there is kept
 
     @unittest.skipUnless(HAS_USD, "usd-core is not installed")
-    def test_usd_model_samples_or_warns_on_usd_uv_texture(self):
+    def test_usd_model_samples_its_usd_uv_texture(self):
         from PIL import Image
 
         from fw_world.authoring import usd_model
@@ -566,12 +654,8 @@ def Xform "Root" {
             )
             m = usd_model.read(usda)
             rgb = m.pieces[0].mesh.face_rgb
-            sampled_red = bool(not np.isnan(rgb).all() and float(np.nanmean(rgb[:, 0])) > 0.8)
-            warned = any("tex" in w.lower() or "picture" in w.lower() or "red.png" in w.lower() for w in m.left_out)
-            self.assertTrue(
-                sampled_red or warned,
-                f"USD UsdUVTexture was silently dropped to grey without sampling OR warning (rgb={rgb[0]}, left_out={m.left_out})",
-            )
+            np.testing.assert_allclose(rgb, [[1.0, 0.0, 0.0]] * len(rgb), atol=0.02)  # sampled from red.png
+            self.assertEqual(m.left_out, [])
 
     def test_mcp_server_cleans_up_temp_pngs_after_call(self):
         from fw_world.authoring import mcp_server

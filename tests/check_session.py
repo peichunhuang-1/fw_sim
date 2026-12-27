@@ -61,6 +61,7 @@ THINGS: dict[str, dict[str, Any]] = {
         "joint": {"type": "hinge", "axis": [1, 0, 0], "range": [-90, 90]},
     },
 }
+TOLERANCE = {"hinge": 0.1, "slide": 0.002}  # degrees, metres: what a joint that was set may be off by
 JOINTS = {"door/leaf": (-110.0, 110.0), "cart/drawer": (0.0, 0.3), "lid": (-90.0, 90.0)}
 HOLDER = {name: spec["parent"].split("/")[0] for name, spec in THINGS.items() if "parent" in spec}
 
@@ -181,7 +182,7 @@ def main() -> int:
             session.done(cmd, fields)
         wrong = "" if expected in (None, reply["ok"]) else f"answered {reply.get('error', 'ok')!r}"
         if cmd == "set_object_joint" and reply["ok"]:
-            tol = 0.02 if fields["name"] == "cart/drawer" else 0.5
+            tol = TOLERANCE[reply["joint"]["type"]]
             if abs(reply["joint"]["position"] - fields["position"]) > tol:
                 wrong = f"the joint is at {reply['joint']['position']}"
         wrong = wrong or session.differs()

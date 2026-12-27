@@ -37,7 +37,6 @@ export function buildEditorSnapshot(
   const layoutNames = new Set(Object.keys(world.layout ?? {}));
   const kindOf = (d: Diagnostic, idx: number, top: string): ThingKind => {
     if (d.kinds?.[idx]) return d.kinds[idx];
-    if (d.code === "missing_robot" || (d.code === "spawn_blocked" && idx === 0)) return "robot";
     return layoutNames.has(top) ? "layout" : "object";
   };
   try {

@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parse } from "yaml";
-import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
+import { ASSET_MODEL_SUFFIXES, COLLISION_MODES } from "../shared/constants";
 import { WorldError } from "../shared/errors";
 import { count, roundNum } from "../shared/format";
 import {
@@ -57,17 +57,7 @@ export function scopeRootDir(scope: AssetScope, worldFolder: string | undefined,
 }
 
 const LIBRARY_FOLDER = /^[a-z0-9_-]+$/;
-const VALID_COLLISIONS = new Set<unknown>([
-  true,
-  false,
-  "none",
-  "box",
-  "convex_hull",
-  "pieces",
-  "coacd",
-  "trimesh",
-  "convex_decomposition",
-]);
+const VALID_COLLISIONS = new Set<unknown>([...COLLISION_MODES, true, false]); // spec/asset.schema.json
 const MAX_PARSED_CACHE = 512;
 
 /** A name of a file or a library as an id that references can have in them. */

@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 MOST_UNREAD = 16 << 20  # bytes a client may leave unread before it is dropped
+READ_AT_ONCE = 1 << 20  # bytes of one client read in one poll: the world's loop has its turn between them
 
 
 class _Client:
@@ -70,7 +71,9 @@ class ControlServer:
                 self._read(c, handle)
 
     def _read(self, c: _Client, handle: Callable[[dict[str, Any]], Any]) -> None:
-        while c in self._clients:
+        for _ in range(READ_AT_ONCE >> 16):
+            if c not in self._clients:
+                return
             try:
                 data = c.sock.recv(65536)
             except (BlockingIOError, InterruptedError):

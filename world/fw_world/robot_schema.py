@@ -26,9 +26,7 @@ NAME = re.compile(r"^[a-z0-9_]+$")  # robot.yaml's name, its entries' names, ins
 ROBOT_NAME_RULE = "a robot's name uses only a-z, 0-9 and _"  # robot.yaml's name, an instance's name
 NAME_RULE = "a name uses only a-z, 0-9 and _"  # a sensor's or an actuator's name
 MODEL_SUFFIXES = (".urdf", ".usd", ".usda", ".usdc")
-ROBOTS_ROOT = (
-    os.environ.get("FW_SIM_ROBOTS_ROOT") or "/robots"
-)  # mounted read-only, same path on fw's side: /robots/<name>
+ROBOTS_ROOT = "/robots"  # the robots root, mounted read-only, the same path on fw's side: /robots/<name>
 
 
 class RobotError(ValueError):

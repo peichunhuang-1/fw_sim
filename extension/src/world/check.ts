@@ -44,13 +44,14 @@ export interface CheckResult {
   info?: Diagnostic[];
 }
 
-/** Model/mesh formats each simulator backend can load (matches world/fw_world/backends capabilities). */
-const BACKEND_FORMATS: Record<string, { label: string; suffixes: readonly string[] }> = {
+/** What a `file:` can be on each backend: its CAPABILITIES' model_formats and mesh_formats in world/fw_world/backends
+ * (a test holds the two to each other). */
+export const BACKEND_FORMATS: Record<string, { label: string; suffixes: readonly string[] }> = {
   mujoco: { label: "MuJoCo", suffixes: [".urdf", ".xml", ".mjcf", ".obj", ".stl", ".glb", ".gltf"] },
   genesis: { label: "Genesis", suffixes: [".urdf", ".xml", ".mjcf", ".glb", ".gltf", ".obj", ".stl", ".ply"] },
   isaac: {
     label: "Isaac Sim",
-    suffixes: [".usd", ".usda", ".usdc", ".usdz", ".urdf", ".obj", ".stl", ".glb", ".gltf", ".fbx", ".dae"],
+    suffixes: [".urdf", ".usd", ".usda", ".usdc", ".glb", ".gltf", ".obj", ".stl"],
   },
 };
 
@@ -162,6 +163,7 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
           code: "missing_robot",
           message: `robots.${ns}: ${y} not found`,
           objects: [ns],
+          kinds: ["robot"],
         });
       }
     }

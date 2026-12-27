@@ -2,7 +2,7 @@
 // Written Red-first before production fixes so every fix is verified objectively.
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
@@ -28,7 +28,7 @@ import type { AlongSpec, WorldObject } from "../src/shared/types";
 import { WorldView } from "../src/views/world_view";
 import { WorldClient } from "../src/world_client";
 import { WorldController } from "../src/world_controller";
-import { checkWorldFile } from "../src/world/check";
+import { BACKEND_FORMATS, checkWorldFile } from "../src/world/check";
 import { loadWorld } from "../src/world/io";
 import { expandWorld } from "../src/world/layout_expand";
 import { lintWorld } from "../src/world/lint";
@@ -391,7 +391,13 @@ test("WorldEditor serializes concurrent async edit messages without clobbering w
         }
         return { ok: true };
       },
-      inTurn: async <T>(fn: () => Promise<T>) => fn(),
+      // as WorldController's: one after another, and not again from within one (that would never end)
+      turn: Promise.resolve() as Promise<unknown>,
+      inTurn<T>(fn: () => Promise<T>): Promise<T> {
+        const next = this.turn.catch(() => undefined).then(fn);
+        this.turn = next;
+        return next;
+      },
       compile: () => ({ ir: { objects: {}, robots: {}, views: {} } }),
     };
     const robots = new Robots(ctl as never);
@@ -426,13 +432,17 @@ test("WorldController.refresh() deduplicates overlapping calls and does not run 
   try {
     fs.writeFileSync(path.join(tmp, "world.yaml"), "fw_world: 1\nname: r\n");
     let inspects = 0;
+    let atOnce = 0;
+    let mostAtOnce = 0;
     const runtime = {
       kind: "mock",
       label: "mock",
       usesDocker: false,
       inspect: async () => {
         inspects++;
+        mostAtOnce = Math.max(mostAtOnce, ++atOnce);
         await new Promise((r) => setTimeout(r, 40));
+        atOnce--;
         return { available: true, needsPrepare: false, running: false, containerState: "none" };
       },
       endpoint: () => ({ host: "127.0.0.1", port: 28999 }),
@@ -444,7 +454,9 @@ test("WorldController.refresh() deduplicates overlapping calls and does not run 
     const ctl = new WorldController(tmp, { appendLine: () => undefined } as never, () => [tmp], runtime as never);
     try {
       await Promise.all([ctl.refresh(), ctl.refresh(), ctl.refresh()]);
-      assert.ok(inspects >= 1 && inspects <= 2, `overlapping refresh() ran ${inspects} inspects (expected 1..2)`);
+      assert.equal(mostAtOnce, 1, "two inspects ran at once");
+      // the first, and one more for the two that came while it ran: what they asked for is seen after them
+      assert.equal(inspects, 2);
     } finally {
       ctl.dispose();
     }
@@ -533,6 +545,94 @@ test("importSingleAsset copies mtllib and referenced textures for .obj models", 
     });
     assert.ok(fs.existsSync(path.join(res.assetDir, "custom_mat.mtl")), "referenced mtllib must be copied");
     assert.ok(fs.existsSync(path.join(res.assetDir, "albedo.png")), "texture referenced by .mtl must be copied");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("an edit is refused when it breaks a layout, and a layout broken before keeps no other edit from being made", () => {
+  const room = (width: number) => ({
+    room: { size: [4, 3], height: 2.5, wall: 0.1, at: [0, 0], yaw: 0, doors: [{ wall: "s", at: 0, width, height: 2 }] },
+  });
+  const tree = new SceneTree(
+    {
+      objects: { a: { box: [0.2, 0.2, 0.2], position: [9, 0, 0.1] } },
+      layout: {
+        good: room(1),
+        broken: { room: { ...room(1).room, at: [10, 10], doors: [{ ...room(1).room.doors[0], width: 9 }] } },
+      },
+      robots: {},
+      views: {},
+    } as never,
+    new Map(),
+  );
+  tree.move([{ kind: "object", name: "a", position: [8, 0, 0.1] }], false);
+  assert.deepEqual(tree.scene.objects.a.position?.slice(0, 2), [8, 0]);
+  assert.throws(
+    () =>
+      tree.change([{ kind: "layout", name: "good" }], "none", () => {
+        tree.set({ kind: "layout", name: "good" }, room(9) as never);
+      }),
+    /does not fit/,
+  );
+});
+
+test("what a file: can be on each backend is what that backend's CAPABILITIES say it loads", (t) => {
+  const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
+  if (!python) {
+    if (process.env.CI) assert.fail("no python available in CI");
+    return t.skip("no python");
+  }
+  // read from the source: the backends need their simulators to be imported
+  const script = `
+import ast, json, pathlib, sys
+out = {}
+for f in pathlib.Path(sys.argv[1]).glob("*/*.py"):
+    for node in ast.walk(ast.parse(f.read_text())):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "BackendCapabilities":
+            kw = {k.arg: ast.literal_eval(k.value) for k in node.keywords if k.arg in ("model_formats", "mesh_formats")}
+            out[f.parent.name] = sorted(set(kw.get("model_formats", ())) | set(kw.get("mesh_formats", ())))
+print(json.dumps(out))`;
+  const backends = path.join(__dirname, "..", "..", "..", "world", "fw_world", "backends");
+  const r = spawnSync(python, ["-c", script, backends], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const python_ = JSON.parse(r.stdout) as Record<string, string[]>;
+  for (const [backend, { suffixes }] of Object.entries(BACKEND_FORMATS)) {
+    assert.deepEqual([...suffixes].sort(), python_[backend], backend);
+  }
+});
+
+test("a robot that starts in an object of the same name: the World Editor shows each its own problem", () => {
+  const tmp = mkTmp("fw-kinds-");
+  try {
+    const worldFile = path.join(tmp, "world.yaml");
+    fs.writeFileSync(
+      worldFile,
+      [
+        "fw_world: 1",
+        "name: kinds",
+        "objects:",
+        "  twin: { box: [2, 2, 1], position: [0, 0, 0.5] }",
+        "robots:",
+        "  twin: { robot: rover, position: [0, 0, 0] }",
+      ].join("\n") + "\n",
+    );
+    const snap = buildEditorSnapshot(loadWorld(worldFile), tmp, {
+      files: { model: {}, picture: {} },
+      runtime: {
+        running: false,
+        paused: false,
+        backend: "mock",
+        hotEditPose: false,
+        hotEditTopology: "rebuild_on_pause",
+      },
+      canUndo: false,
+      canRedo: false,
+      options: { viewOnly: false, childrenFollow: true },
+    });
+    const codes = (key: string) => (snap.problems[key] ?? []).map((p) => p.code);
+    assert.ok(codes("robot:twin").includes("spawn_blocked"), JSON.stringify(snap.problems));
+    assert.ok(codes("object:twin").includes("spawn_blocked"), JSON.stringify(snap.problems));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

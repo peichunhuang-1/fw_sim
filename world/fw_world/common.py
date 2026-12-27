@@ -140,3 +140,8 @@ class StepMetrics:
     def reset(self) -> None:
         with self._lock:
             self._reset_unlocked()
+
+
+def reachable(host: str) -> str:
+    """Where a client reaches what listens on `host`: one that listens on every address is reached on this machine's."""
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
