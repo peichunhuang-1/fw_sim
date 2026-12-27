@@ -18,7 +18,9 @@ import { assetsByRef, infosOf, libraryName, listLibraries, loadAsset, sanitizeId
 import type { AssetManifest, InstalledAsset } from "./types";
 
 /** What asset.yaml says of an asset for those who look for one, whatever it is made of. */
-type About = Partial<Pick<AssetManifest, "name" | "category" | "tags" | "front" | "placement" | "clearance">>;
+type About = Partial<
+  Pick<AssetManifest, "name" | "category" | "tags" | "front" | "placement" | "clearance" | "surface_height" | "layer">
+>;
 
 export interface SaveAs {
   /** The folder of the library, which need not be there yet. */
@@ -127,8 +129,11 @@ function textOf(manifest: object): string {
 function aboutOf(things: ThingRef[], world: World, assets: Map<string, InstalledAsset>): About {
   const [{ kind, name }, ...others] = things;
   const ref = kind === "object" && !others.length ? world.objects[name].asset : undefined;
-  const { category, tags, front, placement, clearance } = assets.get(ref ?? "")?.manifest ?? {};
-  return { category, tags, front, placement, clearance };
+  const { category, tags, front, placement, clearance, surface_height, layer, bbox } =
+    assets.get(ref ?? "")?.manifest ?? {};
+  // Preserving placement: ground requires its surface_height & layer so tall children don't sink the assembly.
+  const effectiveSurface = placement === "ground" && surface_height === undefined ? bbox?.[2] : surface_height;
+  return { category, tags, front, placement, clearance, surface_height: effectiveSurface, layer };
 }
 
 /** Things of a world, with all that stands in their frames, as one asset of a library. The world stays as it is. */
@@ -144,14 +149,34 @@ export function saveAsset(world: World, refs: ThingRef[], to: SaveAs, assetsRoot
   const tree = new SceneTree(sceneOf(world), infos);
   const { object, left } = asOne(tree, refs, infos);
   const about = { ...aboutOf(tree.outermost(refs), world, assets), ...to.about };
-  const { name = titled(id), category = "general", tags = [], front = "-Y", placement = "floor", clearance } = about;
+  const {
+    name = titled(id),
+    category = "general",
+    tags = [],
+    front = "-Y",
+    placement = "floor",
+    clearance,
+    surface_height,
+    layer,
+  } = about;
 
   const beside = path.join(path.dirname(dir), `.${id}.${process.pid}`); // in a library it is no asset
   fs.rmSync(beside, { recursive: true, force: true });
   const made = fs.mkdirSync(beside, { recursive: true }) ?? beside; // the library too, where it is new
   try {
     const { position: _position, ...is } = brief(forYaml(new Copies(beside, world, assets).of(object)));
-    const manifest = { fw_asset: 2, name, category, tags, front, placement, clearance, object: is };
+    const manifest = {
+      fw_asset: 2,
+      name,
+      category,
+      tags,
+      front,
+      placement,
+      ...(surface_height !== undefined ? { surface_height } : {}),
+      ...(layer !== undefined ? { layer } : {}),
+      clearance,
+      object: is,
+    };
     fs.writeFileSync(path.join(beside, "asset.yaml"), textOf(manifest));
     checkSaved(ref, beside);
     putInPlace(beside, dir);

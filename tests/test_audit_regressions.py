@@ -394,21 +394,35 @@ class AuthoringAuditTest(unittest.TestCase):
         rm_calls = [c for c in calls if c[:3] == ["docker", "rm", "-f"]]
         self.assertTrue(rm_calls, f"run_docker did not run 'docker rm -f <name>' on TimeoutExpired; calls={calls}")
 
-    def test_mechanism_preserves_multiturn_hinge_limits(self):
-        from fw_world.authoring import mechanism
+    def test_mechanism_warns_when_dropping_multiturn_hinge_limits(self):
+        from fw_world.authoring import mechanism, model
+        from fw_world.authoring.mesh import Mesh
 
-        j = mechanism.Joint(
-            name="valve",
-            kind="hinge",
-            parent="",
-            child="wheel",
-            axis=np.array([0.0, 0.0, 1.0]),
-            at=np.zeros(3),
-            range=(0.0, 720.0),
-            drawn=0.0,
+        verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+        faces = np.array([[0, 1, 2], [0, 1, 3], [1, 2, 3], [0, 2, 3]], dtype=np.int64)
+        cube = Mesh(verts, faces, np.full((4, 3), 0.5))
+        m = model.Model(
+            pieces=[model.Piece(cube, "base"), model.Piece(cube, "wheel")],
+            bodies={"base": model.Body("base", still=True), "wheel": model.Body("wheel")},
+            joints=[
+                model.Joint(
+                    name="valve",
+                    kind="hinge",
+                    parent="base",
+                    child="wheel",
+                    axis=np.array([0.0, 0.0, 1.0]),
+                    at=np.zeros(3),
+                    range=(0.0, 720.0),
+                    drawn=0.0,
+                )
+            ],
         )
-        out = mechanism._started(j)
-        self.assertEqual(out.range, (0.0, 720.0), "multi-turn hinge range (0, 720) must not be silently erased to None")
+        whole, lost = mechanism.parts_of(m)
+        self.assertIsNone(whole.parts[0].joint.range)  # schema limits hinge range to [-180, 180]
+        self.assertTrue(
+            any("valve" in msg and "full turn" in msg for msg in lost),
+            f"dropping multi-turn hinge range (0, 720) must emit a lost/left_out warning, got lost={lost}",
+        )
 
     def test_solids_corner_limit_within_physx_255_and_thin_bowl_not_convex(self):
         import trimesh
@@ -423,7 +437,8 @@ class AuthoringAuditTest(unittest.TestCase):
         # Build an open thin-walled hemispherical bowl (0.4 m diameter, zero-thickness shell -> clearly hollow, not convex!)
         sph = trimesh.creation.icosphere(subdivisions=2, radius=0.2)
         keep = sph.triangles_center[:, 2] <= 0.0
-        bowl = solids.Mesh(np.asarray(sph.vertices, dtype=float), np.asarray(sph.faces[keep], dtype=int))
+        bowl_faces = np.asarray(sph.faces[keep], dtype=int)
+        bowl = solids.Mesh(np.asarray(sph.vertices, dtype=float), bowl_faces, np.full((len(bowl_faces), 3), 0.5))
         self.assertFalse(
             solids._is_convex(bowl),
             "thin curved hollow bowl was misclassified as convex by _is_convex (would bypass CoACD)",

@@ -12,5 +12,5 @@ up: Y
 front: -Y
 defaults: { category: street, placement: floor, collision: box }
 rules:
-  - { match: "^(road|tile|bridge-pillar)", category: road, placement: ground, layer: 2, collision: none }
+  - { match: "^(road|tile)", category: road, placement: ground, layer: 2, collision: none }
   - { match: "^(light|sign|traffic|construction)", category: street, collision: box }

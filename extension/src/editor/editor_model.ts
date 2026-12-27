@@ -2,17 +2,20 @@
 // Undo and redo are in editor_history.ts, edits of the tree in scene_tree.ts, geometry and rows in editor_geometry.ts.
 
 import { assetInfos, listLibraries } from "../assets/store";
+import { errorMessage } from "../shared/format";
 import { type LayoutEntry, type World, type WorldObject } from "../shared/types";
 import {
   type EditorAssetSummary,
   type EditorProblem,
   type EditorSceneState,
   type EditorSnapshot,
+  type ThingKind,
   type ThingRef,
   type Written,
 } from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
 import { changeSection, editWorldFile, loadWorld } from "../world/io";
+import { type Diagnostic } from "../world/lint";
 import { checkEntry } from "../world/schema";
 import { forYaml, layoutForYaml } from "../world/written";
 import { SECTIONS } from "./scene_tree";
@@ -31,16 +34,24 @@ export function buildEditorSnapshot(
   }
 
   const problems: Record<string, EditorProblem[]> = {};
+  const layoutNames = new Set(Object.keys(world.layout ?? {}));
+  const kindOf = (d: Diagnostic, idx: number, top: string): ThingKind => {
+    if (d.kinds?.[idx]) return d.kinds[idx];
+    if (d.code === "missing_robot" || (d.code === "spawn_blocked" && idx === 0)) return "robot";
+    return layoutNames.has(top) ? "layout" : "object";
+  };
   try {
-    const res = checkWorldFile(world.file, { assetsRoot: globalAssetsRoot });
+    const res = checkWorldFile(world.file, { assetsRoot: globalAssetsRoot, backend: now.runtime.backend });
     for (const d of [...res.errors, ...(res.warnings ?? []), ...(res.info ?? [])]) {
-      for (const o of d.objects.length ? d.objects : [""]) {
+      const targets = d.objects.length ? d.objects : [""];
+      targets.forEach((o, idx) => {
         const top = o.split("/")[0];
-        (problems[top] ??= []).push({ severity: d.severity, code: d.code, message: d.message });
-      }
+        const key = top ? `${kindOf(d, idx, top)}:${top}` : "";
+        (problems[key] ??= []).push({ severity: d.severity, code: d.code, message: d.message });
+      });
     }
-  } catch {
-    // a world the editor could load checks; nothing to add otherwise
+  } catch (e) {
+    (problems[""] ??= []).push({ severity: "error", code: "schema", message: errorMessage(e) });
   }
 
   const { objects, robots, layout = {}, views } = world;

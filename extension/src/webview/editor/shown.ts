@@ -12,6 +12,7 @@ import {
   withObjectAt,
 } from "../../shared/assembly";
 import { DEFAULT_OBJECT_BBOX } from "../../shared/constants";
+import { WorldError } from "../../shared/errors";
 import { type Grips, gripsOf, type Held, making, partStand, type Stand } from "../../shared/handles";
 import { HERE, type Pose, poseOf } from "../../shared/pose";
 import type { AssetInfo, Vec3, WorldObject } from "../../shared/types";
@@ -54,7 +55,9 @@ export class Shown {
     if (held) this.tree.make(held);
     this.frames = this.tree.frames(true);
     if (held?.type !== "update" || !isSolid(held.ref) || !this.has(held.ref)) return;
-    if (!this.tree.frames().assembly(held.ref.name).parts.length) throw new Error("nothing would be left of it");
+    if (!this.frames.things[held.ref.name] || !this.frames.assembly(held.ref.name).parts.length) {
+      throw new Error("nothing would be left of it");
+    }
   }
 
   /** All that is drawn: a view of a robot that is not there is nowhere. */
@@ -104,18 +107,20 @@ export class Shown {
     try {
       const pose = this.tree.pose(ref, this.frames);
       if (pose) return pose;
-    } catch {
-      // as it is written
+    } catch (e) {
+      if (!(e instanceof WorldError)) throw e;
     }
     return poseOf({ position: [0, 0, 0], ...(this.entry(ref) as Partial<WorldObject>) });
   }
 
   /** The height of a thing, or of a part of one, in the frame it is given in, whether world.yaml says it or not. */
   height(ref: ThingRef, path = ref.name): number {
+    if (!isSolid(ref) || !this.frames.things[ref.name]) return 0;
     try {
       if (path === ref.name) return this.frames.position(path)[2];
       return objectAt(this.frames.things, path)?.position[2] ?? 0;
-    } catch {
+    } catch (e) {
+      if (!(e instanceof WorldError)) throw e;
       return 0;
     }
   }
@@ -128,7 +133,8 @@ export class Shown {
     if (!made) {
       try {
         made = this.frames.assembly(ref.name);
-      } catch {
+      } catch (e) {
+        if (!(e instanceof WorldError)) throw e;
         made = assemble(ref.name, thing, (o) => this.sizeOf(o));
       }
       made = { ...made, parts: made.parts.map(seen) };
@@ -150,7 +156,8 @@ export class Shown {
   private frameOf(ref: ThingRef): Pose | undefined {
     try {
       return this.tree.frameOf(ref, this.frames);
-    } catch {
+    } catch (e) {
+      if (!(e instanceof WorldError)) throw e;
       return HERE;
     }
   }
@@ -159,7 +166,8 @@ export class Shown {
   isHeld(ref: ThingRef): boolean {
     try {
       return isSolid(ref) && !!this.frames.things[ref.name] && this.frames.isHeld(ref.name);
-    } catch {
+    } catch (e) {
+      if (!(e instanceof WorldError)) throw e;
       return false;
     }
   }

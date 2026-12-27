@@ -37,7 +37,7 @@ def sanitize_id(raw: str) -> str:
 def library_name(library_dir: Path) -> str:
     """What the references to the assets of a library begin with (libraryName in extension/src/assets/store.ts)."""
     folder = library_dir.name
-    if re.fullmatch(r"[A-Za-z0-9_-]+", folder):
+    if re.fullmatch(r"[a-z0-9_-]+", folder):
         return folder
     said = read_yaml(library_dir / "library.yaml").get("name")
     return said if isinstance(said, str) and said else sanitize_id(folder)

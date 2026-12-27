@@ -114,7 +114,7 @@ export function arrayObject(tree: SceneTree, name: string, count: number, step: 
   if (!o) throw new WorldError(`no object ${name}`);
   if (!(count >= 2) || !Number.isInteger(count)) throw new WorldError("a row needs 2 or more copies");
   const every = Math.hypot(step[0], step[1]);
-  if (!(every > 0)) throw new WorldError("give the step between copies");
+  if (!(every >= 0.01)) throw new WorldError("step between copies must be at least 0.01 m");
   const user = Object.entries(scene.objects).find(([, x]) => x.on === name);
   if (user) throw new WorldError(`${user[0]} stands on ${name} (on: ${name}): move it first`);
   if (o.on) throw new WorldError(`${name} stands on ${o.on}: rows of things standing on others are not supported`);
@@ -126,14 +126,14 @@ export function arrayObject(tree: SceneTree, name: string, count: number, step: 
       ? { asset: o.asset }
       : { object: { ...rest, position: [0, 0, 0] as Vec3, ...height } };
   const turned = roundNum(yaw - heading, 2);
+  const end: Vec2 = [roundNum(step[0] * (count - 1)), roundNum(step[1] * (count - 1))];
+  const span = Math.hypot(end[0], end[1]);
+  const everyRounded = Math.min(roundNum(every), roundNum(span / (count - 1), 6));
   const entry: LayoutEntry = {
     along: {
       ...item,
-      path: [
-        [0, 0],
-        [roundNum(step[0] * (count - 0.5)), roundNum(step[1] * (count - 0.5))],
-      ],
-      every: roundNum(every),
+      path: [[0, 0], end],
+      every: everyRounded,
       start: 0,
       count,
       ...(turned ? { yaw: turned } : {}),

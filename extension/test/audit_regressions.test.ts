@@ -250,7 +250,7 @@ test("checkWorldFile and buildEditorSnapshot flag backend-incompatible file: mod
       options: { viewOnly: false, childrenFollow: true },
     });
     assert.ok(
-      (snap.problems.a ?? []).some((p) => p.code === "backend_model"),
+      (snap.problems["object:a"] ?? []).some((p) => p.code === "backend_model"),
       `buildEditorSnapshot must pass backend to checkWorldFile, got ${JSON.stringify(snap.problems)}`,
     );
   } finally {
@@ -270,13 +270,23 @@ test("lintWorld catches overlapping static primitives, sunk non-ground short obj
         "objects:",
         "  table: { box: [2, 2, 1], position: [0, 0, 0.5] }",
         "  pillar: { box: [0.5, 0.5, 0.5], position: [0, 0, 0.5] }", // completely inside static table!
-        "  sunk_decor: { box: [0.5, 0.5, 0.2], position: [5, 0, -0.05], collision: none }", // bottom -0.15, top +0.05
+        "  sunk_decor: { asset: lib/decor, position: [5, 0, -0.15] }", // bottom -0.15, top +0.05, placement=floor, collision=none
         "  arch_ghost: { box: [2, 2, 3], position: [10, 0, 1.5], collision: none }",
-        "  floating_cup: { box: [0.2, 0.2, 0.2], position: [10, 0, 1.5] }", // floating at z=1.4 inside non-colliding AABB!
+        "  floating_cup: { asset: lib/cup, position: [10, 0, 1.4] }", // floating at z=1.4 inside non-colliding AABB!
       ].join("\n") + "\n",
     );
-    const world = expandWorld(loadWorld(worldFile), new Map());
-    const issues = lintWorld(world, new Map());
+    const assets = new Map([
+      [
+        "lib/decor",
+        { bbox: [0.5, 0.5, 0.2] as [number, number, number], placement: "floor" as const, collision: "none" as const },
+      ],
+      [
+        "lib/cup",
+        { bbox: [0.2, 0.2, 0.2] as [number, number, number], placement: "on_top" as const, collision: "box" as const },
+      ],
+    ]);
+    const world = expandWorld(loadWorld(worldFile), assets);
+    const issues = lintWorld(world, assets);
     const has = (obj: string, ...codes: string[]) =>
       issues.some((i) => i.objects.includes(obj) && codes.includes(i.code));
     assert.ok(

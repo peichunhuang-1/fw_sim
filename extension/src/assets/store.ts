@@ -56,7 +56,19 @@ export function scopeRootDir(scope: AssetScope, worldFolder: string | undefined,
   return effectiveAssetsRoot(globalRoot);
 }
 
-const LIBRARY_FOLDER = /^[A-Za-z0-9_-]+$/;
+const LIBRARY_FOLDER = /^[a-z0-9_-]+$/;
+const VALID_COLLISIONS = new Set<unknown>([
+  true,
+  false,
+  "none",
+  "box",
+  "convex_hull",
+  "pieces",
+  "coacd",
+  "trimesh",
+  "convex_decomposition",
+]);
+const MAX_PARSED_CACHE = 512;
 
 /** A name of a file or a library as an id that references can have in them. */
 export function sanitizeId(raw: string): string {
@@ -70,27 +82,44 @@ export function sanitizeId(raw: string): string {
 }
 
 type Doc = Record<string, unknown> | undefined;
+interface YamlRead {
+  exists: boolean;
+  doc?: Record<string, unknown>;
+  error?: string;
+}
 
 // The library.yaml and asset.yaml files as last read: the sidebar, the editor and the checks each list every library
 // anew, and parsing takes most of that time
-const parsed = new Map<string, { changed: number; size: number; doc: Doc }>();
+const parsed = new Map<string, { changed: number; size: number; result: YamlRead }>();
+
+function readYamlFile(file: string): YamlRead {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return { exists: false };
+  const last = parsed.get(file);
+  if (last?.changed === stat.mtimeMs && last.size === stat.size) return last.result;
+  let result: YamlRead;
+  try {
+    const read: unknown = parse(fs.readFileSync(file, "utf8"));
+    result = isPlainObject(read)
+      ? { exists: true, doc: read }
+      : { exists: true, error: `${path.basename(file)} must be a YAML mapping` };
+  } catch (e) {
+    result = { exists: true, error: `${path.basename(file)}: ${e instanceof Error ? e.message : String(e)}` };
+  }
+  // One written a moment ago may be written again within the same tick of the file system's clock
+  if (Date.now() - stat.mtimeMs > 1000) {
+    if (parsed.size >= MAX_PARSED_CACHE) {
+      const oldest = parsed.keys().next().value;
+      if (oldest !== undefined) parsed.delete(oldest);
+    }
+    parsed.set(file, { changed: stat.mtimeMs, size: stat.size, result });
+  }
+  return result;
+}
 
 /** A YAML file's map, not to be changed; undefined: there is none, or it is no map. */
 function readYamlSafe(file: string): Doc {
-  const stat = fs.statSync(file, { throwIfNoEntry: false });
-  if (!stat) return undefined;
-  const last = parsed.get(file);
-  if (last?.changed === stat.mtimeMs && last.size === stat.size) return last.doc;
-  let doc: Doc;
-  try {
-    const read: unknown = parse(fs.readFileSync(file, "utf8"));
-    doc = isPlainObject(read) ? read : undefined;
-  } catch {
-    doc = undefined;
-  }
-  // One written a moment ago may be written again within the same tick of the file system's clock
-  if (Date.now() - stat.mtimeMs > 1000) parsed.set(file, { changed: stat.mtimeMs, size: stat.size, doc });
-  return doc;
+  return readYamlFile(file).doc;
 }
 
 function findFirstModel(dir: string): string | undefined {
@@ -138,9 +167,20 @@ function readObject(raw: Record<string, unknown>, ref: string): Made {
     const each = (of: unknown, at: string): unknown =>
       isPlainObject(of) ? Object.fromEntries(Object.entries(of).map(([k, v]) => [k, complete(v, `${at}.${k}`)])) : of;
     const { asset, group, parts } = o;
+    let resolvedAsset: string | undefined;
+    if (typeof asset === "string" && asset.startsWith(".")) {
+      const joined = path.posix.join(ref, asset);
+      const lib = ref.split("/")[0];
+      if (!joined.startsWith(`${lib}/`) || joined === `${lib}/`) {
+        throw new WorldError(
+          `${where}.asset must be "<library>/<asset_id>" (relative path ${JSON.stringify(asset)} leaves ${lib})`,
+        );
+      }
+      resolvedAsset = joined;
+    }
     return {
       ...o,
-      ...(typeof asset === "string" && asset.startsWith(".") ? { asset: path.posix.join(ref, asset) } : {}),
+      ...(resolvedAsset !== undefined ? { asset: resolvedAsset } : {}),
       ...(group === undefined ? {} : { group: each(group, `${where}.group`) }),
       ...(parts === undefined ? {} : { parts: each(parts, `${where}.parts`) }),
     };
@@ -197,28 +237,54 @@ export function loadAsset(
   scope: AssetScope,
   assetId: string,
   assetDir: string,
+  visited = new Set<string>(),
 ): InstalledAsset | undefined {
-  const raw = readYamlSafe(path.join(assetDir, "asset.yaml"));
+  const canonical = path.resolve(assetDir);
+  if (visited.has(canonical)) return undefined;
+  const nextVisited = new Set(visited);
+  nextVisited.add(canonical);
+
+  const yamlRead = readYamlFile(path.join(assetDir, "asset.yaml"));
+  const raw = yamlRead.doc;
   const ref = `${libName}/${assetId}`;
+  const flaws: string[] = [];
+  if (yamlRead.error) flaws.push(yamlRead.error);
   const made: Made = raw && "object" in raw ? readObject(raw, ref) : {};
+  if (made.flaw) flaws.push(made.flaw);
   const isModel = !made.object && !made.flaw;
-  let models = isModel ? parseModels(raw?.model) : {};
-  if (isModel && !Object.keys(models).length) {
+  const declaredModels = isModel ? parseModels(raw?.model) : {};
+  let models = { ...declaredModels };
+  if (isModel && !Object.keys(models).length && !yamlRead.error) {
     const first = findFirstModel(assetDir);
     if (first) models = { default: first };
   }
+  const missingModels: string[] = [];
   for (const [k, rel] of Object.entries(models)) {
-    if (!fs.existsSync(path.resolve(assetDir, rel))) delete models[k as AssetModelKey];
+    const resolved = path.resolve(assetDir, rel);
+    const relFromDir = path.relative(canonical, resolved);
+    const escapes = relFromDir === ".." || relFromDir.startsWith(`..${path.sep}`) || path.isAbsolute(relFromDir);
+    if (escapes || !fs.existsSync(resolved)) {
+      if (k in declaredModels) missingModels.push(`${k}: ${rel}`);
+      delete models[k as AssetModelKey];
+    }
   }
+  if (missingModels.length) flaws.push(`missing model file(s): ${missingModels.join(", ")}`);
   const relModel = modelFor(models);
-  if (isModel && !relModel) return undefined;
+  if (isModel && !relModel && !yamlRead.exists) return undefined;
   const thumb = path.join(assetDir, "thumbnail.png");
   const views = path.join(assetDir, "views.png");
   const rawBbox = raw?.bbox;
-  const bbox: Vec3 | undefined =
-    Array.isArray(rawBbox) && rawBbox.length === 3 && rawBbox.every(isFiniteNumber)
-      ? [rawBbox[0], rawBbox[1], rawBbox[2]]
-      : undefined;
+  let bbox: Vec3 | undefined;
+  if (rawBbox !== undefined) {
+    if (Array.isArray(rawBbox) && rawBbox.length === 3 && rawBbox.every((v) => isFiniteNumber(v) && v > 0)) {
+      bbox = [rawBbox[0], rawBbox[1], rawBbox[2]];
+    } else {
+      flaws.push(`invalid bbox ${JSON.stringify(rawBbox)}: expected [x, y, z] with positive finite numbers`);
+    }
+  }
+  if (raw?.collision !== undefined && !VALID_COLLISIONS.has(raw.collision)) {
+    flaws.push(`invalid collision mode ${JSON.stringify(raw.collision)}`);
+  }
   const boxes = Array.isArray(raw?.collision_boxes) ? raw.collision_boxes.flatMap(cornersIn) : [];
   const front = (["-Y", "+X", "+Y", "-X"] as const).includes(raw?.front as AssetFront)
     ? (raw?.front as AssetFront)
@@ -233,6 +299,7 @@ export function loadAsset(
         ),
       )
     : undefined;
+  const flaw = flaws.length ? flaws.join("; ") : undefined;
   const manifest: AssetManifest = {
     id: assetId,
     version: raw?.fw_asset === 2 || made.object ? 2 : 1,
@@ -241,7 +308,8 @@ export function loadAsset(
     tags: Array.isArray(raw?.tags) ? raw.tags.map(String) : [],
     ...(relModel ? { model: relModel } : {}),
     models,
-    ...made,
+    ...(made.object ? { object: made.object } : {}),
+    ...(flaw ? { flaw } : {}),
     ...(bbox ? { bbox } : {}),
     up_axis: raw?.up_axis === "Y" ? "Y" : "Z",
     front,
@@ -251,7 +319,9 @@ export function loadAsset(
     ...(isFiniteNumber(raw?.layer) ? { layer: raw.layer } : {}),
     static: typeof raw?.static === "boolean" ? raw.static : true,
     ...(isFiniteNumber(raw?.mass) && raw.mass > 0 ? { mass: raw.mass } : {}),
-    ...(raw?.collision !== undefined ? { collision: raw.collision as CollisionMode } : {}),
+    ...(raw?.collision !== undefined && VALID_COLLISIONS.has(raw.collision)
+      ? { collision: raw.collision as CollisionMode }
+      : {}),
     ...(boxes.length ? { collision_boxes: boxes } : {}),
     ...(typeof raw?.license === "string" ? { license: raw.license } : {}),
     ...(isPlainObject(raw?.source)
@@ -264,7 +334,9 @@ export function loadAsset(
   };
   const parts = [...new Set(refsIn(made.object ?? {}))].flatMap((it) => {
     const inside = it.startsWith(`${ref}/`) ? it.slice(ref.length + 1) : undefined;
-    return inside ? (loadAsset(libName, scope, `${assetId}/${inside}`, path.join(assetDir, inside)) ?? []) : [];
+    return inside
+      ? (loadAsset(libName, scope, `${assetId}/${inside}`, path.join(assetDir, inside), nextVisited) ?? [])
+      : [];
   });
   return {
     ref,

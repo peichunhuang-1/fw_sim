@@ -21,7 +21,7 @@ from .mesh import Mesh, joined, turned_out
 
 THIN = 1e-3  # m: no piece is thinner, as no simulator takes one without a volume
 MOST_PIECES = 64  # of one mesh
-MOST_CORNERS = 256  # of a hull; one with more is as good as round
+MOST_CORNERS = 252  # of a hull; <= PhysX PxConvexMeshDesc.vertexLimit (255)
 WELDED = 1e-5  # m: corners this near are one
 DENSITY = 1000.0  # kg/m^3, as the simulators take it where nothing is said
 _BOXY = 0.98  # a hull that fills this much of a box is one with rounded edges
@@ -361,13 +361,26 @@ def decomposed(mesh: Mesh, filled: list[Mesh] | None = None) -> list[Solid]:
 
 
 def _is_convex(mesh: Mesh) -> bool:
-    """Whether its hull adds hardly anything to it; what is flat holds nothing to begin with."""
+    """Whether its hull adds hardly anything to it: genuinely planar sheets, or closed meshes filling >95% of their hull."""
+    away = mesh.verts - mesh.verts.mean(axis=0)
+    _, _, axes = np.linalg.svd(away.T @ away)
+    proj = away @ axes.T
+    if float((proj.max(axis=0) - proj.min(axis=0)).min()) < 1.1 * THIN:
+        return True
+    # Open curved shells (e.g. thin bowls or lampshades) have boundary edges and are not convex solids.
+    _, inv = np.unique(np.rint(mesh.verts / WELDED).astype(np.int64), axis=0, return_inverse=True)
+    wf = inv.reshape(-1)[mesh.faces]
+    wf = wf[(wf != np.roll(wf, 1, axis=1)).all(axis=1)]
+    if not len(wf):
+        return True
+    edges = np.concatenate([wf[:, [0, 1]], wf[:, [1, 2]], wf[:, [2, 0]]], axis=0)
+    edges.sort(axis=1)
+    _, counts = np.unique(edges, axis=0, return_counts=True)
+    if int(counts.min()) < 2:
+        return False
     verts, faces = hull(mesh.verts).triangles()
     around = volume(verts, faces)
-    a, b, c = np.moveaxis(verts[faces], 1, 0)
-    surface = float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()) / 2
-    thickness = 2 * around / surface
-    return thickness < 1.1 * THIN or abs(volume(mesh.verts, mesh.faces)) > 0.95 * around
+    return abs(volume(mesh.verts, mesh.faces)) > 0.95 * around
 
 
 def of_meshes(meshes: Sequence[Mesh], collision: str, filled: list[Mesh] | None = None) -> list[Solid]:

@@ -638,7 +638,8 @@ class ManifestTest(unittest.TestCase):
             by_hand = Path(tmp) / "My Kit (old)"
             by_hand.mkdir()
             self.assertEqual(
-                [manifest.library_name(Path(tmp) / n) for n in ("Kit-2", by_hand.name)], ["Kit-2", "my_kit_old"]
+                [manifest.library_name(Path(tmp) / n) for n in ("kit-2", "Kit-2", by_hand.name)],
+                ["kit-2", "kit-2", "my_kit_old"],
             )
             (by_hand / "library.yaml").write_text("name: kit\n")
             self.assertEqual(manifest.library_name(by_hand), "kit")

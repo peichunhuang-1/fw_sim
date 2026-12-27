@@ -13,8 +13,9 @@ front: -Y
 defaults: { category: furniture, placement: floor, collision: box }
 rules:
   - { match: "^rug", category: decor, placement: ground, layer: 1, collision: none }
-  - { match: "^(floor|wall)(?!_?[Ll]amp)", category: structure }
-  - { match: "^wall", category: structure, placement: wall }
+  - { match: "^wall(?!_?[Ll]amp)", category: structure, placement: wall }
+  - { match: "^floor(?!_?[Ll]amp)", category: structure }
+  - { match: "^wall_?[Ll]amp", placement: wall }
   - { match: "(?i)(table|^desk(?!_?chair)|cabinet|sink|stove|bookcase)", surface_height: auto }
   - { match: "^(lamp|light).*Ceiling|ceiling", placement: ceiling, collision: none }
   - { match: "plant|Plant", category: decor }

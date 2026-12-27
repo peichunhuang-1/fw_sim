@@ -14,7 +14,6 @@ front facing -Y) and written once for every backend, with its size, thumbnail an
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import itertools
 import json
@@ -380,9 +379,11 @@ def _made(asset_dir: Path, object_: Any) -> str:
 
 @contextmanager
 def _asset_lock(asset_dir: Path) -> Iterator[None]:
-    """Per-asset advisory file lock so concurrent imports into the same asset never clobber each other."""
-    asset_dir.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = asset_dir.parent / f".{asset_dir.name}.lock"
+    """Per-asset advisory file lock in temp dir so concurrent imports never clobber or pollute the library dir."""
+    lock_dir = Path(tempfile.gettempdir()) / "fw_sim_asset_locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(str(asset_dir.resolve()).encode()).hexdigest()[:16]
+    lock_path = lock_dir / f"{key}.lock"
     with lock_path.open("a+") as lock_file:
         if fcntl is not None:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
@@ -391,8 +392,6 @@ def _asset_lock(asset_dir: Path) -> Iterator[None]:
         finally:
             if fcntl is not None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-    with contextlib.suppress(OSError):
-        lock_path.unlink()
 
 
 @contextmanager

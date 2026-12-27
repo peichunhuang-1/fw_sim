@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 from xml.sax.saxutils import unescape
 
 import mujoco as _mujoco
@@ -56,7 +57,7 @@ def _quietly() -> Iterator[None]:
 @_quietly()
 def read(path: Path) -> Model:
     try:
-        file = _File(read_spec(mujoco, str(path)))
+        file = _File(read_spec(mujoco, str(path)), path)
     except ValueError as e:
         raise ValueError(f"{path}: {' '.join(str(e).split())}") from e
     files, stay = _refers_to(path)
@@ -97,12 +98,13 @@ def _refers_to(path: Path) -> tuple[list[Path], list[Path]]:
 
 
 class _File:
-    def __init__(self, spec: Any) -> None:
+    def __init__(self, spec: Any, path: Path) -> None:
         self.left_out = LeftOut()
         of_geoms = (it.mass > 0 or it.density not in (0, 1000) for it in spec.geoms)
         of_bodies = (it.explicitinertial for it in spec.bodies)
         self.weighs = spec.compiler.settotalmass > 0 or any(of_bodies) or any(of_geoms)  # it says so of something
         self._without_what_is_not_read(spec)
+        self._drop_missing_textures(spec, path)
         spec.compiler.discardvisual = spec.compiler.fusestatic = False
         spec.compiler.balanceinertia = True
         spec.compiler.boundmass = max(spec.compiler.boundmass, NOTHING)
@@ -113,12 +115,42 @@ class _File:
             joint.armature = 1.0
         try:
             self.m = spec.compile()
-        except ValueError:  # it may be for a picture that is not there
-            _without_pictures(spec)
+        except ValueError:  # a remaining texture file may be corrupt/unreadable
+            self._drop_unreadable_textures(spec)
             self.m = spec.compile()
         self.d = mujoco.MjData(self.m)
         mujoco.mj_kinematics(self.m, self.d)  # at qpos0: as the file has it
         self.bodies = {"": Body("")}  # by _body; "": the world
+        self._rgba_named, self._rgba_indices, self._xml_geom_count = _explicit_rgba_geoms(path)
+
+    def _drop_missing_textures(self, spec: Any, path: Path) -> None:
+        """Remove only textures whose files are missing on disk and record them in left_out."""
+        base = path.parent
+        texdir = getattr(spec, "texturedir", "") or ""
+        strippath = bool(getattr(spec, "strippath", False))
+        dirs = [base / texdir, base] if texdir else [base]
+
+        def exists(ref: str) -> bool:
+            p = Path(ref)
+            if p.is_absolute():
+                return p.is_file()
+            names = (ref, os.path.basename(ref)) if strippath else (ref,)
+            return any((d / n).is_file() for d in dirs for n in names)
+
+        for tex in list(spec.textures):
+            refs = [r for r in (tex.file, *(getattr(tex, "cubefiles", ()) or ())) if r]
+            missing = [r for r in refs if not exists(r)]
+            if missing:
+                for ref in missing:
+                    self.left_out.missing(ref)
+                _remove_texture(spec, tex)
+
+    def _drop_unreadable_textures(self, spec: Any) -> None:
+        """Fallback when spec.compile() fails on a corrupt texture: drop unreadable textures and warn."""
+        for tex in list(spec.textures):
+            ref = tex.file or tex.name or "a texture"
+            self.left_out.say(ref, "could", "could", "not be loaded as a texture, and was left out")
+            _remove_texture(spec, tex)
 
     def _without_what_is_not_read(self, spec: Any) -> None:
         """Takes that out of a file, so that nothing that is wrong with it does any harm."""
@@ -195,7 +227,12 @@ class _File:
     def _rgba(self, geom: int) -> np.ndarray:
         """Its colour, with nan where the file says none."""
         own, material = self.m.geom_rgba[geom], self.m.geom_matid[geom]
-        if tuple(own) != NO_COLOR:
+        explicit = (
+            tuple(own) != NO_COLOR
+            or self.m.geom(geom).name in self._rgba_named
+            or (self._xml_geom_count == self.m.ngeom and geom in self._rgba_indices)
+        )
+        if explicit:
             return np.array(own, dtype=float)
         return np.array(self.m.mat_rgba[material], dtype=float) if material >= 0 else np.array([np.nan] * 3 + [1.0])
 
@@ -289,9 +326,74 @@ class _File:
             yield Joint(name, "fixed", self._body(ends[0]), self._body(ends[1]))
 
 
-def _without_pictures(spec: Any) -> None:
+def _remove_texture(spec: Any, tex: Any) -> None:
+    """Clear material references to `tex` and delete only `tex` from `spec`."""
+    name = tex.name
     for material in spec.materials:
         for i in range(len(material.textures)):
-            material.textures[i] = ""
-    for it in list(spec.textures):
-        spec.delete(it)
+            if material.textures[i] == name:
+                material.textures[i] = ""
+    spec.delete(tex)
+
+
+def _explicit_rgba_geoms(path: Path) -> tuple[set[str], set[int], int]:
+    """Geom names, worldbody traversal indices with explicit `rgba` (direct or via default), and total geom count."""
+    named: set[str] = set()
+    by_index: set[int] = set()
+    class_has_rgba: dict[str, bool] = {}
+
+    def load_root(file: Path, seen: set[Path]) -> ET.Element | None:
+        resolved = Path(os.path.normpath(file))
+        if resolved in seen or not resolved.is_file():
+            return None
+        seen.add(resolved)
+        try:
+            return ET.fromstring(resolved.read_text(errors="replace"))
+        except ET.ParseError:
+            return None
+
+    def collect_defaults(elem: ET.Element, parent_has: bool, file: Path, seen: set[Path]) -> None:
+        for child in elem:
+            if child.tag == "include" and (inc := child.get("file")):
+                inc_root = load_root(file.parent / inc, seen)
+                if inc_root is not None:
+                    collect_defaults(inc_root, parent_has, file.parent / inc, seen)
+            elif child.tag == "default":
+                cls = child.get("class", "")
+                own = any(c.tag == "geom" and "rgba" in c.attrib for c in child)
+                has = parent_has or own
+                class_has_rgba[cls] = class_has_rgba.get(cls, False) or has
+                collect_defaults(child, has, file, seen)
+
+    idx = 0
+
+    def walk_worldbody(elem: ET.Element, cur_class: str, file: Path, seen: set[Path]) -> None:
+        nonlocal idx
+        for child in elem:
+            if child.tag == "include" and (inc := child.get("file")):
+                inc_root = load_root(file.parent / inc, seen)
+                if inc_root is not None:
+                    walk_worldbody(inc_root, cur_class, file.parent / inc, seen)
+            elif child.tag == "body":
+                walk_worldbody(child, child.get("childclass") or cur_class, file, seen)
+            elif child.tag == "geom":
+                cls = child.get("class") or cur_class
+                if "rgba" in child.attrib or class_has_rgba.get(cls, False) or class_has_rgba.get("", False):
+                    by_index.add(idx)
+                    if gname := child.get("name"):
+                        named.add(gname)
+                idx += 1
+
+    root = load_root(path, set())
+    if root is not None:
+        collect_defaults(root, False, path, set())
+        walk_seen: set[Path] = {Path(os.path.normpath(path))}
+        for child in root:
+            if child.tag == "worldbody":
+                walk_worldbody(child, "", path, walk_seen)
+            elif child.tag == "include" and (inc := child.get("file")):
+                inc_root = load_root(path.parent / inc, walk_seen)
+                if inc_root is not None:
+                    for wb in inc_root.findall("worldbody"):
+                        walk_worldbody(wb, "", path.parent / inc, walk_seen)
+    return named, by_index, idx

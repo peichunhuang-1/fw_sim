@@ -44,12 +44,25 @@ export interface CheckResult {
   info?: Diagnostic[];
 }
 
-/** Why a backend cannot load a model file (MuJoCo and Genesis do not read USD: a v1 asset made for Isaac). */
+/** Model/mesh formats each simulator backend can load (matches world/fw_world/backends capabilities). */
+const BACKEND_FORMATS: Record<string, { label: string; suffixes: readonly string[] }> = {
+  mujoco: { label: "MuJoCo", suffixes: [".urdf", ".xml", ".mjcf", ".obj", ".stl", ".glb", ".gltf"] },
+  genesis: { label: "Genesis", suffixes: [".urdf", ".xml", ".mjcf", ".glb", ".gltf", ".obj", ".stl", ".ply"] },
+  isaac: {
+    label: "Isaac Sim",
+    suffixes: [".usd", ".usda", ".usdc", ".usdz", ".urdf", ".obj", ".stl", ".glb", ".gltf", ".fbx", ".dae"],
+  },
+};
+
+/** Why a backend cannot load a model file, derived from each backend's supported model & mesh formats. */
 export function unloadable(file: string, backend: string | undefined): string | undefined {
-  if ((backend === "mujoco" || backend === "genesis") && /\.usd[acz]?$/i.test(file)) {
-    return `is USD, which ${backend === "mujoco" ? "MuJoCo" : "Genesis"} cannot load`;
-  }
-  return undefined;
+  if (!backend) return undefined;
+  const spec = BACKEND_FORMATS[backend];
+  if (!spec) return undefined;
+  const suffix = path.extname(file).toLowerCase();
+  if (!suffix || spec.suffixes.includes(suffix)) return undefined;
+  const kind = /^\.usd[acz]?$/.test(suffix) ? `USD (${suffix})` : suffix;
+  return `is ${kind}, which ${spec.label} cannot load (supports ${spec.suffixes.join(", ")})`;
 }
 
 /** checkWorld, then what checkWorld cannot see: assets that do not resolve, files that do not exist, lint. */
@@ -115,9 +128,30 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
           message: `${name}: file ${o.file} not found (${f})`,
           objects: [name],
         });
+      } else {
+        const why = unloadable(f, opts.backend);
+        if (why) {
+          errors.push({
+            severity: "error",
+            code: "backend_model",
+            message: `${name}: file ${o.file} ${why}`,
+            objects: [name],
+          });
+        }
       }
     }
   });
+  for (const [vname, view] of Object.entries(w.views)) {
+    if ("follow" in view && view.follow && !(view.follow in w.robots)) {
+      errors.push({
+        severity: "warning",
+        code: "missing_robot",
+        message: `views.${vname}: follows unknown robot '${view.follow}'`,
+        objects: [vname],
+        kinds: ["view"],
+      });
+    }
+  }
   const robotsRoot = opts.robotsRoot;
   if (robotsRoot) {
     for (const [ns, r] of Object.entries(w.robots)) {

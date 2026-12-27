@@ -12,6 +12,6 @@ up: Y
 front: -Y
 defaults: { category: nature, placement: floor, collision: convex_hull }
 rules:
-  - { match: "^(ground|path|grass_?(?!large)|cliff_block)", category: ground, placement: ground, layer: 0, collision: none }
+  - { match: "^(ground|path|grass_?(?!large))", category: ground, placement: ground, layer: 0, collision: none }
   - { match: "^(rock|stone)", collision: convex_hull }
   - { match: "^(flower|mushroom|plant_?(small|flat))", collision: none }
