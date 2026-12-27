@@ -35,7 +35,8 @@ class Launch:
 
 
 class Participants:
-    def __init__(self) -> None:
+    def __init__(self, ros_distro: str | None) -> None:
+        self.ros_distro = ros_distro  # the world's (protocol.loaded_distro)
         self.launches: dict[Any, Launch] = {}
         self.untold: set[BoxKey] = set()  # boxes that may count from an epoch that has ended (tell)
         self.nodes: dict[BoxKey, tuple[str, float]] = {}  # its node, and when the ROS graph last had it
@@ -56,7 +57,7 @@ class Participants:
             return None
         if m.get("op") != "hello":
             return None
-        problems, others = protocol.hello_problems(m, namespaces), self.others(launch)
+        problems, others = protocol.hello_problems(m, namespaces, self.ros_distro), self.others(launch)
         if m.get("mode") != mode and (others or not problems):  # were it right, the world would run in its mode
             why = f" for launch {', '.join(others)}" if others else ""
             problems.append(f"mode {m.get('mode')!r}, the world runs {mode}{why}")
@@ -139,7 +140,9 @@ class Participants:
         """The robots are others now: the boxes of one that went away are refused."""
         out: list[str] = []
         for launch, info in list(self.launches.items()):
-            problems = protocol.hello_problems({"ros_distro": protocol.ROS_DISTRO, "ns": info.ns}, namespaces)
+            problems = protocol.hello_problems(
+                {"ros_distro": self.ros_distro, "ns": info.ns}, namespaces, self.ros_distro
+            )
             if problems:
                 for box in list(info.joined):
                     node, _ = self.nodes.get((launch, box), (None, 0.0))

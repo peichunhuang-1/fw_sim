@@ -39,6 +39,8 @@ class Publisher:
 class FakeRos(ControlTopics):
     """RosIO's part of a world, in memory."""
 
+    distro = "humble"
+
     def __init__(self) -> None:
         super().__init__()
         self.log: list[tuple[str, Any]] = []  # (topic, message), in the order they were published
@@ -111,7 +113,7 @@ class FakeRos(ControlTopics):
             "boxes": [box],
             "ns": "r1",
             "mode": mode,
-            "ros_distro": protocol.ROS_DISTRO,
+            "ros_distro": self.distro,
             "node": f"/fw/{box}",
             **fields,
         }

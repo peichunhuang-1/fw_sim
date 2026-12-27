@@ -240,23 +240,22 @@ class ServerAndConcurrencyTest(unittest.TestCase):
         has_lock = any(isinstance(v, type(threading.Lock())) for v in vars(m).values())
         self.assertTrue(has_lock and not errors, f"StepMetrics lacks thread synchronization lock (errors={errors})")
 
-    def test_what_the_world_tells_fw_does_not_follow_the_environment(self):
-        # fw's sim-protocol.md: the world uses Humble's message definitions, and robot_dir is /robots/<name>, whatever the
-        # shell the world was started from has in it
+    def test_robot_dir_does_not_follow_the_environment(self):
+        # fw's sim-protocol.md: robot_dir is /robots/<name>, whatever the shell the world was started from has in it
         r = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import sys; sys.path.insert(0, 'world'); from fw_world import protocol, robot_schema;"
-                "print(protocol.ROS_DISTRO, robot_schema.ROBOTS_ROOT)",
+                "import sys; sys.path.insert(0, 'world'); from fw_world import robot_schema;"
+                "print(robot_schema.ROBOTS_ROOT)",
             ],
             cwd=str(ROOT),
-            env={**os.environ, "ROS_DISTRO": "jazzy", "FW_SIM_ROBOTS_ROOT": "/home/someone/robots"},
+            env={**os.environ, "FW_SIM_ROBOTS_ROOT": "/home/someone/robots"},
             capture_output=True,
             text=True,
             check=True,
         )
-        self.assertEqual(r.stdout.split(), ["humble", "/robots"])
+        self.assertEqual(r.stdout.split(), ["/robots"])
 
 
 class BackendsAndRaysceneTest(unittest.TestCase):

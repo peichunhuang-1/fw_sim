@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import robot_schema, world_schema
+from .. import protocol, robot_schema, world_schema
 from ..ros_io import NullRosIO, RosIO
 from . import ros_msgs
 from .http_views import HttpViews
@@ -106,6 +106,8 @@ def open_ros(args: argparse.Namespace) -> Any:
             return RosIO()
         except ImportError as e:
             print(f"[fw_sim] no ROS 2 here ({e}): the world runs without fw", flush=True)
+        except protocol.DistroError as e:  # fw would refuse it, or not see it at all (sim-protocol.md)
+            raise SystemExit(f"[fw_sim] {e}") from e
     return NullRosIO()
 
 
