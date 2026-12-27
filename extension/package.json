@@ -2,7 +2,7 @@
   "name": "fw-sim",
   "displayName": "fw sim (Multi-Backend Robotics World)",
   "description": "The world side of the fw simulator protocol: Isaac Sim, Genesis, MuJoCo, and Mock headless worlds with Asset Libraries and Visual World Editor",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "fw",
   "license": "GPL-3.0-only",
   "private": true,
