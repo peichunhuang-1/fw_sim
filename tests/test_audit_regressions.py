@@ -38,6 +38,7 @@ from fw_world.core.server import ServerConfig
 
 HAS_MUJOCO = importlib.util.find_spec("mujoco") is not None
 HAS_USD = importlib.util.find_spec("pxr") is not None
+HAS_TOMLLIB = importlib.util.find_spec("tomllib") is not None  # what reads pyproject.toml
 HAS_AUTHORING = all(importlib.util.find_spec(m) is not None for m in ("trimesh", "pxr", "PIL", "matplotlib"))
 
 
@@ -61,6 +62,7 @@ class RepoConsistencyTest(unittest.TestCase):
         assert m is not None
         self.assertEqual(m.group(1), pkg_ver, "pyproject.toml version drifted from extension/package.json")
 
+    @unittest.skipUnless(HAS_TOMLLIB, "tomllib: Python 3.11 and later")
     def test_requirements_txt_match_pyproject(self):
         import tomllib
 
@@ -85,6 +87,7 @@ class RepoConsistencyTest(unittest.TestCase):
                 f"world/requirements/{extra}.txt drifted from pyproject.toml",
             )
 
+    @unittest.skipUnless(HAS_TOMLLIB, "tomllib: Python 3.11 and later")
     def test_pyproject_declares_package_data_for_authoring(self):
         import tomllib
 
