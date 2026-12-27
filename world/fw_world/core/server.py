@@ -696,8 +696,7 @@ class WorldServer(ABC):
         self._end_alone(now)
         self.rtf = round((self.k - k0) * self.dt / window_s, 3)
         self._note_unrated()
-        self.timings = self.cost.means(window_s)
-        self.cost.reset()
+        self.timings = self.cost.take_means(window_s)
         if self.mode == "realtime" and not self.paused:
             self.views.pace(self.rtf, self.cfg.rtf)
         self.control.broadcast(

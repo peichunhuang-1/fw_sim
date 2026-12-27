@@ -109,14 +109,32 @@ def sphere(
 
 
 def capsule(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) -> tuple[np.ndarray, np.ndarray]:
-    """A capsule: a cylinder of `height` along `axis` with a half sphere on each end."""
-    parts = [
-        cylinder(radius, height, "Z", n),
-        sphere(radius, (0, 0, -height / 2), n),
-        sphere(radius, (0, 0, height / 2), n),
-    ]
-    v, t = merge(parts)
-    return along(v, axis), t
+    """A capsule: an open cylinder of `height` along `axis` with a hemisphere on each end (no internal caps/faces)."""
+    if height <= 0:
+        v, t = sphere(radius, (0.0, 0.0, 0.0), n)
+        return along(v, axis), t
+    half = height / 2.0
+    hemi = max(2, n // 4)
+    rings: list[np.ndarray] = []
+    for k in range(1, hemi + 1):
+        el = -math.pi / 2 + (math.pi / 2) * k / hemi
+        rings.append(_ring(radius * math.cos(el), -half + radius * math.sin(el), n))
+    for k in range(hemi):
+        el = (math.pi / 2) * k / hemi
+        rings.append(_ring(radius * math.cos(el), half + radius * math.sin(el), n))
+    v = np.vstack([[[0.0, 0.0, -half - radius]], *rings, [[0.0, 0.0, half + radius]]])
+    top = len(v) - 1
+    num_rings = len(rings)
+    tris: list[list[int]] = []
+    for c in range(n):
+        d = (c + 1) % n
+        tris.append([0, 1 + d, 1 + c])
+        for r_idx in range(num_rings - 1):
+            a, b = 1 + r_idx * n, 1 + (r_idx + 1) * n
+            tris += [[a + c, a + d, b + d], [a + c, b + d, b + c]]
+        last = 1 + (num_rings - 1) * n
+        tris.append([last + c, last + d, top])
+    return along(v, axis), np.asarray(tris, dtype=int)
 
 
 def plane(axis: str = "Z", half: float = PLANE_HALF) -> tuple[np.ndarray, np.ndarray]:
@@ -302,6 +320,8 @@ class _RobotMesh:
             indices=wp.array(t.astype(np.int32).ravel(), dtype=int, device=device),
         )
         self.device = device
+        self._poses: Any = None
+        self._poses_n = 0
         self.move(kernels)
 
     def move(self, kernels: Any) -> None:
@@ -309,11 +329,16 @@ class _RobotMesh:
         if tf is None:
             return
         wp = self.wp
-        poses = wp.array(np.ascontiguousarray(tf, dtype=np.float32), dtype=wp.transform, device=self.device)
+        tf_arr = np.ascontiguousarray(tf, dtype=np.float32)
+        if self._poses is None or len(tf_arr) != self._poses_n:
+            self._poses = wp.array(tf_arr, dtype=wp.transform, device=self.device)
+            self._poses_n = len(tf_arr)
+        else:
+            wp.copy(self._poses, wp.from_numpy(tf_arr, dtype=wp.transform, device="cpu"))
         wp.launch(
             kernels.place,
             dim=len(self.local),
             device=self.device,
-            inputs=[self.local, self.link, poses, self.mesh.points],
+            inputs=[self.local, self.link, self._poses, self.mesh.points],
         )
         self.mesh.refit()

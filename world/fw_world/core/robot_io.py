@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -75,6 +76,7 @@ class Publishers:
 
     def __init__(self, inst: Instance, ros: Any, geo_origin: tuple[float, float, float]) -> None:
         self.inst, self.ros = inst, ros
+        self._lock = threading.Lock()
         self.messages = RobotMessages(inst, geo_origin, ros.serialize)
         self.sent: dict[str, int] = {}  # this epoch
         self.published = 0  # all of them, ever
@@ -87,41 +89,54 @@ class Publishers:
     def sync(self) -> None:
         """Publish what the instance has built now: the same topics keep their publishers."""
         ns, wanted = self.inst.ns, {}
-        self._due, self._truth, self.unrated = [], [], {}
+        due: list[tuple[float | None, str, Make]] = []
+        truth: list[tuple[str, Make]] = []
+        unrated: dict[str, int] = {}
         for name in self.inst.sensors:
             e = self.inst.sensor(name)
             topic = protocol.sensor_topic(ns, name)
             wanted[topic] = robot_schema.sensor_type(e)
             pictures = e["kind"] in ("camera", "depth")
             if e.get("rate") is None:
-                self.unrated[name] = 2 if pictures else 1
+                unrated[name] = 2 if pictures else 1
             if pictures:
                 wanted[f"{topic}/camera_info"] = "sensor_msgs/msg/CameraInfo"
             elif e["kind"] != "lidar":
-                self._due.append((e.get("rate"), topic, self.messages.sensor(name)))
+                due.append((e.get("rate"), topic, self.messages.sensor(name)))
         for link in self.inst.truth:
             topic = protocol.truth_topic(ns, link)
             wanted[topic] = "nav_msgs/msg/Odometry"
-            self._truth.append((topic, self.messages.truth(link)))
-        for topic in [t for t in self._pubs if t not in wanted]:
-            self.ros.destroy_publisher(self._pubs.pop(topic))
-        for topic, type_name in wanted.items():
-            if topic not in self._pubs:
-                self._pubs[topic] = self.ros.publisher(type_name, topic)
+            truth.append((topic, self.messages.truth(link)))
+        with self._lock:
+            self._due, self._truth, self.unrated = due, truth, unrated
+            for topic in [t for t in self._pubs if t not in wanted]:
+                self.ros.destroy_publisher(self._pubs.pop(topic))
+            for topic, type_name in wanted.items():
+                if topic not in self._pubs:
+                    self._pubs[topic] = self.ros.publisher(type_name, topic)
 
     def publish(self, k: int, dt: float, t_ns: int, robot: Reading) -> None:
         """The proprioceptive sensors due at step k, and the truth, which is due at every step while somebody listens."""
-        for rate, topic, make in self._due:
+        with self._lock:
+            due, truth = list(self._due), list(self._truth)
+        for rate, topic, make in due:
             if rate is None or protocol.due(rate, k, dt):
                 self.send(topic, make(t_ns, robot))
-        for topic, make in self._truth:
-            if self._pubs[topic].get_subscription_count():
+        for topic, make in truth:
+            with self._lock:
+                pub = self._pubs.get(topic)
+                has_subs = pub is not None and bool(pub.get_subscription_count())
+            if has_subs:
                 self.send(topic, make(t_ns, robot))
 
     def send(self, topic: str, m: Any) -> None:
-        self._pubs[topic].publish(m)
-        self.sent[topic] = self.sent.get(topic, 0) + 1
-        self.published += 1
+        with self._lock:
+            pub = self._pubs.get(topic)
+            if pub is None:
+                return
+            pub.publish(m)
+            self.sent[topic] = self.sent.get(topic, 0) + 1
+            self.published += 1
 
     def send_image(self, name: str, info: Any, image: Any) -> None:
         """A camera's or depth's CameraInfo and Image: a topic each, so each is counted."""
@@ -136,20 +151,25 @@ class Publishers:
         """The topics whose publisher DDS has not yet matched with every subscription there is: as many as `subscribed`
         says, and as many as the ROS graph shows. What it sends before is lost to them."""
         out: list[str] = []
-        for topic, pub in self._pubs.items():
+        with self._lock:
+            pubs = list(self._pubs.items())
+        for topic, pub in pubs:
             want, have = max(subscribed.get(topic, 0), self.ros.count_subscribers(topic)), pub.get_subscription_count()
             if have < want:
                 out.append(f"{topic}: {have} of {want} subscription(s) matched")
         return out
 
     def reset(self) -> None:
-        self.sent.clear()
-        self.messages.reset()
+        with self._lock:
+            self.sent.clear()
+            self.messages.reset()
 
     def close(self) -> None:
-        for pub in self._pubs.values():
+        with self._lock:
+            pubs = list(self._pubs.values())
+            self._pubs, self._due, self._truth = {}, [], []
+        for pub in pubs:
             self.ros.destroy_publisher(pub)
-        self._pubs, self._due, self._truth = {}, [], []
 
 
 class RobotTopics:

@@ -83,6 +83,13 @@ class WarpLidars:
     def changed(self) -> None:
         """The shapes are others, or the static ones elsewhere."""
         self._stale = True
+        self._rays = 0
+
+    def close(self) -> None:
+        """Release any built warp RayScene and GPU BVH buffers."""
+        self._scene = None
+        self._stale = True
+        self._rays = 0
 
     def _ready(self, rays: int) -> bool:
         """Whether there is a scene for a scan of so many rays."""

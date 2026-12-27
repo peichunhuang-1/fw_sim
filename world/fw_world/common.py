@@ -9,8 +9,9 @@ import os
 import platform
 import struct
 import sys
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 
@@ -85,10 +86,23 @@ class StepMetrics:
     render: float = 0.0
     scans: int = 0
     lidar: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
-    def means(self, window_s: float) -> dict[str, float]:
-        """As `status` tells them (spec/control-protocol-v2.md)."""
+    def record_render(self, seconds: float) -> None:
+        with self._lock:
+            self.render += seconds
+            self.renders += 1
 
+    def record_scan(self, seconds: float) -> None:
+        with self._lock:
+            self.lidar += seconds
+            self.scans += 1
+
+    def record_publish(self, seconds: float) -> None:
+        with self._lock:
+            self.publish += seconds
+
+    def _means_unlocked(self, window_s: float) -> dict[str, float]:
         def ms(total: float, n: int) -> float:
             return 1e3 * total / n if n else 0.0
 
@@ -102,6 +116,23 @@ class StepMetrics:
             "renders_per_s": round(self.renders / window_s, 1) if window_s > 0 else 0.0,
         }
 
-    def reset(self) -> None:
+    def _reset_unlocked(self) -> None:
         for f in fields(self):
-            setattr(self, f.name, f.default)
+            if f.init:
+                setattr(self, f.name, f.default)
+
+    def means(self, window_s: float) -> dict[str, float]:
+        """As `status` tells them (spec/control-protocol-v2.md)."""
+        with self._lock:
+            return self._means_unlocked(window_s)
+
+    def take_means(self, window_s: float) -> dict[str, float]:
+        """Atomically snapshot `means(window_s)` and reset all counters."""
+        with self._lock:
+            out = self._means_unlocked(window_s)
+            self._reset_unlocked()
+            return out
+
+    def reset(self) -> None:
+        with self._lock:
+            self._reset_unlocked()

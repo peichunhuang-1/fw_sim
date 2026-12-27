@@ -7,17 +7,38 @@ others); MuJoCo .xml, .obj, .stl. What is left (a .glb for MuJoCo, an .obj to de
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
 import numpy as np
+
+
+@contextlib.contextmanager
+def _staged_dir(target: Path) -> Iterator[Path]:
+    """Write into a process/thread-unique sibling directory and publish atomically into `target`."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.parent / f".{target.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True, exist_ok=True)
+    try:
+        yield tmp
+        try:
+            os.replace(tmp, target)
+        except OSError:
+            if not target.exists():
+                raise
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def default_cache_root() -> Path:
@@ -78,18 +99,19 @@ def _convert_usd_to_mjcf(
             "assets get a model for every backend with `fw-sim asset upgrade <library folder>` (VS Code: fw sim: "
             f"Upgrade Asset Library); otherwise give a {alt_formats} model (or put 'usd2mjcf' on PATH)"
         )
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_xml = out_dir / f"{src.stem}.xml"
-    res = subprocess.run(
-        ["usd2mjcf", str(src), str(out_xml)],
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
-    if res.returncode != 0 or not out_xml.exists():
-        raise RuntimeError(f"usd2mjcf failed for {src}: {res.stderr.strip() or res.stdout.strip()}")
-    return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
+    with _staged_dir(out_dir) as stage:
+        stage_xml = stage / f"{src.stem}.xml"
+        res = subprocess.run(
+            ["usd2mjcf", str(src), str(stage_xml)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        if res.returncode != 0 or not stage_xml.exists():
+            raise RuntimeError(f"usd2mjcf failed for {src}: {res.stderr.strip() or res.stdout.strip()}")
+    final_xml = _find_first(out_dir, (".xml",)) or (out_dir / f"{src.stem}.xml")
+    return {"kind": "mjcf", "path": str(final_xml), "cached": False, "converted": True}
 
 
 def prepare_mujoco_asset(
@@ -122,29 +144,30 @@ def prepare_mujoco_asset(
             cached_xml = _find_first(out_dir, (".xml",))
             if cached_xml is not None:
                 return {"kind": "mjcf", "path": str(cached_xml), "cached": True, "converted": True}
-            out_dir.mkdir(parents=True, exist_ok=True)
-            work_dir = out_dir / "src"
-            work_dir.mkdir(exist_ok=True)
-            shutil.copy2(src, work_dir / src.name)
             try:
-                res = subprocess.run(
-                    [
-                        "obj2mjcf",
-                        "--obj-dir",
-                        str(work_dir),
-                        "--save-mjcf",
-                        "--decompose",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                    check=False,
-                )
-                if res.returncode == 0:
-                    xml = _find_first(work_dir, (".xml",))
-                    if xml is not None:
-                        return {"kind": "mjcf", "path": str(xml), "cached": False, "converted": True}
-            except (OSError, subprocess.SubprocessError):
+                with _staged_dir(out_dir) as stage:
+                    work_dir = stage / "src"
+                    work_dir.mkdir(exist_ok=True)
+                    shutil.copy2(src, work_dir / src.name)
+                    res = subprocess.run(
+                        [
+                            "obj2mjcf",
+                            "--obj-dir",
+                            str(work_dir),
+                            "--save-mjcf",
+                            "--decompose",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=120,
+                        check=False,
+                    )
+                    if res.returncode != 0 or _find_first(work_dir, (".xml",)) is None:
+                        raise RuntimeError("obj2mjcf produced no xml")
+                xml = _find_first(out_dir, (".xml",))
+                if xml is not None:
+                    return {"kind": "mjcf", "path": str(xml), "cached": False, "converted": True}
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass  # the mesh as it is, then
         return {"kind": "mesh", "path": str(src.resolve()), "cached": False, "converted": False}
 
@@ -173,7 +196,8 @@ def prepare_mujoco_asset(
         upright = np.eye(4)
         upright[:3, :3] = Y_TO_Z.T  # glTF is Y up; its own origin is kept
         meshes = [piece.mesh.moved(upright) for piece in read(src).pieces]
-        write_mjcf(out_dir, joined(meshes), name=src.stem, solids=solids.of_meshes(meshes, mode))
+        with _staged_dir(out_dir) as stage:
+            write_mjcf(stage, joined(meshes), name=src.stem, solids=solids.of_meshes(meshes, mode))
         return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
 
     # USD -> cached MJCF via optional usd2mjcf CLI

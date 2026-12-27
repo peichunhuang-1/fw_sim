@@ -53,14 +53,14 @@ class Stream:
     got it. Stamped with a clock that runs at half speed (STAMP_RATE) every frame is late, and is sent at once;
     extension/src/rtsp.ts undoes it."""
 
-    def __init__(self, port: int, w: int, h: int) -> None:
+    def __init__(self, port: int, w: int, h: int, host: str = "127.0.0.1") -> None:
         from omni.kit.livestream.core import (  # pyright: ignore[reportMissingImports]  there once RtspViews enabled it
             Server,
             ServerConfig,
         )
 
         self.port, self.w, self.h = port, w, h
-        self.url = f"rtsp://127.0.0.1:{port}{MOUNT}"
+        self.url = f"rtsp://{host}:{port}{MOUNT}"
         self._server = Server("rtsp")
         config = ServerConfig(width=w, height=h, target_fps=int(FPS_MAX), stream_port=port, rtsp_mount_point=MOUNT)
         if not self._server.start(config):
@@ -139,15 +139,16 @@ class Stream:
             self._closed = True
             self._cv.notify()
         self._thread.join(timeout=2.0)
-        self._sources = [None] * 3
         self._server.stop()
         self._server.close()
+        if not self._thread.is_alive():
+            self._sources = [None] * 3
 
 
 class RtspView(OpenView):
-    def __init__(self, name: str, kind: str, width: int, height: int, port: int) -> None:
+    def __init__(self, name: str, kind: str, width: int, height: int, port: int, host: str = "127.0.0.1") -> None:
         super().__init__(name, kind, width, height)
-        self.rtsp = Stream(port, width, height)
+        self.rtsp = Stream(port, width, height, host)
         self.shown = 0.0  # when it last got a frame (monotonic)
         self._dropped = 0  # by the last take_stats
 
@@ -172,8 +173,8 @@ class RtspView(OpenView):
 class Spectator(RtspView):
     """A view of world.yaml's: a USD camera of its own, and its render product."""
 
-    def __init__(self, name: str, width: int, height: int, port: int, stage: Any) -> None:
-        super().__init__(name, "view", width, height, port)
+    def __init__(self, name: str, width: int, height: int, port: int, stage: Any, host: str = "127.0.0.1") -> None:
+        super().__init__(name, "view", width, height, port, host)
         self._stage, self._path = stage, f"{VIEWS}/{name}"
         try:
             self._camera = UsdGeom.Camera.Define(stage, self._path)
@@ -217,9 +218,9 @@ class Spectator(RtspView):
 class CameraView(RtspView):
     """A robot's camera or depth: its last picture, enlarged by a whole factor, depth in false colour."""
 
-    def __init__(self, name: str, camera: Camera, port: int, colours: Any) -> None:
+    def __init__(self, name: str, camera: Camera, port: int, colours: Any, host: str = "127.0.0.1") -> None:
         self.camera, self._scale, self._colours = camera, stream_scale(camera.w, camera.h), colours
-        super().__init__(name, camera.kind, camera.w * self._scale, camera.h * self._scale, port)
+        super().__init__(name, camera.kind, camera.w * self._scale, camera.h * self._scale, port, host)
         self.shot: int | None = None
         self._depths = DepthColorizer()
 
@@ -231,6 +232,7 @@ class CameraView(RtspView):
         if c.kind == "camera":
             i = self.rtsp.write(viewkernels.rgba, lambda out: [c.picture, out, s])
         else:
+            wp.synchronize_stream(c._stream)
             far = self._depths.far(c.pixels)
             i = self.rtsp.write(viewkernels.depth, lambda out: [c.picture, self._colours, out, s, far])
         if i is not None:
@@ -271,13 +273,15 @@ class RtspViews(Views):
         if (width, height) not in SIZES:
             raise ValueError(f"a view is {', '.join(f'{w}x{h}' for w, h in SIZES)}, not {width}x{height}")
         self._ready()
-        v = Spectator(name, width, height, port, self.world.scene.stage)
+        v = Spectator(name, width, height, port, self.world.scene.stage, self.world.cfg.host)
         self.respec(v)
         return self._start(v)
 
     def _open_camera(self, name: str, ns: str, sensor: str, port: int) -> OpenView:
         self._ready()
-        return self._start(CameraView(name, self.world.cameras.by_sensor[(ns, sensor)], port, self._colours))
+        return self._start(
+            CameraView(name, self.world.cameras.by_sensor[(ns, sensor)], port, self._colours, self.world.cfg.host)
+        )
 
     def respec(self, v: Spectator) -> None:
         super().respec(v)

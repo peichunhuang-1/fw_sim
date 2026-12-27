@@ -6,6 +6,7 @@ shaded by its normal (no backend, no GPU: numpy, and matplotlib for what is writ
 from __future__ import annotations
 
 import math
+import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -321,6 +322,7 @@ def _primitive(o: dict[str, Any]) -> Mesh | None:
     )
 
 
+_MODEL_CACHE_LOCK = threading.Lock()
 _MODEL_CACHE: OrderedDict[tuple[str, int], Mesh] = OrderedDict()
 
 
@@ -329,10 +331,11 @@ def model_mesh(file: str) -> Mesh:
     p = Path(file)
     mtime_ns = p.stat().st_mtime_ns if p.exists() else 0
     key = (file, mtime_ns)
-    cached = _MODEL_CACHE.get(key)
-    if cached is not None:
-        _MODEL_CACHE.move_to_end(key)
-        return cached
+    with _MODEL_CACHE_LOCK:
+        cached = _MODEL_CACHE.get(key)
+        if cached is not None:
+            _MODEL_CACHE.move_to_end(key)
+            return cached
     m, info = load(file)
     v = m.verts
     if info.up == "Y":
@@ -340,9 +343,11 @@ def model_mesh(file: str) -> Mesh:
     if info.meters_per_unit:
         v = v * info.meters_per_unit
     mesh = replace(m, verts=v)
-    _MODEL_CACHE[key] = mesh
-    while len(_MODEL_CACHE) > _MODEL_CACHE_MAX:
-        _MODEL_CACHE.popitem(last=False)
+    with _MODEL_CACHE_LOCK:
+        _MODEL_CACHE[key] = mesh
+        _MODEL_CACHE.move_to_end(key)
+        while len(_MODEL_CACHE) > _MODEL_CACHE_MAX:
+            _MODEL_CACHE.popitem(last=False)
     return mesh
 
 

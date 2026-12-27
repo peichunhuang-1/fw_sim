@@ -57,7 +57,7 @@ class BackendServer(WorldServer):
                 self.publish_scan(sample, stamp)
             elif self.ros.robots and sample.frame is not None:
                 self._publish_image(sample.sensor, sample.frame.data, stamp)
-            self.cost.publish += time.perf_counter() - t0
+            self.cost.record_publish(time.perf_counter() - t0)
             if sample.frame is not None:
                 self.views.taken(sample.sensor, sample.frame)
 

@@ -6,6 +6,7 @@ its entity. Genesis's quaternions are (w, x, y, z), fw_sim's (x, y, z, w).
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 from collections.abc import Callable, Sequence
 from functools import partial
@@ -26,7 +27,15 @@ from ...core.interfaces import (
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import FRICTION_IMPEDANCE, PLANE_THICKNESS, given_way, mechanism_model, object_model, written
+from ...core.mjcf import (
+    FRICTION_IMPEDANCE,
+    PLANE_THICKNESS,
+    given_way,
+    mechanism_model,
+    object_model,
+    strip_model_prefix,
+    written,
+)
 from ...core.scene import Instance
 from ...core.sensor_math import camera_view_spec, rotate_many, vertical_fov
 from ...core.view_math import SIZES
@@ -164,8 +173,17 @@ class GenesisBackend(SceneBackedSimBackend):
         return gs
 
     # -- the scene ---------------------------------------------------------------------------------
+    def _destroy_scene(self) -> None:
+        old, self._scene = self._scene, None
+        if old is not None:
+            destroy = getattr(old, "destroy", None)
+            if callable(destroy):
+                with contextlib.suppress(Exception):
+                    destroy()
+
     def _build_scene(self) -> None:
         gs = self._ensure_gs()
+        self._destroy_scene()
         renderer = gs.renderers.RayTracer() if self._renderer_name == "raytracer" else gs.renderers.Rasterizer()
         scene = self._scene = gs.Scene(
             sim_options=gs.options.SimOptions(dt=self._world["physics_dt"], gravity=self.gravity),
@@ -238,6 +256,7 @@ class GenesisBackend(SceneBackedSimBackend):
         own = joints(roots)
         for root in roots:
             entity = self._bodies[root.name]
+            file_parts = {part.name for body in root.tree() for part in body.parts if "file" in part.spec}
             for body in root.tree():
                 link = 0 if body is root else entity.links[body.name]
                 self._links[body.name] = entity, link
@@ -247,9 +266,9 @@ class GenesisBackend(SceneBackedSimBackend):
                 if kind is None:
                     continue
 
-                def named(name: str, root: Body = root) -> str:
+                def named(name: str, root: Body = root, file_parts: set[str] = file_parts) -> str:
                     whole = f"{root.name}/{name}" if root.alone else name
-                    return whole.replace("/model/", "/")
+                    return strip_model_prefix(whole, file_parts)
 
                 name, dof = named(joint.name), int(joint.dofs_idx_local[0])
                 limits = np.array([float(_numpy(x)[dof]) for x in entity.entity.get_dofs_limit()])
@@ -434,7 +453,9 @@ class GenesisBackend(SceneBackedSimBackend):
         self._moved()
 
     def shutdown(self) -> None:
-        self._scene = self._ground = self._state = None
+        self._destroy_scene()
+        self._lidars.close()
+        self._ground = self._state = None
         self._bodies, self._links, self._parts, self._object_joints, self._robots = {}, {}, {}, {}, {}
         self._view_cams, self._sensor_cams = {}, {}
 

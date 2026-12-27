@@ -6,7 +6,9 @@ sensors (`incomplete`), and an object that is not static is where it was placed 
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,7 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
+from ...core.asset_cache import default_cache_root
 from ...core.bodies import HERE, Pose, assemble, outermost, parents_first, placed, with_children
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
@@ -36,8 +39,12 @@ from .articulation import Articulation
 
 OBJECTS = "/World/fw_sim_objects"  # the prim the objects are under
 MOVING_OBJECTS = "/objects"  # the owner of the objects that are not static, in the lidars' scene: no robot's name
-IMPORTED = "/tmp/fw_sim/usd"  # where a URDF is converted to: a folder this user makes
 BIND_STEPS = 10  # steps a robot placed while the physics runs may take to reach PhysX in full
+
+
+def _urdf_cache_dir() -> Path:
+    """Process-scoped folder for URDF->USD conversion so concurrent Isaac worlds never collide."""
+    return default_cache_root() / "isaac" / "urdf" / f"pid-{os.getpid()}"
 
 
 class IsaacPhysics(PhysicsEngine):
@@ -110,6 +117,9 @@ class IsaacPhysics(PhysicsEngine):
         self.reset()
 
     def shutdown(self) -> None:
+        self._lidars.close()
+        with contextlib.suppress(OSError):
+            shutil.rmtree(_urdf_cache_dir(), ignore_errors=True)
         app_utils.stop()
 
     def _object_path(self, name: str) -> str:
@@ -219,7 +229,7 @@ class IsaacPhysics(PhysicsEngine):
         model: str = inst.robot["model"]
         if not model.lower().endswith(".urdf"):
             return model
-        path = str(usd.urdf_to_usd(Path(model), Path(IMPORTED) / inst.ns))
+        path = str(usd.urdf_to_usd(Path(model), _urdf_cache_dir() / inst.ns))
         self.log(f"{inst.robot['name']}: imported {os.path.basename(model)} to {path}")
         return path
 

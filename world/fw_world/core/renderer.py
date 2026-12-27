@@ -87,8 +87,7 @@ class Renderer:
             if not was:
                 self.backend.log(f"cameras and views have no pictures, and the world goes on without: {e}", "warn")
             return None
-        self.cost.render += time.perf_counter() - t0
-        self.cost.renders += 1
+        self.cost.record_render(time.perf_counter() - t0)
         return out
 
     def view(self, spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:

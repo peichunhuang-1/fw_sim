@@ -218,7 +218,7 @@ class ServerAndConcurrencyTest(unittest.TestCase):
 class BackendsAndRaysceneTest(unittest.TestCase):
     def test_rayscene_capsule_has_no_internal_triangles(self):
         radius, half_length = 0.5, 1.0
-        verts, faces = rayscene.capsule(radius, half_length)
+        verts, faces = rayscene.capsule(radius, 2 * half_length)
         # Every vertex of a true capsule surface must lie at distance == radius from the line segment (0,0,-L)..(0,0,+L)
         z_clamped = np.clip(verts[:, 2], -half_length, half_length)
         dist = np.sqrt(verts[:, 0] ** 2 + verts[:, 1] ** 2 + (verts[:, 2] - z_clamped) ** 2)
@@ -300,8 +300,8 @@ class BackendsAndRaysceneTest(unittest.TestCase):
             views={"chase": {"follow": "r1", "offset": [-2.0, 0.0, 1.0], "look_at": [0.0, 0.0, 0.0], "fov": 75.0}},
         )
         b.startup(ir)
-        # Freeze snapshot with r1 at origin
-        b.freeze(0)
+        # Freeze & thaw snapshot with r1 at origin (mirrors Renderer._submit)
+        b.thaw(b.freeze(0))
         # Simulate main thread stepping r1 far away in live self._data while draw thread renders frozen snapshot
         assert b._data is not None and b._model is not None
         orig_fovy = float(b._model.vis.global_.fovy)

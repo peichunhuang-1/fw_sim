@@ -10,6 +10,7 @@ from __future__ import annotations
 import array
 import contextlib
 import math
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -25,7 +26,7 @@ from ...core.sensor_sampler import PerceptionSensor, SensorSampler
 from . import camkernels
 from .physics import IsaacPhysics
 
-DEVICE = "cuda:0"
+DEVICE = os.environ.get("FW_SIM_CUDA_DEVICE", "cuda:0")
 APERTURE = 20.955  # mm: the width of a USD camera's film
 
 # DLSS mode of the robots' cameras and of the views, each render product its own. Measured on room_world, RTX 5070 Ti,
@@ -77,6 +78,8 @@ class Eye:
     depth on one frame with one lens, costs one render."""
 
     def __init__(self, stage: Usd.Stage, path: str, entry: dict[str, Any]) -> None:
+        self._stage = stage
+        self._path = path
         self.users = 0
         self._annotators: dict[str, tuple[Any, int]] = {}  # name -> (it, its users)
         m = robot_schema.camera_model(entry)
@@ -113,14 +116,18 @@ class Eye:
     def detach(self, name: str) -> None:
         self.users -= 1
         annotator, users = self._annotators.pop(name)
-        with contextlib.suppress(Exception):  # its robot, and it with it, may be gone from the stage
-            if users > 1:
-                self._annotators[name] = annotator, users - 1
-            else:
+        if users > 1:
+            self._annotators[name] = annotator, users - 1
+        else:
+            with contextlib.suppress(Exception):  # its robot, and it with it, may be gone from the stage
                 annotator.detach([self.render_product])
-            if self.users == 0:
+        if self.users == 0:
+            with contextlib.suppress(Exception):
                 self._time.detach([self.render_product])
+            with contextlib.suppress(Exception):
                 self.render_product.destroy()
+            with contextlib.suppress(Exception):
+                self._stage.RemovePrim(self._path)
 
     def sees(self) -> float | None:
         """The simulated time (s) of the scene its pictures show; None: there is none yet."""

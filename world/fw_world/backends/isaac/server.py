@@ -140,6 +140,13 @@ class IsaacServer(WorldServer):
         return self.scene.inspect(self.need(req, "ns"))
 
     def close(self) -> None:
-        super().close()
-        self._sender.shutdown()
-        self.scene.shutdown()
+        try:
+            super().close()
+        finally:
+            try:
+                self.cameras.close()
+            finally:
+                try:
+                    self._sender.shutdown()
+                finally:
+                    self.scene.shutdown()

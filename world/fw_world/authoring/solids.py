@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -27,6 +28,7 @@ _BOXY = 0.98  # a hull that fills this much of a box is one with rounded edges
 # How CoACD searches: its own 150, 20 and 3 take three times as long, for pieces that keep no more of what is hollow
 _SEARCH: dict[str, Any] = {"mcts_iterations": 30, "mcts_nodes": 10, "mcts_max_depth": 2}
 _AT_ONCE = threading.Semaphore(8)  # runs of CoACD, each of which keeps some cores busy
+_IN_POOL = threading.local()
 T = TypeVar("T")
 R = TypeVar("R")
 
@@ -313,9 +315,21 @@ def _holds(shape: tuple[np.ndarray, np.ndarray], points: np.ndarray) -> bool:
 
 def each_of(do: Callable[[T], R], items: Iterable[T]) -> list[R]:
     """What `do` makes of each, in their order, but worked out side by side: of a model with much to cut nearly all of the
-    time is CoACD's, which lets others go on."""
-    with ThreadPoolExecutor() as pool:
-        return list(pool.map(do, items))
+    time is CoACD's, which lets others go on. Nested calls run inline to avoid nested thread-pool explosion."""
+    seq = list(items)
+    if len(seq) <= 1 or getattr(_IN_POOL, "active", False):
+        return [do(x) for x in seq]
+
+    def run(item: T) -> R:
+        _IN_POOL.active = True
+        try:
+            return do(item)
+        finally:
+            _IN_POOL.active = False
+
+    workers = min(len(seq), max(1, min(os.cpu_count() or 4, 8)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(run, seq))
 
 
 def decomposed(mesh: Mesh, filled: list[Mesh] | None = None) -> list[Solid]:
