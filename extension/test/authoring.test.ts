@@ -935,7 +935,7 @@ test("Import 3D Asset File and a kit: what an import warns of, and what it leave
     const seen = panels.length;
     const done = registered.get("fwSim.importAssetFile")?.();
     while (panels.length === seen) await new Promise((r) => setTimeout(r, 5));
-    panels[seen].say({ type: "import", choice });
+    void panels[seen].say({ type: "import", choice });
     await done;
     return told.pop();
   };

@@ -411,8 +411,8 @@ test("WorldEditor serializes concurrent async edit messages without clobbering w
     editor.open();
     const panel = panels[panels.length - 1];
     // Fire two independent edits back-to-back without awaiting the first
-    panel.say({ type: "move", places: [{ kind: "object", name: "a", position: [1, 0, 0.5] }], alone: false });
-    panel.say({ type: "move", places: [{ kind: "object", name: "b", position: [4, 0, 0.5] }], alone: false });
+    void panel.say({ type: "move", places: [{ kind: "object", name: "a", position: [1, 0, 0.5] }], alone: false });
+    void panel.say({ type: "move", places: [{ kind: "object", name: "b", position: [4, 0, 0.5] }], alone: false });
     await new Promise((r) => setTimeout(r, 200));
     assert.deepEqual(outErrors, [], `WorldEditor logged unexpected errors: ${outErrors.join("; ")}`);
     assert.equal(pauseCalls, 1, "serialized edits should pause once, not race two overlapping pause requests");
