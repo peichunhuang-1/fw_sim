@@ -114,7 +114,7 @@ const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand",
 /** Expected validation refusals strictly from user-typed Inspector form edits (`update`) or `arrayObject`. */
 const FORM_REASONS = new RegExp(
   [
-    ...["must be", "must not be", "must have", "above 0", "stands on", "given by itself", "made of itself"],
+    ...["must be", "must not be", "must have", "above 0", "stands on", "given by itself"],
     ...["give every", "cannot be stretched", "only roll it", "goes along the path", "are called so"],
     ...["leave nothing", "does not fit"],
   ].join("|"),
