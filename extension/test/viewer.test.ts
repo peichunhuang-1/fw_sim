@@ -85,7 +85,7 @@ let viewers: Viewers;
 function open(name: string): FakePanel {
   viewers.open(name);
   const page = panels[panels.length - 1];
-  page.say({ type: "ready" });
+  void page.say({ type: "ready" });
   return page;
 }
 const lastStatus = (page: FakePanel) => page.of("status").at(-1)?.text;
@@ -153,7 +153,7 @@ test("a hidden panel closes its view; shown again before the world has answered,
   await until("the view is asked for", () => world.asked.length === 1);
   page.show(false);
   page.show(true);
-  page.say({ type: "ready" }); // the page loaded again
+  void page.say({ type: "ready" }); // the page loaded again
   answer();
   await until("the stream plays", () => page.of("au").length === 2);
   assert.deepEqual(world.asked, ["open_view overview", "close_view overview", "open_view overview"]);

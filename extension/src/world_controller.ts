@@ -94,6 +94,13 @@ export class WorldController extends EventEmitter {
   private client: WorldClient | undefined;
   private logProc: ChildProcess | undefined;
   private stopping = false;
+  /** The stop under way: another Stop waits for it, and a Start comes after it. */
+  private stopped: Promise<void> | undefined;
+  /** The Start under way: another Start, as one made while it asks something, is that one. */
+  private started: Promise<void> | undefined;
+  private disposed = false;
+  private refreshInFlight: Promise<void> | undefined;
+  private refreshQueued = false;
   private lookAgain: ReturnType<typeof setTimeout> | undefined;
   private shadersPending = false; // the first pictures of the running world have shaders to compile
   private pictureTicks = 0;
@@ -138,6 +145,7 @@ export class WorldController extends EventEmitter {
   }
 
   private syncRuntime(config: WorldConfig): SimulatorRuntime {
+    if (["pulling", "starting", "stopping"].includes(this.state.phase)) return this.runtime;
     if (this.runtime.kind !== config.backend) {
       this.runtime.dispose?.();
       this.runtime = createRuntime(config.backend, this.docker);
@@ -268,7 +276,24 @@ export class WorldController extends EventEmitter {
   private readonly recent: string[] = [];
 
   /** Inspects the active runtime: availability, image/process state; attaches if already running. */
-  async refresh(): Promise<void> {
+  refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    if (this.refreshInFlight) {
+      this.refreshQueued = true;
+      return this.refreshInFlight;
+    }
+    this.refreshInFlight = (async () => {
+      do {
+        this.refreshQueued = false;
+        await this.doRefresh();
+      } while (this.refreshQueued && !this.disposed);
+    })().finally(() => {
+      this.refreshInFlight = undefined;
+    });
+    return this.refreshInFlight;
+  }
+
+  private async doRefresh(): Promise<void> {
     clearTimeout(this.lookAgain);
     const config = readConfig();
     const rt = this.syncRuntime(config);
@@ -376,7 +401,16 @@ export class WorldController extends EventEmitter {
     }
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    this.started ??= this.doStart().finally(() => {
+      this.started = undefined;
+    });
+    return this.started;
+  }
+
+  private async doStart(): Promise<void> {
+    await this.stopped?.catch(() => undefined); // how a stop failed is told to the one who stopped
+    if (["starting", "pulling"].includes(this.state.phase)) return; // a pull under way starts nothing
     const config = readConfig();
     const problems = configProblems(config);
     if (problems.length) throw new Error(problems.join("; "));
@@ -630,7 +664,14 @@ export class WorldController extends EventEmitter {
     }
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    this.stopped ??= this.doStop().finally(() => {
+      this.stopped = undefined;
+    });
+    return this.stopped;
+  }
+
+  private async doStop(): Promise<void> {
     const config = this.state.config;
     const rt = this.runtime;
     this.stopping = true;
@@ -656,6 +697,11 @@ export class WorldController extends EventEmitter {
       });
       await this.refresh();
     }
+  }
+
+  /** Where the world was reached: it serves its views there too. */
+  get worldHost(): string | undefined {
+    return this.client?.host;
   }
 
   get running(): boolean {
@@ -693,10 +739,12 @@ export class WorldController extends EventEmitter {
   }
 
   dispose() {
+    this.disposed = true;
     clearTimeout(this.lookAgain);
     this.client?.close();
     this.logProc?.kill();
     this.runtime.dispose?.();
+    this.removeAllListeners();
   }
 }
 

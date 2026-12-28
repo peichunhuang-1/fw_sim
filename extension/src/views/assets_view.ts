@@ -30,7 +30,7 @@ export class AssetsView extends ReactiveTreeProvider<AssetTreeItem> {
     super();
     // the libraries are on disk: read again when the world changes, or on reload(), not on every tick of the world
     let file = ctl.state.worldFile;
-    ctl.on("change", () => {
+    this.listen(ctl, "change", () => {
       if (ctl.state.worldFile === file) return;
       file = ctl.state.worldFile;
       this.fire();

@@ -183,6 +183,11 @@ test("with Shape there are the grips of the plan, and what goes up can be pulled
   expect(Object.keys(await handles(page)).sort()).toEqual(["both", "eye", "look_at"]);
   await page.mouse.move(...(await handle(page, "look_at")));
   await expect(page.locator("#solid")).toHaveAttribute("title", "What it looks at");
+  const lookAtBefore = loft.now.views.front.look_at;
+  const [lx, ly] = await handle(page, "look_at");
+  await drag(page, [lx, ly], [lx + 40, ly - 30]);
+  await expect.poll(() => loft.now.views.front.look_at).not.toEqual(lookAtBefore);
+  await undo(page);
   await page.keyboard.press("w");
   await pull(page, "move Z", await arrow(page, [-4, 1, 3], Z), [0, 0, 0.5]);
   await expect.poll(() => line("front")).toContain("position: [-4, 1, 3.5], look_at: [0, 1, 1.5] }");
@@ -197,6 +202,13 @@ test("a part has arrows and rings of its own, several things have them together"
   await expect.poll(() => loft.now.objects.desk.group!.top.position).toEqual([0, 0, 1.25]); // on the grid
   expect(loft.now.objects.desk).toMatchObject({ position: [4, -1, 0], group: { leg: { position: [-0.4, 0, 0.325] } } });
   await undo(page);
+  // Part rotation ring (previously untested despite the test title)
+  await page.locator("#toolTurn").click();
+  const [prx, pry] = await handle(page, "turn Z");
+  await drag(page, [prx, pry], [prx + 50, pry + 30]);
+  await expect.poll(() => loft.now.objects.desk.group!.top.yaw ?? 0).not.toBe(0);
+  await undo(page);
+  await page.locator("#toolMove").click();
   await click(page, 1.2, -0.3, 0.4);
   await page.keyboard.down("Shift");
   await click(page, 0, -3, 0.2);
@@ -288,6 +300,17 @@ test.describe("while the world is paused", () => {
     await expect.poll(async () => (await inWorld("crate"))?.[2]).toBeGreaterThan(1);
     await page.keyboard.press("Escape");
     await expect.poll(() => inWorld("crate")).toEqual([1, 0, 0.5]);
+    await page.mouse.up();
+    // Ring preview while paused (previously untested despite the test title)
+    await page.locator("#toolTurn").click();
+    const yawInWorld = async () => (await loft.ctl.request("status")).objects?.crate?.yaw;
+    const [rx, ry] = await handle(page, "turn Z");
+    await page.mouse.move(rx, ry);
+    await page.mouse.down();
+    await page.mouse.move(rx + 60, ry + 40, { steps: 5 });
+    await expect.poll(yawInWorld).not.toBe(30);
+    await page.keyboard.press("Escape");
+    await expect.poll(yawInWorld).toBe(30);
     await page.mouse.up();
     expect(loft.yaml).toBe(LOFT);
   });

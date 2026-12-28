@@ -6,7 +6,9 @@ sensors (`incomplete`), and an object that is not static is where it was placed 
 
 from __future__ import annotations
 
+import contextlib
 import os
+import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,8 @@ from pxr import UsdGeom, UsdLux, UsdPhysics
 
 from ... import kinematics as km
 from ... import rayscene as rs
+from ...common import WarnOnceMixin
+from ...core.asset_cache import default_cache_root
 from ...core.bodies import HERE, Pose, assemble, outermost, parents_first, placed, with_children
 from ...core.interfaces import BodyPose, ObjectJoint, PhysicsEngine, RobotState, SceneState
 from ...core.scene import BackendCapabilities, Instance
@@ -36,11 +40,15 @@ from .articulation import Articulation
 
 OBJECTS = "/World/fw_sim_objects"  # the prim the objects are under
 MOVING_OBJECTS = "/objects"  # the owner of the objects that are not static, in the lidars' scene: no robot's name
-IMPORTED = "/tmp/fw_sim/usd"  # where a URDF is converted to: a folder this user makes
 BIND_STEPS = 10  # steps a robot placed while the physics runs may take to reach PhysX in full
 
 
-class IsaacPhysics(PhysicsEngine):
+def _urdf_cache_dir() -> Path:
+    """Process-scoped folder for URDF->USD conversion so concurrent Isaac worlds never collide."""
+    return default_cache_root() / "isaac" / "urdf" / f"pid-{os.getpid()}"
+
+
+class IsaacPhysics(PhysicsEngine, WarnOnceMixin):
     backend_name = "isaac"
     render_backend_name = "isaac"
 
@@ -63,7 +71,7 @@ class IsaacPhysics(PhysicsEngine):
         self._k = 0  # counts every change of where things are
         self._dt = 0.0  # the world's physics_dt
         self._simulate: Callable[[float, float], None]  # one step of so many seconds, at this time of Isaac's
-        self._warned: set[Any] = set()
+        self.warned: set[Any] = set()
         self._lidars = WarpLidars(self._lidar_shapes, self.warn_once, cpu_work=1 << 10)  # CUDA is in use anyway
 
     def capabilities(self) -> BackendCapabilities:
@@ -74,11 +82,6 @@ class IsaacPhysics(PhysicsEngine):
             f"physics on {SimulationManager.get_device()}, broadphase {SimulationManager.get_broadphase_type()}, "
             f"gpu dynamics {SimulationManager.is_gpu_dynamics_enabled()}"
         )
-
-    def warn_once(self, key: Any, text: str) -> None:
-        if key not in self._warned:
-            self._warned.add(key)
-            self.log(text, "warn")
 
     # -- the stage ---------------------------------------------------------------------------------
     @property
@@ -110,6 +113,9 @@ class IsaacPhysics(PhysicsEngine):
         self.reset()
 
     def shutdown(self) -> None:
+        self._lidars.close()
+        with contextlib.suppress(OSError):
+            shutil.rmtree(_urdf_cache_dir(), ignore_errors=True)
         app_utils.stop()
 
     def _object_path(self, name: str) -> str:
@@ -219,7 +225,7 @@ class IsaacPhysics(PhysicsEngine):
         model: str = inst.robot["model"]
         if not model.lower().endswith(".urdf"):
             return model
-        path = str(usd.urdf_to_usd(Path(model), Path(IMPORTED) / inst.ns))
+        path = str(usd.urdf_to_usd(Path(model), _urdf_cache_dir() / inst.ns))
         self.log(f"{inst.robot['name']}: imported {os.path.basename(model)} to {path}")
         return path
 

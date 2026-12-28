@@ -90,6 +90,27 @@ export async function installDeclared(
     : linkLocalLibrary(path.resolve(worldFolder, decl.source), opts);
 }
 
+function assertSafeTree(root: string): void {
+  const realRoot = fs.realpathSync(root);
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) {
+        throw new Error(`archive contains unsupported symlink: ${path.relative(root, full)}`);
+      }
+      if (st.isDirectory()) {
+        const real = fs.realpathSync(full);
+        if (real !== realRoot && !real.startsWith(`${realRoot}${path.sep}`)) {
+          throw new Error(`archive entry escapes extraction directory: ${path.relative(root, full)}`);
+        }
+        walk(full);
+      }
+    }
+  };
+  walk(root);
+}
+
 /** Extracts a .zip / .tar.gz / .tgz / .tar archive into the chosen scope. */
 export async function installFromArchive(
   archivePath: string,
@@ -105,6 +126,7 @@ export async function installFromArchive(
     } else {
       await runCmd("tar", ["-xf", abs, "-C", tmp]);
     }
+    assertSafeTree(tmp);
     const entries = fs.readdirSync(tmp).filter((e) => !e.startsWith(".") && e !== "__MACOSX");
     const src =
       entries.length === 1 && fs.statSync(path.join(tmp, entries[0])).isDirectory() ? path.join(tmp, entries[0]) : tmp;
@@ -128,18 +150,58 @@ export interface ImportSingleAssetOptions {
 /** Models that can be made of other files, and of which only what loads them knows. */
 export const NAMES_OTHER_FILES = [".urdf", ".xml", ".mjcf", ".usd", ".usda", ".usdc", ".dae"];
 
-/** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials. */
+function isOutsideDir(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+const MTL_MAP_RE = /^(?:map_\w+|bump|disp|decal|norm|refl)\s+(.+)$/i;
+
+function mtlTextures(mtlPath: string, folder: string): string[] {
+  const mtlDir = path.dirname(mtlPath);
+  const out: string[] = [];
+  for (const raw of fs.readFileSync(mtlPath, "utf8").split(/\r?\n/)) {
+    const line = raw.replace(/#.*$/, "").trim();
+    const m = MTL_MAP_RE.exec(line);
+    if (!m) continue;
+    // MTL texture options (e.g. -s 1 1 1 -o 0 0 0) precede the texture file path at the end
+    const tokens = m[1].trim().split(/\s+/);
+    const tex = tokens[tokens.length - 1];
+    if (!tex) continue;
+    const rel = path.relative(folder, path.resolve(mtlDir, tex));
+    if (!isOutsideDir(rel) && fs.existsSync(path.join(folder, rel))) out.push(rel);
+  }
+  return out;
+}
+
+/** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials and textures. */
 function companionsOf(model: string): string[] {
   const folder = path.dirname(model);
-  const there = (f: string): boolean => fs.existsSync(path.join(folder, f));
+  const there = (f: string): boolean => !isOutsideDir(f) && fs.existsSync(path.join(folder, f));
   const ext = path.extname(model).toLowerCase();
-  if (ext === ".obj") return [`${path.basename(model, path.extname(model))}.mtl`].filter(there);
+  if (ext === ".obj") {
+    const mtls = new Set<string>();
+    for (const raw of fs.readFileSync(model, "utf8").split(/\r?\n/)) {
+      const m = /^\s*mtllib\s+(.+)$/i.exec(raw.replace(/#.*$/, ""));
+      if (!m) continue;
+      for (const lib of m[1].trim().split(/\s+/)) {
+        const rel = path.relative(folder, path.resolve(folder, lib));
+        if (there(rel)) mtls.add(rel);
+      }
+    }
+    const fallback = `${path.basename(model, path.extname(model))}.mtl`;
+    if (there(fallback)) mtls.add(fallback);
+    const files = new Set<string>(mtls);
+    for (const mtl of mtls) {
+      for (const tex of mtlTextures(path.join(folder, mtl), folder)) files.add(tex);
+    }
+    return [...files];
+  }
   if (ext !== ".gltf") return [];
   const gltf = JSON.parse(fs.readFileSync(model, "utf8")) as Partial<Record<"buffers" | "images", { uri?: string }[]>>;
   const files = [...(gltf.buffers ?? []), ...(gltf.images ?? [])]
     .flatMap((x) => (x.uri && !x.uri.startsWith("data:") ? [decodeURIComponent(x.uri)] : []))
     .map((f) => path.relative(folder, path.resolve(folder, f)));
-  const missing = files.filter((f) => f.startsWith("..") || !there(f));
+  const missing = files.filter((f) => !there(f));
   if (missing.length) throw new Error(`${path.basename(model)} needs ${missing.join(", ")} beside it`);
   return files;
 }

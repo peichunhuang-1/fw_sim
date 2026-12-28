@@ -12,11 +12,11 @@ import {
   HERE,
   type Pose,
   poseOf,
-  type Quat,
   quatOf,
   relative,
   roundVec,
   samePose,
+  sameTurn,
   turnOf,
   upright,
   yawIn,
@@ -44,7 +44,7 @@ import {
   type ThingRef,
   type Written,
 } from "../shared/webview_protocol";
-import { framesOf } from "../world/layout_expand";
+import { expandLayoutEntry, framesOf, thingsOf } from "../world/layout_expand";
 import { assetProblems } from "../world/made_of";
 import { checkTree, type Frames } from "../world/tree";
 
@@ -112,9 +112,9 @@ export class SceneTree {
     private readonly assets: Map<string, AssetInfo>,
   ) {}
 
-  /** The scene as it is now, worked out; `lenient`: without what of the layout does not work out. */
-  frames(lenient = false): Frames {
-    return framesOf({ ...this.scene, file: FILE }, this.assets, lenient);
+  /** The scene as it is now, worked out; `lenient`: without what of the layout does not work out, told to `leftOut`. */
+  frames(lenient = false, leftOut?: Map<string, string>): Frames {
+    return framesOf({ ...this.scene, file: FILE }, this.assets, lenient, leftOut);
   }
 
   private sectionOf(kind: ThingKind): Record<string, Entry> {
@@ -185,7 +185,7 @@ export class SceneTree {
 
   /** The frame that a thing is given in, in the world as that starts; undefined: a view follows a robot that is not
    * there. Where a link of a robot is on that nobody knows here: its base stands for it. */
-  frameOf(ref: ThingRef, frames = this.frames()): Pose | undefined {
+  frameOf(ref: ThingRef, frames = this.frames(true)): Pose | undefined {
     const o = this.entry(ref) ?? {};
     if (ref.kind !== "view" || !o.follow) return frames.parentOf(o, ref.name);
     const robot = this.pose({ kind: "robot", name: o.follow }, frames);
@@ -193,18 +193,18 @@ export class SceneTree {
   }
 
   /** Where it is in the world; of a view also what it looks at. */
-  private where(ref: ThingRef, frames = this.frames()): Pose[] {
+  private where(ref: ThingRef, frames = this.frames(true)): Pose[] {
     const o = this.entry(ref);
     const frame = o && this.frameOf(ref, frames);
     if (!frame) return [];
-    if (isSolid(ref)) return [frames.placed(ref.name)];
+    if (isSolid(ref)) return ref.name in frames.things ? [frames.placed(ref.name)] : [];
     if (ref.kind === "robot") return [upright(compose(frame, poseOf(o as WorldRobot)))];
     const [, target] = pointsOf(o as WorldView);
     return [poseOfView(o as WorldView), { p: target, q: HERE.q }].map((pose) => compose(frame, pose));
   }
 
   /** Where it is in the world; of a view turned as its picture is, x to what it looks at. */
-  pose(ref: ThingRef, frames = this.frames()): Pose | undefined {
+  pose(ref: ThingRef, frames = this.frames(true)): Pose | undefined {
     return this.where(ref, frames)[0];
   }
 
@@ -235,7 +235,10 @@ export class SceneTree {
       delete o["yaw" in turn ? "rotation" : "yaw"];
       Object.assign(o, turn);
     }
-    const height = () => this.frames().position(ref.name)[2];
+    const height = () => {
+      const f = this.frames(true);
+      return ref.name in f.things ? f.position(ref.name)[2] : place.p[2];
+    };
     if (exactly && (o.on !== undefined || o.autoZ)) {
       if (Math.abs(height() - place.p[2]) < 0.001) return;
       delete o.autoZ;
@@ -261,13 +264,36 @@ export class SceneTree {
   /** Changes the scene, and leaves all of `stays` where it is in the world, whatever becomes of its parents; of these
    * only what `change` returns, if it does. */
   private keeping(stays: ThingRef[], change: () => ThingRef[] | void): void {
-    const frames = this.frames();
+    const broken = new Map<string, string>();
+    const frames = this.frames(true, broken);
     const were = stays.map((ref) => ({ ref, world: this.where(ref, frames) }));
-    const some = change() ?? stays;
-    checkTree(this.scene, FILE);
-    for (const { ref, world } of this.fromOutside(were.filter((it) => some.includes(it.ref)))) {
-      if (this.where(ref).some((pose, i) => !samePose(pose, world[i]))) this.put(ref, world, true);
+    this.allOrNothing(() => {
+      const some = change() ?? stays;
+      checkTree(this.scene, FILE);
+      this.refuseNewlyBroken(broken);
+      for (const { ref, world } of this.fromOutside(were.filter((it) => some.includes(it.ref)))) {
+        if (this.where(ref).some((pose, i) => !samePose(pose, world[i]))) this.put(ref, world, true);
+      }
+    });
+  }
+
+  /** A layout that does not work out is left out of the frames, so that it keeps no other edit from being made; an edit
+   * that is what makes one not work out, of those `before` (name -> why) did not have, is refused. */
+  /** `edit`, or, should it be refused, the scene as it was before. */
+  private allOrNothing<T>(edit: () => T): T {
+    const was = structuredClone(this.scene);
+    try {
+      return edit();
+    } catch (error) {
+      Object.assign(this.scene, was);
+      throw error;
     }
+  }
+
+  private refuseNewlyBroken(before: Map<string, string>): void {
+    const now = new Map<string, string>();
+    thingsOf({ ...this.scene, objects: {}, file: FILE }, this.assets, true, now);
+    for (const [name, why] of now) if (!before.has(name)) throw new WorldError(why);
   }
 
   /** What is in the frame of another after that one: it is given by where that one is. */
@@ -280,7 +306,7 @@ export class SceneTree {
    * the frame of a part that is gone is in that of the nearest one left, where it was. */
   change(refs: ThingRef[], stays: Staying, change: () => void): void {
     const partsOf = () => {
-      const frames = this.frames();
+      const frames = this.frames(true);
       return refs.map((ref) => this.framesIn(ref, frames));
     };
     const was = partsOf();
@@ -316,7 +342,7 @@ export class SceneTree {
 
   /** Puts things elsewhere in the world; `alone`: without what stands in their frames. */
   move(places: Placement[], alone: boolean): void {
-    const frames = this.frames();
+    const frames = this.frames(true);
     const lifted = places.filter((to) => this.isLifted(to, frames));
     this.change(places, alone ? "all" : "none", () => {
       const inTurn = this.fromOutside(places.map((ref) => ({ ref })));
@@ -344,6 +370,7 @@ export class SceneTree {
     const before = this.wrongIn(ref, was as Written);
     const wrong = this.wrongIn(ref, entry).find((problem) => !before.includes(problem));
     if (wrong) throw new WorldError(wrong);
+    if (ref.kind === "layout") expandLayoutEntry(entry as LayoutEntry, this.assets, `${FILE}: layout.${ref.name}`);
     this.change([ref], stays, () => this.set(ref, entry));
   }
 
@@ -400,34 +427,44 @@ export class SceneTree {
 
   /** Copies things, with all that stands in their frames, half a metre further; the copies of `refs`. */
   duplicate(refs: ThingRef[]): ThingRef[] {
-    return this.outermost(refs).map((top) => {
-      const copies = this.withChildren(top).map((of) => {
+    const broken = new Map<string, string>();
+    thingsOf({ ...this.scene, objects: {}, file: FILE }, this.assets, true, broken);
+    return this.allOrNothing(() => this.copied(refs, broken));
+  }
+
+  private copied(refs: ThingRef[], broken: Map<string, string>): ThingRef[] {
+    const groups = this.outermost(refs).map((top) =>
+      this.withChildren(top).map((of) => {
         const copy: ThingRef = { kind: of.kind, name: this.nameFor(of.kind, of.name) };
         this.set(copy, structuredClone(this.entry(of)) as Written);
         return { of, copy };
-      });
-      for (const { copy } of copies) {
-        const given = this.given(copy);
-        const own = copies.find(({ of }) => given && same(of, given.thing));
-        if (given && own) this.entry(copy)![given.key] = renamed(given.path, own.copy.name);
-      }
-      const [{ copy }] = copies;
-      const further = (pose: Pose): Pose => ({ ...pose, p: add(pose.p, [0.5, 0.5, 0]) });
+      }),
+    );
+    const allCopies = groups.flat();
+    for (const { copy } of allCopies) {
+      const given = this.given(copy);
+      const own = allCopies.find(({ of }) => given && same(of, given.thing));
+      if (given && own) this.entry(copy)![given.key] = renamed(given.path, own.copy.name);
+    }
+    const further = (pose: Pose): Pose => ({ ...pose, p: add(pose.p, [0.5, 0.5, 0]) });
+    const copies = groups.map(([{ copy }]) => {
       this.put(copy, this.where(copy).map(further));
       return copy;
     });
+    this.refuseNewlyBroken(broken);
+    return copies;
   }
 
   /** Lines things up on the middle of the first one, along x (or y) of the world, or spaces their middles evenly between
    * those of the outermost two. What is locked stays where it is. */
   arrange(refs: ThingRef[], op: ArrangeOp, alone: boolean): void {
-    const frames = this.frames();
+    const frames = this.frames(true);
     const axis = op.endsWith("X") ? 0 : 1;
     const all = refs.flatMap((ref) =>
       this.where(ref, frames)
         .slice(0, 1)
         .map((pose) => {
-          const parts = isSolid(ref) ? frames.assembly(ref.name).parts : [];
+          const parts = isSolid(ref) && ref.name in frames.things ? frames.assembly(ref.name).parts : [];
           const { xs, ys } = extentOf(parts, HERE);
           const [low, high] = parts.length ? [xs, ys][axis] : [pose.p[axis], pose.p[axis]];
           return { ref, pose, middle: (low + high) / 2 };
@@ -463,6 +500,3 @@ const verticalIn = (frame: Pose): Vec3 => relative({ p: HERE.p, q: frame.q }, { 
 
 const roomPose = (e: LayoutEntry): Pose =>
   "room" in e ? poseOf({ position: [e.room.at[0], e.room.at[1], 0], yaw: e.room.yaw }) : HERE;
-
-/** Whether two turns are one, but for what a millionth of a degree makes. */
-const sameTurn = (a: Quat, b: Quat): boolean => Math.abs(a.reduce((sum, v, i) => sum + v * b[i], 0)) > 1 - 1e-12;

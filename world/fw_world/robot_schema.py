@@ -480,7 +480,13 @@ def check_robot(
         )
     model = doc.get("model")
     if not isinstance(model, str) or not model.lower().endswith(model_suffixes):
-        raise RobotError(f"{path}: model must be a .urdf or .usd file, got {_show(model)}")
+        if tuple(model_suffixes) == MODEL_SUFFIXES:
+            allowed = ".urdf or .usd"
+        elif len(model_suffixes) == 1:
+            allowed = model_suffixes[0]
+        else:
+            allowed = f"{', '.join(model_suffixes[:-1])} or {model_suffixes[-1]}"
+        raise RobotError(f"{path}: model must be a {allowed} file, got {_show(model)}")
 
     seen: set[str] = set()
     warnings: list[str] = []

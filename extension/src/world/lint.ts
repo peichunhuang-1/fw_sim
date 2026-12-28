@@ -10,6 +10,7 @@ import { assemble, sizeOf } from "../shared/assembly";
 import { faceOf } from "../shared/openings";
 import { compose, headingOf, HERE, rotate, turnOf } from "../shared/pose";
 import { type AssetInfo, type Vec2, type Vec3, type World, type WorldObject } from "../shared/types";
+import { type ThingKind } from "../shared/webview_protocol";
 import { stretchesOf } from "../shared/ways";
 import { Frames } from "./tree";
 
@@ -35,7 +36,8 @@ export interface Diagnostic {
     | "missing_file"
     | "missing_robot";
   message: string;
-  objects: string[]; // object paths (group children as a/b), robot instances
+  objects: string[]; // object paths (group children as a/b), robot instances, or views
+  kinds?: ThingKind[]; // of the first of `objects`, where they are no objects or layouts (robots, views)
 }
 
 export interface Box {
@@ -106,7 +108,11 @@ export function worldBoxes(
         fixed: !onJoint(name) && !object.parent && (spec.static ?? a?.static ?? true), // what keeps its parent here moves
         tree: frames.mechanism(name),
         thing,
-        stands: (!!spec.asset || wholes.has(thing)) && !onJoint(thing) && ["floor", "on_top"].includes(placement),
+        stands:
+          (!!spec.asset || wholes.has(thing)) &&
+          !onJoint(thing) &&
+          !object.parent &&
+          ["floor", "on_top"].includes(placement),
         approx: (part.base && !known(spec)) || !upright,
         pieces,
       };
@@ -212,6 +218,19 @@ function checkUnknownSizes(
   }
 }
 
+/** Whether `inner` is completely enclosed inside `outer` across footprint and height. */
+function enclosedIn(inner: Box, outer: Box, tol: number): boolean {
+  if (!outer.solid) return false;
+  if (inner.c[2] - inner.h[2] < outer.c[2] - outer.h[2] - tol) return false;
+  if (inner.c[2] + inner.h[2] > outer.c[2] + outer.h[2] + tol) return false;
+  const held = [0, 1].map((i) => {
+    const [ox, oy] = axis(inner, 1 - i).map((v) => v * inner.h[1 - i]);
+    const sides = [-1, 1].map((s) => through([inner.c[0] + s * ox, inner.c[1] + s * oy], axis(inner, i), outer));
+    return Math.min(inner.h[i], ...sides.map(([, to]) => to)) - Math.max(-inner.h[i], ...sides.map(([from]) => from));
+  });
+  return held.every((length, i) => length >= 2 * inner.h[i] - tol);
+}
+
 function checkPairwiseBoxes(
   boxes: Box[],
   objects: Record<string, WorldObject>,
@@ -255,7 +274,8 @@ function checkPairwiseBoxes(
       }
       if (!a.collides || !b.collides || zOverlap(a, b) <= tol || across <= tol) continue;
       if (parts(a, b) || a.tree === b.tree) continue;
-      if (a.shape && b.shape && a.fixed && b.fixed) continue; // built so: walls meet like this, and nothing moves
+      // Static primitives meeting at a corner/seam (like walls) are tolerated, unless one is completely buried inside the other.
+      if (a.shape && b.shape && a.fixed && b.fixed && !enclosedIn(a, b, tol) && !enclosedIn(b, a, tol)) continue;
       // which of them is to go elsewhere: what can move sooner than what is fixed, a model sooner than a shape
       const stays = (box: Box) => (box.fixed ? 2 : 0) + (box.shape ? 1 : 0);
       const [goes, other] = stays(a) <= stays(b) ? [a, b] : [b, a];
@@ -302,17 +322,20 @@ function checkHeights(boxes: Box[], tol: number, out: Found[]): void {
   const near = Math.max(tol, 0.03);
   const bottom = (b: Box) => b.c[2] - b.h[2];
   const top = (b: Box) => b.c[2] + b.h[2];
-  /** Whether `b` may stand on `s`: on its top, or within it (on a rack's board, on a desk below its shelf). */
+  /** Whether `b` may stand on `s`: primitive boxes must collide to support anything;
+   * asset models (like hollow racks/shelves) may support within their vertical span. */
   const holds = (s: Box, b: Box): boolean =>
-    bottom(b) >= bottom(s) - near && bottom(b) <= top(s) + near && footprintOverlap(s, b) > tol;
-  const flatGround = (b: Box) => !b.collides && top(b) >= -tol && b.h[2] < 0.25; // a road tile sunk to its top
+    footprintOverlap(s, b) > tol &&
+    (!s.shape || s.collides) &&
+    bottom(b) >= bottom(s) - near &&
+    bottom(b) <= top(s) + near;
   const lowest = (some: Box[]) => Math.min(...some.map(bottom));
   const things = new Map<string, Box[]>();
   for (const b of boxes) if (b.stands) things.set(b.thing, [...(things.get(b.thing) ?? []), b]);
   for (const [name, own] of things) {
     if (own.some((b) => b.approx)) continue;
     const base = lowest(own);
-    const sunk = own.filter((b) => bottom(b) < -tol && !flatGround(b));
+    const sunk = own.filter((b) => bottom(b) < -tol);
     const feet = own.filter((b) => bottom(b) <= base + near);
     if (sunk.length) {
       out.push({
@@ -354,6 +377,7 @@ function checkRobotSpawns(
           code: "spawn_blocked",
           message: `robot ${ns} starts inside ${b.name} (at ${r.position.map(fmt).join(", ")}): move it ${fmt(xy + 0.05)} m clear`,
           objects: [ns, b.name],
+          kinds: ["robot"], // the other is an object or a layout's: by its name
           by: xy,
         });
       }

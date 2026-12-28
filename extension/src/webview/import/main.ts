@@ -20,6 +20,7 @@ let info: InspectResult = initial.info;
 let front: Front = "-Y";
 let collisionChosen = false; // by hand: then it stays whatever else changes
 let sizeTyped = false; // the same; else it is as large as the file says, of which the dialog shows only so many digits
+let inspectSeq = 0;
 
 const factsEl = byId<HTMLElement>("facts");
 const viewsEl = byId<HTMLImageElement>("views");
@@ -135,30 +136,48 @@ jointsEl.addEventListener("change", () => {
   if (!collisionChosen) collisionEl.value = usualCollision();
 });
 placementEl.addEventListener("change", () => {
-  if (placementEl.value === "ground" || collisionEl.value === "none") collisionEl.value = usualCollision();
+  if (!collisionChosen && (placementEl.value === "ground" || collisionEl.value === "none")) {
+    collisionEl.value = usualCollision();
+  }
 });
 byId<HTMLButtonElement>("redo").addEventListener("click", () => {
+  const unit = Number(unitEl.value);
+  if (!Number.isFinite(unit) || unit <= 0) {
+    errEl.textContent = "Meters/unit must be a positive number";
+    return;
+  }
+  const seq = ++inspectSeq;
   errEl.textContent = "Redrawing…";
   post({
     type: "reinspect",
     up: upEl.value as "Y" | "Z",
-    unit: Number(unitEl.value) || info.meters_per_unit,
+    unit,
+    seq,
   });
 });
 byId<HTMLButtonElement>("cancel").addEventListener("click", () => post({ type: "cancel" }));
 byId<HTMLButtonElement>("go").addEventListener("click", () => {
+  const unit = Number(unitEl.value);
+  if (!Number.isFinite(unit) || unit <= 0) {
+    errEl.textContent = "Meters/unit must be a positive number";
+    return;
+  }
+  const mass = Number(massEl.value);
+  if (dynamicEl.checked && (!Number.isFinite(mass) || mass <= 0)) {
+    errEl.textContent = "Mass must be a positive number";
+    return;
+  }
   if (!(sized().factor > 0)) {
     errEl.textContent = "Give it a size first";
     return;
   }
   const byFactor = isByFactor();
-  const mass = Number(massEl.value);
   post({
     type: "import",
     choice: {
       front,
       up: upEl.value as "Y" | "Z",
-      unit: Number(unitEl.value) || info.meters_per_unit,
+      unit,
       scaleTo: byFactor || !sizeTyped ? undefined : `${sideEl.value}=${Number(metersEl.value)}`,
       scale: byFactor ? Number(factorEl.value) : undefined,
       placement: placementEl.value,
@@ -167,13 +186,14 @@ byId<HTMLButtonElement>("go").addEventListener("click", () => {
       category: categoryEl.value.trim() || "general",
       surfaceAuto: surfaceEl.checked,
       dynamic: dynamicEl.checked,
-      mass: dynamicEl.checked && mass && mass !== info.mass ? mass : undefined, // else what the file says
+      mass: dynamicEl.checked && mass !== info.mass ? mass : undefined, // else what the file says
     },
   });
 });
 
 window.addEventListener("message", (ev: MessageEvent<HostToImportMessage>) => {
   const m = ev.data;
+  if (m.seq !== undefined && m.seq !== inspectSeq) return;
   if (m.type === "inspected") {
     errEl.textContent = "";
     show(m.data, m.image);

@@ -81,12 +81,13 @@ export function nodeForWorldc(): string {
 /** Environment for the authoring tools: fw_world importable, worldc runnable, the robots root known. */
 export function authoringEnv(worldDir: string): Record<string, string> {
   const cfg = readConfig();
+  const nodeBin = nodeForWorldc();
   const env: Record<string, string> = {
     PYTHONPATH: process.env.PYTHONPATH ? `${worldDir}${path.delimiter}${process.env.PYTHONPATH}` : worldDir,
-    FW_SIM_NODE: nodeForWorldc(),
-    ELECTRON_RUN_AS_NODE: "1",
+    FW_SIM_NODE: nodeBin,
     PYTHONUNBUFFERED: "1",
   };
+  if (nodeBin === process.execPath) env.ELECTRON_RUN_AS_NODE = "1";
   if (cfg.robotsRoot) env.FW_SIM_ROBOTS_ROOT = cfg.robotsRoot;
   return env;
 }
@@ -126,11 +127,12 @@ export async function runAuthoring<T = Record<string, unknown>>(
   } catch {
     throw new AuthoringError(`fw-sim ${args[0]} ${args[1] ?? ""} failed: ${(stderr || stdout).trim().slice(-800)}`);
   }
+  const acceptedNonZero = code !== 0 && (opts.okCodes ?? []).includes(code);
   const failed = data && typeof data === "object" && (data as { ok?: unknown; error?: unknown }).error !== undefined;
-  if (failed && (data as { ok?: unknown }).ok === false) {
+  if (!acceptedNonZero && failed && (data as { ok?: unknown }).ok === false) {
     throw new AuthoringError(String((data as { error: unknown }).error));
   }
-  if (code !== 0 && !(opts.okCodes ?? []).includes(code)) {
+  if (code !== 0 && !acceptedNonZero) {
     throw new AuthoringError(`fw-sim ${args.join(" ")} exited ${code}: ${stderr.trim().slice(-800)}`);
   }
   return data as T;

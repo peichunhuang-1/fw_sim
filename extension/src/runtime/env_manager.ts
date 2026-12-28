@@ -166,13 +166,36 @@ export async function checkBackendImports(pythonBin: string, backend: EnvKind): 
   }
 }
 
+const inFlightInstalls = new Map<string, Promise<string>>();
+
 /**
  * Installs an isolated virtual environment for `backend` under `<envsRoot>/<backend>`
  * using `world/requirements/<backend>.txt`.
  * - Prefers `uv` (with `--python 3.12`, which auto-downloads standalone Python 3.12 on fresh macOS/Linux hosts).
  * - Falls back to scanning Homebrew / Framework / PATH Python (>= 3.12 for Genesis on macOS, >= 3.10 otherwise).
  */
-export async function installBackendEnv(
+export function installBackendEnv(
+  backend: EnvKind,
+  worldDir: string,
+  onProgress: (p: PullProgress) => void,
+  signal?: AbortSignal,
+  envsRoot = defaultEnvsRoot(),
+  basePython?: string,
+  uvBinOverride?: string | null,
+): Promise<string> {
+  const key = `${path.resolve(envsRoot)}:${backend}`;
+  const existing = inFlightInstalls.get(key);
+  if (existing) return existing;
+  const work = doInstallBackendEnv(backend, worldDir, onProgress, signal, envsRoot, basePython, uvBinOverride).finally(
+    () => {
+      if (inFlightInstalls.get(key) === work) inFlightInstalls.delete(key);
+    },
+  );
+  inFlightInstalls.set(key, work);
+  return work;
+}
+
+async function doInstallBackendEnv(
   backend: EnvKind,
   worldDir: string,
   onProgress: (p: PullProgress) => void,

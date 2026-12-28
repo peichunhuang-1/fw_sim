@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 
+from ..common import reachable
 from .encoders import GOP, H264Encoder, checked, encode_jpeg, encode_png, h264_available, jpeg_available
 
 H264_MIME = "application/x-fw-h264"
@@ -56,8 +57,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(404)
             return
         stream = self.server.stream
-        with contextlib.suppress(OSError), stream.client():  # OSError: the client left while it was written to
+        with (
+            contextlib.suppress(OSError),
+            stream.client(self.connection),
+        ):  # OSError: the client left while it was written to
             self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.settimeout(5.0)
             if not stream.wait_first(FIRST_FRAME_S):
                 self.send_error(503, "stream has no frame yet")
                 return
@@ -96,10 +101,12 @@ class FrameStreamServer:
         self._h264 = H264Encoder() if transport == "h264_http" and h264_available() else None
         self.transport = "h264_http" if self._h264 else "mjpeg_http"
         self._jpeg = image_format in ("auto", "jpeg") and jpeg_available()
-        self.width = self.height = 0  # of the encoded pictures
-        self.clients = 0  # connected now
-        self.sent = 0
-        self.dropped = 0  # pictures a newer one replaced before they were encoded
+        self._width = self._height = 0  # of the encoded pictures
+        self._codec: str | None = None
+        self._clients = 0  # connected now
+        self._client_socks: set[socket.socket] = set()
+        self._sent = 0
+        self._dropped = 0  # pictures a newer one replaced before they were encoded
         self._cond = threading.Condition()  # guards what follows, and tells of a change to it
         self._waiting: tuple[np.ndarray, int, int] | None = None  # the picture to encode, its timestamp, its number
         self._pushed = self._encoded = 0  # numbers of the last picture pushed, and of the last one done with
@@ -115,14 +122,40 @@ class FrameStreamServer:
         self._srv = _HTTPServer((host, port), _Handler)
         self._srv.stream = self
         self.port = int(self._srv.server_address[1])
-        self.url = f"http://{host}:{self.port}/stream"
+        self.url = f"http://{reachable(host)}:{self.port}/stream"
         self._encoder = threading.Thread(target=self._encode_loop, name=f"fw_sim enc :{self.port}", daemon=True)
         self._encoder.start()
         threading.Thread(target=self._srv.serve_forever, name=f"fw_sim http :{self.port}", daemon=True).start()
 
     @property
+    def width(self) -> int:
+        with self._cond:
+            return self._width
+
+    @property
+    def height(self) -> int:
+        with self._cond:
+            return self._height
+
+    @property
+    def clients(self) -> int:
+        with self._cond:
+            return self._clients
+
+    @property
+    def sent(self) -> int:
+        with self._cond:
+            return self._sent
+
+    @property
+    def dropped(self) -> int:
+        with self._cond:
+            return self._dropped
+
+    @property
     def codec(self) -> str | None:
-        return self._h264.codec if self._h264 else None
+        with self._cond:
+            return self._codec
 
     # -- the world's side --------------------------------------------------------------------------
     def push_rgb(self, rgb: np.ndarray, *, sync: bool = False, at: float | None = None) -> int:
@@ -132,7 +165,7 @@ class FrameStreamServer:
         ts_us = time.monotonic_ns() // 1000 if at is None else int(at * 1e6)
         with self._cond:
             if self._waiting is not None:
-                self.dropped += 1
+                self._dropped += 1
             self._pushed += 1
             number = self._pushed
             self._waiting = (picture, ts_us, number)
@@ -145,14 +178,18 @@ class FrameStreamServer:
     def take_encode_stats(self) -> tuple[int, float, int, int]:
         """Since the last call: pictures encoded, the seconds and the bytes they took, pictures dropped."""
         with self._cond:
-            (pictures, seconds, size), dropped = self._stats, self.dropped - self._stats_dropped
-            self._stats, self._stats_dropped = [0, 0.0, 0], self.dropped
+            (pictures, seconds, size), dropped = self._stats, self._dropped - self._stats_dropped
+            self._stats, self._stats_dropped = [0, 0.0, 0], self._dropped
             return pictures, seconds, size, dropped
 
     def close(self) -> None:
         with self._cond:
             self._closed = True
+            socks = list(self._client_socks)
             self._cond.notify_all()
+        for sock in socks:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
         with contextlib.suppress(OSError):  # wakes serve_forever, which else looks every 0.5 s whether it is to stop
             self._srv.socket.shutdown(socket.SHUT_RDWR)
         self._srv.shutdown()
@@ -161,18 +198,22 @@ class FrameStreamServer:
 
     # -- a client's side ---------------------------------------------------------------------------
     @contextlib.contextmanager
-    def client(self) -> Any:
+    def client(self, sock: socket.socket | None = None) -> Any:
         with self._cond:
-            self.clients += 1
+            self._clients += 1
+            if sock is not None:
+                self._client_socks.add(sock)
         try:
             yield
         finally:
             with self._cond:
-                self.clients -= 1
+                self._clients -= 1
+                if sock is not None:
+                    self._client_socks.discard(sock)
 
     def count_sent(self) -> None:
         with self._cond:
-            self.sent += 1
+            self._sent += 1
 
     def wait_first(self, timeout: float) -> bool:
         with self._cond:
@@ -182,11 +223,13 @@ class FrameStreamServer:
     def headers(self) -> dict[str, str]:
         if self._h264 is None:
             return {"Content-Type": "multipart/x-mixed-replace; boundary=frame"}
+        with self._cond:
+            codec, width, height = self._codec or "avc1.4d401f", self._width, self._height
         return {
             "Content-Type": H264_MIME,
-            "X-Video-Codec": self._h264.codec or "avc1.4d401f",
-            "X-Video-Width": str(self.width),
-            "X-Video-Height": str(self.height),
+            "X-Video-Codec": codec,
+            "X-Video-Width": str(width),
+            "X-Video-Height": str(height),
         }
 
     def framed(self, p: Packet) -> bytes:
@@ -238,13 +281,18 @@ class FrameStreamServer:
                     ts_us, number = time.monotonic_ns() // 1000, self._encoded
                 picture, want_key = self._picture, self._want_key
             t0 = time.perf_counter()
+            width, height, codec = 0, 0, None
             try:
-                data, is_key = self._encode(picture, ts_us, want_key)
+                data, is_key, width, height, codec = self._encode(picture, ts_us, want_key)
             except Exception as e:
                 print(f"[fw_sim] encoding a view's picture failed: {type(e).__name__}: {e}", flush=True)
                 data, is_key = b"", False
             took = time.perf_counter() - t0
             with self._cond:
+                if width and height:
+                    self._width, self._height = width, height
+                if codec is not None:
+                    self._codec = codec
                 if data:
                     self._seq += 1
                     self._packets.append(Packet(self._seq, data, is_key, ts_us))
@@ -256,10 +304,10 @@ class FrameStreamServer:
         if self._h264 is not None:
             self._h264.close()
 
-    def _encode(self, picture: Any, ts_us: int, want_key: bool) -> tuple[bytes, bool]:
+    def _encode(self, picture: Any, ts_us: int, want_key: bool) -> tuple[bytes, bool, int, int, str | None]:
         if self._h264 is not None:
             data, is_key = self._h264.encode(picture, ts_us, want_key)
-            self.width, self.height = self._h264.size
-            return data, is_key
-        self.height, self.width = picture.shape[:2]
-        return (encode_jpeg if self._jpeg else encode_png)(picture), True
+            w, h = self._h264.size
+            return data, is_key, w, h, self._h264.codec
+        h, w = picture.shape[:2]
+        return (encode_jpeg if self._jpeg else encode_png)(picture), True, w, h, None

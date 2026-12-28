@@ -59,9 +59,13 @@ export function relative(frame: Pose, pose: Pose): Pose {
   return { p: rotate(q, add(pose.p, [-x, -y, -z])), q: times(q, pose.q) };
 }
 
+/** Whether two rotations are one (accounting for quaternion double-cover q === -q). */
+export const sameTurn = (a: Quat, b: Quat): boolean =>
+  Math.abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]) > 1 - 1e-12;
+
 /** Whether two poses are one, but for what computing them makes. */
 export const samePose = (a: Pose, b: Pose): boolean =>
-  a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-9) && a.q.every((v, i) => Math.abs(v - b.q[i]) < 1e-9);
+  a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-9) && sameTurn(a.q, b.q);
 
 export function quatOf(turn: Turn): Quat {
   const [x, y, z] = turn.rotation ?? [0, 0, turn.yaw ?? 0];
@@ -80,8 +84,13 @@ export const upright = ({ p, q }: Pose): Pose => ({ p, q: about([0, 0, 1], headi
 export function yawIn(frame: Pose, heading: number): number {
   const [x, y] = [Math.cos(heading * RAD), Math.sin(heading * RAD)];
   const up = rotate(frame.q, [0, 0, 1]);
+  if (Math.abs(up[2]) < 1e-6) {
+    // frame's local Z is horizontal: project heading directly into the frame's XY plane
+    const [a, b] = rotate(back(frame.q), [x, y, 0]);
+    return Math.hypot(a, b) > 1e-9 ? Math.atan2(b, a) / RAD : heading;
+  }
   // of all that is over or under that way the one in the frame's own plane
-  const [a, b] = rotate(back(frame.q), [x, y, -(x * up[0] + y * up[1]) / (up[2] || 1e-9)]);
+  const [a, b] = rotate(back(frame.q), [x, y, -(x * up[0] + y * up[1]) / up[2]]);
   return Math.atan2(b, a) / RAD;
 }
 

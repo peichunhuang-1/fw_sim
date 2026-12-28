@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import os
+import threading
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,15 @@ FRICTION_IMPEDANCE = (0.999, 0.999, 0.001, 0.5, 2.0)
 UNCOLORED = (0.5, 0.5, 0.5, 1.0)  # MJCF's colour of a geom whose file gives it none
 NOTHING = 1e-12  # kg, or kg m^2
 HARDLY = 0.1  # what is moved less easily than that times what it would be with nothing to hold it (given_way)
+
+
+def strip_model_prefix(name: str, file_parts: set[str]) -> str:
+    """Strip the `model/` segment added by `object_model` only after parts backed by a model file."""
+    for part in file_parts:
+        prefix = f"{part}/model/"
+        if name.startswith(prefix):
+            return f"{part}/{name[len(prefix) :]}"
+    return name
 
 
 def read_spec(mj: Any, path: str) -> Any:
@@ -183,7 +194,13 @@ def written(spec: Any, folder: Path) -> str:
     out = folder / f"{hashlib.sha256(xml.encode()).hexdigest()[:16]}.xml"
     if not out.exists():
         folder.mkdir(parents=True, exist_ok=True)
-        out.write_text(xml)
+        tmp = folder / f".{out.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            tmp.write_text(xml, encoding="utf-8")
+            os.replace(tmp, out)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
     return str(out)
 
 

@@ -20,6 +20,7 @@ import { labelOf, type Names } from "./names";
 import type { Shown } from "./shown";
 import { SIGNS } from "./signs";
 import {
+  AXIS_COLORS,
   type CanvasTheme,
   clamp,
   colorCss,
@@ -392,13 +393,13 @@ export class Plan {
       ]);
     grid(ppm >= 60 ? 0.25 : ppm >= 24 ? 0.5 : 1, this.theme.gridMinor);
     grid(1, this.theme.gridMajor);
-    lines("#d9534f", 2, [
+    lines(AXIS_COLORS.X, 2, [
       [
         [0, 0],
         [1.5, 0],
       ],
     ]);
-    lines("#5cb85c", 2, [
+    lines(AXIS_COLORS.Y, 2, [
       [
         [0, 0],
         [0, 1.5],

@@ -123,12 +123,11 @@ export function assemble(
   return out;
 }
 
-/** The openings as they are to be seen: what each takes out of a box; or, where there are only boxes around them (a room
- * is made of these), all of it. */
+/** The openings as they are to be seen: box openings clipped to their boxes, plus group gaps not already represented
+ * by a child box opening of the same name within that group (as stretched `along:` layouts emit). */
 export function gapsOf({ openings, frames }: Assembly): AssemblyPart[] {
-  const cut = openings.filter(({ spec }) => spec.box);
-  if (!cut.length) return openings;
-  return cut.flatMap((gap): AssemblyPart[] => {
+  const boxOpenings = openings.filter(({ spec }) => spec.box);
+  const clipped = boxOpenings.flatMap((gap): AssemblyPart[] => {
     const { box = gap.size } = gap.spec;
     const around = frames[gap.name.slice(0, gap.name.lastIndexOf("/"))];
     const { p, q } = relative(around, gap.pose);
@@ -141,6 +140,17 @@ export function gapsOf({ openings, frames }: Assembly): AssemblyPart[] {
     const size = ends.map(([from, to]) => to - from) as Vec3;
     return [{ ...gap, pose: compose(around, { p: middle, q }), size }];
   });
+  const groupGaps = openings.filter((gap) => {
+    if (gap.spec.box) return false;
+    const slash = gap.name.lastIndexOf("/");
+    const groupPath = gap.name.slice(0, slash);
+    const gapName = gap.name.slice(slash + 1);
+    // Drop only if a box inside this same group already declares the same opening name (e.g. stretched along:)
+    return !boxOpenings.some(
+      (b) => b.name.startsWith(`${groupPath}/`) && b.name.endsWith(`/${gapName}`) && b.name !== gap.name,
+    );
+  });
+  return [...clipped, ...groupGaps];
 }
 
 /** The corners of a part's box in the world: four below, then the four above them. */

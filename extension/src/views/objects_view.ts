@@ -6,6 +6,7 @@
 import * as vscode from "vscode";
 import { assetInfos, collectAssetRefs } from "../assets/store";
 import { readConfig } from "../config";
+import { LAYOUT_KINDS } from "../shared/params";
 import {
   type AssetInfo,
   type LayoutEntry,
@@ -21,8 +22,6 @@ import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
 import { assetAt, writtenOut } from "../world/made_of";
 import { BaseTreeItem, ReactiveTreeProvider } from "./base_tree";
-
-const LAYOUT_KINDS = ["road", "along", "room", "grid"] as const;
 
 /** What an object is, as an icon and in words. `asset`: the one that it is, be that a model or made of parts. */
 function shapeOf(o: WorldObject, asset = o.asset): [icon: string, text: string] {
@@ -192,7 +191,7 @@ export class ObjectsView extends ReactiveTreeProvider<ObjectItem> {
   constructor(private readonly ctl: WorldController) {
     super();
     this.lastWorldFile = ctl.state.worldFile;
-    ctl.on("change", () => {
+    this.listen(ctl, "change", () => {
       if (ctl.state.worldFile !== this.lastWorldFile) {
         this.lastWorldFile = ctl.state.worldFile;
         this.cache = undefined;

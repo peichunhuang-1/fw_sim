@@ -7,6 +7,7 @@ robot's camera or depth shows the very images its sensor takes, depth in false c
 
 from __future__ import annotations
 
+import threading
 import time
 from concurrent.futures import Future
 from functools import partial
@@ -25,6 +26,7 @@ class HttpView(OpenView):
     def __init__(self, name: str, kind: str, width: int, height: int, server: FrameStreamServer) -> None:
         super().__init__(name, kind, width, height)
         self.server = server
+        self._lock = threading.Lock()
         self.render_s = 0.0
         self.picture: Future[None] | None = None  # the last one asked for: there is one at a time in the making
         self.asked = float("-inf")  # when that was (monotonic)
@@ -70,7 +72,7 @@ class HttpViews(Views):
     def _server(self, port: int) -> FrameStreamServer:
         h264 = "h264_http" in self.world.scene.capabilities().views_stream
         return FrameStreamServer(
-            "127.0.0.1",
+            self.world.cfg.host,
             port,
             transport="h264_http" if h264 and h264_available() else "mjpeg_http",
             image_format="auto" if h264 else "png",
@@ -99,9 +101,10 @@ class HttpViews(Views):
     # -- frames, in jobs of the renderer -----------------------------------------------------------
     def _show(self, v: HttpView, rgb: Any, t_ns: int, sync: bool = False, at: float | None = None) -> None:
         v.server.push_rgb(rgb, sync=sync, at=at)
-        v.sim_rate.note(t_ns)
-        v.shot = t_ns
-        v.frames += 1
+        with v._lock:
+            v.sim_rate.note(t_ns)
+            v.shot = t_ns
+            v.frames += 1
 
     def _show_sensor(self, v: HttpView, frame: SensorFrame, sync: bool = False) -> None:
         self._show(v, v.colorize(frame.data) if v.colorize is not None else frame.data, frame.t_ns, sync)
@@ -119,12 +122,14 @@ class HttpViews(Views):
             image = self.world.sampler.render(what, t_ns)
             if image is not None:
                 self._show_sensor(v, image, sync)
-                v.sim_rate = SimRate()  # off the camera's grid: its rate counts the images the sensor takes
+                with v._lock:
+                    v.sim_rate = SimRate()  # off the camera's grid: its rate counts the images the sensor takes
         else:
             frame = self.world.renderer.view(what, v.width, v.height, t_ns)
             if frame is not None:
                 self._show(v, frame.rgb, t_ns, sync, v.asked)
-        v.render_s += time.perf_counter() - t0
+        with v._lock:
+            v.render_s += time.perf_counter() - t0
 
     # -- when --------------------------------------------------------------------------------------
     def _render(self, v: HttpView, now: float, first: bool = False) -> None:
@@ -169,7 +174,9 @@ class HttpViews(Views):
 
     def _due(self, v: HttpView, now: float, idle: bool, grid: float | None) -> bool:
         w = self.world
-        if not v.dirty and (idle or v.shot == w.t_ns):
+        with v._lock:
+            shot = v.shot
+        if not v.dirty and (idle or shot == w.t_ns):
             return False
         if v.dragged(now):
             return now - v.asked >= DRAG_EVERY_S
@@ -192,13 +199,15 @@ class HttpViews(Views):
         out: dict[str, dict[str, Any]] = {}
         for name, v in self.open.items():
             encoded, encode_s, size, dropped = v.server.take_encode_stats()
+            with v._lock:
+                frames, render_s, sim_hz = v.frames, v.render_s, v.sim_rate.take()
+                v.frames, v.render_s = 0, 0.0
             out[name] = {
-                "fps": round(v.frames / window_s, 1) if window_s > 0 else 0.0,
-                "sim_hz": v.sim_rate.take(),
-                "render_ms": round(1e3 * v.render_s / v.frames, 1) if v.frames else 0.0,
+                "fps": round(frames / window_s, 1) if window_s > 0 else 0.0,
+                "sim_hz": sim_hz,
+                "render_ms": round(1e3 * render_s / frames, 1) if frames else 0.0,
                 "encode_ms": round(1e3 * encode_s / encoded, 1) if encoded else 0.0,
                 "kib": round(size / encoded / 1024, 1) if encoded else 0.0,
                 "dropped": dropped,
             }
-            v.frames, v.render_s = 0, 0.0
         return out

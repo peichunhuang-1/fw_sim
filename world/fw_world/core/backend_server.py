@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import robot_schema, world_schema
+from .. import protocol, robot_schema, world_schema
 from ..ros_io import NullRosIO, RosIO
 from . import ros_msgs
 from .http_views import HttpViews
@@ -57,7 +57,7 @@ class BackendServer(WorldServer):
                 self.publish_scan(sample, stamp)
             elif self.ros.robots and sample.frame is not None:
                 self._publish_image(sample.sensor, sample.frame.data, stamp)
-            self.cost.publish += time.perf_counter() - t0
+            self.cost.record_publish(time.perf_counter() - t0)
             if sample.frame is not None:
                 self.views.taken(sample.sensor, sample.frame)
 
@@ -89,8 +89,10 @@ class BackendServer(WorldServer):
         return self.cmd_status(req)
 
     def close(self) -> None:
-        super().close()
-        self.renderer.close()
+        try:
+            super().close()
+        finally:
+            self.renderer.close()
 
 
 def add_arguments(p: argparse.ArgumentParser) -> None:
@@ -104,6 +106,8 @@ def open_ros(args: argparse.Namespace) -> Any:
             return RosIO()
         except ImportError as e:
             print(f"[fw_sim] no ROS 2 here ({e}): the world runs without fw", flush=True)
+        except protocol.DistroError as e:  # fw would refuse it, or not see it at all (sim-protocol.md)
+            raise SystemExit(f"[fw_sim] {e}") from e
     return NullRosIO()
 
 
@@ -119,6 +123,19 @@ def serve(server: WorldServer) -> None:
 def run_backend(backend: SimBackend, world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -> None:
     """Run `world` on `backend` until it ends."""
     ros = open_ros(args)
-    with contextlib.suppress(KeyboardInterrupt):
-        backend.startup(world)
-        serve(BackendServer(backend, world, config, ros))
+    started = False
+    served = False
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            backend.startup(world)
+            started = True
+            server = BackendServer(backend, world, config, ros)
+            served = True
+            serve(server)
+    finally:
+        if not served:
+            if started:
+                with contextlib.suppress(Exception):
+                    backend.shutdown()
+            with contextlib.suppress(Exception):
+                ros.close()

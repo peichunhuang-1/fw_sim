@@ -78,10 +78,12 @@ const places = (): Point[] => {
 
 /** Where a click would open a list of the browser's own (a <select>), which a headless browser does not get out of. */
 const lists = extract((state) =>
-  [...state.document.querySelectorAll("select, label[for]")].map((el) => {
-    const { left, top, right, bottom } = el.getBoundingClientRect();
-    return { left, top, right, bottom };
-  }),
+  [...state.document.querySelectorAll("select, label[for]")]
+    .filter((el) => el.tagName === "SELECT" || (el as HTMLLabelElement).control?.tagName === "SELECT")
+    .map((el) => {
+      const { left, top, right, bottom } = el.getBoundingClientRect();
+      return { left, top, right, bottom };
+    }),
 );
 export const click = clicks.filter((action) => {
   if (!isAction(action, "Click")) return true;
@@ -131,20 +133,25 @@ export const selectAndDrag = actions(() =>
  * first at `select`, so that handles are there. */
 const mouse = registerCustomAction("mouse", async (document, _window, from: At, to: At, how: How) => {
   const { select, escape, ...held } = how;
-  const drag = (start: At, end: At, given: boolean): void => {
+  const mask = held.button === 2 ? 2 : 1;
+  const drag = async (start: At, end: At, given: boolean): Promise<void> => {
     const pressed = document.elementFromPoint(...start); // as the mouse: what is on top there
-    const say = (type: string, part: number, buttons: number) => {
+    const say = (pType: string, mType: string, part: number, buttons: number) => {
       const [clientX, clientY] = start.map((v, i) => v + part * (end[i] - v));
-      const event = { bubbles: true, cancelable: true, clientX, clientY, buttons, ...held };
-      pressed?.dispatchEvent(new MouseEvent(type, event));
+      const base = { bubbles: true, cancelable: true, clientX, clientY, buttons, ...held };
+      pressed?.dispatchEvent(new PointerEvent(pType, { ...base, pointerId: 1, pointerType: "mouse", isPrimary: true }));
+      pressed?.dispatchEvent(new MouseEvent(mType, base));
     };
-    say("mousedown", 0, 1);
-    for (const part of [0.3, 0.7, 1]) say("mousemove", part, 1);
+    say("pointerdown", "mousedown", 0, mask);
+    for (const part of [0.3, 0.7, 1]) {
+      await new Promise((r) => setTimeout(r, 8));
+      say("pointermove", "mousemove", part, mask);
+    }
     if (given) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    say("mouseup", 1, 0);
+    say("pointerup", "mouseup", 1, 0);
   };
-  if (select) drag(select, select, false);
-  drag(from, to, !!escape);
+  if (select) await drag(select, select, false);
+  await drag(from, to, !!escape);
 });
 type At = [x: number, y: number];
 type How = { ctrlKey?: true; shiftKey?: true; button?: 2; escape?: true; select?: At };

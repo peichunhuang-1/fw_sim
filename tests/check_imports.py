@@ -17,8 +17,10 @@ ROOT = Path(__file__).resolve().parent.parent / "world"
 sys.path.insert(0, str(ROOT))
 
 
+CORE_DEPS = {"fw_world", "numpy", "yaml"}
+
+
 def main():
-    ours = {"fw_world"}
     imported, skipped, failed = [], [], []
     for mod in pkgutil.walk_packages([str(ROOT / "fw_world")], prefix="fw_world."):
         if mod.name.endswith(".__main__"):  # runs the world: python -m fw_world
@@ -28,12 +30,12 @@ def main():
             imported.append(mod.name)
         except ModuleNotFoundError as e:
             top = (e.name or "").split(".")[0]
-            if top in ours:
+            if top in CORE_DEPS:
                 failed.append(f"{mod.name}: {e!r}")
             else:
                 skipped.append(f"{mod.name} ({top})")
         except SystemExit as e:
-            skipped.append(f"{mod.name} (exits at import: {e.code})")
+            failed.append(f"{mod.name}: SystemExit({e.code!r}) at import")
         except Exception as e:
             failed.append(f"{mod.name}: {type(e).__name__}: {e}")
     for f in failed:

@@ -28,9 +28,9 @@ test("LocalProcessRuntime + MockBackend + WorldClient + MjpegClient full E2E (no
   const py = resolvePythonBin(cfg, WORLD_DIR, "mock");
   const can = await checkBackendImports(py, "mock");
   if (!can.ok) {
-    t.skip(
-      `${py} cannot import ${can.missing.join(", ")}: set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt`,
-    );
+    const why = `${py} cannot import ${can.missing.join(", ")}: set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt`;
+    if (process.env.CI) assert.fail(why);
+    t.skip(why);
     return;
   }
   const rt = new LocalProcessRuntime("mock", true);
@@ -159,7 +159,9 @@ test("a window opened on a world that runs: whether world.yaml changed while nob
   const cfg = { ...DEFAULTS, backend: "mock" as const, controlPort: 28713, viewPort: 28730, startPaused: true };
   const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
   if (!(await checkBackendImports(resolvePythonBin({ ...cfg, pythonPath }, WORLD_DIR, "mock"), "mock")).ok) {
-    t.skip("set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt");
+    const why = "set FW_SIM_TEST_PYTHON to a Python with world/requirements/mock.txt";
+    if (process.env.CI) assert.fail(why);
+    t.skip(why);
     return;
   }
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fw-window-"));
@@ -227,5 +229,6 @@ test("a window opened on a world that runs: whether world.yaml changed while nob
     assert.equal((await window()).worldChanged, false, "views are no part of the scene");
   } finally {
     await rt.stop(cfg);
+    fs.rmSync(folder, { recursive: true, force: true });
   }
 });

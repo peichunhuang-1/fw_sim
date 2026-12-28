@@ -16,7 +16,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import threading
 import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -98,8 +100,10 @@ LIVOX_SPECS: dict[str, LivoxSpec] = {
     ),
 }
 
-# Process-wide cache of read-only float32 unit direction arrays keyed by (resolved path, mtime_ns, size).
-_DIRS_CACHE: dict[tuple[str, int, int], np.ndarray] = {}
+# Process-wide bounded cache of read-only float32 unit direction arrays keyed by (resolved path, mtime_ns, size).
+_DIRS_CACHE_MAX = 32
+_DIRS_CACHE_LOCK = threading.Lock()
+_DIRS_CACHE: OrderedDict[tuple[str, int, int], np.ndarray] = OrderedDict()
 
 
 def normalize_livox_name(name: str) -> str:
@@ -224,7 +228,7 @@ def fetch_scan_mode(
 
     target_dir.mkdir(parents=True, exist_ok=True)
     url = f"{(url_base or OMNIPERCEPTION_RAW_BASE).rstrip('/')}/{spec.filename}"
-    tmp = target_dir / f".{spec.filename}.tmp.{os.getpid()}"
+    tmp = target_dir / f".{spec.filename}.tmp.{os.getpid()}.{threading.get_ident()}"
     h = hashlib.sha256()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "fw-sim-omniperception/1"})
@@ -330,11 +334,17 @@ def load_livox_unit_dirs(
     )
     st = path.stat()
     key = (str(path.resolve()), st.st_mtime_ns, st.st_size)
-    cached = _DIRS_CACHE.get(key)
-    if cached is not None:
-        return cached
+    with _DIRS_CACHE_LOCK:
+        cached = _DIRS_CACHE.get(key)
+        if cached is not None:
+            _DIRS_CACHE.move_to_end(key)
+            return cached
     raw = np.load(path, allow_pickle=False)
     dirs = angles_to_unit_dirs(raw)
     dirs.setflags(write=False)
-    _DIRS_CACHE[key] = dirs
+    with _DIRS_CACHE_LOCK:
+        _DIRS_CACHE[key] = dirs
+        _DIRS_CACHE.move_to_end(key)
+        while len(_DIRS_CACHE) > _DIRS_CACHE_MAX:
+            _DIRS_CACHE.popitem(last=False)
     return dirs

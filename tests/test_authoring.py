@@ -638,7 +638,8 @@ class ManifestTest(unittest.TestCase):
             by_hand = Path(tmp) / "My Kit (old)"
             by_hand.mkdir()
             self.assertEqual(
-                [manifest.library_name(Path(tmp) / n) for n in ("Kit-2", by_hand.name)], ["Kit-2", "my_kit_old"]
+                [manifest.library_name(Path(tmp) / n) for n in ("kit-2", "Kit-2", by_hand.name)],
+                ["kit-2", "kit-2", "my_kit_old"],
             )
             (by_hand / "library.yaml").write_text("name: kit\n")
             self.assertEqual(manifest.library_name(by_hand), "kit")
@@ -652,8 +653,18 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(packs.settings_for(p, "desk").get("surface_height"), "auto")
         self.assertIsNone(packs.settings_for(p, "desk_chair").get("surface_height"))
         self.assertEqual(packs.settings_for(p, "floor_lamp")["category"], "furniture")
+        self.assertEqual(packs.settings_for(p, "wall")["placement"], "wall")
+        self.assertNotEqual(packs.settings_for(p, "wall_lamp")["category"], "structure")
         roads = packs.get_preset("kenney-city-roads")
         self.assertEqual(packs.settings_for(roads, "road-straight")["layer"], 2)
+        self.assertNotEqual(packs.settings_for(roads, "bridge-pillar").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(roads, "bridge-pillar").get("collision"), "none")
+        sub = packs.get_preset("kenney-city-suburban")
+        self.assertNotEqual(packs.settings_for(sub, "fence-low").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(sub, "fence-low").get("collision"), "none")
+        nature = packs.get_preset("kenney-nature")
+        self.assertNotEqual(packs.settings_for(nature, "cliff_block").get("placement"), "ground")
+        self.assertNotEqual(packs.settings_for(nature, "cliff_block").get("collision"), "none")
 
     def test_import_pack_from_a_folder(self):
         tmp = Path(tempfile.mkdtemp())
@@ -1039,7 +1050,8 @@ class McpTest(unittest.TestCase):
         json.loads(m.world_new(str(w), template="empty", name="lab"))
         info, pic = m.asset_inspect(str(self.glb))
         self.assertEqual(json.loads(info)["up"], "Y")
-        self.assertTrue(Path(pic.path).exists())
+        self.assertIsNotNone(pic.data)
+        self.assertTrue(pic.data.startswith(b"\x89PNG") and len(pic.data) > 1000)
         res, _ = m.asset_import(
             str(self.glb),
             str(w),
@@ -1069,7 +1081,8 @@ class McpTest(unittest.TestCase):
         self.assertEqual([(e["code"], e["objects"]) for e in check["errors"]], [("inside", ["chair", "crate"])])
         out, img = m.world_render(yaml_, view="iso")
         self.assertIn("chair", json.loads(out)["flagged"])
-        self.assertTrue(Path(img.path).stat().st_size > 1000)
+        self.assertIsNotNone(img.data)
+        self.assertTrue(img.data.startswith(b"\x89PNG") and len(img.data) > 1000)
 
     def test_serves_over_stdio(self):
         import anyio
@@ -1179,6 +1192,11 @@ class LoadTestAndDocsTest(unittest.TestCase):
         for p in ("/libs/x/assets/a/mujoco", "/robots", str(loadtest.WORLD_CODE)):
             self.assertIn(f"{p}:{p}:ro", mounts)
         self.assertNotIn("-p", argv)  # no ports: the user's world keeps its own
+        self.assertIn(
+            "--entrypoint",
+            argv[: argv.index("fw-sim-mujoco:humble-2")],
+            "Dockerfile ENTRYPOINT launches fw_world; loadtest must override it with --entrypoint",
+        )
 
     def test_format_result(self):
         from fw_world.authoring import loadtest

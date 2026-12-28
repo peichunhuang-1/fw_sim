@@ -38,6 +38,8 @@ interface Making {
   within: string[];
   /** Is told which asset what is there is, be that a model or made of parts itself. */
   refs: Refs;
+  /** Is told each asset that is found within itself: what it comes to would never end. */
+  loops: string[];
 }
 /** Assets by where they are in a thing: "door/leaf"; it itself is "". */
 type Refs = Map<string, string>;
@@ -99,6 +101,7 @@ function unlessWrong(o: Written, layers: Layer[], at: At, how: Making): WorldObj
   const [name, own] = [placeName(at), at.names.join("/")];
   if (!refs.has(own)) refs.set(own, ref); // of an asset that is another one it is the first
   if (within.includes(ref)) {
+    how.loops.push(ref);
     report(`${name}: ${ref} is made of itself (${[...within, ref].join(" → ")})`);
     return undefined;
   }
@@ -156,7 +159,7 @@ function flawOf(ref: string, assets: Assets): string | undefined {
   if (known.has(ref)) return known.get(ref);
   const { object, flaw } = assets.get(ref) ?? {};
   const found = flaw ? [flaw] : [];
-  const how: Making = { assets, report: (it) => void found.push(it), within: [ref], refs: new Map() };
+  const how: Making = { assets, report: (it) => void found.push(it), within: [ref], refs: new Map(), loops: [] };
   if (object) made(object, [], { where: "object", names: [] }, how);
   known.set(ref, found[0]);
   return found[0];
@@ -168,6 +171,8 @@ interface Made {
   object: WorldObject;
   problems: string[];
   refs: Refs;
+  /** The assets in it that are made of themselves. */
+  loops: string[];
 }
 const done = new WeakMap<Assets, Map<string, Made>>();
 const MOST = 500; // of them are kept: while one is dragged larger there is a new one at every move
@@ -180,14 +185,18 @@ function comesTo(o: WorldObject, assets: Assets): Made {
   const key = JSON.stringify(own);
   let it = known.get(key);
   if (!it) {
-    const [problems, refs]: [string[], Refs] = [[], new Map()];
-    const how: Making = { assets, report: (problem) => void problems.push(problem), within: [], refs };
+    const [problems, refs, loops]: [string[], Refs, string[]] = [[], new Map(), []];
+    const how: Making = { assets, report: (problem) => void problems.push(problem), within: [], refs, loops };
     const written = forYaml({ ...own, position: [0, 0, 0] }) as Written;
     const object = made(written, [], { where: "", names: [] }, how) ?? { group: {}, position: [0, 0, 0] };
-    known.set(key, (it = { object, problems, refs }));
+    known.set(key, (it = { object, problems, refs, loops }));
   }
   return it;
 }
+
+/** Whether an asset in an object is made of one that it is in, so that the object never ends: one that cannot be. */
+export const isMadeOfItself = (o: WorldObject, assets: Assets): boolean =>
+  hasAsset(o) && comesTo(o, assets).loops.length > 0;
 
 /** An object of a world as what it is, whatever its assets are made of: only models are left of these. What is wrong is
  * reported, and left out. */

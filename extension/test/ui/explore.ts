@@ -9,17 +9,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "@playwright/test";
-import { assetInfos } from "../../src/assets/store";
-import { sceneOf } from "../../src/editor/editor_model";
-import { SceneTree } from "../../src/editor/scene_tree";
-import { compose, HERE } from "../../src/shared/pose";
-import type { Vec3, WorldView } from "../../src/shared/types";
-import { holderOf, pointsOf } from "../../src/shared/views";
-import { asHolder, type EditorToHostMessage, type Staying, type ThingRef } from "../../src/shared/webview_protocol";
+import { pageFiles } from "../../src/editor/page_files";
+import { type EditorToHostMessage, type Staying, type ThingRef } from "../../src/shared/webview_protocol";
 import type { WorldStatus } from "../../src/world_client";
-import { parseWorld } from "../../src/world/io";
 import { inStep, objectKey } from "../../src/world/world_sync";
-import { type Block, glb, png } from "../model_files";
+import { type Block, glb, isNoneOfItsKind, png } from "../model_files";
+import { movedBy, nameOf, placesOf } from "../places";
 import { freePort, mockProblem, PageServer, TestWorld } from "./host";
 
 const WORLD = `fw_world: 1
@@ -109,20 +104,17 @@ const SHELF: Block[] = [
  * up. */
 const ONE_BROWSER = 20; // some 3500 looks
 
-/** What says nothing of the world. */
-const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause", "wantFile", "unread"];
-/** What an edit can be refused for. */
-const REASONS = new RegExp(
+/** What says nothing of the world (excluding `unread`, which is explicitly checked below). */
+const ASIDE = ["ready", "previewMove", "previewJoint", "options", "openCommand", "togglePause", "wantFile"];
+/** Expected validation refusals strictly from user-typed Inspector form edits (`update`) or `arrayObject`. */
+const FORM_REASONS = new RegExp(
   [
-    ...["must be", "must not be", "must have", "above 0", "needs 2 or more", "give the step", "stands on"],
-    "given by itself",
-    // what is stretched along a path, and what is cut out of a box or a wall
+    ...["must be", "must not be", "must have", "above 0", "stands on", "given by itself"],
     ...["give every", "cannot be stretched", "only roll it", "goes along the path", "are called so"],
     ...["leave nothing", "does not fit"],
   ].join("|"),
 );
-
-const nameOf = ({ kind, name }: ThingRef): string => `${kind} ${name}`;
+const ARRAY_REASONS = /needs 2 or more|give the step|stands on/;
 
 /** What an edit is about, and what of all that stands in the frames of that it leaves alone; of the others (a new one, a
  * copy, another parent, a lock, one less, a row of what was one) nothing goes elsewhere. */
@@ -151,6 +143,8 @@ class Explored {
   readonly server = new PageServer(
     () => this.editor.open(),
     (said) => this.heard(said as unknown as EditorToHostMessage),
+    (said) => this.handled(said as unknown as EditorToHostMessage),
+    true, // what changed world.yaml, and what was refused, is each edit's own
   );
 
   /** `runs`: its world does, paused. */
@@ -163,30 +157,57 @@ class Explored {
     return (await this.server.listen()).url;
   }
 
-  private heard(m: EditorToHostMessage): void {
-    if (this.over || ASIDE.includes(m.type)) return;
-    this.edits++;
-    // the panel has dealt with it by the next turn, if the world does not run
-    setImmediate(() => {
-      const { broken, edits, world, server } = this;
-      try {
-        if (!this.runs) this.check(m, world.yaml);
-      } catch (e) {
-        broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
-      }
+  private publishTestState(): void {
+    const { broken, edits, world, server } = this;
+    try {
       const names = (all: object = {}) => Object.keys(all);
       const { objects, layout, robots, views } = world.now;
       const all = { objects: names(objects), layout: names(layout), robots: names(robots), views: names(views) };
       server.test({ broken, edits, ...all });
-      server.forget();
-    });
+    } catch (e) {
+      broken.push(`world.now invalid: ${String(e)}`);
+      server.test({ broken, edits, objects: [], layout: [], robots: [], views: [] });
+    }
+    server.forget();
+  }
+
+  private heard(m: EditorToHostMessage): void {
+    if (this.over) return;
+    if (m.type === "ready") {
+      setImmediate(() => this.publishTestState());
+      return;
+    }
+    if (m.type === "unread") {
+      const file = pageFiles(this.world.now, path.join(this.world.folder, "no-global-libraries"))[m.kind].get(m.ref);
+      if (!file || !isNoneOfItsKind(file.file)) {
+        this.broken.push(`unexpected unread ${m.kind} for ${m.ref}: ${m.why}`);
+      }
+      return;
+    }
+    if (ASIDE.includes(m.type)) return;
+    this.edits++;
+  }
+
+  /** An edit, once the panel is done with it, the world it runs brought in line too: world.yaml is as that edit left
+   * it. Edits are done one after the other, so none after it has changed world.yaml yet. */
+  private handled(m: EditorToHostMessage): void {
+    if (this.over || m.type === "ready" || m.type === "unread" || ASIDE.includes(m.type)) return;
+    try {
+      this.check(m, this.world.yaml);
+    } catch (e) {
+      this.broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
+    }
+    this.publishTestState();
   }
 
   private check(m: EditorToHostMessage, now: string): void {
     const { broken, texts, at } = this;
     const what = m.type;
     const refused = this.world.told.splice(0).filter((text) => text.startsWith("error:"));
-    for (const text of refused) if (!REASONS.test(text)) broken.push(`${what}: ${text}`);
+    const allowed = what === "update" ? FORM_REASONS : what === "arrayObject" ? ARRAY_REASONS : undefined;
+    for (const text of refused) {
+      if (!allowed?.test(text)) broken.push(`unexpected refusal for ${what}: ${text}`);
+    }
     if (what === "undo" || what === "redo") {
       const to = at + (what === "undo" ? -1 : 1);
       if (to < 0 || to >= texts.length) {
@@ -208,7 +229,7 @@ class Explored {
   /** All that an edit is not about is where it was, to 2 mm: what is written has 0.1 mm, in its own frame. */
   private othersStay(m: EditorToHostMessage, before: string, now: string): void {
     const about = aboutWhat(m);
-    const [was, is] = [before, now].map((text) => this.placesOf(text));
+    const [was, is] = [before, now].map((text) => placesOf(text, this.world.file));
     const all = (ref: ThingRef): string[] => [nameOf(ref), ...(was.get(nameOf(ref))?.children ?? []).flatMap(all)];
     /** What goes with it: all that is in its frame, or only what is in the frame of a part of it. */
     const along = (ref: ThingRef): ThingRef[] =>
@@ -219,34 +240,25 @@ class Explored {
     for (const [name, { at }] of is) {
       const there = was.get(name)?.at ?? [];
       if (may.has(name)) continue;
-      const off = Math.max(0, ...there.map((p, i) => Math.hypot(...p.map((v, axis) => v - (at[i]?.[axis] ?? NaN)))));
-      if (!(off <= 2e-3)) this.broken.push(`${JSON.stringify(m)} put ${name} ${off} m further\n${before}\n${now}`);
+      const by = movedBy(there, at);
+      if (by) this.broken.push(`${JSON.stringify(m)} moved ${name} (${by.off} m, dot=${by.dot})\n${before}\n${now}`);
     }
-  }
-
-  /** Where the things of a world are, and what a view looks at, and what goes with each; one that follows a robot that is
-   * not there is nowhere. */
-  private placesOf(text: string): Map<string, { at: Vec3[]; children: (ThingRef & { inPart: boolean })[] }> {
-    const w = parseWorld(text, this.world.file);
-    const tree = new SceneTree(sceneOf(w), assetInfos(w.folder, path.join(w.folder, "no-global-libraries")));
-    const frames = tree.frames();
-    const placeOf = (ref: ThingRef): Vec3[] => {
-      const frame = tree.frameOf(ref, frames);
-      if (!frame) return [];
-      if (ref.kind !== "view") return [tree.pose(ref, frames)!.p];
-      return pointsOf(tree.entry(ref) as WorldView).map((p) => compose(frame, { p, q: HERE.q }).p);
-    };
-    const childrenOf = (ref: ThingRef) =>
-      tree.children(ref).map((it) => ({ ...it, inPart: !isDeepStrictEqual(holderOf(tree.entry(it)), asHolder(ref)) }));
-    return new Map(tree.all().map((ref) => [nameOf(ref), { at: placeOf(ref), children: childrenOf(ref) }]));
+    if (m.type !== "delete" && m.type !== "arrayObject") {
+      for (const name of was.keys()) {
+        if (!is.has(name)) this.broken.push(`${JSON.stringify(m)} unexpectedly deleted ${name}`);
+      }
+    }
   }
 
   /** Whether the world that ran along has come to be what world.yaml says. */
   private async checkWorld(): Promise<void> {
     await this.world.idle();
     const { ctl, now, refused, folder } = this.world;
-    // of what the mouse moves: the page may still show what was just taken away or is held by another now
-    const edits = refused.filter((text) => !/^(update_object_pose|set_object_joint): /.test(text));
+    // Only tolerate genuine stale-preview target races (object/joint deleted or moved to a parent mid-drag),
+    // never blanket-ignore NaN, out-of-range, protocol, or timeout errors.
+    const stalePreview =
+      /^(update_object_pose|set_object_joint): .*(unknown|no such|not found|not movable|in another)/i;
+    const edits = refused.filter((text) => !stalePreview.test(text));
     this.broken.push(...edits.map((text) => `the world refused: ${text}`));
     const compiled = ctl.compile(now, path.join(folder, "assets", "robots"));
     const status = await ctl.request<WorldStatus>("status");
@@ -267,7 +279,6 @@ class Explored {
   async close(): Promise<void> {
     this.over = true; // the browser is gone: what is still on its way from it counts no more
     this.server.close();
-    await new Promise((r) => setImmediate(r)); // what has come is looked at first
     if (this.runs) await this.checkWorld();
     await this.world.close();
   }
@@ -324,7 +335,10 @@ async function main(): Promise<number> {
   fs.writeFileSync(chrome, `#!/bin/sh\nexec "${browser()}" --enable-unsafe-swiftshader "$@"\n`, { mode: 0o755 });
   const made: Record<string, number> = {};
   let [code, edits] = [0, 0];
-  if (mockProblem) console.log(`the world does not run along: ${mockProblem}`);
+  if (mockProblem) {
+    if (process.env.CI) throw new Error(`mock backend required for explore in CI: ${mockProblem}`);
+    console.log(`the world does not run along: ${mockProblem}`);
+  }
   let runs = false;
   for (let left = seconds; left > 0 && !code; left -= ONE_BROWSER) {
     const explored = new Explored(runs);
@@ -335,6 +349,10 @@ async function main(): Promise<number> {
     edits += explored.edits;
     for (const [what, n] of Object.entries(explored.made)) made[what] = (made[what] ?? 0) + n;
     runs = !runs && !mockProblem;
+  }
+  if (!code && edits === 0) {
+    console.error("BROKEN explore ran with 0 edits recorded");
+    code = 1;
   }
   const kinds = Object.entries(made).map(([what, n]) => `${what} ${n}`);
   console.log(`${edits} edits; those that gave another world.yaml: ${kinds.join(", ")}; npx bombadil trace ${trace}`);

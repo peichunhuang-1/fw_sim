@@ -413,7 +413,8 @@ export function loadRobotFolder(folder: string): Robot {
   }
   const robot = checkRobot(doc, file);
   const model = (doc as Record<string, unknown>).model;
-  if (path.relative(folder, robot.model).startsWith("..")) {
+  const rel = path.relative(folder, robot.model);
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new RobotError(
       `${file}: model ${model} is outside the robot's folder; a robot repository holds its own model`,
     );

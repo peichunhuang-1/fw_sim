@@ -183,12 +183,12 @@ async function main() {
       name,
       "sh",
       "-c",
-      "echo $(id -u) $(stat -c %u /tmp/fw_sim /tmp/fw_sim/usd)",
+      "echo $(id -u) $(stat -c %u /tmp/fw_sim /tmp/fw_sim/asset_cache/isaac/urdf)",
     ]);
     const [me, ...owners] = own.stdout.trim().split(/\s+/);
     check(
       owners.length === 2 && owners.every((o) => o === me),
-      `/tmp/fw_sim and its usd/ are the world's user's ${me}, made at boot (${owners})`,
+      `/tmp/fw_sim and its isaac urdf cache are the world's user's ${me}, made at boot (${owners})`,
     );
 
     const warnings: string[] = [];

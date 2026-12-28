@@ -112,8 +112,7 @@ class SensorSampler:
         ranges = self.physics.lidar_ranges(s.ns, s.name, s.lidar, s.rng)
         if ranges is not None:
             ranges = s.lidar.apply_noise(ranges, s.rng)
-        self.cost.lidar += time.perf_counter() - t0
-        self.cost.scans += 1
+        self.cost.record_scan(time.perf_counter() - t0)
         return ranges
 
     def due(self, k: int, dt: float, wanted: Iterable[tuple[str, str]] | None = None) -> list[PerceptionSensor]:

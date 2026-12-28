@@ -13,5 +13,5 @@ front: -Y
 defaults: { category: building, placement: floor, collision: box }
 rules:
   - { match: "^(tree|planter)", category: nature, collision: convex_hull }
-  - { match: "^(driveway|path|fence-?low|grass)", category: ground, placement: ground, layer: 1, collision: none }
+  - { match: "^(driveway|path|grass)", category: ground, placement: ground, layer: 1, collision: none }
   - { match: "^fence", category: street, collision: box }

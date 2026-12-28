@@ -36,7 +36,7 @@ export const KEEP_RUNNING = "fwSim.world.keepRunning";
 export class WorldView extends ReactiveTreeProvider<WorldTreeItem> {
   constructor(private readonly ctl: WorldController) {
     super();
-    ctl.on("change", () => this.fire());
+    this.listen(ctl, "change", () => this.fire());
   }
 
   getChildren(i?: WorldTreeItem): WorldTreeItem[] {

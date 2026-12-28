@@ -5,6 +5,7 @@
 import { type BackendKind } from "./shared/types";
 
 export const BACKEND_KINDS: readonly BackendKind[] = ["isaac", "genesis", "mujoco", "mock", "remote"];
+export const RMW_KINDS = ["rmw_cyclonedds_cpp", "rmw_fastrtps_cpp"] as const;
 
 export interface WorldConfig {
   backend: BackendKind; // simulator backend & runtime provider
@@ -13,7 +14,7 @@ export interface WorldConfig {
   image: string;
   containerName: string;
   controlPort: number;
-  viewPort: number; // the first of the views' RTSP ports (8: one per open view)
+  viewPort: number; // the first of the views' stream ports (8: one per open view)
   renderDt: number;
   rtf: number;
   smoothViews: boolean; // Isaac, lockstep: views render between the robot cameras' renders too
@@ -68,8 +69,14 @@ export function configProblems(c: WorldConfig): string[] {
   if (c.rtf < 0) {
     out.push("fwSim.rtf must be 0 (as fast as possible) or positive");
   }
+  if (!(Number.isInteger(c.controlPort) && c.controlPort >= 1024 && c.controlPort <= 65535)) {
+    out.push("fwSim.controlPort must be a port in 1024–65535");
+  }
   if (!(Number.isInteger(c.viewPort) && c.viewPort >= 1024 && c.viewPort <= 65528)) {
     out.push("fwSim.viewPort must be a port in 1024–65528 (it and the 7 after it)");
+  }
+  if (!RMW_KINDS.includes(c.rmw as (typeof RMW_KINDS)[number])) {
+    out.push(`fwSim.rmw must be one of ${RMW_KINDS.join(", ")}`);
   }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(c.containerName)) {
     out.push("fwSim.containerName is not a valid container name");

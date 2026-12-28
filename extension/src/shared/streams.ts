@@ -15,11 +15,20 @@ export interface LineSplitter {
   flush(): void;
 }
 
-export function createLineSplitter(onLine: (line: string) => void, skipBlank = false): LineSplitter {
+export interface LineSplitterOptions {
+  stripAnsi?: boolean;
+  skipBlank?: boolean;
+}
+
+export function createLineSplitter(
+  onLine: (line: string) => void,
+  opts: boolean | LineSplitterOptions = false,
+): LineSplitter {
+  const { stripAnsi: cleanAnsi = true, skipBlank = false } = typeof opts === "boolean" ? { skipBlank: opts } : opts;
   let partial = "";
   const emit = (raw: string) => {
-    const clean = stripAnsi(raw);
-    if (!skipBlank || clean.trim()) onLine(clean);
+    const line = cleanAnsi ? stripAnsi(raw) : raw;
+    if (!skipBlank || line.trim()) onLine(line);
   };
   return {
     feed(chunk: string) {

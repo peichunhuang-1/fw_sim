@@ -27,7 +27,7 @@ def hello(box, launch="L1", ns="r1", op="hello", boxes=("sense", "ctl"), **over)
 
 class Hello(unittest.TestCase):
     def test_joins_and_reports_missing_boxes(self):
-        p = Participants()
+        p = Participants("humble")
         self.assertIn("1/2 of its launch", p.hello(hello("sense"), "realtime", {"r1"}, 0))
         snap = p.snapshot()["launches"][0]
         self.assertEqual((snap["joined"], snap["missing"]), (["sense"], ["ctl"]))
@@ -35,7 +35,7 @@ class Hello(unittest.TestCase):
         self.assertEqual(p.snapshot()["launches"][0]["missing"], [])
 
     def test_refused_with_reasons_then_accepted(self):
-        p = Participants()
+        p = Participants("humble")
         line = p.hello(hello("sense", ns="r9", mode="lockstep"), "realtime", {"r1"}, 0)
         self.assertIn("refused", line)
         r = p.snapshot()["refused"][0]
@@ -45,7 +45,7 @@ class Hello(unittest.TestCase):
         self.assertEqual(p.snapshot()["refused"], [])
 
     def test_a_hello_in_the_other_mode_says_which_launch_is_in_its_way(self):
-        p = Participants()
+        p = Participants("humble")
         self.assertEqual(p.others("L2"), [])
         p.hello(hello("sense", launch="L1"), "realtime", {"r1"}, 0)
         self.assertEqual((p.others("L2"), p.others("L1")), (["L1"], []))  # its own other boxes are not
@@ -57,7 +57,7 @@ class Hello(unittest.TestCase):
         self.assertEqual(p.others("L2"), [])
 
     def test_bye_drops_the_box_and_an_empty_launch(self):
-        p = Participants()
+        p = Participants("humble")
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
         self.assertEqual(p.hello(hello("sense", op="bye"), "realtime", {"r1"}, 0), "bye from L1/sense")
         self.assertEqual(p.snapshot()["launches"], [])
@@ -66,7 +66,7 @@ class Hello(unittest.TestCase):
 
 class Leaving(unittest.TestCase):
     def test_a_box_that_ended_is_told_from_one_that_never_came(self):
-        p = Participants()
+        p = Participants("humble")
         boxes = ("drive", "io", "ctl")
         for b in ("drive", "io"):
             p.hello(hello(b, boxes=boxes), "realtime", {"r1"}, 0)
@@ -80,7 +80,7 @@ class Leaving(unittest.TestCase):
         self.assertEqual(p.snapshot()["launches"][0]["left"], ["drive"])
 
     def test_a_launch_run_again_takes_the_place_of_the_one_that_was_killed(self):
-        p = Participants()
+        p = Participants("humble")
         for box in ("sense", "ctl"):
             p.hello(hello(box), "realtime", {"r1"}, 0)
             self.assertEqual(p.supersede(hello(box)), [])  # its own hello again
@@ -99,7 +99,7 @@ class Leaving(unittest.TestCase):
         self.assertFalse(p.needs_reset("lockstep", (1, 7)))
 
     def test_a_box_that_missed_a_reset_is_told_once_its_launch_is_there_whoever_else_takes_part(self):
-        p = Participants()
+        p = Participants("humble")
         p.tell(("L1", "sense"))  # it does not take part
         p.hello(hello("drive", launch="other", boxes=("drive",), node="/r2/drive"), "realtime", {"r1"}, 0)
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
@@ -113,7 +113,7 @@ class Leaving(unittest.TestCase):
 
 class Prune(unittest.TestCase):
     def test_gone_node_dropped_after_3s(self):
-        p = Participants()
+        p = Participants("humble")
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
         self.assertEqual(p.prune({"/r1/sense"}, 1), [])
         self.assertEqual(p.prune(set(), 3.5), [])  # absent 2.5 s since last seen at 1
@@ -121,14 +121,14 @@ class Prune(unittest.TestCase):
         self.assertEqual(p.snapshot()["launches"], [])
 
     def test_stale_latched_hello_from_an_ended_box(self):
-        p = Participants()
+        p = Participants("humble")
         p.hello(hello("sense"), "realtime", {"r1"}, 10)  # node never in the graph
         self.assertEqual(len(p.prune(set(), 13.1)), 1)
 
 
 class Recheck(unittest.TestCase):
     def test_instance_removed_refuses_its_boxes(self):
-        p = Participants()
+        p = Participants("humble")
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
         lines = p.recheck(set())
         self.assertEqual(len(lines), 1)

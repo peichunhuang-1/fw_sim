@@ -12,7 +12,8 @@ import type { Vec3 } from "../src/shared/types";
 import type { EditorToHostMessage } from "../src/shared/webview_protocol";
 import { type Model, Models, readModel } from "../src/webview/editor/models";
 import { loadWorld } from "../src/world/io";
-import { type Block, glb, obj } from "./model_files";
+import { DRAWN_MODEL_SUFFIXES } from "../src/shared/constants";
+import { type Block, glb, isNoneOfItsKind, obj, png } from "./model_files";
 
 const BLOCK: Block = { from: [0, 0, 0], to: [1, 2, 3], look: [1, 0, 0] };
 const near = (v: Vector3): Vec3 => v.toArray().map((x) => Math.round(x * 1e6) / 1e6 + 0) as Vec3;
@@ -228,6 +229,39 @@ layout:
       [["lib/both", own]],
     );
     assert.deepEqual(versionsOf(now()).picture, { "lib/both": pictures.get("lib/both")!.version });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a model the page cannot read is one that is none of its kind by what it begins with, among the fixtures and the made", async () => {
+  const libraries = path.resolve(__dirname, "../../../tests/fixtures/assets/libraries");
+  const drawn = DRAWN_MODEL_SUFFIXES as readonly string[];
+  const fixtures = fs
+    .globSync("**/*", { cwd: libraries })
+    .filter((it) => drawn.includes(path.extname(it).toLowerCase()));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "fw-sim-kinds-"));
+  try {
+    const made = { "a.glb": glb([BLOCK]), "a.usda": USDA("Z"), "a.stl": STL, "picture.glb": png([1, 0, 0]) };
+    for (const [name, bytes] of Object.entries(made)) fs.writeFileSync(path.join(tmp, name), bytes);
+    const files = [
+      ...fixtures.map((it) => path.join(libraries, it)),
+      ...Object.keys(made).map((it) => path.join(tmp, it)),
+    ];
+    const unread: string[] = [];
+    for (const file of files) {
+      const bytes = fs.readFileSync(file);
+      const read = await readModel(path.extname(file).toLowerCase(), bytes).then(
+        () => true,
+        () => false,
+      );
+      if (!read) unread.push(path.basename(path.dirname(file)) + "/" + path.basename(file));
+      assert.equal(isNoneOfItsKind(file), !read, file);
+    }
+    assert.deepEqual(
+      unread.sort(),
+      ["desk/model.glb", "desk/model.usdc", "road/model.glb", `${path.basename(tmp)}/picture.glb`].sort(),
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

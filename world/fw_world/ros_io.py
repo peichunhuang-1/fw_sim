@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import struct
 import time
 from collections.abc import Callable
@@ -56,6 +57,7 @@ class ControlTopics:
     """The /fw_sim/* messages in: who handles each is set by the world server."""
 
     robots = True  # whether the robots have topics of their own here
+    distro: str | None = None  # the ROS 2 distribution loaded (protocol.loaded_distro); None without ROS 2
     serialize: Callable[[Any], bytes] | None = None  # rclpy's, where publishers take the bytes as they do a message
 
     def __init__(self) -> None:
@@ -73,6 +75,9 @@ class RosIO(ControlTopics):
         from rosgraph_msgs.msg import Clock  # pyright: ignore[reportMissingImports]
         from std_msgs.msg import String  # pyright: ignore[reportMissingImports]
 
+        # Which ROS 2 this is, from the rclpy that was loaded: before the world is on the graph, where it would be wrong
+        library = importlib.import_module("rclpy._rclpy_pybind11").__file__ or ""
+        self.distro = protocol.loaded_distro(library, os.environ.get("ROS_DISTRO"))
         self.rclpy: Any = rclpy
         if not rclpy.ok():
             rclpy.init(signal_handler_options=SignalHandlerOptions.NO)  # its own take ROS 2 away under the loop

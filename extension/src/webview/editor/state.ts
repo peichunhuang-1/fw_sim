@@ -181,9 +181,9 @@ export function readCanvasTheme(): CanvasTheme {
   };
 }
 
-/** What the check found about a thing. It says nothing of views, and one can be called as something else is. */
+/** What the check found about a thing, namespaced by kind so objects, robots, layouts, and views never collide. */
 export const problemsOf = ({ snapshot }: Shown, { kind, name }: ThingRef): EditorProblem[] =>
-  kind === "view" ? [] : (snapshot.problems[name] ?? []);
+  snapshot.problems[`${kind}:${name}`] ?? [];
 
 /** The colour of the worst a check found about a thing: an error's, a warning's, or none. */
 export function problemColor(world: Shown, ref: ThingRef): string | undefined {

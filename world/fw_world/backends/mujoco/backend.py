@@ -18,7 +18,7 @@ from ... import kinematics as km
 from ... import rayscene as rs
 from ... import robot_schema
 from ...core.asset_cache import prepare_mujoco_asset
-from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, placed
+from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, placed, places
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
@@ -28,7 +28,7 @@ from ...core.interfaces import (
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import add_shape, given_way, mechanism_model, object_model, read_spec
+from ...core.mjcf import add_shape, given_way, mechanism_model, object_model, read_spec, strip_model_prefix
 from ...core.scene import Instance
 from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
@@ -81,6 +81,42 @@ def sensor_camera_name(ns: str, sensor: str) -> str:
 class _Frozen(NamedTuple):
     data: Any  # MjData: a copy
     steps: int  # MuJoCoBackend._steps then
+
+
+class _SeenView:
+    """Read-only proxy for `resolve_view_pose` on the draw thread so it reads frozen `self._seen.data`."""
+
+    def __init__(self, backend: MuJoCoBackend) -> None:
+        self._b = backend
+
+    def frame_of(self, view: dict[str, Any]) -> Pose | None:
+        b, data = self._b, self._b._seen.data
+        if view.get("follow") is not None:
+            r = b._robots.get(view["follow"])
+            link = view.get("link")
+            body = -1 if r is None else r.links.get(link, -1) if link else r.base
+            return None if body < 0 else b._pose(data, body)
+        on: Pose | None = HERE
+        if view.get("parent") is not None:
+            parent = view["parent"]
+            if b._places[0] is not b.objects:
+                b._places = b.objects, places(b.objects)
+            if parent not in b._places[1]:
+                return None
+            obj_body, offset = b._places[1][parent]
+            on = offset if obj_body is None else placed(b._pose(data, b._bodies[obj_body.name]), offset)
+        within = view.get("frame")
+        return on if on is None or within is None else placed(on, (np.array(within["position"]), object_quat(within)))
+
+
+def _multiray_takes_normal(mj: Any) -> bool:
+    """Whether `mj.mj_multiRay` accepts the `normal` output buffer parameter (added in MuJoCo 3.3)."""
+    ver = getattr(mj, "__version__", "")
+    if isinstance(ver, str) and ver:
+        parts = [int(p) for p in ver.split(".")[:2] if p.isdigit()]
+        if len(parts) == 2:
+            return tuple(parts) >= (3, 3)
+    return "normal" in (getattr(mj.mj_multiRay, "__doc__", None) or "")
 
 
 class _Robot:
@@ -238,8 +274,15 @@ class MuJoCoBackend(SceneBackedSimBackend):
         # MuJoCo's default (Euler) integrates a stiff velocity servo's damping explicitly: a robot's wheels then shake
         # and it creeps away while it stands still
         spec.option.integrator = mj.mjtIntegrator.mjINT_IMPLICITFAST
-        spec.visual.global_.offwidth = max(1280, int(spec.visual.global_.offwidth))
-        spec.visual.global_.offheight = max(720, int(spec.visual.global_.offheight))
+        max_w, max_h = 1920, 1080
+        for inst in self.instances.values():
+            for e in inst.robot["sensors"].values():
+                if e["kind"] in ("camera", "depth"):
+                    cm = robot_schema.camera_model(e)
+                    max_w = max(max_w, int(cm["width"]))
+                    max_h = max(max_h, int(cm["height"]))
+        spec.visual.global_.offwidth = max(max_w, int(spec.visual.global_.offwidth))
+        spec.visual.global_.offheight = max(max_h, int(spec.visual.global_.offheight))
 
         light = spec.worldbody.add_light()
         light.pos = [0.0, 0.0, 8.0]
@@ -282,11 +325,12 @@ class MuJoCoBackend(SceneBackedSimBackend):
                 self._bodies[body.name] = at if at >= 0 else m.body(f"fw_obj/{body.name}/object").id  # object_model's
                 self._parts.update({part.name: (self._bodies[body.name], part.on) for part in body.parts})
         own = joints(roots)
+        file_parts = {part.name for root in roots for body in root.tree() for part in body.parts if "file" in part.spec}
         for j in range(m.njnt):
             name = m.joint(j).name
             if m.jnt_type[j] == mj.mjtJoint.mjJNT_FREE or not name.startswith("fw_obj/"):
                 continue
-            name = name[len("fw_obj/") :].replace("/model/", "/")
+            name = strip_model_prefix(name[len("fw_obj/") :], file_parts)
             hinge = m.jnt_type[j] == mj.mjtJoint.mjJNT_HINGE
             if not hinge and m.jnt_type[j] != mj.mjtJoint.mjJNT_SLIDE:
                 continue
@@ -296,7 +340,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             self._object_joints[name] = BuiltJoint((at, int(m.jnt_dofadr[j])), kind, limits, start)
             if name not in own:
                 link = int(m.jnt_bodyid[j])
-                link_name = m.body(link).name[len("fw_obj/") :].replace("/model/", "/")
+                link_name = strip_model_prefix(m.body(link).name[len("fw_obj/") :], file_parts)
                 self._parts.setdefault(link_name, (link, HERE))
 
     def _joint_position(self, at: tuple[int, int]) -> float:
@@ -380,6 +424,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def shutdown(self) -> None:
         self._close_renderers()
+        self._lidars.close()
         self._model = self._data = self._frozen = None
         self._spare = []
 
@@ -477,7 +522,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         mj, m, d, n = self._ensure_mj(), self._model, self._seen.data, len(dirs)
         dist, geoms = np.full(n, -1.0), np.empty(n, dtype=np.int32)
         if starts.ndim == 1:
-            normals = (None,) if "normal" in (mj.mj_multiRay.__doc__ or "") else ()  # an argument newer MuJoCos have
+            normals = (None,) if _multiray_takes_normal(mj) else ()
             vec = np.ascontiguousarray(dirs, dtype=np.float64).reshape(-1)
             mj.mj_multiRay(m, d, starts, vec, SOLID, True, -1, geoms, dist, *normals, n, float(cutoff))
         else:
@@ -533,7 +578,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         return renderer
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
-        pose = resolve_view_pose(self, view_spec)
+        pose = resolve_view_pose(_SeenView(self), view_spec)  # type: ignore[arg-type]
         if pose is None:
             return None
         eye, target, up = pose
@@ -545,14 +590,20 @@ class MuJoCoBackend(SceneBackedSimBackend):
         cam.distance = max(math.hypot(x, y, z), 0.05)
         cam.azimuth = math.degrees(math.atan2(-y, -x))
         cam.elevation = -math.degrees(math.atan2(z, max(math.hypot(x, y), 1e-6)))
-        # A free camera's field of view is the model's, and vertical; fw's is horizontal
         fov = view_spec.get("fov")
-        self._model.vis.global_.fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
+        fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
         renderer = self._renderer(width, height, depth=False)
         renderer.update_scene(self._seen.data, camera=cam)
         ahead = (target - eye) / np.linalg.norm(target - eye)
-        for eyes in renderer.scene.camera:  # MuJoCo's free camera is always upright
-            eyes.up[:] = km.cross(km.cross(ahead, up), ahead) / np.linalg.norm(km.cross(ahead, up))
+        up_vec = km.cross(km.cross(ahead, up), ahead)
+        up_norm = np.linalg.norm(up_vec)
+        tan_half = math.tan(math.radians(fovy) / 2.0)
+        for eyes in renderer.scene.camera:  # apply view FOV and roll without mutating shared self._model
+            top = eyes.frustum_near * tan_half
+            eyes.frustum_top = top
+            eyes.frustum_bottom = -top
+            if up_norm > 0:
+                eyes.up[:] = up_vec / up_norm
         return ViewFrame(rgb=renderer.render(), t_ns=t_ns)
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:

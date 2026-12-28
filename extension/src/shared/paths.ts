@@ -25,15 +25,20 @@ export function mapContainerAssetPath(
   resolvedGlobalAssetsRoot: string,
 ): string {
   const base = scope === "project" ? path.resolve(worldFolder) : path.resolve(resolvedGlobalAssetsRoot);
-  const rel = toPosix(path.relative(base, path.resolve(hostPath)));
-  return `${scope === "project" ? IN_CONTAINER.scene : IN_CONTAINER.assets}/${rel}`;
+  const relRaw = path.relative(base, path.resolve(hostPath));
+  if (relRaw === ".." || relRaw.startsWith(`..${path.sep}`) || path.isAbsolute(relRaw)) {
+    throw new Error(`asset path ${hostPath} is outside ${scope} root ${base}`);
+  }
+  return `${scope === "project" ? IN_CONTAINER.scene : IN_CONTAINER.assets}/${toPosix(relRaw)}`;
 }
 
 /** Map a world.yaml `file:` path to its container mount path under /scene when inside worldFolder. */
 export function mapContainerSceneFile(relOrAbsPath: string, worldFolder: string): string {
   const abs = path.isAbsolute(relOrAbsPath) ? path.resolve(relOrAbsPath) : path.resolve(worldFolder, relOrAbsPath);
   const rel = path.relative(path.resolve(worldFolder), abs);
-  if (!rel.startsWith("..") && !path.isAbsolute(rel)) return `${IN_CONTAINER.scene}/${toPosix(rel)}`;
+  if (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)) {
+    return `${IN_CONTAINER.scene}/${toPosix(rel)}`;
+  }
   return relOrAbsPath;
 }
 

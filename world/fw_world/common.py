@@ -9,8 +9,9 @@ import os
 import platform
 import struct
 import sys
+import threading
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 
@@ -18,7 +19,7 @@ class WarnOnceMixin:
     """Logs each distinct warning key at most once per instance."""
 
     warned: set[Any]
-    log: Callable[[str, str], None]
+    log: Callable[..., None]
 
     def warn_once(self, key: Any, text: str) -> None:
         if key not in self.warned:
@@ -41,6 +42,8 @@ def punctual() -> None:
     sys.setswitchinterval(1e-4)
     if sys.platform.startswith("linux"):
         libc = ctypes.CDLL(None)
+        libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong]
+        libc.prctl.restype = ctypes.c_int
         libc.prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0)  # ns
         _go_first(libc)
 
@@ -55,6 +58,8 @@ def _go_first(libc: Any) -> None:
         return
     nice, turn_ns = os.getpriority(os.PRIO_PROCESS, 0), 100_000
     attr = struct.pack("=IIQiIQQQ", 48, policy, SCHED_FLAG_RESET_ON_FORK, nice, 0, turn_ns, 0, 0)  # struct sched_attr
+    libc.syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    libc.syscall.restype = ctypes.c_long
     libc.syscall(number, 0, attr, 0)
 
 
@@ -85,10 +90,23 @@ class StepMetrics:
     render: float = 0.0
     scans: int = 0
     lidar: float = 0.0
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
 
-    def means(self, window_s: float) -> dict[str, float]:
-        """As `status` tells them (spec/control-protocol-v2.md)."""
+    def record_render(self, seconds: float) -> None:
+        with self._lock:
+            self.render += seconds
+            self.renders += 1
 
+    def record_scan(self, seconds: float) -> None:
+        with self._lock:
+            self.lidar += seconds
+            self.scans += 1
+
+    def record_publish(self, seconds: float) -> None:
+        with self._lock:
+            self.publish += seconds
+
+    def _means_unlocked(self, window_s: float) -> dict[str, float]:
         def ms(total: float, n: int) -> float:
             return 1e3 * total / n if n else 0.0
 
@@ -102,6 +120,28 @@ class StepMetrics:
             "renders_per_s": round(self.renders / window_s, 1) if window_s > 0 else 0.0,
         }
 
-    def reset(self) -> None:
+    def _reset_unlocked(self) -> None:
         for f in fields(self):
-            setattr(self, f.name, f.default)
+            if f.init:
+                setattr(self, f.name, f.default)
+
+    def means(self, window_s: float) -> dict[str, float]:
+        """As `status` tells them (spec/control-protocol-v2.md)."""
+        with self._lock:
+            return self._means_unlocked(window_s)
+
+    def take_means(self, window_s: float) -> dict[str, float]:
+        """Atomically snapshot `means(window_s)` and reset all counters."""
+        with self._lock:
+            out = self._means_unlocked(window_s)
+            self._reset_unlocked()
+            return out
+
+    def reset(self) -> None:
+        with self._lock:
+            self._reset_unlocked()
+
+
+def reachable(host: str) -> str:
+    """Where a client reaches what listens on `host`: one that listens on every address is reached on this machine's."""
+    return "127.0.0.1" if host in ("", "0.0.0.0", "::") else host

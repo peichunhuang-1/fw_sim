@@ -11,6 +11,10 @@ export interface ControlDeps {
   resetView: () => void;
   /** Escape: what the mouse is doing is given up, or else nothing is selected any more. */
   escape: () => void;
+  /** Cancels any active pointer drag before switching mode or running conflicting actions. */
+  cancelDrag: () => void;
+  /** Whether the 3D WebGL preview is actually available in 3D mode. */
+  has3d: () => boolean;
 }
 
 /** As in other 3D editors, Isaac Sim among them. */
@@ -42,6 +46,7 @@ export class Controls {
     const { post } = deps;
     for (const [mode, button] of Object.entries(this.modes)) {
       button.addEventListener("click", () => {
+        deps.cancelDrag();
         st.mode = mode as EditorState["mode"];
         deps.changed();
       });
@@ -69,11 +74,13 @@ export class Controls {
   private run(what: keyof typeof this.buttons): void {
     const { st } = this;
     const { post } = this.deps;
+    this.deps.cancelDrag();
     if (what === "undo" || what === "redo") post({ type: what });
     else if (canDelete(st)) post({ type: what, things: st.selected });
   }
 
   private choose(tool: EditorState["tool"]): void {
+    this.deps.cancelDrag();
     this.st.tool = tool;
     this.deps.changed();
   }
@@ -91,7 +98,7 @@ export class Controls {
     if (["INPUT", "SELECT", "TEXTAREA"].includes((ev.target as HTMLElement | null)?.tagName ?? "")) return;
     const key = ev.key.toLowerCase();
     const command = ev.metaKey || ev.ctrlKey;
-    const tool = this.st.mode === "3d" ? TOOL_KEYS[key] : undefined;
+    const tool = this.deps.has3d() ? TOOL_KEYS[key] : undefined;
     if (key === "escape") this.deps.escape();
     else if (command && key === "z") this.run(ev.shiftKey ? "redo" : "undo");
     else if (command && key === "y") this.run("redo");
@@ -109,7 +116,8 @@ export class Controls {
     const { st, buttons, modes, tools, switches } = this;
     for (const [mode, button] of Object.entries(modes)) button.classList.toggle("active", st.mode === mode);
     for (const [tool, button] of Object.entries(tools)) button.classList.toggle("active", st.tool === tool);
-    byId("tools").hidden = st.mode !== "3d";
+    const active3d = this.deps.has3d();
+    byId("tools").hidden = !active3d;
     const snap = st.world?.snapshot;
     if (!snap) return;
     buttons.undo.disabled = !snap.canUndo;
@@ -117,12 +125,11 @@ export class Controls {
     buttons.duplicate.disabled = buttons.delete.disabled = !canDelete(st);
     switches.viewOnly.ariaPressed = String(snap.options.viewOnly);
     switches.childrenFollow.ariaPressed = String(snap.options.childrenFollow);
-    byId("hudHint").textContent =
-      st.mode === "3d"
-        ? "Click to select · Drag to orbit · Right-drag to pan · Scroll to zoom"
-        : snap.options.viewOnly
-          ? "Locked: drag to pan · Click to select · Scroll to zoom"
-          : "Drag to move · Shift-drag to select · Right-drag to pan · Scroll to zoom";
+    byId("hudHint").textContent = active3d
+      ? "Click to select · Drag to orbit · Right-drag to pan · Scroll to zoom"
+      : snap.options.viewOnly
+        ? "Locked: drag to pan · Click to select · Scroll to zoom"
+        : "Drag to move · Shift-drag to select · Right-drag to pan · Scroll to zoom";
     byId("hudCounts").textContent = countsOf(snap.scene);
     const { running, paused, backend } = snap.runtime;
     const phase = running ? (paused ? "paused" : "running") : "stopped";

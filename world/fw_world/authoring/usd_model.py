@@ -22,7 +22,7 @@ from ..core.bodies import HERE, Pose
 from ..core.usd_shapes import select_physx, triangles
 from .copies import laid_out
 from .mesh import Mesh, SourceInfo, linear_to_srgb
-from .model import USD_SUFFIXES, Body, Joint, LeftOut, Model, Piece, coloured
+from .model import USD_SUFFIXES, Body, Joint, LeftOut, Model, Piece, coloured, sampled
 from .solids import Solid, box_around, hull, sphere_around
 
 # What the inputs of shaders call the colour of a surface: UsdPreviewSurface, Omniverse's own, MaterialX
@@ -145,7 +145,10 @@ class _Stage:
         self.root = stage.GetDefaultPrim() or stage.GetPseudoRoot()  # what a reference to the file brings
         self.time = Usd.TimeCode.EarliestTime()  # of one that moves by itself its first picture
         self.cache = UsdGeom.XformCache(self.time)
-        self.colors: dict[str, np.ndarray | None] = {}  # of the materials, by their paths
+        self.colors: dict[
+            str, np.ndarray | None
+        ] = {}  # of the materials, by their paths (constant RGB or HxWxC pixels)
+        self._textures: dict[str, np.ndarray | None] = {}  # loaded sRGB pixel arrays by material path
         self.colliders: dict[str, list[Piece]] = {}  # in the world, by the path of the prim that says that they are
         self.left_out = LeftOut()
         self.physics = self._parsed()
@@ -279,10 +282,47 @@ class _Stage:
         else:
             self.left_out.unread(str(kind))
             return None
-        return coloured(verts, faces, self._colors(prim, faces, corners, of))
+        return coloured(verts, faces, self._colors(prim, verts, faces, corners, of))
+
+    def _uvs(self, prim: Usd.Prim, faces: np.ndarray, corners: np.ndarray | None) -> np.ndarray | None:
+        """Per-triangle UV coordinates (n, 3, 2) with (0, 0) at upper-left for `sampled()`, or None."""
+        api = UsdGeom.PrimvarsAPI(prim)
+        pv = next((p for name in ("st", "UVMap", "uv") if (p := api.FindPrimvarWithInheritance(name))), None)
+        if pv is None:
+            return None
+        vals = np.asarray((pv.ComputeFlattened(self.time) if pv else None) or [], dtype=float).reshape(-1, 2)
+        if not len(vals):
+            return None
+        how = str(pv.GetInterpolation())
+        by = {"vertex": faces, "varying": faces, "faceVarying": corners}.get(how)
+        if by is None or not len(by) or len(vals) <= int(by.max()):
+            return None
+        uv = vals[by].copy()
+        uv[..., 1] = 1.0 - uv[..., 1]  # USD UV origin is bottom-left; sampled() expects upper-left
+        return uv
+
+    def _apply_material(
+        self,
+        bound_prim: Usd.Prim,
+        mesh_prim: Usd.Prim,
+        triangles_xyz: np.ndarray,
+        uv: np.ndarray | None,
+    ) -> np.ndarray | None:
+        """Per-triangle sRGB colours (n, 3) or single RGB (3,) from bound material (constant or UsdUVTexture)."""
+        tex = self._texture(bound_prim)
+        if tex is not None:
+            if uv is not None and len(uv) == len(triangles_xyz):
+                return sampled(tex, uv, triangles_xyz) / 255.0
+            return tex[..., :3].mean(axis=(0, 1)) / 255.0
+        return self._material(bound_prim)
 
     def _colors(
-        self, prim: Usd.Prim, faces: np.ndarray, corners: np.ndarray | None, of: np.ndarray | None
+        self,
+        prim: Usd.Prim,
+        verts: np.ndarray,
+        faces: np.ndarray,
+        corners: np.ndarray | None,
+        of: np.ndarray | None,
     ) -> np.ndarray:
         """The sRGB colour of each triangle, nan where the file gives none: that of the material of the polygon it is
         of, else of the shape, else displayColor. `corners`: where those of each are in the mesh's list of all."""
@@ -296,13 +336,18 @@ class _Stage:
                 rgb[:] = linear_to_srgb(values[0])
         elif len(values) > by.max():
             rgb = linear_to_srgb(values[by].reshape(len(faces), -1, 3).mean(axis=1))
-        whole = self._material(prim)
+        tris = verts[faces]
+        uv = self._uvs(prim, faces, corners)
+        whole = self._apply_material(prim, prim, tris, uv)
         if whole is not None:
             rgb[:] = whole
         for part in UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(prim)) if of is not None else []:
-            own = self._material(part.GetPrim())
+            mask = np.isin(of, np.asarray(part.GetIndicesAttr().Get(self.time) or [], dtype=np.int64))
+            if not mask.any():
+                continue
+            own = self._apply_material(part.GetPrim(), prim, tris[mask], uv[mask] if uv is not None else None)
             if own is not None:
-                rgb[np.isin(of, np.asarray(part.GetIndicesAttr().Get(self.time) or [], dtype=np.int64))] = own
+                rgb[mask] = own
         return rgb
 
     def _material(self, prim: Usd.Prim) -> np.ndarray | None:
@@ -314,6 +359,55 @@ class _Stage:
         if path not in self.colors:
             self.colors[path] = self._base_color(material)
         return self.colors[path]
+
+    def _texture(self, prim: Usd.Prim) -> np.ndarray | None:
+        """Loaded sRGB pixel array (H, W, C) for a material's connected diffuse texture, or None."""
+        material, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+        if not material:
+            return None
+        path = str(material.GetPath())
+        if path not in self._textures:
+            self._textures[path] = self._base_texture(material)
+        return self._textures[path]
+
+    def _base_texture(self, material: UsdShade.Material) -> np.ndarray | None:
+        from PIL import Image
+
+        shaders = [
+            UsdShade.Shader(prim)
+            for prim in Usd.PrimRange(material.GetPrim(), Usd.TraverseInstanceProxies())
+            if _is(prim, UsdShade.Shader)
+        ]
+        for name in BASE_COLORS:
+            for shader in shaders:
+                found = shader.GetInput(name)
+                if not found or not found.HasConnectedSource():
+                    continue
+                src_info = UsdShade.ConnectableAPI.GetConnectedSource(found)
+                if not src_info:
+                    continue
+                tex_prim = src_info[0].GetPrim()
+                if not _is(tex_prim, UsdShade.Shader):
+                    continue
+                tex_shader = UsdShade.Shader(tex_prim)
+                file_inp = next(
+                    (inp for key in ("file", "diffuse_texture", "texture") if (inp := tex_shader.GetInput(key))),
+                    None,
+                )
+                asset_val = file_inp.Get(self.time) if file_inp else None
+                if not asset_val or not isinstance(asset_val, Sdf.AssetPath):
+                    continue
+                resolved = asset_val.resolvedPath or str(Ar.GetResolver().Resolve(asset_val.path))
+                if not resolved or not os.path.isfile(resolved):
+                    self.left_out.missing(asset_val.path or resolved or tex_prim.GetName())
+                    return None
+                try:
+                    with Image.open(resolved) as img:
+                        return np.asarray(img.convert("RGBA"), dtype=np.uint8)
+                except Exception:
+                    self.left_out.say(asset_val.path or resolved, "could", "could", "not be read as a texture")
+                    return None
+        return None
 
     def _base_color(self, material: UsdShade.Material) -> np.ndarray | None:
         shaders = [
@@ -388,8 +482,7 @@ class _Stage:
             out.localPos, out.localRot = Gf.Vec3f(0), Gf.Quatf(1)
             filled = [_filled(it.moved(place)) for it in self.colliders.get(str(prim.GetPath()), [])]
             if filled:
-                hulls = (hull(it.triangles()[0]).triangles() for it in filled)  # the triangles of a capsule cross
-                corners = [verts[faces] for verts, faces in hulls]
+                corners = [verts[faces] for verts, faces in (it.triangles() for it in filled)]
                 of = trimesh.triangles.mass_properties(np.concatenate(corners))
                 out.volume, out.centerOfMass = sum(it.volume for it in filled), Gf.Vec3f(*map(float, of.center_mass))
                 out.inertia = Gf.Matrix3f(*map(float, np.ravel(of.inertia) * out.volume / of.volume))

@@ -300,7 +300,8 @@ function groupOf(e: LayoutEntry, assets: Assets, where: string): WorldObject {
 
 /** Everything of a world that can be a parent: its objects, with what their assets are made of, and its layout's entries
  * as the groups they stand for. `lenient`: without an entry that does not work out. */
-export function thingsOf(w: Placeable, assets: Assets, lenient = false): Things {
+/** `lenient`: a layout entry that does not work out is left out, and why told to `leftOut`. */
+export function thingsOf(w: Placeable, assets: Assets, lenient = false, leftOut?: Map<string, string>): Things {
   const things: Things = {};
   for (const [name, e] of Object.entries(w.layout ?? {})) {
     if (name in w.objects) throw err(`${w.file}: layout.${name} and objects.${name}: one name for each`);
@@ -308,15 +309,16 @@ export function thingsOf(w: Placeable, assets: Assets, lenient = false): Things 
       things[name] = groupOf(e, assets, `${w.file}: layout.${name}`);
     } catch (error) {
       if (!lenient) throw error;
+      leftOut?.set(name, error instanceof Error ? error.message : String(error));
     }
   }
   for (const [name, o] of Object.entries(w.objects)) things[name] = settled(writtenOut(o, assets), assets);
   return things;
 }
 
-export function framesOf(w: Placeable, assets: Assets, lenient = false): Frames {
+export function framesOf(w: Placeable, assets: Assets, lenient = false, leftOut?: Map<string, string>): Frames {
   const where = (name: string) => `${w.file}: ${name in w.objects ? "objects" : "layout"}.${name}`;
-  return new Frames(thingsOf(w, assets, lenient), assets, where);
+  return new Frames(thingsOf(w, assets, lenient, leftOut), assets, where);
 }
 
 const placeOf = ({ p, q }: Pose) => ({ position: roundVec(p, 6), ...turnOf(q, 6) });

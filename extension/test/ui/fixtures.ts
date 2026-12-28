@@ -31,8 +31,9 @@ export const test = base.extend<Fixtures>({
       worlds.push(new TestWorld(yaml, assets));
       return worlds[worlds.length - 1];
     });
-    for (const w of worlds) await w.close();
+    for (const w of worlds.reverse()) await w.close();
     expect(worlds.flatMap((w) => w.refused)).toEqual([]);
+    expect(worlds.flatMap((w) => w.told)).toEqual([]);
   },
   show: async ({ page, makeWorld: _worldsLast }, use) => {
     const servers: PageServer[] = [];

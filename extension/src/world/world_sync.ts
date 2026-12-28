@@ -108,12 +108,12 @@ export function movedObjects(
     names.some((n) => !was[n] || !isDeepStrictEqual(still(was[n]), still(is[n]))) ||
     !isDeepStrictEqual(before.robots, after.robots);
   if (others) return undefined;
-  return names
-    .filter((n) => strayed.includes(n) || objectKey(was[n]) !== objectKey(is[n]))
-    .map((name) => {
-      const { position, yaw = 0, rotation } = is[name];
-      return { name, position, ...(rotation ? { rotation } : { yaw }) };
-    });
+  const moved = names.filter((n) => strayed.includes(n) || objectKey(was[n]) !== objectKey(is[n]));
+  if (moved.some((n) => is[n].parent !== undefined)) return undefined; // one that is held is sent again
+  return moved.map((name) => {
+    const { position, yaw = 0, rotation } = is[name];
+    return { name, position, ...(rotation ? { rotation } : { yaw }) };
+  });
 }
 
 /** What a running world was built with, by what its status says of it. */

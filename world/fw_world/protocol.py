@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 from collections.abc import Iterable
+from pathlib import PurePath
 from typing import Any
 
 from .robot_schema import actuator_type, robot_dir, sensor_type
@@ -33,7 +34,9 @@ TOPICS = {
 # The instances' data topics (sensors, truth, commands): reliable, volatile, keep_last DATA_DEPTH in both modes
 # (sim-protocol.md); the depth holds at least one step's messages of a topic
 DATA_DEPTH = 10
-ROS_DISTRO = "humble"
+# ros_distro (sim-protocol.md): the distribution of the ROS 2 the world loaded, which fw compares with its own
+KNOWN_DISTROS = ("humble", "iron", "jazzy", "kilted", "rolling")
+SUPPORTED_DISTROS = ("humble",)  # those whose message definitions the world is made for
 MODES = ("realtime", "lockstep")  # the world runs in the one the connecting fw launch says in its hello
 
 
@@ -104,13 +107,14 @@ def world_message(
     epoch: int,
     instances: list[dict[str, Any]],
     geo_origin: tuple[float, float, float],
+    ros_distro: str | None,
 ) -> dict[str, Any]:
     lat, lon, alt = geo_origin
     return {
         "proto": PROTO,
         "proto_minor": PROTO_MINOR,
         "op": "world",
-        "ros_distro": ROS_DISTRO,
+        "ros_distro": ros_distro,
         "name": name,
         "mode": mode,
         "physics_dt": physics_dt,
@@ -118,6 +122,35 @@ def world_message(
         "geo_origin": {"lat": lat, "lon": lon, "alt": alt},
         "instances": instances,
     }
+
+
+class DistroError(RuntimeError):
+    """The world cannot say which ROS 2 it loaded, or it is one it is not made for."""
+
+
+def loaded_distro(library: str, ros_distro: str | None) -> str:
+    """The distribution of the ROS 2 loaded, from where its rclpy library (`library`, rclpy._rclpy_pybind11) is: the
+    first folder above it named after a distribution, as /opt/ros/<distro>/... or an install such as Isaac Sim's
+    .../<distro>/rclpy/...; else the environment's ROS_DISTRO. Both, and not the same, is an error, as is neither."""
+    found = next((p.name for p in PurePath(library).parents if p.name in KNOWN_DISTROS), None)
+    said = ros_distro or None
+    if found and said and found != said:
+        raise DistroError(
+            f"the ROS 2 loaded is {found} ({library}), but ROS_DISTRO says {said}: "
+            "set ROS_DISTRO to the one loaded, or load the ROS 2 that ROS_DISTRO names"
+        )
+    distro = found or said
+    if distro is None:
+        raise DistroError(
+            f"cannot tell which ROS 2 is loaded: no folder above {library} is named after a distribution "
+            f"({', '.join(KNOWN_DISTROS)}), and ROS_DISTRO is not set"
+        )
+    if distro not in SUPPORTED_DISTROS:
+        raise DistroError(
+            f"the ROS 2 loaded is {distro}, but the world is made for {', '.join(SUPPORTED_DISTROS)} "
+            "(the message definitions; fw's sim-protocol.md): load that one"
+        )
+    return distro
 
 
 def encode(msg: dict[str, Any]) -> str:
@@ -137,11 +170,11 @@ def parse(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return m, None
 
 
-def hello_problems(m: dict[str, Any], namespaces: set[str]) -> list[str]:
-    """Why a hello does not fit this world, whichever mode it runs in; an empty list when it does."""
+def hello_problems(m: dict[str, Any], namespaces: set[str], ros_distro: str | None) -> list[str]:
+    """Why a hello does not fit a world on `ros_distro`, whichever mode it runs in; an empty list when it does."""
     out: list[str] = []
-    if m.get("ros_distro") != ROS_DISTRO:
-        out.append(f"ros_distro {m.get('ros_distro')!r}, the world uses {ROS_DISTRO}")
+    if m.get("ros_distro") != ros_distro:
+        out.append(f"ros_distro {m.get('ros_distro')!r}, the world uses {ros_distro}")
     if m.get("ns") not in namespaces:
         there = ", ".join(sorted(namespaces)) or "none"
         out.append(f"instance {m.get('ns')!r} does not exist (there are: {there})")

@@ -213,7 +213,10 @@ export interface InspectResult {
 }
 
 export type ImportToHostMessage =
-  { type: "import"; choice: ImportChoice } | { type: "reinspect"; up: "Y" | "Z"; unit: number } | { type: "cancel" };
+  | { type: "import"; choice: ImportChoice }
+  | { type: "reinspect"; up: "Y" | "Z"; unit: number; seq?: number }
+  | { type: "cancel" };
 
 export type HostToImportMessage =
-  { type: "inspected"; data: InspectResult; image: string } | { type: "error"; message: string };
+  | { type: "inspected"; data: InspectResult; image: string; seq?: number }
+  | { type: "error"; message: string; seq?: number };

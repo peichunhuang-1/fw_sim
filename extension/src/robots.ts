@@ -106,22 +106,26 @@ export class Robots {
     }
     checkRobotFolder(robot, folder, root);
     await this.ctl.ensureSensorData([robot]);
-    await ensurePausedForEdit(this.ctl, `import ${robot.name} (${ns})`, this.warn);
-    const entry: WorldRobot = { robot: robot.name, position: freeSpot(w), yaw: 0 };
-    if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
-      this.write(ns, entry);
-      await this.apply();
-    } else {
-      if (this.ctl.running) await this.place(ns, entry);
-      this.write(ns, entry);
-    }
+    const finalNs = ns;
+    const entry = await this.ctl.inTurn(async () => {
+      await ensurePausedForEdit(this.ctl, `import ${robot.name} (${finalNs})`, this.warn);
+      const placed: WorldRobot = { robot: robot.name, position: freeSpot(this.world()), yaw: 0 };
+      if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
+        this.write(finalNs, placed);
+        await this.applyInTurn();
+      } else {
+        if (this.ctl.running) await this.place(finalNs, placed);
+        this.write(finalNs, placed);
+      }
+      return placed;
+    });
     for (const w of robot.warnings) this.ctl.log(w);
     if (robot.warnings.length) void this.warn(`${robot.name}: ${robot.warnings.join("; ")}`);
     this.ctl.log(
-      `imported ${robot.name} from ${folder} as ${ns} at (${entry.position.join(", ")})` +
+      `imported ${robot.name} from ${folder} as ${finalNs} at (${entry.position.join(", ")})` +
         `${this.ctl.running ? "" : " (placed when the world starts)"}; written to ${w.file}`,
     );
-    return ns;
+    return finalNs;
   }
 
   /** An instance placed by someone else (not in world.yaml): written into world.yaml where it was placed. */
@@ -143,54 +147,60 @@ export class Robots {
     return [...out].sort();
   }
 
-  async remove(ns: string): Promise<void> {
-    await ensurePausedForEdit(this.ctl, `remove ${ns}`, this.warn);
-    if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
-      if (this.world().robots[ns]) this.write(ns, undefined);
-      await this.apply();
-    } else {
-      if (this.ctl.running && this.ctl.state.instances.some((i) => i.ns === ns)) {
-        await this.ctl.request("remove_instance", { ns });
+  remove(ns: string): Promise<void> {
+    return this.ctl.inTurn(async () => {
+      await ensurePausedForEdit(this.ctl, `remove ${ns}`, this.warn);
+      if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
+        if (this.world().robots[ns]) this.write(ns, undefined);
+        await this.applyInTurn();
+      } else {
+        if (this.ctl.running && this.ctl.state.instances.some((i) => i.ns === ns)) {
+          await this.ctl.request("remove_instance", { ns });
+        }
+        if (this.world().robots[ns]) this.write(ns, undefined);
       }
-      if (this.world().robots[ns]) this.write(ns, undefined);
-    }
-    this.ctl.log(`removed ${ns}`);
+      this.ctl.log(`removed ${ns}`);
+    });
   }
 
   /** Places the robot again after it was edited (what is in its folder now). */
-  async reload(ns: string): Promise<void> {
-    const w = this.world();
-    if (!w.robots[ns]) throw new Error(`${ns} is not in world.yaml`);
-    const entry = this.ctl.expand(w, readConfig().assetsRoot).robots[ns];
-    await ensurePausedForEdit(this.ctl, `reload ${ns}`, this.warn);
-    if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
-      const root = await this.root();
-      await this.ctl.ensureSensorData([loadRobotFolder(path.join(root, entry.robot))]);
-      await this.apply();
-    } else {
-      if (this.ctl.state.instances.some((i) => i.ns === ns)) {
-        await this.ctl.request("remove_instance", { ns });
+  reload(ns: string): Promise<void> {
+    return this.ctl.inTurn(async () => {
+      const w = this.world();
+      if (!w.robots[ns]) throw new Error(`${ns} is not in world.yaml`);
+      const entry = this.ctl.expand(w, readConfig().assetsRoot).robots[ns];
+      await ensurePausedForEdit(this.ctl, `reload ${ns}`, this.warn);
+      if (this.ctl.running && this.ctl.capabilities.hot_edit_topology === "rebuild_on_pause") {
+        const root = await this.root();
+        await this.ctl.ensureSensorData([loadRobotFolder(path.join(root, entry.robot))]);
+        await this.applyInTurn();
+      } else {
+        if (this.ctl.state.instances.some((i) => i.ns === ns)) {
+          await this.ctl.request("remove_instance", { ns });
+        }
+        await this.place(ns, entry);
       }
-      await this.place(ns, entry);
+      this.ctl.log(`reloaded ${ns} from ${path.join(await this.root(), entry.robot)}`);
+    });
+  }
+
+  private async applyInTurn(): Promise<string[]> {
+    const cfg = readConfig();
+    const compiled = this.ctl.compile(this.world(), cfg.robotsRoot, cfg.assetsRoot);
+    await this.ctl.ensureSensorData(readableRobots(compiled.world, cfg.robotsRoot));
+    if (!this.ctl.state.status?.paused) {
+      // resumed before this had its turn: paused again only for what is still to be changed
+      if (inStep(compiled, await this.ctl.request("status"))) return [];
+      await ensurePausedForEdit(this.ctl, "apply world.yaml", this.warn);
     }
-    this.ctl.log(`reloaded ${ns} from ${path.join(await this.root(), entry.robot)}`);
+    return syncWorldToRunning(this.ctl, compiled, (ns, entry) => this.place(ns, entry));
   }
 
   /** Brings the paused world in line with world.yaml (objects and robots). Delegates to world_sync.ts. */
   apply(): Promise<string[]> {
     // the World Editor applies the world.yaml it writes, and the watcher sees that write and applies too: the later one
     // finds nothing left to change
-    return this.ctl.inTurn(async () => {
-      const cfg = readConfig();
-      const compiled = this.ctl.compile(this.world(), cfg.robotsRoot, cfg.assetsRoot);
-      await this.ctl.ensureSensorData(readableRobots(compiled.world, cfg.robotsRoot));
-      if (!this.ctl.state.status?.paused) {
-        // resumed before this had its turn: paused again only for what is still to be changed
-        if (inStep(compiled, await this.ctl.request("status"))) return [];
-        await ensurePausedForEdit(this.ctl, "apply world.yaml", this.warn);
-      }
-      return syncWorldToRunning(this.ctl, compiled, (ns, entry) => this.place(ns, entry));
-    });
+    return this.ctl.inTurn(() => this.applyInTurn());
   }
 
   /** world.yaml's robots the world does not have (not placed when it started), one line each. */

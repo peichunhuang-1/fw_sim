@@ -158,7 +158,10 @@ test("the size the dialog shows is what the importer makes (turned to the front,
 
 test("the dialog's choices are flags the real `fw-sim asset import` parser takes, with the same values", (t) => {
   const python = ["python3", "python"].find((p) => spawnSync(p, ["--version"]).status === 0);
-  if (!python) return t.skip("no python");
+  if (!python) {
+    if (process.env.CI) assert.fail("no python available in CI");
+    return t.skip("no python");
+  }
   const choice: ImportChoice = {
     front: "+X",
     up: "Y",
@@ -427,8 +430,13 @@ test("World Editor: edits made while the world is being paused for the first one
       await send({ type: "undo" });
       assert.deepEqual(Object.keys(loadWorld(file).objects), left);
     }
+    assert.equal(loadWorld(file).objects.a.position[0], 0);
     assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
-    assert.equal(asked.find(([cmd]) => cmd !== "pause")?.[0], "apply"); // nothing before it was paused
+    assert.equal(asked[0]?.[0], "pause"); // nothing before it was paused
+    assert.deepEqual(
+      asked.slice(0, 4).map(([cmd]) => cmd),
+      ["pause", "update_object_pose", "apply", "apply"],
+    );
     assert.deepEqual(lines, []);
   } finally {
     fs.rmSync(d, { recursive: true, force: true });
@@ -927,7 +935,7 @@ test("Import 3D Asset File and a kit: what an import warns of, and what it leave
     const seen = panels.length;
     const done = registered.get("fwSim.importAssetFile")?.();
     while (panels.length === seen) await new Promise((r) => setTimeout(r, 5));
-    panels[seen].say({ type: "import", choice });
+    void panels[seen].say({ type: "import", choice });
     await done;
     return told.pop();
   };

@@ -27,7 +27,9 @@ const PYTHON = process.env.FW_SIM_TEST_PYTHON ?? "";
 export const mockProblem = ((): string | undefined => {
   const python = resolvePythonBin({ ...DEFAULTS, pythonPath: PYTHON }, path.join(REPO, "world"), "mock");
   const r = spawnSync(python, ["-c", "import numpy, yaml"], { encoding: "utf8" });
-  return r.status === 0 ? undefined : `${python}: ${r.stderr?.trim().split("\n").at(-1) ?? r.error?.message}`;
+  const problem = r.status === 0 ? undefined : `${python}: ${r.stderr?.trim().split("\n").at(-1) ?? r.error?.message}`;
+  if (problem && process.env.CI) throw new Error(`mock backend required in CI: ${problem}`);
+  return problem;
 })();
 
 /** The first of a few ports for the world of the test worker with this index (its control port, then its views').
@@ -70,10 +72,17 @@ export class PageServer {
   private delivered = 0;
   private readonly server = http.createServer((req, res) => void this.answer(req, res));
 
-  /** `heard`: called for each message of the page's, before the panel gets it. */
+  /** The panel's turn: what it is yet to deal with, in the page's order, where it gets one at a time. */
+  private turn = Promise.resolve();
+
+  /** `heard`: called for each message of the page's, before the panel gets it; `handled`: once the panel has dealt with
+   * it, all that it does of it done. `oneAtATime`: the panel gets each one when it has dealt with those before, so that
+   * what it did of one, and told of it, is known by `handled`; as VS Code gives them, they come as they are said. */
   constructor(
     private readonly open: () => void,
     private readonly heard: (m: Said) => void = () => {},
+    private readonly handled: (m: Said) => void = () => {},
+    private readonly oneAtATime = false,
   ) {}
 
   async listen(port = 0): Promise<this> {
@@ -109,7 +118,13 @@ export class PageServer {
       const m = JSON.parse(Buffer.concat(body).toString()) as Said;
       this.said.push(m);
       this.heard(m);
-      this.panel?.say(m);
+      const say = () =>
+        (this.panel?.say(m) ?? Promise.resolve()).then(
+          () => this.handled(m),
+          () => this.handled(m),
+        );
+      if (this.oneAtATime) this.turn = this.turn.then(say);
+      else void say();
       res.writeHead(204).end();
     } else {
       res.writeHead(404).end();
@@ -171,8 +186,24 @@ export class TestWorld {
   private asking = 0;
   readonly ctl: WorldController;
   readonly robots: Robots;
+  private readonly storeData = new Map<string, unknown>();
+  readonly store = {
+    get: <T>(key: string, def?: T): T => (this.storeData.has(key) ? (this.storeData.get(key) as T) : (def as T)),
+    update: async (key: string, value: unknown) => {
+      if (value === undefined) this.storeData.delete(key);
+      else this.storeData.set(key, value);
+    },
+  };
+  private readonly savedSettings: Record<string, unknown>;
+  private readonly savedAssetsDir: string | undefined;
+  private readonly savedUi: typeof ui;
+  private readonly savedExec: typeof commands.executeCommand;
 
   constructor(yaml: string, assets = false) {
+    this.savedSettings = { ...settings };
+    this.savedAssetsDir = process.env.FW_ASSETS_DIR;
+    this.savedUi = { ...ui };
+    this.savedExec = commands.executeCommand;
     fs.writeFileSync(this.file, yaml);
     const assetsRoot = path.join(this.folder, "no-global-libraries");
     Object.assign(settings, { backend: "mock", pythonPath: PYTHON, assetsRoot });
@@ -206,7 +237,7 @@ export class TestWorld {
     };
     this.ctl.chosen = this.file;
     this.ctl.state.worldFile = this.file;
-    this.robots = new Robots(this.ctl);
+    this.robots = new Robots(this.ctl, (msg) => void ui.warn(msg));
     commands.executeCommand = async (command: unknown) => {
       if (command === "fwSim.pause") await this.ctl.request("pause");
       if (command === "fwSim.resume") await this.ctl.resume();
@@ -215,7 +246,12 @@ export class TestWorld {
   }
 
   editor(): WorldEditor {
-    return new WorldEditor(this.ctl, this.robots, { appendLine: (line: string) => void this.log.push(line) } as never);
+    return new WorldEditor(
+      this.ctl,
+      this.robots,
+      { appendLine: (line: string) => void this.log.push(line) } as never,
+      this.store,
+    );
   }
 
   viewers(): Viewers {
@@ -253,6 +289,12 @@ export class TestWorld {
       await this.ctl.stop();
     }
     this.ctl.dispose();
+    for (const k of Object.keys(settings)) delete settings[k];
+    Object.assign(settings, this.savedSettings);
+    if (this.savedAssetsDir === undefined) delete process.env.FW_ASSETS_DIR;
+    else process.env.FW_ASSETS_DIR = this.savedAssetsDir;
+    Object.assign(ui, this.savedUi);
+    commands.executeCommand = this.savedExec;
     fs.rmSync(this.folder, { recursive: true, force: true });
   }
 }

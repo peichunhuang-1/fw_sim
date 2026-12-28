@@ -38,7 +38,7 @@ class Messages(unittest.TestCase):
             self.assertEqual((d["fw_robot"], list(d["sensors"])), (version, ["imu"]))
 
     def test_world_message(self):
-        m = protocol.world_message("w", "realtime", 0.002, 0, [], (1.0, 2.0, 3.0))
+        m = protocol.world_message("w", "realtime", 0.002, 0, [], (1.0, 2.0, 3.0), "humble")
         self.assertEqual((m["proto"], m["proto_minor"], m["op"], m["ros_distro"]), (1, 2, "world", "humble"))
         self.assertEqual(m["geo_origin"], {"lat": 1.0, "lon": 2.0, "alt": 3.0})
 
@@ -46,11 +46,54 @@ class Messages(unittest.TestCase):
         self.assertIsNone(protocol.parse("nope")[0])
         self.assertIn("proto 2", protocol.parse('{"proto": 2, "op": "hello"}')[1])
         m, _ = protocol.parse('{"proto": 1, "op": "hello", "ros_distro": "jazzy", "mode": "lockstep", "ns": "r9"}')
-        probs = protocol.hello_problems(m, {"r1"})
+        probs = protocol.hello_problems(m, {"r1"}, "humble")
         self.assertEqual(len(probs), 2)
         self.assertIn("there are: r1", probs[1])
         ok, _ = protocol.parse('{"proto": 1, "op": "hello", "ros_distro": "humble", "mode": "realtime", "ns": "r1"}')
-        self.assertEqual(protocol.hello_problems(ok, {"r1"}), [])
+        self.assertEqual(protocol.hello_problems(ok, {"r1"}, "humble"), [])
+
+
+class LoadedDistro(unittest.TestCase):
+    """ros_distro is the ROS 2 the world loaded (sim-protocol.md): where its rclpy library is, else ROS_DISTRO."""
+
+    OPT = "/opt/ros/humble/lib/python3.10/site-packages/rclpy/_rclpy_pybind11.cpython-310-x86_64-linux-gnu.so"
+    ISAAC = "/isaac-sim/exts/isaacsim.ros2.core/humble/rclpy/rclpy/_rclpy_pybind11.cpython-312-x86_64-linux-gnu.so"
+    BUILT = "/home/someone/ros2_ws/install/rclpy/lib/python3.10/site-packages/rclpy/_rclpy_pybind11.so"
+
+    def test_the_folder_of_the_library_says_it_wherever_it_is(self):
+        for library in (self.OPT, self.ISAAC):
+            for env in (None, "", "humble"):
+                with self.subTest(library=library, env=env):
+                    self.assertEqual(protocol.loaded_distro(library, env), "humble")
+
+    def test_without_such_a_folder_ros_distro_says_it(self):
+        self.assertEqual(protocol.loaded_distro(self.BUILT, "humble"), "humble")
+
+    def test_the_two_that_differ_is_an_error(self):
+        with self.assertRaisesRegex(protocol.DistroError, "loaded is humble .*ROS_DISTRO says jazzy"):
+            protocol.loaded_distro(self.ISAAC, "jazzy")
+
+    def test_neither_is_an_error(self):
+        for env in (None, ""):
+            with self.subTest(env=env), self.assertRaisesRegex(protocol.DistroError, "cannot tell"):
+                protocol.loaded_distro(self.BUILT, env)
+
+    def test_one_the_world_is_not_made_for_is_an_error(self):
+        jazzy = self.ISAAC.replace("/humble/", "/jazzy/")
+        for library, env in ((jazzy, None), (jazzy, "jazzy"), (self.BUILT, "jazzy"), (self.BUILT, "foxy")):
+            with (
+                self.subTest(library=library, env=env),
+                self.assertRaisesRegex(protocol.DistroError, "made for humble"),
+            ):
+                protocol.loaded_distro(library, env)
+
+    def test_the_world_message_and_hellos_go_by_the_one_loaded(self):
+        self.assertEqual(
+            protocol.world_message("w", "realtime", 0.002, 0, [], (0, 0, 0), "humble")["ros_distro"], "humble"
+        )
+        hello = {"ros_distro": "humble", "ns": "r1"}
+        self.assertEqual(protocol.hello_problems(hello, {"r1"}, "humble"), [])
+        self.assertIn("the world uses None", protocol.hello_problems(hello, {"r1"}, None)[0])
 
 
 class Rates(unittest.TestCase):

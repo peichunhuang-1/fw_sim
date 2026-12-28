@@ -21,6 +21,11 @@ import os
 import shutil
 import tempfile
 from collections.abc import Iterator, Sequence
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -373,23 +378,47 @@ def _made(asset_dir: Path, object_: Any) -> str:
 
 
 @contextmanager
+def _asset_lock(asset_dir: Path) -> Iterator[None]:
+    """Per-asset advisory file lock so concurrent imports never clobber each other. The locks are the user's own: beside
+    the library they would show in its git status, and in a folder that all share the first user to make it would keep
+    the others out."""
+    uid = getattr(os, "getuid", lambda: "")()
+    lock_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / f"fw_sim_asset_locks-{uid}"
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = lock_dir.stat()
+    if uid != "" and (st.st_uid != uid or st.st_mode & 0o077):
+        raise RuntimeError(f"{lock_dir} is not this user's alone: remove it, and it is made anew")
+    key = hashlib.sha256(str(asset_dir.resolve()).encode()).hexdigest()[:16]
+    lock_path = lock_dir / f"{key}.lock"
+    with lock_path.open("a+") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
 def _in_place_of(asset_dir: Path) -> Iterator[Path]:
     """A folder to make an asset in: when that is done, what is in it takes the place of what an import once made. One that
     fails or is broken off leaves that as it was."""
-    asset_dir.mkdir(parents=True, exist_ok=True)
-    for left in asset_dir.glob(f"{_BEING_MADE}*"):  # by one that was killed
-        shutil.rmtree(left, ignore_errors=True)
-    try:
-        with tempfile.TemporaryDirectory(prefix=_BEING_MADE, dir=asset_dir) as tmp:
-            yield Path(tmp)
-            made = list(Path(tmp).iterdir())
-            for old in (asset_dir / name for name in {*_WRITTEN, *(it.name for it in made)}):
-                shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink(missing_ok=True)
-            for it in made:
-                it.replace(asset_dir / it.name)
-    finally:
-        if not any(asset_dir.iterdir()):
-            asset_dir.rmdir()
+    with _asset_lock(asset_dir):
+        asset_dir.mkdir(parents=True, exist_ok=True)
+        for left in asset_dir.glob(f"{_BEING_MADE}*"):  # by one that was killed
+            shutil.rmtree(left, ignore_errors=True)
+        try:
+            with tempfile.TemporaryDirectory(prefix=_BEING_MADE, dir=asset_dir) as tmp:
+                yield Path(tmp)
+                made = list(Path(tmp).iterdir())
+                for old in (asset_dir / name for name in {*_WRITTEN, *(it.name for it in made)}):
+                    shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink(missing_ok=True)
+                for it in made:
+                    it.replace(asset_dir / it.name)
+        finally:
+            if asset_dir.exists() and not any(asset_dir.iterdir()):
+                asset_dir.rmdir()
 
 
 def _about(asset_dir: Path, src: Path, o: ImportOptions, factor: float) -> dict[str, Any]:
@@ -543,9 +572,13 @@ def reimport(asset_dir: str | Path, **changes: Any) -> dict[str, Any]:
         joints=imp.get("joints", True),
     )
     with tempfile.TemporaryDirectory() as tmp:  # src/ is rewritten: import from a copy, companions and all
-        top = Path(*Path(imp["file"]).parent.parts[:1])
-        shutil.copytree(d / top, Path(tmp) / top, dirs_exist_ok=True)
-        return import_asset(Path(tmp) / imp["file"], replace(options, **changes))
+        rel = Path(imp["file"])
+        if rel.parent.parts:
+            top = Path(rel.parent.parts[0])
+            shutil.copytree(d / top, Path(tmp) / top, dirs_exist_ok=True)
+        else:
+            shutil.copy2(d / rel, Path(tmp) / rel.name)
+        return import_asset(Path(tmp) / rel, replace(options, **changes))
 
 
 def _imported(raw: dict[str, Any]) -> bool:

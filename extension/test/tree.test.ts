@@ -795,6 +795,11 @@ test("what only moved is moved, with what it holds; what is elsewhere on that ta
   const moved = (after: World, strayed?: string[]) => movedObjects(w(0, 0), after, strayed)?.map(({ name }) => name);
   assert.deepEqual(moved(w(1, 0)), ["cart", "cup"], "the lamp goes along by itself");
   assert.deepEqual(moved(w(0, 0), ["cart"]), ["cart"]);
+  assert.equal(
+    moved(w(0, 0), ["lamp"]),
+    undefined,
+    "shown elsewhere, a held one is sent again: the world moves it by no pose",
+  );
   assert.equal(moved(w(0, 1)), undefined);
   assert.equal(moved(w(0, 0, { lamp: { ...box, position: [0, 0, 1] } })), undefined);
 });

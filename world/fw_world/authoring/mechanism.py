@@ -179,6 +179,11 @@ class _Mechanism:
             on = it.moved(back)
             zero = _zero(on)
             starts = replace(on, drawn=on.drawn - zero, range=on.range and _less(on.range, zero), rest=on.rest - zero)
+            if starts.kind == "hinge" and starts.range and on.range and starts.range[1] - starts.range[0] > 360:
+                self.lost.append(
+                    f"{starts.name} turns more than a full turn ({on.range[0]:.0f}..{on.range[1]:.0f} deg): "
+                    "its stops are left out here"
+                )
             there = back @ on.motion(zero - on.drawn)
             out.parts.append(self._part(self.one[it.child], it.child, _started(starts), there))
         return out

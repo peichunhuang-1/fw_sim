@@ -49,7 +49,16 @@ import {
   solidsOf,
   UNIT,
 } from "./solids";
-import { type CanvasTheme, deg2rad, type EditorState, isSelected, movable, rad2deg, readCanvasTheme } from "./state";
+import {
+  AXIS_COLORS,
+  type CanvasTheme,
+  deg2rad,
+  type EditorState,
+  isSelected,
+  movable,
+  rad2deg,
+  readCanvasTheme,
+} from "./state";
 
 const UP = new Vector3(0, 0, 1);
 const MARKS = 1; // the layer of what is drawn to edit the world by, and is no part of it: a view does not see it
@@ -94,7 +103,9 @@ export class Preview3d {
     },
     scaleAt: (p) => {
       const depth = -new Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse).z;
-      return this.canvas.clientHeight / (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360));
+      const h = this.canvas.clientHeight;
+      if (h <= 0 || depth <= this.camera.near) return 1;
+      return h / (2 * depth * Math.tan((this.camera.fov * Math.PI) / 360));
     },
     sight: (at) => {
       const { origin, direction } = this.lookThrough(at).ray;
@@ -219,7 +230,11 @@ export class Preview3d {
     const grid = new GridHelper(16, 16, theme.gridMajor, theme.gridMinor).rotateX(Math.PI / 2);
     grid.renderOrder = -1; // the ground is behind all that is on it, a floor of a millimetre too
     grid.material.depthWrite = false;
-    const axes = new AxesHelper(2).setColors(new Color("#d9534f"), new Color("#5cb85c"), new Color("#4ea1ff"));
+    const axes = new AxesHelper(2).setColors(
+      new Color(AXIS_COLORS.X),
+      new Color(AXIS_COLORS.Y),
+      new Color(AXIS_COLORS.Z),
+    );
     axes.position.z = 0.01;
     const selected = solids.filter((s) => s.selected);
     const shapes = solids.filter((s) => !s.selected && !s.model);
@@ -250,6 +265,8 @@ export class Preview3d {
       if (it instanceof LineSegments2) it.geometry.dispose();
       else if (!(it instanceof Group)) (it as InstancedMesh | GridHelper | AxesHelper).dispose();
     }
+    for (const box of this.boxes) box.dispose();
+    this.boxes = [];
     this.drawn.clear();
   }
 
@@ -286,6 +303,8 @@ export class Preview3d {
     viewer.position.set(...p);
     viewer.quaternion.set(...q).multiply(AS_VIEW);
     const { width, height } = Object.assign(on, pixelsOf(on));
+    if (width <= 0 || height <= 0) return;
+    renderer.setPixelRatio(window.devicePixelRatio || 1);
     if (canvas.width < width || canvas.height < height) this.fit(on);
     const ratio = renderer.getPixelRatio(); // it counts in the page's
     const corner = [0, 0, width / ratio, height / ratio] as const;
@@ -311,6 +330,7 @@ export class Preview3d {
     const { renderer, camera, controls, canvas } = this;
     this.fit(canvas);
     const [w, h] = [canvas.clientWidth, canvas.clientHeight];
+    if (w <= 0 || h <= 0) return;
     camera.aspect = w / h;
     camera.fov = 2 * rad2deg(Math.atan(h / (1.9 * Math.min(w, h))));
     // as far off as the scene allows: the depth buffer tells the more finely what lies on what

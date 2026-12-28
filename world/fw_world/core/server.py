@@ -182,7 +182,7 @@ class WorldServer(ABC):
 
         self.control = ControlServer()
         self.topics: dict[str, RobotTopics] = {}  # by instance
-        self.participants = Participants()
+        self.participants = Participants(ros.distro)
         self.reset_wait = ResetWait(config.reset_timeout)
         self.gate = LockstepGate(config.step_timeout)
         self._held: list[tuple[float, dict[str, Any]]] = []  # hellos that wait to switch the mode: (since, hello)
@@ -277,7 +277,7 @@ class WorldServer(ABC):
             self._epoch_ended = time.monotonic()
         self._said = says
         msg = protocol.world_message(
-            self.name, self.mode, self.dt, self.epoch, self.scene.instances_describe(), self.geo_origin
+            self.name, self.mode, self.dt, self.epoch, self.scene.instances_describe(), self.geo_origin, self.ros.distro
         )
         self.ros.publish_world(msg)
         self.control.broadcast({"event": "world", "world": msg, "instances": self.scene.instances_summary()})
@@ -317,7 +317,9 @@ class WorldServer(ABC):
         for line in self.participants.supersede(m):
             self.log(line)
         now, resetting, robots = time.monotonic(), self.reset_wait.pending, self.scene.namespaces()
-        fits = not protocol.hello_problems(m, robots)  # one that is refused in any mode changes nothing
+        fits = not protocol.hello_problems(
+            m, robots, self.ros.distro
+        )  # one that is refused in any mode changes nothing
         if m.get("op") == "hello" and mode in protocol.MODES and mode != self.mode and fits:
             # Only a box that is there now chooses the mode: hellos are latched, so one of a node that is gone comes too
             if not resetting and not self.participants.others(who[0]) and node in self.ros.node_names():
@@ -696,8 +698,7 @@ class WorldServer(ABC):
         self._end_alone(now)
         self.rtf = round((self.k - k0) * self.dt / window_s, 3)
         self._note_unrated()
-        self.timings = self.cost.means(window_s)
-        self.cost.reset()
+        self.timings = self.cost.take_means(window_s)
         if self.mode == "realtime" and not self.paused:
             self.views.pace(self.rtf, self.cfg.rtf)
         self.control.broadcast(
@@ -766,9 +767,18 @@ class WorldServer(ABC):
             self._next_wall = time.monotonic()
 
     def close(self) -> None:
-        self.settle()
-        self.views.close_all()
-        for t in self.topics.values():
-            t.close()
-        self.control.close()
-        self.ros.close()
+        first_err: Exception | None = None
+        for step in (
+            self.settle,
+            self.views.close_all,
+            *(t.close for t in list(self.topics.values())),
+            self.control.close,
+            self.ros.close,
+        ):
+            try:
+                step()
+            except Exception as e:
+                if first_err is None:
+                    first_err = e
+        if first_err is not None:
+            raise first_err
