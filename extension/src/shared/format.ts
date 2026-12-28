@@ -20,6 +20,9 @@ export function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => HTML_ESCAPE[c] ?? c);
 }
 
+/** "1 box", "2 boxes". */
+export const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
 export function roundNum(n: number, decimals = 3): number {
   const f = 10 ** decimals;
   const r = Math.round(n * f) / f;

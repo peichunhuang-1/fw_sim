@@ -116,6 +116,9 @@ class Hybrid(SimBackend):
     def link_pose(self, ns, link=None):
         return self.physics.link_pose(ns, link)
 
+    def _body_pose(self, name):
+        return self.physics._body_pose(name)
+
     def frame_state(self, ns, frame, acceleration=False):
         return self.physics.frame_state(ns, frame, acceleration)
 
@@ -174,11 +177,17 @@ class Edits(backend_contract.EditContract):
     name = "mujoco+mock"
     make = staticmethod(make)
 
+    def mass(self, name):
+        return backend_contract.MASS["mujoco"](self.b.physics, name)
+
 
 @unittest.skipUnless(mujoco, "mujoco is not installed")
 class Moving(backend_contract.MovingContract):
     name = "mujoco+mock"
     make = staticmethod(make)
+
+    def whole_mass(self, name):
+        return backend_contract.WHOLE_MASS["mujoco"](self.b.physics, name)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ __all__ = [
     "GRAVITY",
     "BackendCapabilities",
     "BodyPose",
+    "CannotDraw",
     "Instance",
     "ObjectJoint",
     "PhysicsEngine",
@@ -148,8 +149,12 @@ class PhysicsEngine(Scene):
         return None
 
 
+class CannotDraw(Exception):
+    """The machine has nothing the engine could draw with (no OpenGL, say): no fault of the world's, which goes on."""
+
+
 class RenderEngine(ABC):
-    """Draws the scene: the views and the robots' cameras."""
+    """Draws the scene: the views and the robots' cameras. Where the machine cannot, that raises CannotDraw."""
 
     render_backend_name: str = "unknown"
     needs_render_state: bool = False  # it keeps a scene of its own: apply_state comes before each render

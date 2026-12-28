@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import signal
 import time
 from typing import Any
 
@@ -48,7 +50,7 @@ class BackendServer(WorldServer):
 
     def _sample(self, due: list[PerceptionSensor], t_ns: int) -> None:
         """What the cameras, depths and lidars `due` see: published, and shown in the views open on them."""
-        stamp = ros_msgs.make_stamp(t_ns)
+        stamp = ros_msgs.make_stamp(t_ns) if self.ros.robots else None  # a class of ROS 2's
         for sample in self.sampler.sample(due, t_ns):
             t0 = time.perf_counter()
             if self.ros.robots and sample.frame is None:
@@ -81,6 +83,7 @@ class BackendServer(WorldServer):
         """The whole scene anew, for a backend that cannot edit it in place."""
         world = world_schema.world_spec(self.need(req, "world"))
         self.backend.reload_world(world)
+        self.built = {k: world[k] for k in self.built}
         self.views.set_specs(world["views"])
         self.scene_changed()
         return self.cmd_status(req)
@@ -104,14 +107,18 @@ def open_ros(args: argparse.Namespace) -> Any:
     return NullRosIO()
 
 
+def serve(server: WorldServer) -> None:
+    """Run `server` until it is told to quit, on the control channel or by a SIGTERM (docker stop), and close it."""
+    signal.signal(signal.SIGTERM, lambda *_: setattr(server, "quit", True))
+    try:
+        server.run()
+    finally:
+        server.close()
+
+
 def run_backend(backend: SimBackend, world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -> None:
     """Run `world` on `backend` until it ends."""
     ros = open_ros(args)
-    backend.startup(world)
-    server = BackendServer(backend, world, config, ros)
-    try:
-        server.run()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.close()
+    with contextlib.suppress(KeyboardInterrupt):
+        backend.startup(world)
+        serve(BackendServer(backend, world, config, ros))

@@ -4,7 +4,7 @@
 
 import { type ChildProcess, spawn } from "node:child_process";
 import * as path from "node:path";
-import { IN_CONTAINER } from "./shared/constants";
+import { ALONE_LIMIT_S, IN_CONTAINER } from "./shared/constants";
 import { execProcess, type ExecResult } from "./shared/process";
 import { createLineSplitter } from "./shared/streams";
 import { type ContainerState, type PullProgress, type WorldRun } from "./shared/types";
@@ -130,6 +130,7 @@ function buildContainerArgs(
   for (const [vol, target] of Object.entries(opts.volumes ?? {})) args.push("-v", `${vol}:${target}:rw`);
   for (const [k, v] of Object.entries(env)) args.push("-e", `${k}=${v}`);
   args.push(...c.extraDockerArgs, ...(opts.preImageArgs ?? []), opts.image, ...opts.serverArgs);
+  if (!c.keepRunning) args.push("--alone-limit", String(ALONE_LIMIT_S));
   if (c.startPaused) args.push("--paused");
   return args;
 }
@@ -151,6 +152,9 @@ export function runArgs(
     // no Omniverse Hub (a local cache for omniverse:// assets, which the world never loads): without it omni.client
     // tries to launch one at every start and logs ~40 warnings in the first 11 s
     OMNICLIENT_HUB_MODE: "disabled",
+    // NVIDIA's driver (seen in 610-620) keeps a record of every submit to the GPU, for its own statistics, and never
+    // drops one: ~1.5 MiB/min with a view open. 0: none are kept (forums.developer.nvidia.com/t/371770)
+    __GL_4718a5: "0",
     ...rosEnv(c, hostEnv),
   };
   return buildContainerArgs(c, worldDir, {

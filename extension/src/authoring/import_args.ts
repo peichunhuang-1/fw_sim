@@ -7,15 +7,23 @@ export interface ImportChoice {
   front: Front;
   up: "Y" | "Z";
   unit: number;
-  /** `height=2.1`-style, or undefined when a factor is used. */
+  /** `height=2.1`-style, or a factor instead; neither: it is as large as the file says. */
   scaleTo?: string;
   scale?: number;
   placement: string;
   collision: string;
+  /** Whether what is on a joint in the file is to move. */
+  joints: boolean;
   category: string;
   surfaceAuto: boolean;
   dynamic: boolean;
   mass?: number;
+}
+
+/** How long something of a size is along its "height", "width" or "depth", or the "max" of them. */
+export function sideOf([width, depth, height]: number[], side: string): number {
+  const sides: Record<string, number> = { width, depth, height, max: Math.max(width, depth, height) };
+  return sides[side] ?? 0;
 }
 
 /** The size once imported: the upright size (front at -Y) turned to the chosen front, then scaled to the given side
@@ -29,8 +37,7 @@ export function sizeAfter(
   let f = 0;
   if ("factor" in by) f = by.factor > 0 ? by.factor : 0;
   else {
-    const sides: Record<string, number> = { width: s[0], depth: s[1], height: s[2], max: Math.max(s[0], s[1], s[2]) };
-    const side = sides[by.side];
+    const side = sideOf(s, by.side);
     f = side > 0 && by.meters > 0 ? by.meters / side : 0;
   }
   return { size: s.map((v) => v * f), factor: f };
@@ -58,11 +65,12 @@ export function importArgs(
     c.up,
     "--unit",
     String(c.unit),
-    ...(c.scaleTo ? ["--scale-to", c.scaleTo] : ["--scale", String(c.scale ?? 1)]),
+    ...(c.scaleTo ? ["--scale-to", c.scaleTo] : c.scale ? ["--scale", String(c.scale)] : []),
     "--placement",
     c.placement,
     "--collision",
     c.collision,
+    ...(c.joints ? [] : ["--no-joints"]),
     "--category",
     c.category,
     ...(c.surfaceAuto ? ["--surface-height", "auto"] : []),

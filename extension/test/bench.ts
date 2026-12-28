@@ -9,7 +9,8 @@ import { Bench } from "tinybench";
 import { listLibraries } from "../src/assets/store";
 import { loadRobotFolder } from "../src/robot_yaml";
 import { editWorldFile, parseWorld } from "../src/world/io";
-import { type AssetInfo, lintWorld } from "../src/world/lint";
+import { type AssetInfo } from "../src/shared/types";
+import { lintWorld } from "../src/world/lint";
 import { wire } from "../src/world/wire";
 import { WorldClient } from "../src/world_client";
 

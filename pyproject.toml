@@ -30,13 +30,15 @@ genesis = [
   "warp-lang>=1.4",
 ]
 authoring = [
-  "trimesh>=4.0",
-  "usd-core>=24.0",
+  "trimesh>=4.6",
+  "pycollada>=0.9",  # what trimesh reads a .dae with
+  "usd-core>=25.5",  # its parser of UsdPhysics: what moves in a file
   "pillow>=10.0",
   "matplotlib>=3.7",
   "scipy>=1.10",
+  "coacd>=1.0",  # convex pieces of what is hollow
   "mcp>=1.2",
-  "mujoco>=3.2",
+  "mujoco>=3.3.7",  # its MjSpec: what an MJCF says
 ]
 
 [project.scripts]

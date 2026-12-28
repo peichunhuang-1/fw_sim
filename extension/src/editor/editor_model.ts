@@ -1,55 +1,33 @@
 // World Editor snapshot assembly and comment-preserving YAML persistence (zero vscode dependencies).
-// Undo and redo are in editor_history.ts, geometry, rows and snapping in editor_geometry.ts.
+// Undo and redo are in editor_history.ts, edits of the tree in scene_tree.ts, geometry and rows in editor_geometry.ts.
 
-import { listLibraries } from "../assets/store";
-import { type Vec3, type World, type WorldObject } from "../shared/types";
-import { type EditorAssetSummary, type EditorProblem, type EditorSnapshot } from "../shared/webview_protocol";
+import { assetInfos, listLibraries } from "../assets/store";
+import { type LayoutEntry, type World, type WorldObject } from "../shared/types";
+import {
+  type EditorAssetSummary,
+  type EditorProblem,
+  type EditorSceneState,
+  type EditorSnapshot,
+  type ThingRef,
+  type Written,
+} from "../shared/webview_protocol";
 import { checkWorldFile } from "../world/check";
-import { changeSection, editWorldFile, forYaml, loadWorld } from "../world/io";
-import { DEFAULT_OBJECT_BBOX, type EditorSceneState, estimateObjectBBox, expandWorldPieces } from "./editor_geometry";
+import { changeSection, editWorldFile, loadWorld } from "../world/io";
+import { checkEntry } from "../world/schema";
+import { forYaml, layoutForYaml } from "../world/written";
+import { SECTIONS } from "./scene_tree";
 
 /** Builds a serializable snapshot for the World Editor webview from World + installed libraries. */
 export function buildEditorSnapshot(
   world: World,
   globalAssetsRoot: string,
-  runtime: EditorSnapshot["runtime"],
-  history: { canUndo: boolean; canRedo: boolean },
+  now: Pick<EditorSnapshot, "files" | "runtime" | "canUndo" | "canRedo" | "options">,
 ): EditorSnapshot {
-  const libs = listLibraries(world.folder, globalAssetsRoot);
-  const seenRefs = new Set<string>();
-  const assets: EditorAssetSummary[] = [];
-  const assetBboxes = new Map<string, Vec3>();
-  for (const lib of libs) {
-    for (const a of lib.assets) {
-      if (seenRefs.has(a.ref)) continue; // project scope precedes global scope in listLibraries
-      seenRefs.add(a.ref);
-      const bbox: Vec3 = a.manifest.bbox ?? DEFAULT_OBJECT_BBOX;
-      assetBboxes.set(a.ref, bbox);
-      assets.push({
-        ref: a.ref,
-        library: lib.name,
-        id: a.manifest.id,
-        name: a.manifest.name,
-        category: a.manifest.category,
-        scope: lib.scope,
-        bbox,
-        static: a.manifest.static,
-        placement: a.manifest.placement,
-      });
-    }
-  }
-
-  const objectBboxes: Record<string, Vec3> = {};
-  for (const [name, obj] of Object.entries(world.objects)) {
-    objectBboxes[name] = estimateObjectBBox(obj, assetBboxes);
-  }
-
-  const { expanded, pieces: layoutPieces } = expandWorldPieces(world, globalAssetsRoot, assetBboxes);
-  const objects: Record<string, WorldObject> = {};
-  for (const [name, obj] of Object.entries(world.objects)) {
-    const z = expanded?.objects[name]?.position[2];
-    objects[name] =
-      (obj.autoZ || obj.on) && z !== undefined ? { ...obj, position: [obj.position[0], obj.position[1], z] } : obj;
+  const assets = new Map<string, EditorAssetSummary>(); // of one in both scopes the project's, which is listed first
+  for (const { ref, manifest, scope } of listLibraries(world.folder, globalAssetsRoot).flatMap((lib) => lib.assets)) {
+    if (assets.has(ref)) continue;
+    const { id, name, category } = manifest;
+    assets.set(ref, { ref, library: ref.split("/")[0], id, name, category, scope });
   }
 
   const problems: Record<string, EditorProblem[]> = {};
@@ -65,34 +43,44 @@ export function buildEditorSnapshot(
     // a world the editor could load checks; nothing to add otherwise
   }
 
+  const { objects, robots, layout = {}, views } = world;
   return {
     worldFile: world.file,
     worldName: world.name,
     version: world.version,
     ground: world.ground,
-    objects,
-    robots: world.robots,
-    objectBboxes,
-    layoutPieces,
+    scene: { objects, robots, layout, views },
     problems,
-    assets,
-    canUndo: history.canUndo,
-    canRedo: history.canRedo,
-    runtime,
+    assets: [...assets.values()],
+    models: Object.fromEntries(assetInfos(world.folder, globalAssetsRoot)),
+    ...now,
   };
 }
 
-/** Brings `objects`, `robots` and `layout` of world.yaml in line with `next`: what differs from `was` is written. */
+/** Brings `objects`, `robots`, `layout` and `views` of world.yaml in line with `next`: what differs from `was` is
+ * written. */
 export function applySceneStateToWorldFile(
   file: string,
   next: EditorSceneState,
-  was: EditorSceneState = loadWorld(file),
+  was: EditorSceneState = sceneOf(loadWorld(file)),
 ): World {
-  const written = (objects: World["objects"]) =>
-    Object.fromEntries(Object.entries(objects).map(([name, o]) => [name, forYaml(o)]));
+  const each = <T>(all: Record<string, T>, written: (entry: T) => unknown) =>
+    Object.fromEntries(Object.entries(all).map(([name, entry]) => [name, written(entry)]));
   return editWorldFile(file, (doc) => {
-    changeSection(doc, "objects", written(was.objects), written(next.objects));
+    changeSection(doc, "objects", each(was.objects, forYaml), each(next.objects, forYaml));
+    changeSection(doc, "layout", each(was.layout, layoutForYaml), each(next.layout, layoutForYaml));
     changeSection(doc, "robots", was.robots, next.robots);
-    if (next.layout) changeSection(doc, "layout", was.layout ?? {}, next.layout);
+    changeSection(doc, "views", was.views, next.views);
   });
 }
+
+/** What the page says of a thing, checked as if world.yaml said it: what is half typed there is no entry yet. */
+export function checkWritten({ kind, name }: ThingRef, entry: Written, file: string): Written {
+  const written =
+    kind === "object" ? forYaml(entry as WorldObject) : kind === "layout" ? layoutForYaml(entry as LayoutEntry) : entry;
+  return checkEntry(SECTIONS[kind], name, written, file);
+}
+
+/** What of a world the editor edits, its own to change. */
+export const sceneOf = ({ objects, robots, layout = {}, views }: World): EditorSceneState =>
+  structuredClone({ objects, robots, layout, views });

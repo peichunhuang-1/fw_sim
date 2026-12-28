@@ -24,6 +24,7 @@ export function readConfig(): WorldConfig {
     rtf: get("rtf"),
     smoothViews: get("smoothViews"),
     startPaused: get("startPaused"),
+    keepRunning: get("keepRunning"),
     cpuThreads: get("cpuThreads"),
     rosDomainId: typeof domain === "number" ? domain : null,
     rmw: get("rmw"),

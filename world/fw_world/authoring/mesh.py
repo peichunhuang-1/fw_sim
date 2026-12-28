@@ -6,15 +6,15 @@ Conventions (spec/conventions.md): Z up, metres, base at z = 0, centred in x/y, 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from pathlib import Path
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from typing import Any
 
 import numpy as np
 
-from .constants import DEFAULT_RGB, FRONTS, QUANTISE_STEPS
+from .. import rayscene as rs
+from .constants import FRONTS, QUANTISE_STEPS
 
-MESH_SUFFIXES = (".glb", ".gltf", ".obj", ".stl", ".ply", ".usd", ".usda", ".usdc")
 # yaw (degrees about +Z) that turns a model whose front faces <key> (after the up conversion) to face -Y
 FRONT_TO_YAW = {"-Y": 0.0, "+X": -90.0, "+Y": 180.0, "-X": 90.0}
 # glTF is Y-up with its front along +Z: x -> x, y -> z, z -> -y brings it to Z-up with the front along -Y
@@ -26,6 +26,7 @@ class Mesh:
     verts: np.ndarray  # (n, 3) float
     faces: np.ndarray  # (m, 3) int
     face_rgb: np.ndarray  # (m, 3) sRGB in [0, 1]
+    plain: np.ndarray | None = None  # (m,) bool: those that the file gives no colour, grey here; None: it gives all one
 
     @property
     def lo(self) -> np.ndarray:
@@ -39,13 +40,42 @@ class Mesh:
     def size(self) -> np.ndarray:
         return self.hi - self.lo
 
+    def moved(self, m: np.ndarray) -> Mesh:
+        """The same after a turn, a shift and a scale, as rayscene.transform takes them."""
+        return replace(self, verts=rs.transform(self.verts, m), faces=turned_out(self.faces, m))
+
+    def part(self, faces: np.ndarray) -> Mesh:
+        """Some of its faces, by their numbers, with the corners that they have."""
+        corners, own = np.unique(self.faces[faces], return_inverse=True)
+        plain = None if self.plain is None else self.plain[faces]
+        return Mesh(self.verts[corners], own.reshape(-1, 3), self.face_rgb[faces], plain)
+
+    def painted(self, rgb: Any) -> Mesh:
+        """The same as a world's `color` makes it: that is for what the file gives no colour, as in the simulators."""
+        if self.plain is None:
+            return self
+        return replace(self, face_rgb=np.where(self.plain[:, None], np.asarray(rgb, dtype=float), self.face_rgb))
+
+
+def joined(meshes: Sequence[Mesh]) -> Mesh:
+    """Meshes as one."""
+    verts, faces = rs.merge([(it.verts, it.faces) for it in meshes])
+    rgb = np.concatenate([np.zeros((0, 3)), *(it.face_rgb for it in meshes)])
+    plain = [np.zeros(len(it.faces), bool) if it.plain is None else it.plain for it in meshes]
+    return Mesh(verts, faces, rgb, np.concatenate([np.zeros(0, bool), *plain]))
+
+
+def turned_out(faces: np.ndarray, m: np.ndarray) -> np.ndarray:
+    """Triangles after that: of a mirrored mesh the other way round, so that they still face outwards."""
+    return faces[:, ::-1] if np.linalg.det(m[:3, :3]) < 0 else faces
+
 
 @dataclass
 class SourceInfo:
     """What the file says about itself: its up axis and metres per unit, when it says (glTF: Y and 1, by its spec)."""
 
-    up: str | None
-    meters_per_unit: float | None
+    up: str | None = None
+    meters_per_unit: float | None = None
 
 
 def srgb_to_linear(c: Any) -> np.ndarray:
@@ -56,149 +86,6 @@ def srgb_to_linear(c: Any) -> np.ndarray:
 def linear_to_srgb(c: Any) -> np.ndarray:
     c = np.clip(np.asarray(c, dtype=float), 0.0, 1.0)
     return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
-
-
-# ---------------------------------------------------------------------------------------------------------- loading
-
-
-def _trimesh_face_colors(mesh: Any) -> np.ndarray:
-    """sRGB face colours in [0, 1]: a texture sampled at each face's mean uv (times its base colour), or the material
-    or vertex/face colours; grey when there is none."""
-    from trimesh.visual.color import ColorVisuals  # pyright: ignore[reportMissingImports]
-    from trimesh.visual.texture import TextureVisuals  # pyright: ignore[reportMissingImports]
-
-    n = len(mesh.faces)
-    v = mesh.visual
-    if isinstance(v, TextureVisuals) and v.material is not None:
-        mat = v.material
-        factor = getattr(mat, "baseColorFactor", None)
-        if factor is None:
-            diffuse = getattr(mat, "diffuse", None)
-            factor = diffuse if diffuse is not None else [255, 255, 255, 255]
-        factor = np.asarray(factor, dtype=float)
-        if factor.max() > 1.0:
-            factor = factor / 255.0
-        tex = getattr(mat, "baseColorTexture", None) or getattr(mat, "image", None)
-        if tex is not None and v.uv is not None and len(v.uv) == len(mesh.vertices):
-            img = np.asarray(tex.convert("RGB"), dtype=float) / 255.0
-            h, w = img.shape[:2]
-            uv = v.uv[mesh.faces].mean(axis=1)
-            uv = uv - np.floor(uv)  # repeat
-            px = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
-            py = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
-            return img[py, px] * factor[:3]
-        return np.tile(factor[:3], (n, 1))
-    if isinstance(v, ColorVisuals) and v.kind is not None:
-        return np.asarray(v.face_colors[:, :3], dtype=float) / 255.0
-    return np.tile(DEFAULT_RGB, (n, 1))
-
-
-def _load_trimesh(path: Path) -> Mesh:
-    import trimesh  # pyright: ignore[reportMissingImports]
-
-    # always a scene: a mesh is one with a single node; a point cloud or a 2-D path (trimesh.load gives those as they
-    # are, with no graph) is one with no triangles, said below
-    scene = trimesh.load_scene(str(path))
-    verts, faces, cols, off = [], [], [], 0
-    for node in scene.graph.nodes_geometry:
-        tf, gname = scene.graph[node]
-        g = scene.geometry[gname]
-        if not isinstance(g, trimesh.Trimesh) or len(g.faces) == 0:
-            continue
-        verts.append(trimesh.transform_points(g.vertices, tf))
-        faces.append(g.faces + off)
-        cols.append(_trimesh_face_colors(g))
-        off += len(g.vertices)
-    if not verts:
-        raise ValueError(f"{path}: no triangles in it")
-    return Mesh(np.vstack(verts).astype(float), np.vstack(faces).astype(np.int64), np.vstack(cols).astype(float))
-
-
-def _usd_face_colors(prim: Any, n_faces: int) -> np.ndarray:
-    """A USD mesh's sRGB face colours: GeomSubsets bound to UsdPreviewSurface materials, else displayColor."""
-    from pxr import Usd, UsdGeom, UsdShade  # pyright: ignore[reportMissingImports]
-
-    def material_rgb(p: Any) -> np.ndarray | None:
-        mat, _ = UsdShade.MaterialBindingAPI(p).ComputeBoundMaterial()
-        if not mat:
-            return None
-        for child in Usd.PrimRange(mat.GetPrim()):
-            sh = UsdShade.Shader(child)
-            inp = sh.GetInput("diffuseColor") if sh else None
-            if inp and inp.Get() is not None:
-                return linear_to_srgb(np.asarray(inp.Get(), dtype=float))
-        return None
-
-    out = np.tile(DEFAULT_RGB, (n_faces, 1))
-    pv = UsdGeom.PrimvarsAPI(prim).GetPrimvar("displayColor")
-    if pv and pv.HasValue():
-        vals = np.asarray(pv.Get(), dtype=float)
-        interp = pv.GetInterpolation()
-        if len(vals) and interp == UsdGeom.Tokens.constant:
-            out[:] = linear_to_srgb(vals[0])
-        elif interp == UsdGeom.Tokens.uniform and len(vals) == n_faces:
-            out = linear_to_srgb(vals)
-    whole = material_rgb(prim)
-    if whole is not None:
-        out[:] = whole
-    for sub in UsdGeom.Subset.GetAllGeomSubsets(UsdGeom.Imageable(prim)):
-        rgb = material_rgb(sub.GetPrim())
-        idx = np.asarray(sub.GetIndicesAttr().Get() or [], dtype=int)
-        if rgb is not None and len(idx):
-            out[idx[idx < n_faces]] = rgb
-    return out
-
-
-def _load_usd(path: Path) -> tuple[Mesh, SourceInfo]:
-    from pxr import Usd, UsdGeom  # pyright: ignore[reportMissingImports]
-
-    stage = Usd.Stage.Open(str(path))
-    if stage is None:
-        raise ValueError(f"{path}: not a USD stage")
-    verts, faces, cols, off = [], [], [], 0
-    cache = UsdGeom.XformCache()
-    for prim in stage.Traverse():
-        if not prim.IsA(UsdGeom.Mesh):  # pyright: ignore[reportCallIssue, reportArgumentType]  types-usd: the schema class is taken too
-            continue
-        m = UsdGeom.Mesh(prim)
-        pts = np.asarray(m.GetPointsAttr().Get() or [], dtype=float)
-        counts = list(m.GetFaceVertexCountsAttr().Get() or [])
-        idx = list(m.GetFaceVertexIndicesAttr().Get() or [])
-        if not len(pts) or not counts:
-            continue
-        xf = np.asarray(cache.GetLocalToWorldTransform(prim), dtype=float)  # row-vector convention
-        p = np.hstack([pts, np.ones((len(pts), 1))]) @ xf
-        poly_rgb = _usd_face_colors(prim, len(counts))
-        tris, tri_rgb, k = [], [], 0
-        for fi, c in enumerate(counts):
-            poly = idx[k : k + c]
-            k += c
-            for j in range(1, c - 1):  # fan
-                tris.append((poly[0], poly[j], poly[j + 1]))
-                tri_rgb.append(poly_rgb[fi])
-        verts.append(p[:, :3])
-        faces.append(np.asarray(tris, dtype=np.int64) + off)
-        cols.append(np.asarray(tri_rgb, dtype=float))
-        off += len(p)
-    if not verts:
-        raise ValueError(f"{path}: no meshes in it")
-    up = str(UsdGeom.GetStageUpAxis(stage))
-    mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
-    return Mesh(np.vstack(verts), np.vstack(faces), np.vstack(cols)), SourceInfo(up, mpu)
-
-
-def load(path: str | Path) -> tuple[Mesh, SourceInfo]:
-    """A model file as one mesh in its own axes and units, and what the file says about them."""
-    p = Path(path)
-    suffix = p.suffix.lower()
-    if suffix not in MESH_SUFFIXES:
-        raise ValueError(f"{p}: unsupported model format '{suffix}' (supported: {', '.join(MESH_SUFFIXES)})")
-    if suffix in (".usd", ".usda", ".usdc"):
-        return _load_usd(p)
-    mesh = _load_trimesh(p)
-    if suffix in (".glb", ".gltf"):
-        return mesh, SourceInfo("Y", 1.0)  # glTF 2.0: Y up, metres
-    return mesh, SourceInfo(None, None)  # OBJ / STL / PLY say nothing
 
 
 def guess_up(mesh: Mesh, info: SourceInfo) -> str:
@@ -256,7 +143,7 @@ def parse_scale_to(spec: str | dict[str, float] | None) -> dict[str, float] | No
     return out
 
 
-def normalise(
+def to_conventions(
     mesh: Mesh,
     *,
     up: str,
@@ -264,39 +151,42 @@ def normalise(
     scale: float | None = None,
     scale_to: dict[str, float] | None = None,
     front: str = "-Y",
-) -> tuple[Mesh, float]:
-    """The mesh in fw_sim's conventions: Z up, metres, its front to -Y, base at z = 0, centred in x/y.
+) -> tuple[np.ndarray, float]:
+    """What brings a file's mesh, and all that is in the file, to fw_sim's conventions, as rayscene.transform takes it:
+    Z up, metres, its front to -Y, base at z = 0, centred in x/y. And how many times larger it is then than in file units.
 
     unit: metres per file unit. scale: a factor on top. scale_to: sizes it instead (height = z, width = x, depth = y,
     max = the largest side, after turning; several: the smallest factor, so it fits all). front: where the front
-    faces once Z is up. Returns the mesh and the overall factor applied to file units."""
+    faces once Z is up."""
     if up not in ("Y", "Z"):
         raise ValueError(f"up must be Y or Z, got {up!r}")
     if front not in FRONTS:
         raise ValueError(f"front must be one of {', '.join(FRONTS)}, got {front!r}")
-    r = rot_z(FRONT_TO_YAW[front]) @ (Y_TO_Z if up == "Y" else np.eye(3))
-    p = mesh.verts @ r.T * unit
+    turn = rot_z(FRONT_TO_YAW[front]) @ (Y_TO_Z if up == "Y" else np.eye(3))
     factor = unit
+    turned = mesh.verts @ turn.T
+    lo, hi = turned.min(axis=0), turned.max(axis=0)
     if scale_to:
-        size = p.max(axis=0) - p.min(axis=0)
+        size = (hi - lo) * unit
         sides = {"width": size[0], "depth": size[1], "height": size[2], "max": size.max()}
         ratios = [v / sides[k] for k, v in scale_to.items() if sides[k] > 0]
         if not ratios:
             raise ValueError(f"cannot apply scale_to={scale_to!r}: requested axis has zero extent")
-        f = min(ratios)
-        p = p * f
-        factor *= f
+        factor *= min(ratios)
     elif scale is not None:
         if scale <= 0:
             raise ValueError(f"scale must be above 0, got {scale!r}")
-        p = p * scale
         factor *= scale
-    lo, hi = p.min(axis=0), p.max(axis=0)
-    p = p - np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
-    faces = mesh.faces
-    if np.linalg.det(r) < 0:  # never with these rotations; kept so a mirror would keep outward normals
-        faces = faces[:, ::-1]
-    return Mesh(p, faces, mesh.face_rgb), factor
+    m = np.eye(4)
+    m[:3, :3] = turn.T * factor
+    m[3, :3] = -factor * np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])
+    return m, factor
+
+
+def normalise(mesh: Mesh, **how: Any) -> tuple[Mesh, float]:
+    """The mesh in fw_sim's conventions, and the overall factor applied to file units (to_conventions)."""
+    m, factor = to_conventions(mesh, **how)
+    return mesh.moved(m), factor
 
 
 def quantise_colors(rgb: np.ndarray, max_colors: int) -> tuple[np.ndarray, np.ndarray]:
@@ -315,7 +205,8 @@ def quantise_colors(rgb: np.ndarray, max_colors: int) -> tuple[np.ndarray, np.nd
 
 
 def bbox_list(mesh: Mesh) -> list[float]:
-    return [round(float(x), 3) for x in mesh.size]
+    """Its size as asset.yaml has it: to the millimetre, and of what is flat one, as nothing there is without a size."""
+    return [max(round(float(x), 3), 0.001) for x in mesh.size]
 
 
 def up_surfaces(mesh: Mesh) -> list[tuple[float, float]]:

@@ -39,7 +39,7 @@ class Hello(unittest.TestCase):
         line = p.hello(hello("sense", ns="r9", mode="lockstep"), "realtime", {"r1"}, 0)
         self.assertIn("refused", line)
         r = p.snapshot()["refused"][0]
-        self.assertEqual(len(r["problems"]), 2)
+        self.assertEqual(r["problems"], ["instance 'r9' does not exist (there are: r1)"], "the mode is not one")
         self.assertEqual(p.snapshot()["launches"], [])
         p.hello(hello("sense", ns="r1"), "realtime", {"r1"}, 0)  # relaunched right
         self.assertEqual(p.snapshot()["refused"], [])
@@ -51,6 +51,8 @@ class Hello(unittest.TestCase):
         self.assertEqual((p.others("L2"), p.others("L1")), (["L1"], []))  # its own other boxes are not
         line = p.hello(hello("sense", launch="L2", mode="lockstep"), "realtime", {"r1"}, 0)
         self.assertIn("mode 'lockstep', the world runs realtime for launch L1", line)
+        p.hello(hello("sense", launch="L2", ns="r9", mode="lockstep"), "realtime", {"r1"}, 0)
+        self.assertEqual(len(p.snapshot()["refused"][0]["problems"]), 2, "both stand in its way")
         p.hello(hello("sense", launch="L1", op="bye"), "realtime", {"r1"}, 0)
         self.assertEqual(p.others("L2"), [])
 
@@ -128,7 +130,7 @@ class Recheck(unittest.TestCase):
     def test_instance_removed_refuses_its_boxes(self):
         p = Participants()
         p.hello(hello("sense"), "realtime", {"r1"}, 0)
-        lines = p.recheck("realtime", set())
+        lines = p.recheck(set())
         self.assertEqual(len(lines), 1)
         self.assertEqual(p.snapshot()["launches"], [])
         self.assertIn("does not exist", p.snapshot()["refused"][0]["problems"][0])

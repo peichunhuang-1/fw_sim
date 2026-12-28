@@ -10,7 +10,7 @@ EXTENDS Integers, Sequences, FiniteSets, TLC
 CONSTANTS
   Boxes,   \* of every launch
   Robot,   \* <<the robot of launch 1, of launch 2, ...>>: a robot's launches come one after the other, and their boxes
-           \* have the same node names; those of two robots run side by side
+           \* have the same node names; those of two robots run side by side. 0: one that the world does not have
   Steps,   \* how many steps of an epoch are looked at
   Resets,  \* how often a person resets the world
   (* The rules under test: a set of names. Without one of them the world does what it did before it had the rule. *)
@@ -23,7 +23,8 @@ AllRules == {
   "tell who came early",  \* boxes that may count from a lockstep epoch that has ended are told of a reset, once all are there
   "tell who came late",   \* and so are those that came during a reset, which does not wait for them: they heard nothing
   "from step 0",          \* a launch that came into an epoch under way starts with a reset, once it is there alone
-  "stand for a hello"     \* a box that comes while the world passes steps without a word finds it standing at one
+  "stand for a hello",    \* a box that comes while the world passes steps without a word finds it standing at one
+  "refuse first"          \* a hello that no mode of the world makes right neither switches it nor waits to
 }
 Has(rule) == rule \in Rules
 
@@ -31,6 +32,7 @@ Modes == {"realtime", "lockstep"}
 Runs == Len(Robot)
 Rb == (1..Runs) \X Boxes  \* a box of a run: <<run, box>>
 SameNode(p, q) == p[2] = q[2] /\ Robot[p[1]] = Robot[q[1]]
+Stranger(run) == Robot[run] = 0
 None == [epoch |-> -1]
 
 VARIABLES
@@ -95,12 +97,12 @@ Hello(W, rb) ==  \* _hello of a hello
                      !.stand = @ \/ (W.quiet /\ Has("stand for a hello"))]
       old == {q \in a.joined : SameNode(q, rb) /\ q[1] # run}
       b == Drop(a, old)
-      other == b.mode # wants[run]
+      other == b.mode # wants[run] /\ ~(Stranger(run) /\ Has("refuse first"))
       alone == Launches(b) \subseteq {run}
       now == other /\ alone /\ ~b.resetting /\ NodeThere(rb)
       waits == other /\ ~now /\ (alone \/ Has("hold behind another")) /\ (~b.resetting \/ Has("hold in a reset"))
       c == IF now THEN SwitchMode(b, wants[run]) ELSE IF waits THEN [b EXCEPT !.held = @ \cup {rb}] ELSE b
-      d == IF c.mode # wants[run] THEN Drop(c, {rb})
+      d == IF c.mode # wants[run] \/ Stranger(run) THEN Drop(c, {rb})
            ELSE [c EXCEPT !.joined = @ \cup {rb}, !.since[run] = IF run \in Launches(c) THEN @ ELSE <<c.epoch, c.k>>]
       early == Has("tell who came early") /\ rb \in d.early /\ d.mode = "lockstep"
       late == Has("tell who came late") /\ d.resetting
@@ -272,7 +274,7 @@ Served(run) ==
        /\ x.first = 0 \/ \E q \in 1..Runs : Robot[q] # Robot[run]
 NobodyWaits ==
   \/ ENABLED System
-  \/ \A run \in 1..Runs : There(run) =>
+  \/ \A run \in 1..Runs : There(run) /\ ~Stranger(run) =>
        Served(run) \/ \E q \in 1..Runs : There(q) /\ wants[q] # wants[run] /\ Served(q)
 
 (* With no launch left, it is as it was opened.                              *)
@@ -280,4 +282,10 @@ BackAsOpened ==
   \/ ENABLED System
   \/ (\A rb \in Rb : bx[rb].pc \in {"off", "gone"})
      => w.joined = {} /\ w.held = {} /\ w.mode = opened /\ (opened = "lockstep" => w.k = 0)
+
+(* A launch for a robot that the world does not have changes nothing there.  *)
+StrangersChangeNothing ==
+  [][\A rb \in Rb : Stranger(rb[1]) /\ (GetsHello(rb) \/ RetriesHello(rb))
+       => /\ <<w.mode, w.epoch, w.k, w.resetting>>' = <<w.mode, w.epoch, w.k, w.resetting>>
+          /\ rb \notin w'.held]_vars
 =============================================================================

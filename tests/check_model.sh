@@ -64,6 +64,7 @@ CONSTANTS
   Modes <- TheModes
 SYMMETRY Alike
 INVARIANTS NoStepIsMissed NobodyWaits BackAsOpened
+PROPERTIES StrangersChangeNothing
 CHECK_DEADLOCK FALSE
 CFG
   tlc >"$WORK/out.txt" 2>&1 || true
@@ -82,6 +83,7 @@ CFG
 check ok "one launch of two boxes, a person resets" AllRules "<<1>>" "{a, b}" 1
 check ok "two launches of two boxes, one after the other" AllRules "<<1, 1>>" "{a, b}" 0
 check ok "two launches of one box, a person resets twice" AllRules "<<1, 1>>" "{a}" 2
+check ok "beside a launch for a robot that is not there, a person resets" AllRules "<<1, 0>>" "{a}" 1
 if [ "${1:-}" = "--long" ]; then
   check ok "beside another robot's launch" AllRules "<<1, 1, 2>>" "{a}" 0
   check ok "two launches of two boxes, a person resets" AllRules "<<1, 1>>" "{a, b}" 1
@@ -96,4 +98,5 @@ without "tell who came early" "<<1, 1>>" "{a}" 0
 without "tell who came late" "<<1>>" "{a}" 1
 without "from step 0" "<<1, 1>>" "{a}" 0
 without "stand for a hello" "<<1, 1>>" "{a, b}" 0 '{"lockstep"}'
+without "refuse first" "<<0>>" "{a}" 0
 exit "$failed"

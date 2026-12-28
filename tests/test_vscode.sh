@@ -8,6 +8,7 @@
 # FW_DEV_EDITOR_IMAGE: another fw-dev-editor (fw's Dockerfile.editor of another checkout).
 #
 #   tests/test_vscode.sh            (FW_TEST_GREP=<pattern> runs some of the tests)
+#                                   (FW_TEST_GREP=windows: only what becomes of the world once its window closes)
 #   tests/test_vscode.sh --vsix     the same tests against the packaged extension (npm run package),
 #                                   installed into a throwaway extensions dir, not the dev build
 set -euo pipefail

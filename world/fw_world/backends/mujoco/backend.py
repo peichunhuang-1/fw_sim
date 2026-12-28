@@ -7,6 +7,7 @@ object only moves its body. MuJoCo's quaternions are (w, x, y, z), fw_sim's (x, 
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Any, NamedTuple
@@ -21,12 +22,13 @@ from ...core.bodies import HERE, Body, Pose, assemble, joints, object_quat, plac
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
+    CannotDraw,
     RobotState,
     SceneState,
     SensorFrame,
     ViewFrame,
 )
-from ...core.mjcf import add_shape, mechanism_model, object_model
+from ...core.mjcf import add_shape, given_way, mechanism_model, object_model, read_spec
 from ...core.scene import Instance
 from ...core.sensor_math import rotate_many, vertical_fov
 from ..base import (
@@ -47,7 +49,7 @@ CAPABILITIES = BackendCapabilities(
     mesh_formats=(".obj", ".stl", ".glb", ".gltf"),
     keeps_colors="MJCF: one rgba per geom (imported assets: a geom per colour); a bare mesh: one colour",
     keeps_textures="no (baked to face colours on import)",
-    collision_approx="MJCF: its collision geoms (box / hull / CoACD parts); a bare mesh: its convex hull",
+    collision_approx="MJCF: its collision geoms; a glTF: as asset.yaml's collision says; a bare mesh: its convex hull",
 )
 
 # (stiffness, damping) of a joint actuator whose robot.yaml gives none
@@ -117,6 +119,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._frozen: _Frozen | None = None  # what is drawn and scanned; None: the scene as it is
         self._spare: list[Any] = []  # copies of the data to freeze the next in
         self._renderers: dict[tuple[int, int, bool], Any] = {}  # (width, height, depth) -> mujoco.Renderer
+        self._no_gl = ""  # why there are none; it is not tried twice, which can end the process
         self._rendered: Any = None  # the model they draw
         self._default_fovy = 45.0
         self._bodies: dict[str, int] = {}  # of bodies.assemble's bodies
@@ -169,7 +172,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
 
     def _add_robot_to_spec(self, mj: Any, spec: Any, inst: Instance) -> None:
         robot = inst.robot
-        r_spec = mj.MjSpec.from_file(robot["model"])
+        r_spec = read_spec(mj, robot["model"])
         first_body = r_spec.worldbody.first_body()
         if first_body is not None and not first_body.joints:
             first_body.add_freejoint(name="root_free")
@@ -252,6 +255,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
             self._add_robot_to_spec(mj, spec, inst)
 
         m = self._model = spec.compile()
+        m.body_invweight0[:] = given_way(m.body_invweight0, m.body_parentid, m.body_dofnum, m.body_mass)
         self._data, self._frozen, self._spare = mj.MjData(m), None, []
         seen = (m.geom_group < 3) & (m.geom_rgba[:, 3] > 0)  # MuJoCo's rays pass through what is not
         m.geom_rgba[~seen, 3] = 1.0
@@ -423,6 +427,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
         body = -1 if r is None else r.links.get(link, -1) if link else r.base
         return None if body < 0 else self._pose(self._data, body)
 
+    def _body_pose(self, name: str) -> Pose:
+        return self._pose(self._data, self._bodies[name])
+
     def export_state(self, t_ns: int) -> SceneState:
         def pose(body: int) -> BodyPose:
             p, q = self._pose(self._data, body)
@@ -508,9 +515,18 @@ class MuJoCoBackend(SceneBackedSimBackend):
         key = (width, height, depth)
         renderer = self._renderers.get(key)
         if renderer is None:
+            if self._no_gl:
+                raise CannotDraw(self._no_gl)
             size = self._model.vis.global_
             size.offwidth, size.offheight = max(size.offwidth, width), max(size.offheight, height)
-            renderer = self._ensure_mj().Renderer(self._model, height=height, width=width)
+            try:
+                renderer = self._ensure_mj().Renderer(self._model, height=height, width=width)
+            except Exception as e:  # which one it is depends on what of OpenGL is missing
+                gl = os.environ.get("MUJOCO_GL", "not set")
+                why = f"MuJoCo cannot draw here (MUJOCO_GL {gl}): {type(e).__name__}: {e}"
+                if not self._renderers:
+                    self._no_gl = why
+                raise CannotDraw(why) from e
             if depth:
                 renderer.enable_depth_rendering()
             self._renderers[key] = renderer
@@ -520,7 +536,7 @@ class MuJoCoBackend(SceneBackedSimBackend):
         pose = resolve_view_pose(self, view_spec)
         if pose is None:
             return None
-        eye, target, _ = pose  # MuJoCo's free camera is always upright
+        eye, target, up = pose
         mj = self._ensure_mj()
         cam = mj.MjvCamera()
         cam.type = mj.mjtCamera.mjCAMERA_FREE
@@ -534,6 +550,9 @@ class MuJoCoBackend(SceneBackedSimBackend):
         self._model.vis.global_.fovy = self._default_fovy if fov is None else vertical_fov(fov, width, height)
         renderer = self._renderer(width, height, depth=False)
         renderer.update_scene(self._seen.data, camera=cam)
+        ahead = (target - eye) / np.linalg.norm(target - eye)
+        for eyes in renderer.scene.camera:  # MuJoCo's free camera is always upright
+            eyes.up[:] = km.cross(km.cross(ahead, up), ahead) / np.linalg.norm(km.cross(ahead, up))
         return ViewFrame(rgb=renderer.render(), t_ns=t_ns)
 
     def render_sensor(self, ns: str, name: str, entry: dict[str, Any], t_ns: int) -> SensorFrame | None:

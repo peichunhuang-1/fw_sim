@@ -1,0 +1,15 @@
+# made of parts, whose models are assets in this one's folder: it opens to its front
+fw_asset: 2
+name: Cabinet
+category: furniture
+bbox: [0.6, 0.44, 0.8]
+front: -Y
+placement: floor
+object:
+  group:
+    frame: { asset: ./parts/frame, position: [0, 0.01, 0] }
+    door:
+      asset: ./parts/door
+      position: [0, -0.21, 0]
+      color: [0.8, 0.3, 0.2]
+      joint: { type: hinge, at: [-0.3, 0, 0], range: [-110, 0] }

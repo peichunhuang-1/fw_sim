@@ -19,7 +19,7 @@ from .view_math import (
     Pacer,
     SimRate,
     Smoother,
-    port_free,
+    free_port,
     safe_look,
     view_pose,
 )
@@ -39,7 +39,7 @@ class OpenView(ABC):
         self.frames = 0  # shown since the last take_stats
         self.sim_rate = SimRate()  # its frames per simulated second, from their stamps
         self.smoother = Smoother(0.0)  # a spectator's way after what it follows
-        self.lost = False  # what it follows is not there
+        self.lost = False  # what it goes along with is not there
 
     @abstractmethod
     def stream(self) -> dict[str, Any]:
@@ -107,21 +107,23 @@ class Views(ABC):
         return {**self.specs[name], **self.moves.get(name, {})}
 
     def camera(self, name: str) -> dict[str, Any]:
+        """Where a view is now, as world.yaml says it: in the frame it is given in; and whether the mouse moved it
+        there."""
         s = self.spec(name)
-        return {"free": bool(s.get("free")), "position": s.get("position"), "look_at": s["look_at"], "fov": s["fov"]}
+        return {**{k: s[k] for k in ("free", "position", "look_at", "up", "fov")}, "moved": name in self.moves}
 
     def look(self, v: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
-        """Where spectator `v` looks from and to now, and what is up; None: what it follows is not there."""
-        spec, frame = self.spec(v.name), None
-        if spec.get("follow") is not None:
-            frame = self.world.scene.link_pose(spec["follow"], spec.get("link"))
-            if frame is None:
-                if not v.lost:
-                    v.lost = True
-                    link = f"link {spec['link']!r}" if spec.get("link") else "base"
-                    self.world.log(f"view {v.name}: there is no {link} of {spec['follow']} to follow", "warn")
-                return None
-            v.lost = False
+        """Where spectator `v` looks from and to now, and what is up; None: what it goes along with is not there."""
+        spec = self.spec(v.name)
+        frame = self.world.scene.frame_of(spec)
+        if frame is None:
+            if not v.lost:
+                v.lost = True
+                link = f"link {spec['link']!r}" if spec.get("link") else "base"
+                gone = f"{link} of {spec['follow']} to follow" if spec.get("follow") else f"{spec['parent']} to be on"
+                self.world.log(f"view {v.name}: there is no {gone}", "warn")
+            return None
+        v.lost = False
         eye, target, up, forward = view_pose(spec, frame)
         eye, target = v.smoother(self.world.t_ns / 1e9, eye, target)
         return safe_look(eye, target, up, forward)
@@ -143,7 +145,7 @@ class Views(ABC):
 
     def move_view(self, name: str, req: dict[str, Any]) -> dict[str, Any]:
         """A free view moved by the viewer panel's mouse ({position, look_at}, or {reset: true}): kept until the world
-        stops or world.yaml changes the view, never written back."""
+        stops or world.yaml changes the view, as it does when the panel is told to save it."""
         move = world_schema.view_move(self.specs.get(name), name, req)
         if move is None:
             self.moves.pop(name, None)
@@ -194,11 +196,14 @@ class Views(ABC):
         return self._reply(v)
 
     def _free_port(self) -> int:
+        """The first of the world's VIEW_PORTS that nobody holds, else any: the system may have given all of them away,
+        to connections that programs of this machine make to others."""
         used = {v.stream()["port"] for v in self.open.values()}
-        for port in range(self.base_port, self.base_port + VIEW_PORTS):
-            if port not in used and port_free(port):
-                return port
-        raise ValueError(f"no free port for the view in {self.base_port}-{self.base_port + VIEW_PORTS - 1}")
+        ours = [p for p in range(self.base_port, self.base_port + VIEW_PORTS) if p not in used]
+        port = next(filter(None, map(free_port, [*ours, 0])), None)
+        if port is None:
+            raise ValueError("no port is free for the view")
+        return port
 
     def _reply(self, v: OpenView) -> dict[str, Any]:
         reply = {"name": v.name, "kind": v.kind, **v.stream()}

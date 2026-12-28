@@ -8,14 +8,14 @@ import ctypes.util
 import os
 import sys
 from abc import abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Container, Sequence
 from functools import partial
 from typing import Any, NamedTuple
 
 import numpy as np
 
 from .. import rayscene as rs
-from ..core.bodies import Body, assemble
+from ..core.bodies import Body, assemble, with_children
 from ..core.interfaces import ObjectJoint, SceneState, SimBackend
 from ..core.view_math import safe_look, view_pose
 
@@ -51,14 +51,9 @@ def quat_xyzw_to_wxyz(q: Any) -> list[float]:
 
 
 def resolve_view_pose(backend: SimBackend, spec: dict[str, Any]) -> tuple[Any, Any, Any] | None:
-    """(eye, target, up) of a view (world_schema.view_spec), whose own `up` counts; None: what it follows is not there."""
-    frame = None
-    if spec.get("follow"):
-        frame = backend.link_pose(spec["follow"], spec.get("link"))
-        if frame is None:
-            return None
-    eye, target, up, forward = view_pose(spec, frame)
-    return safe_look(eye, target, spec.get("up", up), forward)
+    """(eye, target, up) of a view (world_schema.view_spec); None: what it goes along with is not there."""
+    frame = backend.frame_of(spec)
+    return None if frame is None else safe_look(*view_pose(spec, frame))
 
 
 # How many rays of a scan and triangles of moving bodies together warp still casts on the CPU, in 0.1 to 0.6 ms. A GPU
@@ -233,8 +228,9 @@ class SceneBackedSimBackend(SimBackend):
         self, name: str, position: list[float], yaw: float | None = None, rotation: list[float] | None = None
     ) -> dict[str, Any]:
         o = self.set_object_pose(name, position, yaw, rotation)
-        self._place_bodies(assemble({name: o}))
-        self._joints_to_start(name)
+        there = with_children(self.objects, name)
+        self._place_bodies(assemble(there))
+        self._joints_to_start(there)
         self._moved()
         return {"object": dict(o)}
 
@@ -247,10 +243,10 @@ class SceneBackedSimBackend(SimBackend):
         self._put_joint(self._object_joints[name].at, position)
         self._moved()
 
-    def _joints_to_start(self, of: str | None = None) -> None:
-        """The joints in object `of` of world.yaml; None: all."""
+    def _joints_to_start(self, of: Container[str] | None = None) -> None:
+        """The joints in these objects of world.yaml; None: all."""
         for name, j in self._object_joints.items():
-            if of is None or name.split("/")[0] == of:
+            if of is None or name.split("/")[0] in of:
                 self._put_joint(j.at, j.start)
 
     def remove_object(self, name: str) -> None:

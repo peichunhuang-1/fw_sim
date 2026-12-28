@@ -32,6 +32,7 @@
           "scale": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 },
           "file": { "type": "string" },
           "static": { "type": "boolean" },
+          "parent": { "type": "string", "description": "held by this object, or by this part of one (door/leaf): position, yaw and rotation are in its frame" },
           "joint": {
             "type": "object",
             "required": ["type"],
@@ -41,7 +42,10 @@
               "at": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
               "range": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
               "start": { "type": "number" },
-              "damping": { "type": "number", "minimum": 0 }
+              "damping": { "type": "number", "minimum": 0 },
+              "friction": { "type": "number", "minimum": 0 },
+              "stiffness": { "type": "number", "minimum": 0 },
+              "rest": { "type": "number" }
             }
           },
           "color": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 4 }

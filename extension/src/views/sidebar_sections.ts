@@ -5,6 +5,8 @@ import * as path from "node:path";
 import { robotsDir } from "../assets_dir";
 import { effectiveAssetsRoot } from "../assets/store";
 import { readConfig } from "../config";
+import { count } from "../shared/format";
+import { type ThingKind, type ThingRef } from "../shared/webview_protocol";
 import { missingText } from "../world_client";
 import { type WorldController } from "../world_controller";
 
@@ -36,7 +38,15 @@ export interface SectionSpec {
   notes: (children: vscode.TreeItem[]) => Note[];
 }
 
-export const count = (n: number, one: string, many = `${one}s`) => (n ? `${n} ${n === 1 ? one : many}` : "");
+/** How many there are, if any. */
+const some = (n: number, one: string, many?: string): string => (n ? count(n, one, many) : "");
+
+/** How many of a kind there are in a tree of items, however deep. */
+const thingsIn = (items: vscode.TreeItem[], kind: ThingKind): number =>
+  items.reduce((n, i) => {
+    const { ref, children = [] } = i as { ref?: ThingRef; children?: vscode.TreeItem[] };
+    return n + (ref?.kind === kind ? 1 : 0) + thingsIn(children, kind);
+  }, 0);
 
 function worldNotes(ctl: WorldController): Note[] {
   const s = ctl.state;
@@ -44,7 +54,11 @@ function worldNotes(ctl: WorldController): Note[] {
   if (s.phase === "failed") {
     out.push({ level: "error", text: "The world failed", detail: s.detail ?? "The world's log says why." });
   } else if (s.phase === "elsewhere") {
-    out.push({ level: "warning", text: "Another folder's world is running", detail: s.detail });
+    out.push({
+      level: "warning",
+      text: "Another folder's world is running",
+      detail: `${s.detail}\nStop it in the World section.`,
+    });
   } else if (s.phase === "no-image") {
     out.push({
       level: "warning",
@@ -186,7 +200,10 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       icon: "symbol-struct",
       expanded: false,
       provider: p.objects,
-      describe: (c) => count(c.length, "object"),
+      describe: (c) =>
+        [some(thingsIn(c, "object"), "object"), some(thingsIn(c, "layout"), "layout entry", "layout entries")]
+          .filter(Boolean)
+          .join(" · "),
       notes: (c) =>
         found() && !c.length
           ? [{ level: "info", text: "No objects in world.yaml yet", detail: "Place one, or open the World Editor." }]
@@ -199,7 +216,7 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       expanded: false,
       provider: p.assets,
       describe: (c) =>
-        count(
+        some(
           c
             .filter((i) => i.contextValue?.startsWith("fwSim.scope."))
             .reduce((n, i) => n + ((i as { children?: unknown[] }).children?.length ?? 0), 0),
@@ -214,7 +231,7 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       icon: "robot",
       expanded: true,
       provider: p.instances,
-      describe: (c) => count(c.length, "robot"),
+      describe: (c) => some(c.length, "robot"),
       notes: (c) => instanceNotes(ctl, c),
     },
     {
@@ -223,7 +240,7 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       icon: "device-camera-video",
       expanded: true,
       provider: p.views,
-      describe: (c) => count(c.length, "view"),
+      describe: (c) => some(c.length, "view"),
       notes: (c) =>
         found() && !c.length
           ? [
@@ -244,7 +261,7 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       expanded: false,
       provider: p.repos,
       describe: (c) =>
-        count(
+        some(
           c.reduce((n, g) => n + ((g as { children?: unknown[] }).children?.length ?? 0), 0),
           "repository",
           "repositories",
@@ -257,7 +274,7 @@ export function buildSectionSpecs(ctl: WorldController, p: Record<SectionKey, Se
       icon: "rocket",
       expanded: true,
       provider: p.launches,
-      describe: () => count(ctl.state.participants.launches.length, "launch", "launches"),
+      describe: () => some(ctl.state.participants.launches.length, "launch", "launches"),
       notes: () => launchNotes(ctl),
     },
   ];

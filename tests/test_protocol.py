@@ -46,11 +46,11 @@ class Messages(unittest.TestCase):
         self.assertIsNone(protocol.parse("nope")[0])
         self.assertIn("proto 2", protocol.parse('{"proto": 2, "op": "hello"}')[1])
         m, _ = protocol.parse('{"proto": 1, "op": "hello", "ros_distro": "jazzy", "mode": "lockstep", "ns": "r9"}')
-        probs = protocol.hello_problems(m, "realtime", {"r1"})
-        self.assertEqual(len(probs), 3)
-        self.assertIn("there are: r1", probs[2])
+        probs = protocol.hello_problems(m, {"r1"})
+        self.assertEqual(len(probs), 2)
+        self.assertIn("there are: r1", probs[1])
         ok, _ = protocol.parse('{"proto": 1, "op": "hello", "ros_distro": "humble", "mode": "realtime", "ns": "r1"}')
-        self.assertEqual(protocol.hello_problems(ok, "realtime", {"r1"}), [])
+        self.assertEqual(protocol.hello_problems(ok, {"r1"}), [])
 
 
 class Rates(unittest.TestCase):

@@ -16,7 +16,7 @@ import numpy as np
 
 from ... import kinematics as km
 from ... import robot_schema
-from ...core.bodies import Body, assemble, flatten_objects, joints, placed_parts, rgba_from_spec
+from ...core.bodies import Body, Pose, assemble, flatten_objects, joints, placed_parts, poses, rgba_from_spec
 from ...core.interfaces import (
     BackendCapabilities,
     BodyPose,
@@ -78,6 +78,7 @@ class MockBackend(SceneBackedSimBackend):
         super().__init__()
         self._robots: dict[str, _Robot] = {}
         self._joints_at: dict[str, float] = {}
+        self._bodies_at: dict[str, Pose] = {}
         self._objects_at: dict[str, BodyPose] = {}
 
     def capabilities(self) -> BackendCapabilities:
@@ -108,7 +109,8 @@ class MockBackend(SceneBackedSimBackend):
         self._joints_at[at] = position
 
     def _moved(self) -> None:
-        where = placed_parts(assemble(self.objects), self._joints_at)
+        roots = assemble(self.objects)
+        self._bodies_at, where = poses(roots, self._joints_at), placed_parts(roots, self._joints_at)
         self._objects_at = {name: BodyPose(p.tolist(), q.tolist()) for name, (p, q) in where.items()}
 
     def _has_link(self, ns: str, name: str) -> bool:
@@ -152,6 +154,9 @@ class MockBackend(SceneBackedSimBackend):
         r = self._robots.get(ns)
         return None if r is None else (r.p.copy(), km.yaw_quat(r.yaw))
 
+    def _body_pose(self, name: str) -> Pose:
+        return self._bodies_at[name]
+
     def export_state(self, t_ns: int) -> SceneState:
         robots: dict[str, RobotState] = {}
         for ns, r in self._robots.items():
@@ -183,7 +188,7 @@ class MockBackend(SceneBackedSimBackend):
 
     def render_view(self, view_spec: dict[str, Any], width: int, height: int, t_ns: int) -> ViewFrame | None:
         """The map from above, wherever the view looks from: a 1 m grid, the objects' boxes, the robots in orange."""
-        if view_spec.get("follow") and view_spec["follow"] not in self._robots:
+        if self.frame_of(view_spec) is None:
             return None
         img = np.full((height, width, 3), (24, 28, 36), dtype=np.uint8)
         cx, cy = width // 2, height // 2

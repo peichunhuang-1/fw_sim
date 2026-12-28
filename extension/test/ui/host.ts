@@ -30,8 +30,10 @@ export const mockProblem = ((): string | undefined => {
   return r.status === 0 ? undefined : `${python}: ${r.stderr?.trim().split("\n").at(-1) ?? r.error?.message}`;
 })();
 
-/** The first of a few ports for the world of the test worker with this index (its control port, then its views'). */
-export const freePort = (worker: number): number => 48_800 + 20 * worker;
+/** The first of a few ports for the world of the test worker with this index (its control port, then its views').
+ * Below 32768: from there on Linux gives them to outgoing connections, and a world cannot start on one that has been
+ * such a connection's in the last minute. */
+export const freePort = (worker: number): number => 28_800 + 20 * worker;
 
 /** The page's end of the channel: acquireVsCodeApi, and the panel's messages as VS Code gives them. `handled` counts the
  * ones the page is done with. */
@@ -49,6 +51,12 @@ const CHANNEL = `
   channel.onmessage = (e) => window.postMessage(JSON.parse(e.data, revive), "*");
   channel.addEventListener("test", (e) => { window.test = JSON.parse(e.data); });
 `;
+
+/** What VS Code puts before a page's own styles and moves things by (its webview/browser/pre/index.html). */
+const DEFAULT_STYLE = `<style>@layer vscode-default {
+  body { overscroll-behavior-x: none; font-size: 13px; margin: 0; padding: 0 20px; }
+  img, video { max-width: 100%; max-height: 100%; }
+}</style>`;
 
 export type Said = { type: string } & Record<string, unknown>;
 
@@ -87,7 +95,8 @@ export class PageServer {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
       res.end(
         html
-          .replace("default-src 'none';", "default-src 'none'; connect-src 'self';")
+          .replace("<head>", `<head>${DEFAULT_STYLE}`)
+          .replace(/connect-src (?:'none')?/, "connect-src 'self' ") // for the channel
           .replace("<script nonce", () => `<script nonce="${nonce}">${CHANNEL}</script><script nonce`),
       );
     } else if (req.url === "/posted") {
@@ -136,6 +145,12 @@ export class PageServer {
     return this.said.filter((m) => m.type === type);
   }
 
+  /** Lets go of what was said and sent so far, which in a long use of the page would fill the memory. */
+  forget(): void {
+    this.said.length = 0;
+    this.panel?.posted.fill({}, 0, this.delivered);
+  }
+
   close(): void {
     this.panel?.dispose();
     this.server.closeAllConnections();
@@ -151,6 +166,9 @@ export class TestWorld {
   /** What the extension told the user in dialogs, and wrote to its log. */
   readonly told: string[] = [];
   readonly log: string[] = [];
+  /** What the extension asked of the world's server that this did not do; how many of its questions have no answer yet. */
+  readonly refused: string[] = [];
+  private asking = 0;
   readonly ctl: WorldController;
   readonly robots: Robots;
 
@@ -174,13 +192,24 @@ export class TestWorld {
     }
     const out = { appendLine: (line: string) => void this.log.push(line), show: () => undefined };
     this.ctl = new WorldController(path.join(REPO, "world"), out as never, () => [this.folder]);
+    const request = this.ctl.request.bind(this.ctl);
+    this.ctl.request = async <T>(command: string, ...rest: [Record<string, unknown>?, number?]) => {
+      this.asking++;
+      try {
+        return await request<T>(command, ...rest);
+      } catch (e) {
+        this.refused.push(`${command}: ${String(e)}`);
+        throw e;
+      } finally {
+        this.asking--;
+      }
+    };
     this.ctl.chosen = this.file;
     this.ctl.state.worldFile = this.file;
     this.robots = new Robots(this.ctl);
     commands.executeCommand = async (command: unknown) => {
-      if (command === "fwSim.pause" || command === "fwSim.resume") {
-        await this.ctl.request(String(command).slice("fwSim.".length));
-      }
+      if (command === "fwSim.pause") await this.ctl.request("pause");
+      if (command === "fwSim.resume") await this.ctl.resume();
       return undefined;
     };
   }
@@ -190,7 +219,12 @@ export class TestWorld {
   }
 
   viewers(): Viewers {
-    return new Viewers(this.ctl, (line) => void this.log.push(line));
+    const editor = this.editor();
+    return new Viewers(
+      this.ctl,
+      (line) => void this.log.push(line),
+      (...where) => editor.saveView(...where),
+    );
   }
 
   /** world.yaml as it is now. */
@@ -208,8 +242,16 @@ export class TestWorld {
     await this.ctl.start();
   }
 
+  /** Waits until the last edit is done: nothing is asked of the world for a while. */
+  async idle(): Promise<void> {
+    for (let quiet = 0; quiet < 5; quiet = this.asking ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 20));
+  }
+
   async close(): Promise<void> {
-    if (this.ctl.running) await this.ctl.stop();
+    if (this.ctl.running) {
+      await this.idle();
+      await this.ctl.stop();
+    }
     this.ctl.dispose();
     fs.rmSync(this.folder, { recursive: true, force: true });
   }

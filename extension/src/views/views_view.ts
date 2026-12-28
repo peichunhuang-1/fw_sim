@@ -3,6 +3,7 @@
 
 import * as vscode from "vscode";
 import { type WorldView } from "../shared/types";
+import { type ThingRef } from "../shared/webview_protocol";
 import { type Viewers } from "../viewer";
 import { type WorldController } from "../world_controller";
 import { loadWorld } from "../world/io";
@@ -14,6 +15,8 @@ export class ViewItem extends BaseTreeItem<ViewItem> {
     label: string,
     readonly view: string,
     opts: Partial<vscode.TreeItem> = {},
+    /** What it is in world.yaml. */
+    readonly ref?: ThingRef,
   ) {
     super(label, opts);
     this.command = { command: "fwSim.openView", title: "Open the view", arguments: [view] };
@@ -57,12 +60,17 @@ export class ViewsView extends ReactiveTreeProvider<ViewItem> {
     const out: ViewItem[] = [];
     for (const [name, v] of Object.entries(this.views())) {
       out.push(
-        new ViewItem(name, name, {
-          description: describeView(v) + open(name),
-          tooltip: `world.yaml's view ${name}: ${describeView(v)}, fov ${v.fov}°\nRendered only while its panel shows it.`,
-          iconPath: new vscode.ThemeIcon("device-camera-video"),
-          contextValue: "fwSim.view.world",
-        }),
+        new ViewItem(
+          name,
+          name,
+          {
+            description: describeView(v) + open(name),
+            tooltip: `world.yaml's view ${name}: ${describeView(v)}, fov ${v.fov}°\nRendered only while its panel shows it.`,
+            iconPath: new vscode.ThemeIcon("device-camera-video"),
+            contextValue: "fwSim.view.world",
+          },
+          { kind: "view", name },
+        ),
       );
     }
     for (const inst of this.ctl.state.instances) {

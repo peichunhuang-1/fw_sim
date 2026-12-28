@@ -6,6 +6,10 @@ export const FW_ROBOT_SUPPORTED = [1, 2] as const;
 export const FW_WORLD = 1;
 export const FW_WORLD_SUPPORTED = [1, 2] as const;
 export const WORLD_FILE = "world.yaml";
+
+/** Without fwSim.keepRunning, a world in a container ends once no window has been connected for this long (s): more
+ *  than a window takes to reload. */
+export const ALONE_LIMIT_S = 30;
 export const ASSET_MODEL_SUFFIXES = [
   ".glb",
   ".gltf",
@@ -21,10 +25,26 @@ export const ASSET_MODEL_SUFFIXES = [
   ".xml",
   ".mjcf",
 ] as const;
-export const ASSET_REF = /^[a-z0-9_-]+\/[a-z0-9_-]+$/;
+/** Of these the World Editor's 3D preview draws the model itself: all there is to it can be in the one file. */
+export const DRAWN_MODEL_SUFFIXES = [
+  ".glb",
+  ".gltf",
+  ".obj",
+  ".stl",
+  ".ply",
+  ".usd",
+  ".usda",
+  ".usdc",
+  ".usdz",
+] as const;
+/** "<library>/<asset_id>"; of one in the folder of another "<library>/<asset_id>/parts/<its folder>". */
+export const ASSET_REF = /^[a-z0-9_-]+(\/[a-z0-9_-]+)+$/;
 
-/** An object's `collision` (true: coacd, false: none). */
-export const COLLISION_MODES = ["coacd", "convex_hull", "box", "none"] as const;
+/** How large the World Editor shows a model whose size is not known (m). */
+export const DEFAULT_OBJECT_BBOX: [number, number, number] = [0.8, 0.8, 0.8];
+
+/** An object's `collision` (true: coacd, false: none): what of a model collides (world/fw_world/authoring/solids.py). */
+export const COLLISION_MODES = ["pieces", "coacd", "convex_hull", "box", "none"] as const;
 
 /** robot.yaml's name, its entries' names, instance names, and world map keys (sim-protocol.md). */
 export const NAME = /^[a-z0-9_]+$/;
@@ -125,4 +145,6 @@ export const PHYSICS_DT = 0.002;
 /** A follow view rides on its frame (full), on its position and heading, level (yaw), or on its position only (world). */
 export const VIEW_MODES = ["full", "yaw", "world"] as const;
 export const VIEW_FOV = 70;
+/** How much wider than high a view's picture is, whatever its size. */
+export const VIEW_ASPECT = 16 / 9;
 export const FOLLOW_OFFSET: [number, number, number] = [-3, 0, 1.5];

@@ -16,7 +16,8 @@
 | docker 沒有 nvidia runtime | 安裝 NVIDIA Container Toolkit。 |
 | 世界幾乎不動、視角約 1 fps、顯示 *waiting for …*（lockstep） | 世界每一步都等 launch 的每個框。*it has ended*：那個框連上後又結束了（多半是啟動失敗），原因在 fw 的輸出；修好再重新 launch。*no hello yet*：框還沒連上。 |
 | fw 說世界沒有換成圖的 mode | 另一種 mode 的 launch 還連在世界上：fw launches 會顯示這個框被 *refused* 與原因。先停掉那個 launch。 |
-| 視角的 panel 一直顯示 connecting、或說 no free port | 47820 起的 8 個 port 被別的程式佔了（或另一個世界用了同一組）：改 `fwSim.viewPort`。 |
+| log 說 `MuJoCo cannot draw here`，相機不發布、視角打不開；或 Genesis 開機時說 `No EGL context could be initialized` 而開不起來 | 這台機器沒有可用的 OpenGL，常見於沒有 GPU driver、只用 SSH 的主機。Ubuntu 裝 `libegl1` 和 `libgl1` 就能用 CPU 畫，或改用 Docker 的映像。MuJoCo 的世界在那之前照常跑，只是沒有畫面。 |
+| 自己 `docker stop` Isaac 的世界，要等 10 秒 | Isaac 的映像用 shell 腳本啟動 Python，停止的訊號傳不到世界，時限到了才被結束。沒有東西會遺失；用 VS Code 裡的 **Stop the world** 就不用等。 |
 | realtime 時，控制迴圈覺得 `/clock` 忽快忽慢 | 滑鼠停在狀態列的 `sim` 上，會看到上一秒最慢的一步晚了多少（`… began 0.2 ms late`）。MuJoCo 通常不到 0.5 ms；Isaac 渲染時物理要等，所以大約就是一次 render 的時間，3–7 ms，相機越多越久。電腦的電源模式是「平衡」時，CPU 一閒下來就降頻，這個數字會大一些，可以換成「效能」再比較。要結果完全不受快慢影響，就用 lockstep。 |
 | 視角的 fps 很低 | 世界跑不到 `fwSim.rtf`，視角讓路給模擬。panel 右下角顯示兩個量到的數字：`fps` 是每一秒牆上時間 panel 收到幾張；`Hz sim` 是每一秒模擬時間有幾張，用每張畫面的 stamp 算的。20 Hz 的相機在 realtime 時，`fps` 會在 19–21 之間跳（一秒牆上時間剛好落進幾張），`Hz sim` 是 20.0；模擬跑得比真實時間快或慢時，兩個數字就會不一樣。縮小 panel 會用較小的解析度。Isaac 上相機多時視角會降 fps，見[畫面與視角](../concepts/rendering.md)。 |
 
@@ -35,9 +36,11 @@
 
 | 現象 | 原因與處理 |
 |---|---|
+| 門、抽屜、輪子動不了 | 它陷進地板或旁邊的東西，超過 1 mm 就會卡住。把它移出來。 |
 | 門轉一點就被彈回來 | 門擦到群組外的牆。留一道比門厚一半還寬的縫，或把牆也放進門的群組。 |
 | `static is not for an object with a joint` | 有 `joint` 的物件本來就會動，把 `static` 拿掉。 |
-| Isaac：`… has bodies of its own` | 自帶關節的模型不能放進會動的群組：把它移出來，或拿掉群組的 `static: false`。 |
+| `rest … needs stiffness` | `rest` 是彈簧拉回去的位置，要和 `stiffness` 一起寫。 |
+| Isaac：有 `friction` 的蓋子或掀窗慢慢往下滑 | 被自己的重量拉著時，PhysX 每秒會滑約 1 度。直立門軸的門不受影響。要停住就把 `range` 縮到那裡，或加 `stiffness`。 |
 
 ## 從外部檢查世界
 

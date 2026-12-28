@@ -17,7 +17,7 @@ export const REQUIRED_MODULES: Record<EnvKind, readonly string[]> = {
   mock: ["yaml", "numpy"],
   mujoco: ["yaml", "numpy", "mujoco"],
   genesis: ["yaml", "numpy", "genesis"],
-  authoring: ["yaml", "numpy", "trimesh", "pxr", "PIL", "matplotlib", "mcp"],
+  authoring: ["yaml", "numpy", "trimesh", "collada", "pxr", "mujoco", "PIL", "matplotlib", "mcp"],
 };
 
 export const PREFERRED_PYTHON_MINOR = "3.12";

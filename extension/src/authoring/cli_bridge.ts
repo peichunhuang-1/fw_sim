@@ -5,8 +5,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { readConfig } from "../config";
-import { checkBackendImports, installBackendEnv, managedPythonPath } from "../runtime/env_manager";
+import { checkBackendImports, installBackendEnv, managedPythonPath, REQUIRED_MODULES } from "../runtime/env_manager";
 import { execProcess } from "../shared/process";
+import { ui } from "../ui/dialogs";
 
 /** A failed authoring command: its own message (`{"ok": false, "error": ...}`), or its stderr. */
 export class AuthoringError extends Error {}
@@ -25,15 +26,21 @@ export async function authoringPython(worldDir: string): Promise<string | undefi
   return undefined;
 }
 
+/** What the user is asked before the tools are installed: all of them, or what an environment from before is without. */
+async function whatToInstall(): Promise<string> {
+  const { missing } = await checkBackendImports(managedPythonPath("authoring"), "authoring");
+  return missing.length < REQUIRED_MODULES.authoring.length
+    ? "fw sim: the world authoring tools of this version need packages that are not in their Python environment yet " +
+        `(${missing.join(", ")}). Install them now?`
+    : "fw sim: the world authoring tools (model import with size and front, world check and render) need their own " +
+        "Python environment (trimesh, usd-core, matplotlib: 150 MB to download, 700 MB on disk). Install it now?";
+}
+
 /** The authoring Python, installing the managed env first when the user agrees; undefined when they decline. */
 export async function ensureAuthoringPython(worldDir: string, out: vscode.OutputChannel): Promise<string | undefined> {
   const found = await authoringPython(worldDir);
   if (found) return found;
-  const yes = await vscode.window.showInformationMessage(
-    "fw sim: the world authoring tools (model import with size and front, world check and render) need their own " +
-      "Python environment (trimesh, usd-core, matplotlib; about 300 MB). Install it now?",
-    "Install",
-  );
+  const yes = await ui.info(await whatToInstall(), "Install");
   if (yes !== "Install") return undefined;
   await vscode.window.withProgress(
     {

@@ -10,31 +10,53 @@ import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
+import { listLibraries } from "../src/assets/store";
 import { authoringArgs, AuthoringError, mcpServerEntry, runAuthoring } from "../src/authoring/cli_bridge";
 import { importArgs, type ImportChoice, sizeAfter } from "../src/authoring/import_args";
 import { importPage } from "../src/authoring/import_panel";
+import { registerAuthoringCommands } from "../src/commands/authoring_commands";
+import { registerImportAssetCommand } from "../src/commands/import_asset_command";
 import { WorldEditor } from "../src/editor/world_editor";
 import { Robots } from "../src/robots";
-import { type World } from "../src/shared/types";
+import { managedPythonPath } from "../src/runtime/env_manager";
+import { ASSET_MODEL_SUFFIXES } from "../src/shared/constants";
+import type { World, WorldObject, WorldView } from "../src/shared/types";
+import { compose, HERE, poseOf } from "../src/shared/pose";
+import { pointsOf } from "../src/shared/views";
+import type { EditorToHostMessage, ThingRef } from "../src/shared/webview_protocol";
+import { ui } from "../src/ui/dialogs";
 import { lateText, missingText, unratedText, waitingText } from "../src/world_client";
 import { bootError, WorldController } from "../src/world_controller";
 import { loadWorld, setEntry } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
 import { worldKey } from "../src/world/wire";
 import { setupWorldWatcher } from "../src/world/world_watcher";
-import { settings, watchers } from "./vscode_stub";
+import { panels, registered, settings, watchers } from "./vscode_stub";
 
 const REPO = path.resolve(__dirname, "../../..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fw-authoring-"));
 
-/** A stand-in for python: prints what FAKE_OUT says and exits with FAKE_CODE (its arguments go to FAKE_ARGS). */
+/** A stand-in for python, which has every module: prints `stdout` and exits with `code` (its arguments: args.txt). */
 function fakePython(dir: string, stdout: string, code: number, stderr = ""): string {
   const p = path.join(dir, "python");
   fs.writeFileSync(path.join(dir, "out.txt"), stdout);
   fs.writeFileSync(path.join(dir, "err.txt"), stderr);
   fs.writeFileSync(
     p,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/args.txt"\nenv > "${dir}/env.txt"\ncat "${dir}/out.txt"\ncat "${dir}/err.txt" >&2\nexit ${code}\n`,
+    `#!/bin/sh\n[ "$1" = -c ] && echo "[]" && exit\nprintf '%s\\n' "$@" > "${dir}/args.txt"\nenv > "${dir}/env.txt"\ncat "${dir}/out.txt"\ncat "${dir}/err.txt" >&2\nexit ${code}\n`,
   );
+  fs.chmodSync(p, 0o755);
+  return p;
+}
+
+/** A stand-in for python and the tools, with an answer for each of their commands. */
+function fakeTools(dir: string, answers: Record<string, unknown>): string {
+  for (const [name, answer] of Object.entries(answers)) {
+    fs.writeFileSync(path.join(dir, `${name}.json`), JSON.stringify(answer));
+  }
+  const p = path.join(dir, "python");
+  const find = `for it; do [ -f "${dir}/$it.json" ] && cat "${dir}/$it.json" && exit; done`;
+  fs.writeFileSync(p, `#!/bin/sh\n[ "$1" = -c ] && echo "[]" && exit\n${find}\nexit 1\n`);
   fs.chmodSync(p, 0o755);
   return p;
 }
@@ -144,6 +166,7 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
     scaleTo: "height=0.75",
     placement: "on_top",
     collision: "convex_hull",
+    joints: true,
     category: "furniture",
     surfaceAuto: true,
     dynamic: true,
@@ -182,6 +205,7 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
     ],
   );
   assert.deepEqual([a.surface_height, a.dynamic, a.mass, a.global_scope], ["auto", true, 4.5, false]);
+  assert.equal(a.joints, null); // kept, as without a word
   const g = parse(
     importArgs("/m/rug.obj", "global", "lib", "rug", {
       ...choice,
@@ -191,16 +215,25 @@ test("the dialog's choices are flags the real `fw-sim asset import` parser takes
       dynamic: false,
       placement: "ground",
       collision: "none",
+      joints: false,
     }),
   );
+  const own = parse(importArgs("/m/a.glb", "global", "l", "a", { ...choice, scaleTo: undefined }));
+  assert.deepEqual([own.scale, own.scale_to], [null, null], "as large as the file says");
   for (const front of ["-Y", "+X", "+Y", "-X"] as const) {
     assert.equal(parse(importArgs("/m/a.glb", "global", "l", "a", { ...choice, front })).front, front);
   }
   assert.deepEqual(
-    [g.global_scope, g.world, g.scale, g.scale_to, g.surface_height, g.dynamic, g.mass],
-    [true, null, 2, null, null, false, null],
+    [g.global_scope, g.world, g.scale, g.scale_to, g.surface_height, g.dynamic, g.mass, g.joints],
+    [true, null, 2, null, null, false, null, false],
   );
 });
+
+const object = (name: string): ThingRef => ({ kind: "object", name });
+
+/** Does what the World Editor's page asks for. */
+const sending = (editor: WorldEditor) => (m: EditorToHostMessage) =>
+  (editor as unknown as { handleMessage(m: EditorToHostMessage): Promise<void> }).handleMessage(m);
 
 /** The World Editor on a world that does not run: `send` does what its page asks for, `lines` is what went wrong. */
 function stoppedEditor(world: { file: string }) {
@@ -213,8 +246,34 @@ function stoppedEditor(world: { file: string }) {
   };
   const lines: string[] = [];
   const editor = new WorldEditor(ctl as never, {} as never, { appendLine: (s: string) => lines.push(s) } as never);
-  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  const send = sending(editor);
   return { send, lines };
+}
+
+/** The World Editor on a world that runs: `asked` is what the world was asked for, and with what. */
+function runningEditor(file: string) {
+  const asked: [cmd: string, fields: object][] = [];
+  const state = { worldFile: file, status: { paused: false }, backend: "mock", applied: worldKey(loadWorld(file)) };
+  const ctl = {
+    running: true,
+    capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
+    state,
+    worldFile: () => file,
+    on: () => undefined,
+    log: () => undefined,
+    expand: (w: World) => expandWorld(w, new Map()),
+    inTurn: (turn: () => unknown) => turn(),
+    noteApplied: (w: World) => void (state.applied = worldKey(w)),
+    request: async (cmd: string, fields: object = {}) => {
+      await new Promise((r) => setTimeout(r, 5));
+      asked.push([cmd, fields]);
+      if (cmd === "pause") state.status.paused = true;
+    },
+  };
+  const lines: string[] = [];
+  const robots = { apply: async () => (asked.push(["apply", {}]), []) };
+  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
+  return { send: sending(editor), lines, asked };
 }
 
 test("World Editor: Repeat in a row, then Undo, gives the object back and takes the layout entry away", async () => {
@@ -239,7 +298,7 @@ test("World Editor: Repeat in a row, then Undo, gives the object back and takes 
       file,
       "fw_world: 1\nname: row\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n  b: { box: [1, 1, 1], position: [3, 2, 0.5] }\n",
     );
-    await send({ type: "arrange", op: "alignY", names: ["a", "b"] });
+    await send({ type: "arrange", op: "alignY", things: [object("a"), object("b")], alone: false });
     assert.deepEqual(loadWorld(file).objects.b.position, [3, 0, 0.5]);
     assert.deepEqual(lines, []); // no handler failed
   } finally {
@@ -261,14 +320,14 @@ objects:
   const { send, lines } = stoppedEditor(world);
   const now = () => fs.readFileSync(world.file, "utf8");
   try {
-    await send({ type: "deleteSelection", kind: "object", name: "a" });
+    await send({ type: "delete", things: [object("a")] });
     assert.doesNotMatch(now(), /heavy/);
     await send({ type: "undo" });
     assert.equal(now(), text);
 
     // what the sidebar and a text editor wrote meanwhile stays
-    await send({ type: "commitPose", name: "a", position: [1, 1, 0.5], yaw: 0 });
-    await send({ type: "addObject", kind: "box", x: 5, y: 5 });
+    await send({ type: "move", places: [{ ...object("a"), position: [1, 1, 0.5], yaw: 0 }], alone: false });
+    await send({ type: "add", piece: "box", x: 5, y: 5 });
     setEntry(world.file, "robots", "r1", { robot: "rover", position: [0, 1, 0], yaw: 0 });
     fs.writeFileSync(world.file, now().replace("radius: 0.5", "radius: 0.7").replace("name: w", "name: mine"));
     await send({ type: "undo" });
@@ -316,29 +375,29 @@ test("World Editor: what world.yaml refuses, and what changes nothing, is no ste
   const text = now();
   try {
     // Apply, nothing touched: the page has the height that was worked out, and world.yaml leaves it to be
-    await send({
-      type: "updateObject",
-      name: "box",
-      object: { ...loadWorld(file).objects.box, position: [0, 0, 0.5] },
-    });
+    const update = (name: string, entry: WorldObject) =>
+      send({ type: "update", ref: object(name), entry, stays: "none" });
+    await update("box", { ...loadWorld(file).objects.box, position: [0, 0, 0.5] });
     await send({ type: "undo" });
     assert.equal(now(), text);
 
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] });
     await send({ type: "arrayObject", name: "box", count: 3, step: [2, 0] }); // a second click on Make row
-    await send({ type: "addObject", kind: "box", x: 0, y: 5 }); // not box: the row has that name
-    await send({ type: "duplicateObject", name: "box_1" });
+    await send({ type: "add", piece: "box", x: 0, y: 5 }); // not box: the row has that name
+    await send({ type: "duplicate", things: [object("box_1")] });
     let w = loadWorld(file);
     assert.deepEqual([Object.keys(w.layout ?? {}), Object.keys(w.objects)], [["box"], ["box_1", "box_1_1"]]);
     assert.deepEqual(lines, []);
 
     const good = now();
     const box = w.objects.box_1;
-    await send({ type: "updateObject", name: "box_1", object: { ...box, box: [0, 1, 1] } });
+    await update("box_1", { ...box, box: [0, 1, 1] });
     assert.match(lines.splice(0).join(), /objects\.box_1\.box/);
-    await send({ type: "updateObject", name: "box_1", object: box }); // Apply, nothing touched
-    await send({ type: "updateObject", name: "gone", object: box }); // Apply on what Delete took away
-    await send({ type: "snapToWall", name: "gone" });
+    await update("box_1", box); // Apply, nothing touched
+    await update("gone", box); // Apply on what Delete took away
+    for (const type of ["duplicate", "delete"] as const) await send({ type, things: [object("gone")] });
+    await send({ type: "setParent", things: [object("gone")], to: { parent: "box" } });
+    await send({ type: "backAgainst", ref: object("gone"), alone: false });
     assert.equal(now(), good);
     await send({ type: "undo" });
     w = loadWorld(file);
@@ -353,31 +412,12 @@ test("World Editor: edits made while the world is being paused for the first one
   const d = tmp();
   const file = path.join(d, "world.yaml");
   fs.writeFileSync(file, "fw_world: 1\nname: w\nobjects:\n  a: { box: [1, 1, 1], position: [0, 0, 0.5] }\n");
-  const asked: string[] = [];
-  const state = { worldFile: file, status: { paused: false }, backend: "mock" };
-  const ctl = {
-    running: true,
-    capabilities: { hot_edit_pose: false, hot_edit_topology: "in_place" },
-    state,
-    worldFile: () => file,
-    on: () => undefined,
-    log: () => undefined,
-    noteApplied: () => undefined,
-    request: async (cmd: string) => {
-      await new Promise((r) => setTimeout(r, 5));
-      asked.push(cmd);
-      state.status.paused = true;
-    },
-  };
-  const lines: string[] = [];
-  const robots = { apply: async () => [] };
-  const editor = new WorldEditor(ctl as never, robots as never, { appendLine: (s: string) => lines.push(s) } as never);
-  const send = (m: unknown) => (editor as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(m);
+  const { send, lines, asked } = runningEditor(file);
   try {
     await Promise.all([
-      send({ type: "commitPose", name: "a", position: [2, 0, 0.5], yaw: 0 }),
-      send({ type: "addObject", kind: "sphere", x: 1, y: 1 }),
-      send({ type: "duplicateObject", name: "a" }),
+      send({ type: "move", places: [{ ...object("a"), position: [2, 0, 0.5], yaw: 0 }], alone: false }),
+      send({ type: "add", piece: "sphere", x: 1, y: 1 }),
+      send({ type: "duplicate", things: [object("a")] }),
     ]);
     const objects = loadWorld(file).objects;
     assert.deepEqual(Object.keys(objects), ["a", "sphere", "a_1"]);
@@ -388,7 +428,64 @@ test("World Editor: edits made while the world is being paused for the first one
       assert.deepEqual(Object.keys(loadWorld(file).objects), left);
     }
     assert.deepEqual(loadWorld(file).objects.a.position, [0, 0, 0.5]);
-    assert.deepEqual([...new Set(asked)], ["pause"]);
+    assert.equal(asked.find(([cmd]) => cmd !== "pause")?.[0], "apply"); // nothing before it was paused
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("World Editor: a running world gets views and locks as it runs, and is paused for what it simulates", async () => {
+  const d = tmp();
+  const file = path.join(d, "world.yaml");
+  const text = `fw_world: 1
+name: w
+objects:
+  desk: { box: [1, 1, 1], position: [0, 0, 0.5] }
+robots:
+  r1: { robot: rover, position: [2, 0, 0], yaw: 90 }
+views:
+  over: { position: [0, 0, 2], look_at: [1.5, 0, 0], parent: desk }
+  behind: { follow: r1, offset: [-2, 0, 1], look_at: [1, 0, 0] }
+`;
+  fs.writeFileSync(file, text);
+  const { send, lines, asked } = runningEditor(file);
+  const view = (name: string): ThingRef => ({ kind: "view", name });
+  const where = (v: WorldView): string => {
+    const frame = "frame" in v && v.frame ? poseOf(v.frame) : HERE;
+    return pointsOf(v)
+      .map((p) => compose(frame, { p, q: HERE.q }).p)
+      .join(" to ");
+  };
+  /** What it was asked for since, and where that puts the views. */
+  const since = () =>
+    asked.splice(0).map(([cmd, f]) => {
+      const { views = {} } = f as { views?: Record<string, WorldView> };
+      return [cmd, ...Object.entries(views).map(([name, v]) => `${name} ${where(v)}`)];
+    });
+  try {
+    await send({ type: "setLocked", things: [object("desk"), view("behind")], locked: true });
+    assert.deepEqual(since(), []);
+    await send({ type: "undo" });
+    assert.deepEqual([since(), fs.readFileSync(file, "utf8")], [[], text]);
+
+    await send({ type: "move", places: [{ ...view("over"), position: [0, 1, 2.5], yaw: 90 }], alone: false });
+    const [behind, over] = ["behind -2,0,1 to 1,0,0", "over 0,1,2.5 to 0,3.5,2.5"]; // as far off as it was, level
+    assert.deepEqual(since(), [["set_views", over, behind]]);
+    await send({ type: "add", piece: "view", x: 5, y: 0 });
+    assert.deepEqual(since(), [["set_views", over, behind, "view 5,0,1.6 to 8,0,0.8"]]);
+    await send({ type: "setParent", things: [view("view")], to: { follow: "r1" } });
+    assert.deepEqual(since(), [["set_views", over, behind, "view 0,-3,1.6 to 0,-6,0.8"]]);
+    await send({ type: "delete", things: [view("view")] });
+    assert.deepEqual(since(), [["set_views", over, behind]]);
+    for (let step = 0; step < 4; step++) await send({ type: "undo" });
+    assert.equal(fs.readFileSync(file, "utf8"), text);
+    assert.deepEqual(since().at(-1), ["set_views", "over 0,0,2.5 to 1.5,0,0.5", behind]);
+
+    // what a view stands still on goes elsewhere, and it along
+    await send({ type: "move", places: [{ ...object("desk"), position: [3, 0, 0.5], yaw: 0 }], alone: false });
+    const along = ["set_views", "over 3,0,2.5 to 4.5,0,0.5", behind];
+    assert.deepEqual(since(), [["pause"], along, ["update_object_pose"]]);
     assert.deepEqual(lines, []);
   } finally {
     fs.rmSync(d, { recursive: true, force: true });
@@ -486,17 +583,29 @@ test("a world left running when its window closed: the window of its folder take
   // a window of c only: another folder's; Stop (shown for it now) stops it
   const other = window([c]);
   await other.ctl.refresh();
-  assert.equal(other.ctl.state.phase, "elsewhere");
+  assert.deepEqual([other.ctl.state.phase, other.ctl.state.elsewhere], ["elsewhere", a]);
+  assert.equal(await other.ctl.otherWorld(), a); // so Start asks before it takes the place of a's world
   await other.ctl.stop();
   assert.equal(stopped, 1);
   const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "../../package.json"), "utf8"));
   const stopMenu = pkg.contributes.menus["view/title"].find((m: { command: string }) => m.command === "fwSim.stop");
   assert.match(stopMenu.when, /elsewhere/);
+
+  // a's world ends by itself: the window sees it without being asked to look
+  const waits = window([c]);
+  const look = setTimeout(() => {}, 20_000); // the controller's own timer keeps no process alive
+  await waits.ctl.refresh();
+  assert.equal(waits.ctl.state.phase, "elsewhere");
+  runtime.inspect = async () => ({ available: true, needsPrepare: false, running: false, containerState: "exited" });
+  await new Promise<void>((r) => waits.ctl.on("change", (s: { phase: string }) => s.phase === "stopped" && r()));
+  assert.equal(waits.ctl.state.elsewhere, undefined);
+  clearTimeout(look);
+  waits.ctl.dispose();
   [reopened, attached, picked, other].forEach((w) => w.ctl.dispose());
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("the editor's apply and the watcher's apply of the same world.yaml write: one after the other, one object placed", async () => {
+test("the editor's apply and the watcher's of the same world.yaml: one after the other, one object placed; Resume waits", async () => {
   const dir = tmp();
   const file = path.join(dir, "world.yaml");
   fs.writeFileSync(
@@ -509,29 +618,43 @@ test("the editor's apply and the watcher's apply of the same world.yaml write: o
     desk: { position: [0, 0, 0.375], box: [1, 0.6, 0.75] },
   };
   const calls: string[] = [];
+  const state = { instances: [], config: settings, status: { paused: true } };
   const ctl = {
     running: true,
-    state: { instances: [], config: settings },
+    state,
     capabilities: { hot_edit_pose: true, hot_edit_topology: "in_place" },
+    turn: Promise.resolve(),
+    inTurn: WorldController.prototype.inTurn,
+    resume: WorldController.prototype.resume,
+    log: () => undefined,
     worldFile: () => file,
     ensureSensorData: async () => undefined,
-    compileWorldIR: (w: { objects: unknown }) => ({ objects: w.objects }),
+    compile: (w: World) => ({ world: w, ir: { objects: w.objects } }),
     async request(cmd: string, f: Record<string, unknown> = {}) {
       await new Promise((r) => setTimeout(r, 5));
-      if (cmd === "status") return { objects: { ...objects } };
-      calls.push(`${cmd} ${String(f.name)}`);
-      const name = String(f.name);
+      const { name, physicsDt, geoOrigin, ground, light } = loadWorld(file);
+      const built = { name, physics_dt: physicsDt, geo_origin: geoOrigin, ground, light, instances: [] };
+      if (cmd === "status") return { ...built, objects: { ...objects } };
+      calls.push([cmd, f.name].join(" ").trim());
+      if (cmd === "pause" || cmd === "resume") return (state.status = { paused: cmd === "pause" });
+      if (!state.status.paused) throw new Error("the world changes only while it is paused");
+      const which = String(f.name);
       if (cmd.startsWith("remove")) {
-        if (!(name in objects)) throw new Error(`no box '${name}'`);
-        delete objects[name];
-      } else objects[name] = { ...(f.spec as object) };
+        if (!(which in objects)) throw new Error(`no box '${which}'`);
+        delete objects[which];
+      } else objects[which] = { ...(f.spec as object) };
       return {};
     },
   };
-  const robots = new Robots(ctl as never);
-  const [a, b] = await Promise.all([robots.apply(), robots.apply()]);
-  assert.deepEqual(calls, ["upsert_object plant"]);
-  assert.equal(a.length + b.length, 1);
+  const warnings: string[] = [];
+  const robots = new Robots(ctl as never, (text) => warnings.push(text));
+  const [a, , b] = await Promise.all([robots.apply(), ctl.resume(), robots.apply()]);
+  assert.deepEqual(calls.splice(0), ["upsert_object plant", "resume"]); // and is not paused again for nothing
+  assert.deepEqual([a.length, b, warnings], [1, [], []]);
+  setEntry(file, "objects", "desk", undefined);
+  await Promise.all([ctl.resume(), robots.apply()]);
+  assert.deepEqual(calls, ["resume", "pause", "remove_object desk"]);
+  assert.match(warnings.join(), /automatically paused to apply world\.yaml/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -546,6 +669,7 @@ test("world.yaml written over, replaced by a new file, or gone for a moment: app
     state,
     refresh: async () => void (state.worldFile = fs.existsSync(file) ? file : undefined),
     request: async () => ({}),
+    expand: (w: unknown) => w,
     noteWorldChanged: () => undefined,
     noteApplied: (w: World) => void (state.applied = worldKey(w)),
   });
@@ -554,7 +678,7 @@ test("world.yaml written over, replaced by a new file, or gone for a moment: app
     ctx: { subscriptions: [] },
     ctl,
     robots,
-    viewsView: { reload: () => undefined },
+    onWorldChanged: () => undefined,
     out: { appendLine: () => undefined },
     run: (_what: string, f: () => Promise<void>) => f,
   } as never);
@@ -641,6 +765,205 @@ test("lockstep that stands still says what it waits for, and a box that ended is
     missingText({ ...l, left: ["drive"] }),
     "drive said hello and has ended: fw's output says why.\nNo hello yet from io.",
   );
+});
+
+test("Upgrade Asset Library: asks which assets, for the library of a row or one that is picked, and says what stayed", async () => {
+  const d = tmp();
+  const fixlib = path.join(REPO, "tests", "fixtures", "assets", "libraries", "fixlib"); // a crate of v1, two of v2
+  for (const name of ["fixlib", "other"]) fs.cpSync(fixlib, path.join(d, "libraries", name), { recursive: true });
+  const [log, told, asked]: [string[], string[], string[][]] = [[], [], []];
+  let [answer, redrawn] = [1 as number | undefined, 0];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const say = async (text: string) => void told.push(text);
+  Object.assign(ui, {
+    info: say,
+    warn: async (text: string) => say(`warning: ${text}`),
+    pickItem: async (rows: { label: string }[]) => rows.find((row) => row.label === "other"),
+    confirmChoice: async (text: string, ...choices: string[]) => {
+      asked.push([text.split("\n").at(-1) ?? "", ...choices]);
+      return answer === undefined ? undefined : choices[answer];
+    },
+  });
+  const args = path.join(d, "args.txt");
+  const upgrade = async (res: object, row?: object) => {
+    fs.rmSync(args, { force: true });
+    Object.assign(settings, { assetsRoot: "", pythonPath: fakePython(d, JSON.stringify(res), 0) });
+    await registered.get("fwSim.upgradeLibrary")?.(row);
+    return fs.existsSync(args) ? fs.readFileSync(args, "utf8").trim().split("\n").slice(3) : undefined;
+  };
+  try {
+    registerAuthoringCommands(
+      { subscriptions: [], extensionPath: d } as never,
+      { state: { worldFile: path.join(d, "world.yaml") } } as never,
+      {} as never,
+      { appendLine: (line: string) => log.push(line), append: () => undefined } as never,
+      (_what, f) =>
+        async (...a) =>
+          void (await f(...a)),
+      () => redrawn++,
+    );
+    const dirOf = (name: string) => path.join(d, "libraries", name);
+    const library = listLibraries(d, path.join(d, "none")).find((lib) => lib.name === "fixlib");
+    const v2 = ["desk", "road"].map((asset) => ({ asset, why: "already fw_asset: 2" }));
+
+    const some = await upgrade({ upgraded: [{}], skipped: v2, failed: [] }, { library });
+    assert.deepEqual(some, ["asset", "upgrade", dirOf("fixlib")]);
+    assert.deepEqual(asked.pop(), [dirOf("fixlib"), "Rebuild all 3", "Only the 1 in the old format"]);
+    assert.deepEqual([told.pop(), redrawn], ["fw sim: rebuilt 1 asset of fixlib", 1]);
+
+    answer = 0;
+    const failed = [{ asset: "crate", why: "ValueError: no model file" }];
+    const all = await upgrade({ upgraded: [{}, {}], skipped: [], failed });
+    assert.deepEqual(all, ["asset", "upgrade", dirOf("other"), "--overwrite"]);
+    assert.equal(told.pop(), "warning: fw sim: rebuilt 2 assets of other, but not crate");
+    assert.equal(log.at(-1), "not crate: ValueError: no model file");
+    const warnings = ["string is of a kind that does not move here: a ball joint"];
+    await upgrade({ upgraded: [{ ref: "other/lamp", warnings }], skipped: [], failed: [] });
+    assert.equal(told.pop(), "warning: fw sim: rebuilt 1 asset of other, with 1 warning");
+    assert.equal(log.at(-1), `other/lamp: ${warnings[0]}`);
+    const own = ["a", "b", "c", "d", "e", "f"].map((asset) => ({ asset, why: "its own" }));
+    await upgrade({ upgraded: [], skipped: own, failed: [] });
+    assert.equal(told.pop(), "fw sim: rebuilt 0 assets of other, but not a, b, c, d, e and 1 more");
+
+    answer = undefined;
+    assert.equal(await upgrade({}, { library }), undefined, "nothing is run");
+    assert.deepEqual([told, redrawn], [[], 4]);
+  } finally {
+    Object.assign(ui, dialogs);
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, before);
+  }
+});
+
+test("without the tools a model is copied as it is, with a warning if it can be made of others", async () => {
+  const d = tmp();
+  const told: string[] = [];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const envs = process.env.FW_SIM_ENVS_DIR;
+  const say = async (...words: string[]) => void told.push(words.join(" | "));
+  let picked = "";
+  Object.assign(ui, {
+    info: say,
+    warn: (...words: string[]) => say("warning", ...words),
+    pickFile: async () => path.join(d, picked),
+    pickItem: async (rows: unknown[]) => rows[0],
+    ask: async ({ value }: { value: string }) => value,
+  });
+  registerImportAssetCommand((id, _what, f) => void registered.set(id, f), {
+    ctl: { state: {} } as never,
+    worldDir: d,
+    out: { appendLine: () => undefined } as never,
+    refreshWorldUi: () => undefined,
+    currentWorldFolder: () => d,
+  });
+  const importIt = async (file: string) => {
+    fs.writeFileSync(path.join(d, (picked = file)), "<robot/>");
+    await registered.get("fwSim.importAssetFile")?.();
+    return told.splice(0);
+  };
+  try {
+    process.env.FW_SIM_ENVS_DIR = path.join(d, "envs");
+    for (const key of Object.keys(settings)) delete settings[key];
+    const [all, urdf] = await importIt("arm.urdf");
+    assert.match(all, /need their own Python environment \(.*150 MB to download.* \| Install$/);
+    assert.match(
+      urdf,
+      /^warning \| fw sim: imported 'local_assets\/arm' \(project\): a \.urdf file can be made of others/,
+    );
+    assert.ok(fs.existsSync(path.join(d, "libraries", "local_assets", "assets", "arm", "model.urdf")));
+
+    // an environment of an earlier version, which has all but two of the packages of this one
+    const python = managedPythonPath("authoring");
+    fs.mkdirSync(path.dirname(python), { recursive: true });
+    fs.writeFileSync(python, `#!/bin/sh\necho '["collada", "mujoco"]'\n`, { mode: 0o755 });
+    const [more, stl] = await importIt("cube.stl");
+    assert.match(more, /need packages that are not in their Python environment yet \(collada, mujoco\).* \| Install$/);
+    assert.equal(stl, "fw sim: imported 'local_assets/cube' (project)");
+  } finally {
+    Object.assign(ui, dialogs);
+    Object.assign(settings, before);
+    if (envs === undefined) delete process.env.FW_SIM_ENVS_DIR;
+    else process.env.FW_SIM_ENVS_DIR = envs;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("Import 3D Asset File and a kit: what an import warns of, and what it leaves out, is told once and is in the log", async () => {
+  const d = tmp();
+  const [log, told]: [string[], string[]] = [[], []];
+  const dialogs = { ...ui };
+  const before = { ...settings };
+  const say = async (...words: string[]) => void told.push(words.join(" | "));
+  let picked = "lamp.usda";
+  Object.assign(ui, {
+    info: say,
+    warn: (...words: string[]) => say("warning", ...words),
+    pickFile: async () => path.join(d, picked),
+    pickItem: async (rows: unknown[]) => rows[0],
+    ask: async ({ value }: { value: string }) => value,
+  });
+  const out = { appendLine: (line: string) => log.push(line), append: () => undefined } as never;
+  const ctl = {
+    state: { worldFile: path.join(d, "world.yaml") },
+    worldFile: () => path.join(d, "world.yaml"),
+  } as never;
+  registerImportAssetCommand((id, _what, f) => void registered.set(id, f), {
+    ctl,
+    worldDir: d,
+    out,
+    refreshWorldUi: () => undefined,
+    currentWorldFolder: () => d,
+  });
+  const string = "string is of a kind that does not move here: a ball joint";
+  const filled = "what is hollow collides as if it were filled: CoACD is not installed (pip install coacd)";
+  const made = (warnings: string[]) => ({ ref: "local_assets/lamp", dir: d, bbox: [1, 1, 1], warnings });
+  const inspected = { file: "lamp.usda", faces: 1, up: "Z", up_from: "", meters_per_unit: 1, unit_from: "", colors: 1 };
+  const choice = { front: "-Y", up: "Z", unit: 1, scale: 1, placement: "floor", collision: "coacd", category: "lamps" };
+  const importIt = async (warnings: string[]) => {
+    const inspect = { ...inspected, size_m: [1, 1, 1], raw_size: [1, 1, 1], warnings: [string] };
+    Object.assign(settings, { assetsRoot: "", pythonPath: fakeTools(d, { inspect, import: made(warnings) }) });
+    const seen = panels.length;
+    const done = registered.get("fwSim.importAssetFile")?.();
+    while (panels.length === seen) await new Promise((r) => setTimeout(r, 5));
+    panels[seen].say({ type: "import", choice });
+    await done;
+    return told.pop();
+  };
+  try {
+    const news = "fw sim: imported 'local_assets/lamp' (project)";
+    assert.equal(await importIt([string]), `${news} | Place in world`, "the dialog has said it");
+    assert.equal(log.at(-1), `local_assets/lamp: ${string}`);
+    assert.equal(await importIt([string, filled]), `warning | ${news}: ${filled} | Place in world`);
+    for (const suffix of ASSET_MODEL_SUFFIXES) {
+      picked = `lamp${suffix}`;
+      assert.equal(await importIt([]), `${news} | Place in world`, "by the tools, whatever it is written as");
+    }
+
+    registerAuthoringCommands(
+      { subscriptions: [], extensionPath: d } as never,
+      ctl,
+      {} as never,
+      out,
+      (_what, f) =>
+        async (...a) =>
+          void (await f(...a)),
+      () => undefined,
+    );
+    const skipped = [{ file: "bad.glb", why: "ValueError: no triangles in it" }];
+    const kit = { presets: { "my-kit": {} }, "import-pack": { imported: [made([]), made([filled])], skipped } };
+    Object.assign(settings, { pythonPath: fakeTools(d, kit) });
+    await registered.get("fwSim.importAssetPack")?.();
+    const all = "fw sim: imported 2 models into my_kit, but not bad.glb, with 1 warning";
+    assert.deepEqual(told, [`warning | ${all} | Show log`]);
+    assert.deepEqual(log.slice(-2), [`local_assets/lamp: ${filled}`, "not bad.glb: ValueError: no triangles in it"]);
+  } finally {
+    Object.assign(ui, dialogs);
+    for (const key of Object.keys(settings)) delete settings[key];
+    Object.assign(settings, before);
+    fs.rmSync(d, { recursive: true, force: true });
+  }
 });
 
 test("while the first pictures compile their shaders the state says so and a request waits instead of failing", async () => {

@@ -1,151 +1,61 @@
-// Validation and parsing of `layout:` entries in world.yaml (road, along, room, grid).
+// The checks of `layout:` entries in world.yaml: each kind by its table (shared/params.ts), and what holds between its
+// keys.
 
-import { ASSET_REF } from "../shared/constants";
 import { WorldError } from "../shared/errors";
-import { type DoorSpec, type LayoutEntry, type LayoutItem, type Vec2, type WorldObject } from "../shared/types";
-import { formatValue, isFiniteNumber, isPlainObject } from "../shared/validation";
+import { applies, LAYOUT, LAYOUT_KINDS, type LayoutKind } from "../shared/params";
+import { type AlongSpec, type LayoutEntry, type LayoutPlace, type WorldObject } from "../shared/types";
+import { formatValue, isPlainObject } from "../shared/validation";
+import { read } from "./read_params";
+
+const PLACE = ["position", "yaw", "rotation", "parent", "locked"]; // beside the kind: where all of it is, and in whose frame
+const ITEM = /^[nab]\d+$/; // what an along calls its items
 
 const err = (msg: string) => new WorldError(msg);
-const KINDS = ["road", "along", "room", "grid"] as const;
-type LayoutKind = (typeof KINDS)[number];
-type CheckObjectFn = (o: unknown, where: string) => WorldObject;
 
-function vec2(v: unknown, where: string, positive = false): Vec2 {
-  if (!Array.isArray(v) || v.length !== 2 || !v.every(isFiniteNumber) || (positive && !v.every((x) => x > 0))) {
-    throw err(`${where} must be [x, y]${positive ? " (> 0)" : ""} in metres, got ${formatValue(v)}`);
-  }
-  return [v[0], v[1]];
-}
-
-function num(v: unknown, where: string, dflt?: number, min = -Infinity): number {
-  if (v === undefined && dflt !== undefined) return dflt;
-  if (!isFiniteNumber(v) || v < min)
-    throw err(`${where} must be a number${min > -Infinity ? ` ≥ ${min}` : ""}, got ${formatValue(v)}`);
-  return v;
-}
-
-function ranges(v: unknown, where: string): Vec2[] | undefined {
-  if (v === undefined) return undefined;
-  if (!Array.isArray(v)) throw err(`${where} must be a list of [from, to] (m along the path)`);
-  return v.map((r, i) => vec2(r, `${where}[${i}]`));
-}
-
-function colour(c: unknown, cw: string): [number, number, number] {
-  if (!Array.isArray(c) || c.length !== 3 || !c.every((x) => isFiniteNumber(x) && x >= 0 && x <= 1))
-    throw err(`${cw} must be [r, g, b] in [0, 1]`);
-  return [c[0], c[1], c[2]];
-}
-
-function item(o: Record<string, unknown>, where: string, checkObject: CheckObjectFn): LayoutItem {
+/** What stands at each spot is one of the two. */
+function checkItem(o: object, where: string): void {
   if ("asset" in o === "object" in o) throw err(`${where}: give asset: <library>/<id> or object: { box: ..., ... }`);
-  if ("asset" in o) {
-    if (typeof o.asset !== "string" || !ASSET_REF.test(o.asset))
-      throw err(`${where}.asset must be "<library>/<asset_id>", got ${formatValue(o.asset)}`);
-    return { asset: o.asset };
+}
+
+function checkAlong(s: AlongSpec, given: object, where: string): void {
+  if (!s.stretch) {
+    if (s.every === undefined) throw err(`${where}: give every: how far it is from one to the next (or stretch: true)`);
+    if (s.openings) throw err(`${where}.openings are for what is made as long as the path: they need stretch: true`);
+    return;
   }
-  return { object: checkObject({ position: [0, 0, 0], ...(o.object as object) }, `${where}.object`) };
-}
-
-function only(o: Record<string, unknown>, keys: string[], where: string): void {
-  for (const k of Object.keys(o))
-    if (!keys.includes(k)) throw err(`${where}: unknown key ${k} (known: ${keys.join(", ")})`);
-}
-
-function checkRoad(o: Record<string, unknown>, w: string): LayoutEntry {
-  only(o, ["from", "to", "tile", "length", "skip", "yaw"], w);
-  if (typeof o.tile !== "string" || !ASSET_REF.test(o.tile)) throw err(`${w}.tile must be "<library>/<asset_id>"`);
-  return {
-    road: {
-      from: vec2(o.from, `${w}.from`),
-      to: vec2(o.to, `${w}.to`),
-      tile: o.tile,
-      ...(o.length !== undefined ? { length: num(o.length, `${w}.length`, undefined, 0.01) } : {}),
-      ...(o.skip !== undefined ? { skip: ranges(o.skip, `${w}.skip`) } : {}),
-      ...(o.yaw !== undefined ? { yaw: num(o.yaw, `${w}.yaw`) } : {}),
-    },
-  };
-}
-
-function checkAlong(o: Record<string, unknown>, w: string, checkObject: CheckObjectFn): LayoutEntry {
-  only(o, ["path", "every", "start", "count", "offset", "yaw", "both", "spin", "skip", "asset", "object"], w);
-  if (!Array.isArray(o.path) || o.path.length < 2) throw err(`${w}.path must be at least two points [[x, y], ...]`);
-  if (o.both !== undefined && typeof o.both !== "boolean") throw err(`${w}.both must be true or false`);
-  return {
-    along: {
-      ...item(o, w, checkObject),
-      path: o.path.map((p, i) => vec2(p, `${w}.path[${i}]`)),
-      every: num(o.every, `${w}.every`, undefined, 0.01),
-      ...(o.start !== undefined ? { start: num(o.start, `${w}.start`, undefined, 0) } : {}),
-      ...(o.count !== undefined ? { count: num(o.count, `${w}.count`, undefined, 1) } : {}),
-      ...(o.offset !== undefined ? { offset: num(o.offset, `${w}.offset`) } : {}),
-      ...(o.yaw !== undefined ? { yaw: num(o.yaw, `${w}.yaw`) } : {}),
-      ...(o.both ? { both: true } : {}),
-      ...(o.spin !== undefined ? { spin: num(o.spin, `${w}.spin`) } : {}),
-      ...(o.skip !== undefined ? { skip: ranges(o.skip, `${w}.skip`) } : {}),
-    },
-  };
-}
-
-function checkGrid(o: Record<string, unknown>, w: string, checkObject: CheckObjectFn): LayoutEntry {
-  only(o, ["origin", "count", "step", "yaw", "asset", "object"], w);
-  const c = vec2(o.count, `${w}.count`, true);
-  if (!Number.isInteger(c[0]) || !Number.isInteger(c[1])) throw err(`${w}.count must be whole numbers [nx, ny]`);
-  return {
-    grid: {
-      ...item(o, w, checkObject),
-      origin: vec2(o.origin ?? [0, 0], `${w}.origin`),
-      count: c,
-      step: vec2(o.step, `${w}.step`),
-      ...(o.yaw !== undefined ? { yaw: num(o.yaw, `${w}.yaw`) } : {}),
-    },
-  };
-}
-
-function checkRoom(o: Record<string, unknown>, w: string): LayoutEntry {
-  only(o, ["size", "height", "wall", "at", "yaw", "color", "floor", "doors"], w);
-  const doorsRaw = o.doors ?? [];
-  if (!Array.isArray(doorsRaw)) throw err(`${w}.doors must be a list of { wall: n|s|e|w, at, width, height? }`);
-  const doors = doorsRaw.map((d, i): DoorSpec => {
-    const dw = `${w}.doors[${i}]`;
-    if (!isPlainObject(d) || !["n", "s", "e", "w"].includes(d.wall as string))
-      throw err(`${dw} must be { wall: n|s|e|w, at, width, height? }`);
-    only(d, ["wall", "at", "width", "height"], dw);
-    return {
-      wall: d.wall as DoorSpec["wall"],
-      at: num(d.at, `${dw}.at`, 0),
-      width: num(d.width, `${dw}.width`, 0.9, 0.1),
-      height: num(d.height, `${dw}.height`, 2.1, 0.1),
-    };
-  });
-  return {
-    room: {
-      size: vec2(o.size, `${w}.size`, true),
-      height: num(o.height, `${w}.height`, 2.5, 0.1),
-      wall: num(o.wall, `${w}.wall`, 0.1, 0.01),
-      at: vec2(o.at ?? [0, 0], `${w}.at`),
-      yaw: num(o.yaw, `${w}.yaw`, 0),
-      ...(o.color !== undefined ? { color: colour(o.color, `${w}.color`) } : {}),
-      ...(o.floor === false
-        ? { floor: false as const }
-        : o.floor !== undefined
-          ? { floor: colour(o.floor, `${w}.floor`) }
-          : {}),
-      doors,
-    },
-  };
-}
-
-/** One `layout:` entry, checked (checkWorld calls it; checkObject checks an `object:` template). */
-export function checkLayoutEntry(v: unknown, where: string, checkObject: CheckObjectFn): LayoutEntry {
-  if (!isPlainObject(v) || Object.keys(v).length !== 1 || !KINDS.includes(Object.keys(v)[0] as LayoutKind)) {
-    throw err(`${where} must be one of { road: ... }, { along: ... }, { room: ... }, { grid: ... }`);
+  const { cylinder, sphere, file, box, yaw, rotation = [0, 0, yaw ?? 0], scale } = s.object ?? {};
+  if (cylinder ?? sphere) throw err(`${where}.stretch: what is round cannot be stretched`);
+  if (file) throw err(`${where}.stretch: how long a file: is nobody knows; import it (fw-sim asset import)`);
+  if (rotation[1] || rotation[2])
+    throw err(`${where}.object: what is stretched has its x along the path: only roll it`);
+  if (s.openings && (!box || scale))
+    throw err(`${where}.openings are for a box, as large as it says: object: { box: [...] }`);
+  const odd = Object.entries(LAYOUT.along).find(([key, row]) => key in given && !applies(row, { ...s }))?.[0];
+  if (odd) throw err(`${where}.${odd} is not for what is stretched: that fills the path from end to end`);
+  if (!s.openings) return;
+  for (const [name, { through }] of Object.entries(s.openings)) {
+    if (ITEM.test(name)) throw err(`${where}.openings.${name}: the items are called so (n1, n2, ...)`);
+    if (through === "x") throw err(`${where}.openings.${name}.through: x goes along the path; give y or z`);
   }
-  const kind = Object.keys(v)[0] as LayoutKind;
-  const o = v[kind];
-  const w = `${where}.${kind}`;
-  if (!isPlainObject(o)) throw err(`${w} must be a map`);
-  if (kind === "road") return checkRoad(o, w);
-  if (kind === "along") return checkAlong(o, w, checkObject);
-  if (kind === "grid") return checkGrid(o, w, checkObject);
-  return checkRoom(o, w);
+}
+
+/** One `layout:` entry, checked (checkWorld calls it; checkObject checks an `object:` template, checkPlace where all of
+ * it is). */
+export function checkLayoutEntry(
+  v: unknown,
+  where: string,
+  checkObject: (o: unknown, where: string) => WorldObject,
+  checkPlace: (o: Record<string, unknown>, where: string) => LayoutPlace,
+): LayoutEntry {
+  const [kind, ...more] = isPlainObject(v) ? Object.keys(v).filter((k) => !PLACE.includes(k)) : [];
+  if (!isPlainObject(v) || more.length || !LAYOUT_KINDS.includes(kind as LayoutKind)) {
+    const kinds = LAYOUT_KINDS.map((k) => `{ ${k}: ... }`).join(", ");
+    throw err(`${where} must be one of ${kinds} (and ${PLACE.join(", ")} of all of it), got ${formatValue(v)}`);
+  }
+  const at = `${where}.${kind}`;
+  const given = v[kind];
+  if ((kind === "along" || kind === "grid") && isPlainObject(given)) checkItem(given, at);
+  const spec: object = read(LAYOUT[kind as LayoutKind], given, at, { fill: true, object: checkObject });
+  if (kind === "along") checkAlong(spec as AlongSpec, given as object, at);
+  return { [kind]: spec, ...checkPlace(v, where) } as LayoutEntry;
 }

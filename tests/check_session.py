@@ -30,7 +30,8 @@ VIEWS = {
 }
 
 LEAF = {"box": [0.04, 0.9, 2], "position": [0, 0.45, 1.02], "mass": 5}
-THINGS: dict[str, dict[str, Any]] = {  # that have a joint, by its name below: a door that stands, a cart with a drawer
+THINGS: dict[str, dict[str, Any]] = {
+    # that have a joint, by its name below: a door that stands, a cart with a drawer
     "door": {
         "group": {
             "frame": {"box": [0.1, 0.1, 2], "position": [0, -0.05, 1]},
@@ -50,8 +51,18 @@ THINGS: dict[str, dict[str, Any]] = {  # that have a joint, by its name below: a
             },
         },
     },
+    # that are held by those: fixed on the leaf, fixed on the cart, and on that by a joint of its own
+    "handle": {"sphere": 0.05, "mass": 0.2, "parent": "door/leaf"},
+    "lamp": {"group": {"foot": {"cylinder": [0.1, 0.4]}, "arm": {"box": [0.3, 0.05, 0.05]}}, "parent": "cart"},
+    "lid": {
+        "box": [0.2, 0.2, 0.02],
+        "mass": 0.5,
+        "parent": "lamp/foot",
+        "joint": {"type": "hinge", "axis": [1, 0, 0], "range": [-90, 90]},
+    },
 }
-JOINTS = {"door/leaf": (-110.0, 110.0), "cart/drawer": (0.0, 0.3)}
+JOINTS = {"door/leaf": (-110.0, 110.0), "cart/drawer": (0.0, 0.3), "lid": (-90.0, 90.0)}
+HOLDER = {name: spec["parent"].split("/")[0] for name, spec in THINGS.items() if "parent" in spec}
 
 
 class Session:
@@ -73,12 +84,14 @@ class Session:
         at = [round(self.random.uniform(-4, 4), 2) for _ in range(2)]
         name, ns, height = pick(["b1", "b2", *THINGS]), pick(["r1", "r2"]), round(self.random.uniform(0.3, 2), 2)
         spec = THINGS.get(name) or {"box": [0.4, 0.4, 0.4], "static": pick([True, False])}
-        spec = {**spec, "position": [*at, height]}
+        spec = {**spec, "position": [round(v / 10, 3) for v in [*at, height]] if "parent" in spec else [*at, height]}
         joint, (lowest, highest) = pick([*JOINTS.items()])
         value = round(self.random.uniform(lowest, 1.2 * highest), 3)  # now and then more than it can
         turns = self.paused and joint.split("/")[0] in self.objects and value <= highest
         view = pick([*VIEWS, "r1/no_such", *self.cameras()])
         known, there = name in self.objects, ns in self.robots
+        has_holder = name not in HOLDER or HOLDER[name] in self.objects
+        holds = any(HOLDER.get(other) == name for other in self.objects)
         views = pick([VIEWS, {n: v for n, v in VIEWS.items() if n != "chase"}])
         return pick(
             [
@@ -89,10 +102,14 @@ class Session:
                 *2 * [("pause", {}, True)],
                 *3 * [("resume", {}, True)],
                 ("reset", {}, True),
-                *2 * [("upsert_object", {"name": name, "spec": spec}, self.paused)],
+                *2 * [("upsert_object", {"name": name, "spec": spec}, self.paused and has_holder)],
                 *2 * [("set_object_joint", {"name": joint, "position": value}, turns)],
-                ("update_object_pose", {"name": name, "position": [*at, height], "yaw": 1.0}, self.paused and known),
-                ("remove_object", {"name": name}, self.paused and known),
+                (
+                    "update_object_pose",
+                    {"name": name, "position": [*at, height], "yaw": 1.0},
+                    self.paused and known and name not in HOLDER,
+                ),
+                ("remove_object", {"name": name}, self.paused and known and not holds),
                 (
                     "add_instance",
                     {"ns": ns, "robot_yaml": self.robot_yaml, "position": [*at, 0]},

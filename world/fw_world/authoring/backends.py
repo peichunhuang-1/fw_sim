@@ -34,8 +34,9 @@ def markdown() -> str:
         "",
         "An asset imported with `fw-sim asset import` carries a model for each backend (asset.yaml `model:` map), so "
         "it looks and collides the same everywhere: `isaac` a USD with a UsdPreviewSurface per colour, `mujoco` and "
-        "`genesis` an MJCF with a visual geom per colour and its collision geoms, `default` a standard glTF. A raw "
-        "`file:` (or a v1 asset with one model) goes through the conversions below, which lose more.",
+        "`genesis` an MJCF with a visual geom per colour, both with the same boxes and convex hulls to collide as, and "
+        "`default` a standard glTF. A raw `file:` (or a v1 asset with one model) goes through the conversions below, "
+        "which lose more.",
         "",
         "| | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),

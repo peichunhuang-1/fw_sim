@@ -3,10 +3,12 @@ opening, moving and closing them in a world (core/views.py, core/http_views.py) 
 
 import math
 import os
+import socket
 import sys
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 import numpy as np
 
@@ -15,6 +17,7 @@ import harness
 from fw_world import kinematics as km
 from fw_world import protocol, world_schema
 from fw_world.core import view_math as v
+from fw_world.core import views
 
 
 def quat_z(deg):
@@ -33,6 +36,10 @@ class ViewSpec(unittest.TestCase):
         self.assertEqual(
             (f["position"], f["look_at"], f["follow"], f["fov"]), ([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], None, 70.0)
         )
+        self.assertIsNone(f["parent"])
+        frame = {"position": [1, 0, 0], "yaw": 90}
+        on = world_schema.view_spec("peep", {"position": [0, 0, 1], "parent": "door/leaf", "frame": frame})
+        self.assertEqual((on["parent"], on["frame"]), ("door/leaf", {"position": [1.0, 0.0, 0.0], "yaw": 90.0}))
         c = world_schema.view_spec("chase", {"follow": "r1"})
         self.assertEqual(
             (c["follow"], c["link"], c["mode"], c["offset"], c["smooth"]), ("r1", None, "yaw", [-3.0, 0.0, 1.5], 0.0)
@@ -49,6 +56,12 @@ class ViewSpec(unittest.TestCase):
             ({"follow": "r1", "smooth": -1}, "smooth must be"),
             ({"follow": "r1", "fov": 0}, r"fov must be degrees in \[1, 170\]"),
             ({"follow": "r1", "zoom": 2}, "unknown key zoom"),
+            ({"follow": "r1", "parent": "door"}, "parent is for a fixed view"),
+            ({"position": [0, 0, 1], "parent": ""}, "views.x.parent must be an object"),
+            ({"position": [0, 0, 1], "frame": [0, 0, 1]}, "views.x.frame must be a map"),
+            ({"position": [0, 0, 1], "frame": {"position": [0, 1]}}, r"views\.x\.frame\.position must be \[x, y, z\]"),
+            ({"position": [0, 0, 1], "frame": {"yaw": "left"}}, r"views\.x\.frame\.yaw must be a number"),
+            ({"follow": "r1", "frame": {"yaw": 90}}, "frame is for a fixed view"),
         ]
         for d, says in bad:
             with self.assertRaisesRegex(ValueError, says, msg=d):
@@ -85,6 +98,20 @@ class Pose(unittest.TestCase):
     def test_fixed(self):
         eye, target, up, _ = v.view_pose(world_schema.view_spec("x", {"position": [1, 2, 3], "look_at": [4, 5, 6]}))
         np.testing.assert_allclose([eye, target, up], [[1, 2, 3], [4, 5, 6], [0, 0, 1]])
+
+    def test_a_fixed_one_is_fixed_in_its_frame(self):
+        q = quat_axis([1, 0, 0], 90)  # on its side: its z is the world's -y
+        spec = world_schema.view_spec("x", {"position": [1, 0, 2], "look_at": [0, 3, 0], "parent": "tray"})
+        eye, target, up, fwd = v.view_pose(spec, ([5, 0, 0], q))
+        np.testing.assert_allclose([eye, target, up, fwd], [[6, -2, 0], [5, 0, 3], [0, -1, 0], [1, 0, 0]], atol=1e-9)
+
+    def test_up_is_in_its_frame(self):
+        spec = world_schema.view_spec("x", {"position": [0, 0, 9], "up": [0, 1, 0]})  # a map: straight down, y up
+        np.testing.assert_allclose(v.safe_look(*v.view_pose(spec))[2], [0, 1, 0])
+        _, _, up, _ = v.view_pose(spec, ([5, 0, 0], quat_z(90)))
+        np.testing.assert_allclose(up, [-1, 0, 0], atol=1e-9)
+        with self.assertRaisesRegex(ValueError, r"views\.x\.up must not be \[0, 0, 0\]"):
+            world_schema.view_spec("x", {"position": [0, 0, 9], "up": [0, 0, 0]})
 
     def test_yaw_follows_the_heading_and_stays_level(self):
         # a robot at (10, 0, 0) heading +y (90 deg), pitched 30 deg nose down
@@ -285,9 +312,8 @@ class Opening(Opened):
         reply = self.srv.handle({"cmd": "open_view", "name": "overview", "width": 640, "height": 360})
         self.assertEqual((reply["kind"], reply["transport"]), ("view", "mjpeg_http"))
         self.assertEqual((reply["width"], reply["height"]), (640, 360))
-        self.assertEqual(
-            reply["camera"], {"free": False, "position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "fov": 70.0}
-        )
+        here = {"position": [-4.0, -4.0, 3.0], "look_at": [0.0, 0.0, 0.5], "up": [0.0, 0.0, 1.0], "fov": 70.0}
+        self.assertEqual(reply["camera"], {"free": False, **here, "moved": False})
         self.assertEqual(self.views.open_view("overview", 640, 360)["port"], reply["port"], "the same one")
         larger = self.views.open_view("overview", 1280, 720)
         self.assertEqual((larger["width"], larger["height"], len(self.views.open)), (1280, 720, 1))
@@ -318,12 +344,33 @@ class Opening(Opened):
         self.assertEqual(len(said), 1, said)
         self.assertIn("r1", said[0])
 
+    def test_one_whose_parent_is_not_there_yet_says_so_once(self):
+        """The views of world.yaml change at once, its objects at the next pause."""
+        s = self.srv
+        s.handle({"cmd": "set_views", "views": {"peep": {"position": [0, 0, 1], "parent": "cart"}}})
+        s.handle({"cmd": "open_view", "name": "peep"})
+        for _ in range(20):
+            s.step()
+        self.assertEqual(sum("there is no cart" in text for text in s.logs(level="warn")), 1)
+        self.assertFalse([spec for spec, *_ in self.renders if "follow" not in spec], "only the robot's camera drew")
+        s.handle({"cmd": "upsert_object", "name": "cart", "spec": {"box": [1, 1, 1], "static": False}})
+        s.views.tick(time.monotonic())
+        self.assertEqual(self.renders[-1][0]["position"], [0.0, 0.0, 1.0])
+
     def test_only_so_many_at_once(self):
         self.views.set_specs({f"v{i}": world_schema.view_spec("v", {"position": [0, i, 1]}) for i in range(9)})
         for i in range(v.VIEW_PORTS):
             self.views.open_view(f"v{i}", 32, 32)
         with self.assertRaisesRegex(ValueError, "8 views are open already"):
             self.views.open_view("v8", 32, 32)
+
+    def test_one_whose_port_a_program_holds_opens_at_another(self):
+        with socket.create_server(("0.0.0.0", 0)) as program, mock.patch.object(views, "VIEW_PORTS", 1):
+            self.views.base_port = program.getsockname()[1]
+            reply = self.views.open_view("overview", 32, 32)
+            self.assertNotEqual(reply["port"], self.views.base_port)
+            with urllib.request.urlopen(reply["url"], timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
 
     def test_one_nobody_watches_is_closed(self):
         watched, left = self.views.open_view("overview", 32, 32), self.views.open_view("orbit", 32, 32)
@@ -374,17 +421,42 @@ class Paused(Opened):
         self.views.tick(view.moved + v.DRAG_EVERY_S + 1.0)
         self.assertEqual(len(self.renders), 1)  # it does not move any more
 
+    def test_a_view_in_the_frame_of_what_moves_goes_along_and_the_mouse_moves_it_there(self):
+        hinge = {"type": "hinge", "at": [-0.5, 0, 0]}
+        door = {"position": [1, 0, 0], "group": {"leaf": {"box": [1, 0.1, 2], "position": [0.5, 0, 0], "joint": hinge}}}
+        self.srv.handle({"cmd": "upsert_object", "name": "door", "spec": door})
+        # in a frame on the leaf, as an opening in it is: turned the other way round
+        frame = {"position": [0.25, 0, 0.5], "yaw": 180}
+        peep = {"position": [0.25, 1, 0], "look_at": [0.25, 0, 0], "parent": "door/leaf", "frame": frame, "free": True}
+        self.srv.handle({"cmd": "set_views", "views": {"peep": peep}})
+        reply, view = self.open("peep", 64, 48)
+        self.assertEqual(reply["camera"]["position"], [0.25, 1.0, 0.0])
+
+        def seen() -> tuple[list[float], list[float]]:
+            self.views.tick(view.asked + 1.0)
+            spec = self.renders[-1][0]
+            return tuple([round(x, 6) + 0.0 for x in spec[k]] for k in ("position", "look_at"))
+
+        self.srv.handle({"cmd": "set_object_joint", "name": "door/leaf", "position": 90})
+        self.assertEqual(seen(), ([2.0, 0.5, 0.5], [1.0, 0.5, 0.5]), "it opened with the door")
+        there = {"position": [0.25, 2, -0.5], "look_at": [0.25, 0, -0.5]}
+        moved = self.srv.handle({"cmd": "move_view", "name": "peep", **there})
+        self.assertEqual((moved["position"], moved["moved"]), ([0.25, 2.0, -0.5], True), "in the frame it is in")
+        self.assertEqual(seen(), ([3.0, 0.5, 0.0], [1.0, 0.5, 0.0]))
+
     def test_where_the_mouse_moved_it_is_kept_until_world_yaml_changes_it(self):
         self.open("orbit", 64, 48)
         move = {"cmd": "move_view", "name": "orbit", "position": [0, 5, 2], "look_at": [0, 0, 1]}
         self.srv.handle(move)
         self.srv.handle({"cmd": "close_view", "name": "orbit"})
-        self.assertEqual(self.views.open_view("orbit", 64, 48)["camera"]["position"], [0.0, 5.0, 2.0])
+        again = self.views.open_view("orbit", 64, 48)["camera"]
+        self.assertEqual((again["position"], again["moved"]), ([0.0, 5.0, 2.0], True))
         changed = {**self.VIEWS, "orbit": {"position": [5, 0, 3], "free": True}}
         reply = self.srv.handle({"cmd": "set_views", "views": changed})
-        self.assertEqual(reply["cameras"]["orbit"]["position"], [5.0, 0.0, 3.0])
+        now = reply["cameras"]["orbit"]
+        self.assertEqual((now["position"], now["moved"]), ([5.0, 0.0, 3.0], False))
         self.srv.handle(move)
-        self.srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})
+        self.assertFalse(self.srv.handle({"cmd": "move_view", "name": "orbit", "reset": True})["moved"])
         self.assertEqual(self.views.spec("orbit")["position"], [5.0, 0.0, 3.0])
         with self.assertRaisesRegex(ValueError, "not free"):
             self.srv.handle({**move, "name": "overview"})

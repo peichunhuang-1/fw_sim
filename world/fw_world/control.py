@@ -32,6 +32,11 @@ class ControlServer:
         self._srv: socket.socket | None = None
         self._clients: list[_Client] = []
 
+    @property
+    def alone(self) -> bool:
+        """Nobody is connected."""
+        return not self._clients
+
     def listen(self, host: str, port: int) -> int:
         """Open the port (0: any free one) and return it."""
         srv = self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

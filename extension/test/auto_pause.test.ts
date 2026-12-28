@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { type World } from "../src/shared/types";
 import { type InstanceSummary } from "../src/world_client";
 import { ensurePausedForEdit, type PausableWorld } from "../src/world/auto_pause";
+import { wire } from "../src/world/wire";
 import { syncWorldToRunning, type SyncableWorld } from "../src/world/world_sync";
 
 function makePausable(running: boolean, paused: boolean) {
@@ -110,7 +111,7 @@ test("syncWorldToRunning: adds, updates, and removes objects and robots", async 
     views: {},
   };
 
-  const lines = await syncWorldToRunning(ctl, world, async (ns, entry) => {
+  const lines = await syncWorldToRunning(ctl, { world, ir: wire(world, (r) => r) }, async (ns, entry) => {
     placed.push({ ns, robot: entry.robot });
   });
 

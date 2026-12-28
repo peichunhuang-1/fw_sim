@@ -79,7 +79,7 @@ abstract class HttpStreamClient extends EventEmitter {
 }
 
 /** The bytes as a message to a webview takes them. */
-const bytes = (b: Buffer): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+export const bytes = (b: Buffer): Uint8Array => new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
 
 /** H.264 in Annex B, each access unit after a big-endian header: flags u8 (1: a key frame), ts u64 (µs), length u32.
  *  Events: "codec" (string) and "au" (AccessUnit), as RtspClient's. */

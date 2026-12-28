@@ -1,330 +1,481 @@
-// Palette and right-hand Inspector rendering for the World Editor webview.
-// Every dynamic string is HTML-escaped and every input is queried explicitly (zero implicit ID globals).
+// The right-hand pane: what is selected, what world.yaml says of it, and what can be done with it.
+// Every dynamic string is HTML-escaped.
 
-import { COLLISION_MODES } from "../../shared/constants";
-import { escapeHtml, snapValue } from "../../shared/format";
-import type { WorldObject } from "../../shared/types";
-import type { ArrangeOp, EditorToHostMessage } from "../../shared/webview_protocol";
-import { byId, onActivate } from "../dom";
-import { type EditorState, getObjBBox, hexToRgb, rgbToHex } from "./state";
+import { type AssemblyJoint, extentOf, jointEnds } from "../../shared/assembly";
+import { escapeHtml, roundNum } from "../../shared/format";
+import type { LayoutEntry, WorldObject, WorldRobot, WorldView } from "../../shared/types";
+import { type Holder, holderName } from "../../shared/views";
+import {
+  type ArrangeOp,
+  asHolder,
+  type Edit,
+  type EditorToHostMessage,
+  isSolid,
+  type Staying,
+  type ThingRef,
+  type Written,
+} from "../../shared/webview_protocol";
+import { byId } from "../dom";
+import { type Around, type Field, layoutFields, objectFields, robotFields, Unread, viewFields } from "./fields";
+import { Previews } from "./previews";
+import type { Shown } from "./shown";
+import { colorOf, countsOf, type EditorState, hold, isPartSelected, problemsOf, select } from "./state";
 
 export interface InspectorDeps {
-  inspectorEl: HTMLElement;
-  assetListEl: HTMLElement;
-  assetSearchEl: HTMLInputElement;
-  btnDup: HTMLButtonElement;
-  btnDel: HTMLButtonElement;
-  gridStep: () => number;
-  post: (msg: EditorToHostMessage) => void;
+  post: (m: EditorToHostMessage) => void;
+  /** Something else was selected here. */
+  selected: () => void;
+  /** A joint is moved here: the world looks otherwise. */
+  moved: () => void;
 }
 
-export function renderPalette(st: EditorState, deps: InspectorDeps): void {
-  const snap = st.snapshot;
-  if (!snap) return;
-  const q = (deps.assetSearchEl.value || "").trim().toLowerCase();
-  const list = snap.assets.filter((a) => !q || a.ref.toLowerCase().includes(q) || a.category.toLowerCase().includes(q));
-  deps.assetListEl.innerHTML = "";
-  if (!list.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-note";
-    empty.textContent = q ? "No installed assets match filter." : "No installed assets yet.";
-    deps.assetListEl.appendChild(empty);
-    return;
-  }
-  for (const a of list) {
-    const div = document.createElement("div");
-    div.className = "palette-item";
-    div.draggable = true;
-    div.tabIndex = 0;
-    div.role = "button";
-    div.dataset.kind = "asset";
-    div.dataset.ref = a.ref;
-    div.innerHTML =
-      `<div class="palette-head"><strong>${escapeHtml(a.id)}</strong>` +
-      `<span class="badge ${a.scope === "global" ? "global" : "project"}">${escapeHtml(a.scope)}</span></div>` +
-      `<span class="sub">${escapeHtml(a.library)} · ${escapeHtml(a.category)}</span>`;
-    onActivate(div, () => {
-      const step = deps.gridStep();
-      deps.post({
-        type: "addObject",
-        kind: "asset",
-        ref: a.ref,
-        x: snapValue(st.cam2d.cx, step),
-        y: snapValue(st.cam2d.cy, step),
-      });
-    });
-    div.addEventListener("dragstart", (ev) => {
-      ev.dataTransfer?.setData("application/x-fw-sim", JSON.stringify({ kind: "asset", ref: a.ref }));
-    });
-    deps.assetListEl.appendChild(div);
-  }
-}
+const KIND = { object: "Object", layout: "Layout", robot: "Robot", view: "View" } as const;
+const SAVE =
+  `<div class="section-divider"></div><button id="btnSave" class="btn" title="Puts it in an asset library, with all ` +
+  `that is in its frame and its joints, to place more of it">Save as asset…</button>`;
+const SLIDE_SPAN = 1; // m: how far a slide's slider goes to each side when the slide has no range
 
-function renderEmptyInspector(st: EditorState, deps: InspectorDeps): void {
-  const snap = st.snapshot;
-  const summary = snap
-    ? `<div class="summary-card">` +
-      `<div class="summary-title">${escapeHtml(snap.worldName)}</div>` +
-      `<div class="summary-meta num">fw_world ${escapeHtml(String(snap.version))} · ${Object.keys(snap.objects).length} objects · ${Object.keys(snap.robots).length} robots</div>` +
-      `</div>`
-    : "";
-  deps.inspectorEl.innerHTML =
-    `<h3>Inspector</h3>` +
-    summary +
-    `<div class="empty-note">Select an object or robot on the canvas to inspect or edit its pose and properties.</div>` +
-    `<div class="shortcut-list">` +
-    `<div><span class="kbd">Drag</span> Move on XY plane</div>` +
-    `<div><span class="kbd">Handle</span> Rotate yaw (<span class="kbd">Shift</span> 15°)</div>` +
-    `<div><span class="kbd">Ctrl/⌘Z</span> Undo · <span class="kbd">Ctrl/⌘⇧Z</span> Redo</div>` +
-    `<div><span class="kbd">D</span> Duplicate · <span class="kbd">Del</span> Delete</div>` +
-    `</div>`;
-}
-
-function renderRobotInspector(st: EditorState, name: string, deps: InspectorDeps): void {
-  const snap = st.snapshot;
-  const r = snap?.robots[name];
-  if (!r) {
-    st.selected = null;
-    renderInspector(st, deps);
-    return;
-  }
-  deps.inspectorEl.innerHTML =
-    `<h3>Robot · ${escapeHtml(name)}</h3>` +
-    `<div class="empty-note">Kind: <strong>${escapeHtml(r.robot)}</strong></div>` +
-    `<div class="field"><label>Position [X, Y, Z] (m)</label><div class="row3">` +
-    `<input id="inpX" type="number" step="0.1" value="${r.position[0]}">` +
-    `<input id="inpY" type="number" step="0.1" value="${r.position[1]}">` +
-    `<input id="inpZ" type="number" step="0.1" value="${r.position[2]}">` +
-    `</div></div>` +
-    `<div class="field"><label>Yaw (°)</label>` +
-    `<input id="inpYaw" type="number" step="5" value="${r.yaw}">` +
-    `</div>` +
-    `<button id="btnApply" class="btn primary">Apply</button>`;
-  byId<HTMLButtonElement>("btnApply").addEventListener("click", () => {
-    const inpX = byId<HTMLInputElement>("inpX");
-    const inpY = byId<HTMLInputElement>("inpY");
-    const inpZ = byId<HTMLInputElement>("inpZ");
-    const inpYaw = byId<HTMLInputElement>("inpYaw");
-    deps.post({
-      type: "updateRobot",
-      name,
-      robot: {
-        robot: r.robot,
-        position: [Number(inpX.value), Number(inpY.value), Number(inpZ.value)],
-        yaw: Number(inpYaw.value),
-      },
-    });
-  });
-}
-
-function buildDimensionFieldsHtml(o: WorldObject): string {
-  if (o.box) {
-    return (
-      `<div class="field"><label>Box size [X, Y, Z] (m)</label><div class="row3">` +
-      `<input id="dim0" type="number" step="0.1" min="0.01" value="${o.box[0]}">` +
-      `<input id="dim1" type="number" step="0.1" min="0.01" value="${o.box[1]}">` +
-      `<input id="dim2" type="number" step="0.1" min="0.01" value="${o.box[2]}">` +
-      `</div></div>`
-    );
-  }
-  if (o.cylinder) {
-    return (
-      `<div class="field"><label>Cylinder [radius, height] (m)</label><div class="row2">` +
-      `<input id="dim0" type="number" step="0.05" min="0.01" value="${o.cylinder.radius}">` +
-      `<input id="dim1" type="number" step="0.1" min="0.01" value="${o.cylinder.height}">` +
-      `</div></div>`
-    );
-  }
-  if (o.sphere) {
-    return (
-      `<div class="field"><label>Sphere radius (m)</label>` +
-      `<input id="dim0" type="number" step="0.05" min="0.01" value="${o.sphere.radius}"></div>`
-    );
-  }
-  if (o.plane) {
-    return (
-      `<div class="field"><label>Plane size [X, Y] (m)</label><div class="row2">` +
-      `<input id="dim0" type="number" step="0.2" min="0.01" value="${o.plane[0]}">` +
-      `<input id="dim1" type="number" step="0.2" min="0.01" value="${o.plane[1]}">` +
-      `</div></div>`
-    );
-  }
-  const sc = o.scale ?? [1, 1, 1];
-  return (
-    `<div class="field"><label>Scale [X, Y, Z]</label><div class="row3">` +
-    `<input id="dim0" type="number" step="0.1" min="0.01" value="${sc[0]}">` +
-    `<input id="dim1" type="number" step="0.1" min="0.01" value="${sc[1]}">` +
-    `<input id="dim2" type="number" step="0.1" min="0.01" value="${sc[2]}">` +
-    `</div></div>`
+/** A labelled field of several number inputs beside each other, each with a name of its own. */
+function numbers(label: string, step: number, inputs: { id: string; name: string; value: number }[]): string {
+  const html = inputs.map(
+    ({ id, name, value }) => `<input id="${id}" type="number" step="${step}" value="${value}" aria-label="${name}">`,
   );
+  const row = `<div class="row${inputs.length}">${html.join("")}</div>`;
+  return `<div class="field"><label for="${inputs[0].id}">${label}</label>${row}</div>`;
+}
+const numberIn = (id: string): number => Number(byId<HTMLInputElement>(id).value);
+
+/** The thing whose frame that is. */
+const topOf = (to: Holder | undefined): string => holderName(to).split("/")[0];
+
+/** What a thing is, in a few words. */
+function typeOf(world: Shown, ref: ThingRef): string {
+  if (ref.kind === "view") return "camera, no part of the simulation";
+  const entry = world.entry(ref) as WorldRobot | LayoutEntry | WorldObject;
+  if ("robot" in entry) return entry.robot;
+  if (ref.kind === "layout") {
+    const kind = ["road", "along", "room", "grid"].find((it) => it in entry);
+    return `${kind}, ${world.assembly(ref).parts.length} parts`;
+  }
+  const o = world.objectAt(ref.name) as WorldObject;
+  const { asset } = entry as WorldObject;
+  const shape = (["box", "cylinder", "sphere", "plane", "file"] as const).find((kind) => o[kind] !== undefined);
+  return `${asset ? `asset (${asset})` : (shape ?? "group")}${o.joint ? ` on a ${o.joint.type}` : ""}`;
 }
 
-function renderObjectInspector(st: EditorState, name: string, deps: InspectorDeps): void {
-  const snap = st.snapshot;
-  const o = snap?.objects[name];
-  if (!snap || !o) {
-    st.selected = null;
-    renderInspector(st, deps);
-    return;
-  }
-  const shapeType = o.box
-    ? "box"
-    : o.cylinder
-      ? "cylinder"
-      : o.sphere
-        ? "sphere"
-        : o.plane
-          ? "plane"
-          : o.asset
-            ? `asset (${o.asset})`
-            : o.file
-              ? "file"
-              : "group";
-  // what the object does not say is its asset's to say (asset.yaml), and is left unsaid by Apply
-  const collision = o.collision === false ? "none" : o.collision === true ? "coacd" : (o.collision ?? "");
-  const collisionOptions = [["", o.asset ? "the asset's" : "default"], ...COLLISION_MODES.map((c) => [c, c])]
-    .map(([v, text]) => `<option value="${v}"${v === collision ? " selected" : ""}>${text}</option>`)
-    .join("");
-  const staticByDefault = snap.assets.find((a) => a.ref === o.asset)?.static ?? true;
-  const isStatic = !o.joint && (o.static ?? staticByDefault); // on a joint it moves, and says nothing of static
-  const probs = snap.problems[name] ?? [];
-  const probHtml = probs.length
-    ? `<div class="problem-list">${probs
-        .map(
-          (p) =>
-            `<div class="problem-item ${escapeHtml(p.severity)}">${escapeHtml(p.code)}: ${escapeHtml(p.message)}</div>`,
-        )
-        .join("")}</div>`
-    : "";
-  const heightNote = o.on ? `Height: on top of ${escapeHtml(o.on)}` : o.autoZ ? "Height: automatic (placement)" : "";
-  const many = st.extra.length;
-  const stepDefault = Math.max(0.5, Math.round(getObjBBox(st, name)[0] * 10 + 2) / 10);
-  const arrangeHtml =
-    `<div class="section-divider"></div>` +
-    `<h3>Arrange</h3>` +
-    `<div class="row2"><button id="btnSnapWall" class="btn" title="Back it against the nearest wall, its front facing the room">Snap to wall</button></div>` +
-    `<div class="field"><label>Repeat in a row (copies, step X, step Y)</label><div class="row3">` +
-    `<input id="arrN" type="number" min="2" step="1" value="4">` +
-    `<input id="arrDx" type="number" step="0.1" value="${stepDefault}">` +
-    `<input id="arrDy" type="number" step="0.1" value="0">` +
-    `</div><button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button></div>` +
-    (many
-      ? `<div class="field"><label>${many + 1} selected (Shift+click for more)</label><div class="row2">` +
-        `<button class="btn" data-arrange="alignX">Align X</button>` +
-        `<button class="btn" data-arrange="alignY">Align Y</button>` +
-        (many >= 2
-          ? `<button class="btn" data-arrange="distributeX">Space X</button>` +
-            `<button class="btn" data-arrange="distributeY">Space Y</button>`
-          : "") +
-        `</div></div>`
-      : `<div class="empty-note">Shift+click other objects to align or distribute them.</div>`);
+export class Inspector {
+  /** Which lists are open, whatever is selected. */
+  private readonly open = new Map<string, boolean>();
+  /** What it shows, as text. */
+  private shown = "";
+  /** Something was added or taken away in it: it does not show the world as that is. */
+  private ahead = false;
 
-  deps.inspectorEl.innerHTML =
-    `<h3>Object · ${escapeHtml(name)}</h3>` +
-    `<div class="empty-note">Type: <strong>${escapeHtml(shapeType)}</strong>${o.joint ? ` on a ${escapeHtml(o.joint.type)}` : ""}${heightNote ? `<br>${heightNote}` : ""}</div>` +
-    probHtml +
-    `<div class="field"><label>Position [X, Y, Z] (m)</label><div class="row3">` +
-    `<input id="inpX" type="number" step="0.1" value="${o.position[0]}">` +
-    `<input id="inpY" type="number" step="0.1" value="${o.position[1]}">` +
-    `<input id="inpZ" type="number" step="0.1" value="${o.position[2]}">` +
-    `</div></div>` +
-    `<div class="field"><label>Yaw (°)</label>` +
-    `<input id="inpYaw" type="number" step="5" value="${o.yaw ?? 0}">` +
-    `</div>` +
-    buildDimensionFieldsHtml(o) +
-    `<div class="row2">` +
-    `<div class="field"><label>Color</label><input id="inpColor" class="color-swatch" type="color" value="${rgbToHex(o.color)}"></div>` +
-    `<div class="field"><label>Collision</label><select id="inpCollision">${collisionOptions}</select></div>` +
-    `</div>` +
-    `<div class="row2">` +
-    `<label class="inline"><input id="inpStatic" type="checkbox"${isStatic ? " checked" : ""}${o.joint ? " disabled" : ""}> Static</label>` +
-    `<div class="field"><label>Mass (kg)</label><input id="inpMass" type="number" step="0.5" min="0.01" ` +
-    `placeholder="${o.asset ? "the asset's" : "from its size"}" value="${o.mass ?? ""}"${isStatic ? " disabled" : ""}></div>` +
-    `</div>` +
-    `<button id="btnApply" class="btn primary">Apply changes</button>` +
-    arrangeHtml;
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly st: EditorState,
+    private readonly deps: InspectorDeps,
+  ) {}
 
-  byId<HTMLButtonElement>("btnSnapWall").addEventListener("click", () => deps.post({ type: "snapToWall", name }));
-  byId<HTMLButtonElement>("btnArray").addEventListener("click", () => {
-    const arrN = byId<HTMLInputElement>("arrN");
-    const arrDx = byId<HTMLInputElement>("arrDx");
-    const arrDy = byId<HTMLInputElement>("arrDy");
-    deps.post({
-      type: "arrayObject",
-      name,
-      count: Number(arrN.value),
-      step: [Number(arrDx.value) || 0, Number(arrDy.value) || 0],
+  private key(): string {
+    const { world, selected, part } = this.st;
+    if (!world || !selected.length) return "";
+    const of = selected.map((ref) => {
+      return [world.entry(ref), world.height(ref), world.isHeld(ref), problemsOf(world, ref)];
     });
-  });
-  for (const btn of deps.inspectorEl.querySelectorAll<HTMLButtonElement>("[data-arrange]")) {
-    const op = btn.dataset.arrange as ArrangeOp | undefined;
-    if (op) btn.addEventListener("click", () => deps.post({ type: "arrange", op, names: [name, ...st.extra] }));
+    return JSON.stringify([selected, part, of]);
   }
 
-  const inpStatic = byId<HTMLInputElement>("inpStatic");
-  const inpMass = byId<HTMLInputElement>("inpMass");
-  inpStatic.addEventListener("change", () => {
-    inpMass.disabled = inpStatic.checked;
-  });
+  /** Shows the world as it is now, but does not take away what is being typed for what looks the same. */
+  refresh(): void {
+    if (this.ahead || !this.el.contains(document.activeElement) || this.key() !== this.shown) this.show();
+  }
 
-  byId<HTMLButtonElement>("btnApply").addEventListener("click", () => {
-    const inpX = byId<HTMLInputElement>("inpX");
-    const inpY = byId<HTMLInputElement>("inpY");
-    const inpZ = byId<HTMLInputElement>("inpZ");
-    const inpYaw = byId<HTMLInputElement>("inpYaw");
-    const inpColor = byId<HTMLInputElement>("inpColor");
-    const inpCollision = byId<HTMLSelectElement>("inpCollision");
-    const dim0 = byId<HTMLInputElement>("dim0");
-    const next: WorldObject = structuredClone(o);
-    next.position = [Number(inpX.value), Number(inpY.value), Number(inpZ.value)];
-    if (Number(inpZ.value) !== o.position[2]) {
-      delete next.autoZ;
-      delete next.on;
+  show(): void {
+    const { world, selected } = this.st;
+    const [ref] = selected;
+    const focused = this.el.contains(document.activeElement) ? document.activeElement?.id : "";
+    this.shown = this.key();
+    this.ahead = false;
+    if (!world || !ref) this.showNothing(world);
+    else if (selected.length > 1) this.showSeveral(world, selected);
+    else this.showOne(world, ref);
+    if (focused) document.getElementById(focused)?.focus();
+  }
+
+  private onClick(id: string, f: () => void): void {
+    byId(id).addEventListener("click", f);
+  }
+
+  /** `f` on a click on each button with this data attribute, told its value. */
+  private onEach(data: string, f: (value: string) => void): void {
+    for (const button of this.el.querySelectorAll<HTMLElement>(`[data-${data}]`)) {
+      button.addEventListener("click", () => f(button.dataset[data] ?? ""));
     }
-    const yaw = Number(inpYaw.value);
-    if (yaw !== 0 || "yaw" in next) next.yaw = yaw;
-    if (next.box) {
-      const dim1 = byId<HTMLInputElement>("dim1");
-      const dim2 = byId<HTMLInputElement>("dim2");
-      next.box = [Number(dim0.value), Number(dim1.value), Number(dim2.value)];
-    } else if (next.cylinder) {
-      const dim1 = byId<HTMLInputElement>("dim1");
-      next.cylinder = { radius: Number(dim0.value), height: Number(dim1.value) };
-    } else if (next.sphere) {
-      next.sphere = { radius: Number(dim0.value) };
-    } else if (next.plane) {
-      const dim1 = byId<HTMLInputElement>("dim1");
-      next.plane = [Number(dim0.value), Number(dim1.value)];
-    } else {
-      const dim1 = byId<HTMLInputElement>("dim1");
-      const dim2 = byId<HTMLInputElement>("dim2");
-      const sc: [number, number, number] = [Number(dim0.value), Number(dim1.value), Number(dim2.value)];
-      if (sc[0] !== 1 || sc[1] !== 1 || sc[2] !== 1) next.scale = sc;
-      else delete next.scale;
-    }
-    // only a colour picked here: a model without one keeps its own, and [0.5, 0.5, 0.5] is no exact #rrggbb
-    if (inpColor.value !== rgbToHex(o.color)) next.color = hexToRgb(inpColor.value);
-    if (inpCollision.value) next.collision = inpCollision.value as WorldObject["collision"];
-    else delete next.collision;
-    if (o.joint || inpStatic.checked === staticByDefault) delete next.static;
-    else next.static = inpStatic.checked;
-    const mass = Number(inpMass.value);
-    if (!inpStatic.checked && mass > 0) next.mass = mass;
-    else delete next.mass;
-    deps.post({ type: "updateObject", name, object: next });
-  });
-}
+  }
 
-export function renderInspector(st: EditorState, deps: InspectorDeps): void {
-  deps.btnDup.disabled = !(st.selected?.kind === "object");
-  deps.btnDel.disabled = !st.selected;
-  if (!st.snapshot || !st.selected) {
-    renderEmptyInspector(st, deps);
-    return;
+  private showNothing(world: Shown | null): void {
+    const locked = world ? world.things().filter((ref) => world.isLocked(ref)) : [];
+    const { snapshot } = world ?? {};
+    const is3d = this.st.mode === "3d";
+    const key = (keys: string, what: string) =>
+      `<div>${keys
+        .split(" ")
+        .map((k) => `<span class="kbd">${k}</span>`)
+        .join(" ")} ${what}</div>`;
+    this.el.innerHTML =
+      `<h3>Inspector</h3>` +
+      (snapshot
+        ? `<div class="summary-card"><div class="summary-title">${escapeHtml(snapshot.worldName)}</div>` +
+          `<div class="summary-meta num">fw_world ${snapshot.version} · ${countsOf(snapshot.scene)}</div></div>`
+        : "") +
+      `<div class="empty-note">Select something on the canvas to see and change its numbers.</div>` +
+      `<div class="shortcut-list">` +
+      (is3d
+        ? key("W", "Arrows, to move it") + key("E", "Rings, to turn it") + key("R", "Grips, to shape it")
+        : key("Drag", "Move, with what is in its frame")) +
+      key("Ctrl/⌘ Drag", "Move it alone") +
+      (is3d ? "" : key("Shift Drag", "Select all in a box")) +
+      key("Shift Click", "Select one more") +
+      key("Right-drag", "Move the view") +
+      key("L", "Lock: every drag moves the view") +
+      key("D", "Duplicate") +
+      key("Del", "Delete") +
+      key("Ctrl/⌘Z", "Undo") +
+      key("Ctrl/⌘⇧Z", "Redo") +
+      `</div>` +
+      (locked.length
+        ? `<div class="section-divider"></div><h3>Locked</h3><div class="parts">` +
+          locked
+            .map(
+              (ref, i) =>
+                `<button class="btn part" data-unlock="${i}"><span>${escapeHtml(ref.name)}</span>` +
+                `<span class="badge global">Unlock</span></button>`,
+            )
+            .join("") +
+          `</div>`
+        : "");
+    this.onEach("unlock", (i) => this.deps.post({ type: "setLocked", things: [locked[Number(i)]], locked: false }));
   }
-  if (st.selected.kind === "robot") {
-    renderRobotInspector(st, st.selected.name, deps);
-    return;
+
+  /** In whose frame some things stand, and whether the mouse moves them. */
+  private belonging(world: Shown, refs: ThingRef[]): string {
+    const parents = [...new Set(refs.map((ref) => holderName(world.holderOf(ref))))];
+    const names = [...this.holders(world, refs).keys()];
+    const [now] = parents;
+    if (now && parents.length === 1 && !names.includes(now)) names.push(now);
+    const option = (value: string, text: string) =>
+      `<option value="${escapeHtml(value)}"${parents.length === 1 && value === now ? " selected" : ""}>${escapeHtml(text)}</option>`;
+    return (
+      `<div class="field"><label for="selParent">Parent: what it goes with</label><div class="beside">` +
+      `<select id="selParent">${parents.length > 1 ? "<option selected disabled>several</option>" : ""}` +
+      `${option("", "none (the world)")}${names.map((n) => option(n, n)).join("")}</select>` +
+      `<button id="btnDetach" class="btn" title="It has no parent any more, and stays where it is"` +
+      `${parents.some(Boolean) ? "" : " disabled"}>Detach</button></div></div>` +
+      `<label class="inline" title="The mouse does not move it: a press on it is one on the empty floor">` +
+      `<input id="inpLocked" type="checkbox"${refs.every((ref) => world.isLocked(ref)) ? " checked" : ""}> Locked</label>`
+    );
   }
-  renderObjectInspector(st, st.selected.name, deps);
+
+  /** What some things can go with, by the names that they are chosen by: a view also with a robot. */
+  private holders(world: Shown, refs: ThingRef[]): Map<string, Holder> {
+    const own = new Set([...refs, ...world.below(refs)].filter(isSolid).map((ref) => ref.name));
+    const parents = world.parents().map((parent) => ({ parent }));
+    const robots = Object.keys(world.snapshot.scene.robots).map((follow) => ({ follow }));
+    const all: Holder[] = [
+      ...parents.filter((it) => !own.has(topOf(it))),
+      ...(refs.every(({ kind }) => kind === "view") ? robots : []),
+    ];
+    return new Map(all.map((it) => [holderName(it), it]));
+  }
+
+  private bindBelonging(world: Shown, refs: ThingRef[]): void {
+    const { post } = this.deps;
+    const parent = byId<HTMLSelectElement>("selParent");
+    parent.addEventListener("change", () => {
+      const to = this.holders(world, refs).get(parent.value);
+      post({ type: "setParent", things: refs, ...(to ? { to } : {}) });
+    });
+    this.onClick("btnDetach", () => post({ type: "setParent", things: refs }));
+    const locked = byId<HTMLInputElement>("inpLocked");
+    locked.addEventListener("change", () => post({ type: "setLocked", things: refs, locked: locked.checked }));
+  }
+
+  private showSeveral(world: Shown, refs: ThingRef[]): void {
+    const { st, deps } = this;
+    const arrange = (op: ArrangeOp, text: string, title: string) =>
+      `<button class="btn" data-arrange="${op}" title="${title}">${text}</button>`;
+    this.el.innerHTML =
+      `<h3>${refs.length} selected</h3>` +
+      `<div class="parts">` +
+      refs
+        .map(
+          (ref, i) =>
+            `<button class="btn part" data-one="${i}" title="Select it alone"><span>${escapeHtml(ref.name)}</span>` +
+            `<span class="badge global">${KIND[ref.kind]}</span></button>`,
+        )
+        .join("") +
+      `</div>` +
+      this.belonging(world, refs) +
+      `<div class="section-divider"></div><h3>Arrange</h3><div class="row2">` +
+      arrange("alignX", "Align X", "Their middles on the x of the first one's") +
+      arrange("alignY", "Align Y", "Their middles on the y of the first one's") +
+      (refs.length > 2
+        ? arrange("distributeX", "Space X", "Their middles as far from each other along x") +
+          arrange("distributeY", "Space Y", "Their middles as far from each other along y")
+        : "") +
+      `</div>` +
+      (refs.some(isSolid) ? SAVE : "");
+    this.bindBelonging(world, refs);
+    this.bindSave(refs);
+    this.onEach("one", (i) => {
+      select(st, [refs[Number(i)]]);
+      deps.selected();
+    });
+    this.onEach("arrange", (op) =>
+      deps.post({ type: "arrange", op: op as ArrangeOp, things: refs, alone: this.alone(world) }),
+    );
+  }
+
+  /** By the toolbar's switch: what stands in the frame of what is changed here stays where it is. */
+  private readonly alone = ({ snapshot }: Shown): boolean => !snapshot.options.childrenFollow;
+
+  /** What it is, what is wrong with it, and what is in its frame. */
+  private about(world: Shown, ref: ThingRef): string {
+    const { parent, on, autoZ, asset } = world.entry(ref) as WorldObject;
+    const { joint, group } = (ref.kind === "object" && world.objectAt(ref.name)) || {};
+    const own = topOf(asHolder(ref));
+    const inIt = world.below([ref]).filter((it) => topOf(world.holderOf(it)) === own);
+    const height = on ? `on top of ${on}` : autoZ ? `automatic (${parent ? "what is below it" : "placement"})` : "";
+    const lines = [
+      `Type: <strong>${escapeHtml(typeOf(world, ref))}</strong>`,
+      ...(asset && group
+        ? ["Made of parts. What you change of them is kept in this world: the asset stays as it is."]
+        : []),
+      ...(height ? [`Height: ${escapeHtml(height)}`] : []),
+      ...(world.isHeld(ref)
+        ? [
+            joint
+              ? `On ${escapeHtml(parent ?? "")} by its joint: the two do not collide`
+              : `Held by ${escapeHtml(parent ?? "")}: goes with it as the world runs`,
+          ]
+        : []),
+      ...(inIt.length ? [`In its frame: ${escapeHtml(inIt.map((it) => it.name).join(", "))}`] : []),
+    ];
+    const problems = problemsOf(world, ref).map(
+      (p) =>
+        `<div class="problem-item ${escapeHtml(p.severity)}">${escapeHtml(p.code)}: ${escapeHtml(p.message)}</div>`,
+    );
+    return (
+      `<h3>${KIND[ref.kind]} · ${escapeHtml(ref.name)}</h3>` +
+      `<div class="empty-note">${lines.join("<br>")}</div>` +
+      (problems.length ? `<div class="problem-list">${problems.join("")}</div>` : "")
+    );
+  }
+
+  private showOne(world: Shown, ref: ThingRef): void {
+    const { part } = this.st;
+    const fields = this.fieldsOf(world, ref);
+    const stays = this.alone(world) ? "all" : "none";
+    this.el.innerHTML =
+      this.about(world, ref) +
+      (ref.kind === "object" ? this.partsAndJoints(world, ref) : "") +
+      (part ? `<h3>Part · ${escapeHtml(part.slice(ref.name.length + 1))}</h3>` : this.belonging(world, [ref])) +
+      `<form id="entry" novalidate><div id="fields"></div><button id="btnApply" class="btn primary">Apply</button></form>` +
+      (part || !isSolid(ref) ? "" : this.arrangement(world, ref));
+    byId("fields").replaceWith(fields.el);
+    byId("entry").addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      this.commit(ref, fields.read, stays);
+    });
+    if (ref.kind === "object") {
+      this.bindParts(ref);
+      this.bindJoints(ref);
+    }
+    if (!part) this.bindBelonging(world, [ref]);
+    if (!part && isSolid(ref)) this.bindArrangement(world, ref);
+  }
+
+  /** What world.yaml says of a thing, or, if one of its parts is meant, of that: read, it is all of the thing. */
+  private fieldsOf(world: Shown, ref: ThingRef): Field<Written> {
+    const entry = world.entry(ref) as Written;
+    const around: Around = {
+      installed: world.snapshot.assets.map((asset) => asset.ref),
+      robots: Object.keys(world.snapshot.scene.robots),
+      assets: world.assets,
+      open: this.open,
+      unset: (o) => ({
+        static: world.model(o)?.static ?? true,
+        color: o.asset || o.file ? "the model's own" : colorOf(world, o),
+        mass: o.asset ? "the asset's" : "from size",
+        collision: o.asset ? "the asset's" : "default",
+      }),
+      changed: () => {
+        this.ahead = true;
+        this.commit(ref, fields.read, this.alone(world) ? "all" : "none");
+      },
+    };
+    const { part = ref.name } = this.st;
+    const place = { height: roundNum(world.height(ref, part)) };
+    const fields: Field<Written> = {
+      object: () => objectFields(entry as WorldObject, part, "f", around, place),
+      layout: () => layoutFields(entry as LayoutEntry, "f", around, place),
+      robot: () => robotFields(entry as WorldRobot, "f"),
+      view: () => viewFields(entry as WorldView, "f", around),
+    }[ref.kind]();
+    return fields;
+  }
+
+  /** World.yaml gets what the fields say, if that can be read. */
+  private commit(ref: ThingRef, read: () => Written, stays: Staying): void {
+    try {
+      this.deps.post({ type: "update", ref, entry: read(), stays });
+    } catch (e) {
+      if (!(e instanceof Unread)) throw e;
+      for (let el = e.input.closest("details"); el; el = el.parentElement?.closest("details") ?? null) el.open = true;
+      e.input.reportValidity();
+    }
+  }
+
+  /** What can be done with a thing by what is around it, and with an object that there are to be more of. */
+  private arrangement(world: Shown, ref: ThingRef): string {
+    const { parts, frames } = world.assembly(ref);
+    const [from, to] = frames[ref.name] ? extentOf(parts, frames[ref.name]).xs : [0, 0];
+    const step = Math.max(0.5, Math.round((to - from) * 10 + 2) / 10); // copies a little apart
+    return (
+      `<div class="section-divider"></div><h3>Arrange</h3>` +
+      `<button id="btnBack" class="btn" title="Puts its back against the nearest side of what is beside it"` +
+      `${world.isLocked(ref) ? " disabled" : ""}>Back against the nearest side</button>` +
+      (ref.kind === "object"
+        ? numbers("Repeat in a row (copies, step X, step Y)", 0.1, [
+            { id: "arrN", name: "Copies", value: 4 },
+            { id: "arrDx", name: "Step X (m)", value: step },
+            { id: "arrDy", name: "Step Y (m)", value: 0 },
+          ]) +
+          `<button id="btnArray" class="btn" title="Replaces it with a layout along: entry of the same name">Make row</button>`
+        : "") +
+      `<div class="empty-note">Shift+click other things to line them up or space them evenly.</div>` +
+      SAVE
+    );
+  }
+
+  private bindSave(things: ThingRef[]): void {
+    const command = "fwSim.saveAsAsset";
+    const save = this.el.querySelector("#btnSave");
+    save?.addEventListener("click", () => this.deps.post({ type: "openCommand", command, things }));
+  }
+
+  private bindArrangement(world: Shown, ref: ThingRef): void {
+    const { post } = this.deps;
+    this.bindSave([ref]);
+    this.onClick("btnBack", () => post({ type: "backAgainst", ref, alone: this.alone(world) }));
+    if (ref.kind !== "object") return;
+    byId<HTMLInputElement>("arrN").step = "1";
+    this.onClick("btnArray", () =>
+      post({
+        type: "arrayObject",
+        name: ref.name,
+        count: numberIn("arrN"),
+        step: [numberIn("arrDx") || 0, numberIn("arrDy") || 0],
+      }),
+    );
+  }
+
+  /** An object's parts, to choose one, and for each joint in it where it starts: a slider and its number. */
+  private partsAndJoints(world: Shown, ref: ThingRef): string {
+    const { name } = ref;
+    const { joints, frames } = world.assembly(ref);
+    const { st } = this;
+    const row = (path: string): string => {
+      const joint = joints.find((j) => j.name === path);
+      return (
+        `<button class="btn part" data-part="${escapeHtml(path)}" aria-pressed="${st.part === path}">` +
+        `<span>${escapeHtml(path.slice(name.length + 1))}</span>` +
+        `${joint ? `<span class="badge project">${joint.spec.type}</span>` : ""}</button>`
+      );
+    };
+    const control = (j: AssemblyJoint, i: number): string => {
+      const hinge = j.spec.type === "hinge";
+      const [low, high] = jointEnds(j.spec);
+      const [from, to] = hinge || j.spec.range ? [low, high] : [j.start - SLIDE_SPAN, j.start + SLIDE_SPAN];
+      const what = `${j.name === name ? "It" : j.name.slice(name.length + 1)} starts at (${hinge ? "°" : "m"})`;
+      const bounds = hinge || j.spec.range ? ` min="${low}" max="${high}"` : "";
+      const chosen = isPartSelected(st, j.name) || st.part?.startsWith(`${j.name}/`);
+      const joint = `data-joint="${escapeHtml(j.name)}"`;
+      // the slider's steps count from its lowest: "any" lets it reach a range's ends, and it is rounded when read
+      return (
+        `<div class="field joint${chosen ? " chosen" : ""}">` +
+        `<label for="joint${i}">${escapeHtml(what)}</label><div class="joint-row">` +
+        `<input type="range" id="slider${i}" ${joint} data-step="${hinge ? 1 : 0.01}" min="${from}" max="${to}" ` +
+        `step="any" value="${j.start}" aria-label="${escapeHtml(what)}">` +
+        `<input type="number" id="joint${i}" ${joint} step="any"${bounds} value="${j.start}"></div></div>`
+      );
+    };
+    // the groups in between too: a drawer with its knob is on one joint
+    const paths = Object.keys(frames)
+      .filter((path) => path !== name && world.objectAt(path))
+      .sort();
+    const list = paths.length
+      ? `<div class="field"><span class="label">Parts (or click one on the canvas)</span><div class="parts">${paths.map(row).join("")}</div></div>`
+      : "";
+    return list + joints.map(control).join("");
+  }
+
+  private bindParts(ref: ThingRef): void {
+    this.onEach("part", (part) => {
+      select(this.st, [ref], this.st.part === part ? undefined : part);
+      this.deps.selected();
+      [...this.el.querySelectorAll<HTMLElement>("[data-part]")].find((b) => b.dataset.part === part)?.focus();
+    });
+  }
+
+  /** The joints follow their sliders on the canvas and in a paused world; let go, world.yaml has it. What hangs on them
+   * goes along. */
+  private bindJoints(ref: ThingRef): void {
+    const { st, deps } = this;
+    const inputs = [...this.el.querySelectorAll<HTMLInputElement>("input[data-joint]")];
+    const previews = new Previews(deps.post);
+    /** Held, and let go where it was: that is no change. */
+    const letGo = (): void => {
+      if (!st.draft) return;
+      hold(st);
+      deps.moved();
+    };
+    for (const input of inputs) {
+      const joint = input.dataset.joint ?? "";
+      const other = inputs.find((i) => i !== input && i.dataset.joint === joint);
+      const read = (): number => {
+        const step = Number(input.dataset.step);
+        const v = Number(input.value);
+        if (!step || v === Number(input.min) || v === Number(input.max)) return v;
+        return Number((Math.round(v / step) * step).toFixed(4));
+      };
+      const usable = () => input.value !== "" && input.checkValidity();
+      const from = (start: number): Edit | undefined => {
+        const entry = st.world?.changed(joint, (o) => (o.joint ? { ...o, joint: { ...o.joint, start } } : o));
+        return entry && { type: "update", ref, entry, stays: "none" };
+      };
+      input.addEventListener("input", () => {
+        if (!usable()) return;
+        const position = read();
+        if (other) other.value = String(position);
+        hold(st, from(position));
+        deps.moved();
+        previews.show({ type: "previewJoint", joint, position });
+      });
+      input.addEventListener("change", () => {
+        previews.stop();
+        const edit = usable() ? from(read()) : undefined;
+        if (!edit) {
+          input.reportValidity();
+          letGo();
+          return;
+        }
+        st.draft = undefined; // it is shown so until world.yaml has it
+        deps.post(edit);
+      });
+      input.addEventListener("blur", letGo);
+      input.addEventListener("pointerup", () => setTimeout(letGo));
+    }
+  }
 }

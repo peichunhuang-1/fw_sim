@@ -45,6 +45,7 @@ class World(unittest.TestCase):
             ({"fw_world": 1, "physics_dt": 0}, "physics_dt"),
             ({"fw_world": 1, "objects": {"Wall": {"box": [1, 1, 1]}}}, "objects"),
             ({"fw_world": 1, "objects": {"wall": {"box": [1, 0, 1]}}}, "above 0"),
+            ({"fw_world": 1, "objects": {"cup": {"box": [1, 1, 1], "parent": "table"}}}, "there is no table"),
             ({"fw_world": 1, "robots": {"r1": {"position": [0, 0, 0]}}}, "robot_yaml"),
             ({"fw_world": 1, "geo_origin": {"lat": 91}}, "geo origin"),
         ):

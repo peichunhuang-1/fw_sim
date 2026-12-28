@@ -25,7 +25,8 @@ CAPABILITIES = BackendCapabilities(
     mesh_formats=(".usd", ".usda", ".usdc", ".glb", ".gltf", ".obj", ".stl"),
     keeps_colors="yes (UsdPreviewSurface)",
     keeps_textures="USD: yes; glTF/OBJ through omni.kit.asset_converter (cached, metres, Z up)",
-    collision_approx="PhysX convex decomposition / convex hull / box (asset.yaml collision)",
+    collision_approx="its own colliders (imported assets have them); a model without any: PhysX convex decomposition / "
+    "convex hull / box of its meshes (asset.yaml collision)",
 )
 
 KIT_APP = Path(__file__).resolve().parents[3] / "fw_sim.kit"
@@ -37,8 +38,8 @@ def add_arguments(p: argparse.ArgumentParser) -> None:
         "--physics-device",
         choices=["cpu", "gpu"],
         default="cpu",
-        help="cpu (default): the whole PhysX scene on the CPU (a robot or two step ~6x faster); gpu: GPU dynamics and "
-        "broadphase, for many robots (tests/bench_physics.sh)",
+        help="cpu (default): the whole PhysX scene on the CPU (one robot steps ~12x faster, 16 ~2x); gpu: GPU dynamics "
+        "and broadphase, for many robots (tests/bench_physics.sh). There, adding a robot puts all back where it was placed",
     )
     p.add_argument(
         "--cpu-threads",
@@ -84,12 +85,8 @@ def run(world: dict[str, Any], config: ServerConfig, args: argparse.Namespace) -
 
         physics = IsaacPhysics(args.physics_device)
         physics.startup(world)
-        server = IsaacServer(physics, world, config, backend_server.open_ros(args), app)
-        try:
-            server.run()
-        finally:
-            server.close()
-    except KeyboardInterrupt:
+        backend_server.serve(IsaacServer(physics, world, config, backend_server.open_ros(args), app))
+    except (KeyboardInterrupt, SystemExit):
         pass
     except BaseException:
         traceback.print_exc()  # now: app.close() ends the process

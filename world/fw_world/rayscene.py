@@ -20,7 +20,7 @@ SEGMENTS = 24  # around a cylinder, cone, sphere or capsule
 # -- shapes: (vertices (V, 3) float, triangles (T, 3) int) in the shape's own frame -------------------------------
 
 
-def _axis(v: np.ndarray, axis: str) -> np.ndarray:
+def along(v: np.ndarray, axis: str) -> np.ndarray:
     """Vertices made along z, turned so that z is `axis` (a cyclic permutation of the coordinates: a rotation)."""
     if axis == "X":
         return v[:, [2, 0, 1]]
@@ -72,7 +72,7 @@ def cylinder(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) -
             np.stack([np.full(n, 2 * n + 1), n + i, n + j], 1),
         ]
     )
-    return _axis(v, axis), t
+    return along(v, axis), t
 
 
 def cone(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) -> tuple[np.ndarray, np.ndarray]:
@@ -81,7 +81,7 @@ def cone(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) -> tu
     i = np.arange(n)
     j = (i + 1) % n
     t = np.vstack([np.stack([i, j, np.full(n, n)], 1), np.stack([np.full(n, n + 1), j, i], 1)])
-    return _axis(v, axis), t
+    return along(v, axis), t
 
 
 def sphere(
@@ -116,24 +116,30 @@ def capsule(radius: float, height: float, axis: str = "Z", n: int = SEGMENTS) ->
         sphere(radius, (0, 0, height / 2), n),
     ]
     v, t = merge(parts)
-    return _axis(v, axis), t
+    return along(v, axis), t
 
 
 def plane(axis: str = "Z", half: float = PLANE_HALF) -> tuple[np.ndarray, np.ndarray]:
     """A collision plane through the origin, normal to `axis`: a square of `half`."""
     v = np.array([[-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0]], dtype=float)
-    return _axis(v, axis), np.array([[0, 1, 2], [0, 2, 3]])
+    return along(v, axis), np.array([[0, 1, 2], [0, 2, 3]])
 
 
-def mesh(points: Any, counts: Sequence[int], indices: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
+def fans(counts: Any) -> tuple[np.ndarray, np.ndarray]:
+    """Polygons of so many corners each as triangles, a fan from the first corner of each: the corners of every
+    triangle, by where they are in the list of those of all polygons, (T, 3), and which polygon it is of, (T,)."""
+    n = np.asarray(counts, dtype=np.int64).reshape(-1)
+    many = np.maximum(n - 2, 0)
+    of = np.repeat(np.arange(len(n)), many)
+    first = (np.cumsum(n) - n)[of]
+    k = np.arange(len(of)) - (np.cumsum(many) - many)[of]
+    return np.stack([first, first + k + 1, first + k + 2], 1), of
+
+
+def mesh(points: Any, counts: Any, indices: Any) -> tuple[np.ndarray, np.ndarray]:
     """A polygon mesh (as USD has it: points, vertices per face, their indices), each face a fan of triangles."""
-    t: list[list[int]] = []
-    at = 0
-    for c in counts:
-        f = indices[at : at + c]
-        t += [[f[0], f[k], f[k + 1]] for k in range(1, c - 1)]
-        at += c
-    return np.asarray(points, dtype=float).reshape(-1, 3), np.asarray(t, dtype=int).reshape(-1, 3)
+    corners, _ = fans(counts)
+    return np.asarray(points, dtype=float).reshape(-1, 3), np.asarray(indices, dtype=np.int64)[corners]
 
 
 def merge(parts: Sequence[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.ndarray]:

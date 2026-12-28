@@ -11,6 +11,7 @@ import { parse } from "yaml";
 import { GEO_ORIGIN, WORLD_FILE } from "../src/shared/constants";
 import { WorldError } from "../src/shared/errors";
 import { defaultWorldText, loadWorld, locateWorld, setEntry } from "../src/world/io";
+import { expandWorld } from "../src/world/layout_expand";
 import { checkWorld, describeView } from "../src/world/schema";
 import { freeSpot, wire, worldKey } from "../src/world/wire";
 
@@ -60,18 +61,23 @@ test("views: fixed and following, their defaults, what is refused, and what the 
   assert.equal(describeView(w.views.top), "fixed at (0, 0, 10)");
   assert.deepEqual(w.views.orbit, { position: [5, 0, 2], look_at: [0, 0, 0], fov: 70, free: true });
   assert.equal(describeView(w.views.orbit), "free from (5, 0, 2)");
+  assert.equal(describeView({ ...w.views.orbit, parent: "desk" }), "free from (5, 0, 2) in desk's frame");
   assert.equal(describeView(w.views.cockpit), "follows r1's cam_link (full)");
   assert.deepEqual(wire(w, (r) => r).views, w.views);
+  const locked = checkWorld({ fw_world: 1, views: { v: { follow: "r1", locked: true } } }, "/tmp/w/world.yaml");
+  assert.deepEqual(expandWorld(locked, new Map()).views.v, { ...w.views.chase, smooth: 0 });
   const bad: [unknown, RegExp][] = [
     [{ position: [0, 0, 1], follow: "r1" }, /must be \{ position/],
     [{}, /must be \{ position/],
-    [{ position: [0, 0, 1], mode: "yaw" }, /mode is for a view that follows a robot/],
-    [{ follow: "R1" }, /follow must be an instance's name/],
+    [{ position: [0, 0, 1], mode: "yaw" }, /mode is not for a view that has position/],
+    [{ follow: "R1" }, /follow must be the name of a robot/],
     [{ follow: "r1", mode: "orbit" }, /mode must be one of full, yaw, world/],
     [{ follow: "r1", fov: 200 }, /fov must be degrees in \[1, 170\]/],
     [{ follow: "r1", smooth: -1 }, /smooth must be seconds/],
     [{ follow: "r1", zoom: 2 }, /unknown key zoom/],
-    [{ follow: "r1", free: true }, /free is for a fixed view/],
+    [{ follow: "r1", link: "" }, /link must be text/],
+    [{ follow: "r1", free: true }, /free is not for a view that has follow/],
+    [{ follow: "r1", parent: "desk" }, /parent is not for a view that has follow/],
     [{ position: [0, 0, 1], free: "yes" }, /free must be true or false/],
   ];
   for (const [v, says] of bad) {

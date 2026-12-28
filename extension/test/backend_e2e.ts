@@ -23,8 +23,8 @@ const NAME = BACKEND === "genesis" ? "Genesis" : "MuJoCo";
 const FRAME_MS = SLOW ? 60_000 : 5000;
 
 test(`LocalProcessRuntime + real ${NAME} backend + WorldClient + a view E2E`, async () => {
-  const controlPort = 48811;
-  const viewPort = 48820;
+  const controlPort = 28611; // below what Linux gives to outgoing connections (32768 and up)
+  const viewPort = 28620;
   const pythonPath = process.env.FW_SIM_TEST_PYTHON ?? "";
   const cfg = { ...DEFAULTS, backend: BACKEND, pythonPath, controlPort, viewPort, startPaused: true };
   const rt = new LocalProcessRuntime(BACKEND, true);

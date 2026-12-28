@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -13,6 +13,7 @@ import numpy as np
 
 from .. import protocol, robot_schema, world_schema
 from ..common import is_finite_number, parse_vec3
+from .bodies import HERE, Body, Pose, object_quat, placed, places
 
 TopologyEditMode = Literal["in_place", "rebuild_on_pause", "restart_required"]
 StreamTransport = Literal["rtsp_h264", "h264_http", "mjpeg_http"]
@@ -179,9 +180,10 @@ class Scene(ABC):
     prim_root = "/World"  # where the simulator keeps the robots: the extension shows it
 
     def __init__(self) -> None:
-        self.objects: dict[str, dict[str, Any]] = {}
+        self.objects: dict[str, dict[str, Any]] = {}  # a change makes another dict of it
         self.instances: dict[str, Instance] = {}
         self.log: Callable[..., None] = lambda text, level="info": print(f"[fw_sim] {text}", flush=True)
+        self._places: tuple[object, dict[str, tuple[Body | None, Pose]]] = None, {}  # bodies.places of which objects
 
     # -- what the simulator does -----------------------------------------------------------------
     @abstractmethod
@@ -227,8 +229,30 @@ class Scene(ABC):
     def remove_instance(self, ns: str) -> None: ...
 
     @abstractmethod
-    def link_pose(self, ns: str, link: str | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+    def link_pose(self, ns: str, link: str | None = None) -> Pose | None:
         """World pose (position, quaternion xyzw) of robot `ns`'s link (None: its base); None: there is no such link."""
+
+    @abstractmethod
+    def _body_pose(self, name: str) -> Pose:
+        """Where a moving body of world.yaml's objects (bodies.places) is now."""
+
+    def object_pose(self, name: str) -> Pose | None:
+        """Where an object of world.yaml is now, a group too, or a part of one ("door/leaf"); None: there is no such."""
+        if self._places[0] is not self.objects:
+            self._places = self.objects, places(self.objects)
+        if name not in self._places[1]:
+            return None
+        body, on = self._places[1][name]
+        return on if body is None else placed(self._body_pose(body.name), on)
+
+    def frame_of(self, view: Mapping[str, Any]) -> Pose | None:
+        """Where the frame that a view (world_schema.view_spec) is given in is now: that of a robot's link, or one on an
+        object or in the world, which stands still; None: what it goes along with is not there."""
+        if view.get("follow") is not None:
+            return self.link_pose(view["follow"], view.get("link"))
+        on = HERE if view.get("parent") is None else self.object_pose(view["parent"])
+        within = view.get("frame")
+        return on if on is None or within is None else placed(on, (np.array(within["position"]), object_quat(within)))
 
     def set_object_joint(self, name: str, position: float) -> dict[str, Any]:
         """Open a door: a joint brought to `position` (degrees or m), at rest. A reset puts it back to its start."""
@@ -281,7 +305,9 @@ class Scene(ABC):
         self, name: str, position: list[float], yaw: float | None, rotation: list[float] | None
     ) -> dict[str, Any]:
         """The object's record moved; what is not given stays as it was."""
-        o = self.object(name)
+        o = dict(self.object(name))
+        if "parent" in o:
+            raise ValueError(f"{name} is held by {o['parent']}: to be elsewhere on that, it is to be built again")
         where = parse_vec3(position, f"objects.{name}.position")
         if rotation is not None:
             o["rotation"] = parse_vec3(rotation, f"objects.{name}.rotation")
@@ -289,6 +315,7 @@ class Scene(ABC):
             o["yaw"] = float(yaw)
             o.pop("rotation", None)  # it would win over the yaw
         o["position"] = where
+        self.objects = {**self.objects, name: o}
         return o
 
     def new_instance(

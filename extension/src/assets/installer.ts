@@ -8,7 +8,7 @@ import { stringify } from "yaml";
 import { ASSET_MODEL_SUFFIXES } from "../shared/constants";
 import { execProcess } from "../shared/process";
 import { type AssetScope, type WorldLibraryDecl } from "../shared/types";
-import { effectiveAssetsRoot, projectLibrariesDir, scopeRootDir } from "./store";
+import { effectiveAssetsRoot, projectLibrariesDir, sanitizeId, scopeRootDir } from "./store";
 
 export interface InstallOptions {
   scope: AssetScope;
@@ -24,23 +24,13 @@ async function runCmd(bin: string, args: string[], cwd?: string): Promise<string
   return r.stdout.trim();
 }
 
-export function sanitizeId(raw: string): string {
-  return (
-    raw
-      .toLowerCase()
-      .replace(/\.git$/i, "")
-      .replace(/[^a-z0-9_-]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "asset"
-  );
-}
-
 function inferRepoName(url: string): string {
   const cleaned = url.replace(/\/+$/, "").replace(/\.git$/i, "");
   const base = cleaned.split(/[/:]/).pop() ?? "library";
   return sanitizeId(base);
 }
 
-function ensureLibraryYaml(libDir: string, name: string, extra: Record<string, unknown> = {}): void {
+export function ensureLibraryYaml(libDir: string, name: string, extra: Record<string, unknown> = {}): void {
   const file = path.join(libDir, "library.yaml");
   if (!fs.existsSync(file)) {
     fs.writeFileSync(
@@ -135,6 +125,9 @@ export interface ImportSingleAssetOptions {
   category?: string;
 }
 
+/** Models that can be made of other files, and of which only what loads them knows. */
+export const NAMES_OTHER_FILES = [".urdf", ".xml", ".mjcf", ".usd", ".usda", ".usdc", ".dae"];
+
 /** The files a model names, relative to it: a .gltf's buffers and textures, an .obj's materials. */
 function companionsOf(model: string): string[] {
   const folder = path.dirname(model);
@@ -151,11 +144,12 @@ function companionsOf(model: string): string[] {
   return files;
 }
 
-/** Imports a single 3D file (.glb/.obj/.stl/.usd/.urdf/.xml) into a managed library folder with asset.yaml. */
-export function importSingleAsset(
+/** Makes an asset of a single 3D file as it is, with what it names beside it: its folder, with asset.yaml. */
+export function writeModelAsset(
   modelFilePath: string,
-  opts: ImportSingleAssetOptions,
-): { ref: string; libraryDir: string; assetDir: string; modelPath: string } {
+  assetDir: string,
+  about: { name: string; category?: string },
+): string {
   const abs = path.resolve(modelFilePath);
   if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
     throw new Error(`model file not found: ${abs}`);
@@ -165,14 +159,7 @@ export function importSingleAsset(
     throw new Error(`unsupported model format '${ext}' (supported: ${ASSET_MODEL_SUFFIXES.join(", ")})`);
   }
   const companions = companionsOf(abs);
-  const libName = sanitizeId(opts.libraryName || "local_assets");
-  const assetId = sanitizeId(opts.assetId || path.basename(abs, ext));
-  const root = scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot);
-  const libraryDir = path.join(root, libName);
-  const assetDir = path.join(libraryDir, "assets", assetId);
   fs.mkdirSync(assetDir, { recursive: true });
-  ensureLibraryYaml(libraryDir, libName, { description: "Imported local 3D assets" });
-
   const modelFileName = `model${ext}`;
   const destModel = path.join(assetDir, modelFileName);
   fs.copyFileSync(abs, destModel);
@@ -184,8 +171,8 @@ export function importSingleAsset(
   fs.writeFileSync(
     path.join(assetDir, "asset.yaml"),
     stringify({
-      name: assetId,
-      category: opts.category || "general",
+      name: about.name,
+      category: about.category || "general",
       tags: [],
       model: modelFileName,
       up_axis: "Z",
@@ -193,7 +180,25 @@ export function importSingleAsset(
       collision: "coacd",
     }),
   );
-  return { ref: `${libName}/${assetId}`, libraryDir, assetDir, modelPath: destModel };
+  return destModel;
+}
+
+/** Imports a single 3D file as it is into a managed library folder with asset.yaml, without the authoring tools. */
+export function importSingleAsset(
+  modelFilePath: string,
+  opts: ImportSingleAssetOptions,
+): { ref: string; libraryDir: string; assetDir: string; modelPath: string; warnings: string[] } {
+  const libName = sanitizeId(opts.libraryName || "local_assets");
+  const assetId = sanitizeId(opts.assetId || path.basename(modelFilePath, path.extname(modelFilePath)));
+  const libraryDir = path.join(scopeRootDir(opts.scope, opts.worldFolder, opts.globalRoot), libName);
+  const assetDir = path.join(libraryDir, "assets", assetId);
+  const modelPath = writeModelAsset(modelFilePath, assetDir, { name: assetId, category: opts.category });
+  ensureLibraryYaml(libraryDir, libName, { description: "Imported local 3D assets" });
+  const suffix = path.extname(modelPath);
+  const warnings = NAMES_OTHER_FILES.includes(suffix)
+    ? [`a ${suffix} file can be made of others, and only itself was copied: the authoring tools copy those too`]
+    : [];
+  return { ref: `${libName}/${assetId}`, libraryDir, assetDir, modelPath, warnings };
 }
 
 function copyLibraryBetweenScopes(

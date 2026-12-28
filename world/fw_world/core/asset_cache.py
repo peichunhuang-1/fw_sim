@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
 
+import numpy as np
+
 
 def default_cache_root() -> Path:
     env = os.environ.get("FW_SIM_ASSET_CACHE")
@@ -149,23 +151,29 @@ def prepare_mujoco_asset(
     # GLB / GLTF -> cached MJCF (Z up, a visual geom per colour, collision geoms) via the authoring tools and trimesh
     if suffix in (".glb", ".gltf"):
         mode = {True: "convex_hull", False: "none", "convex_decomposition": "coacd"}.get(collision, collision)
-        mode = mode if mode in ("coacd", "convex_hull", "box", "none") else "convex_hull"
-        key = content_hash(src, f"glb2mjcf:{mode}")
+        mode = mode if mode in ("pieces", "coacd", "convex_hull", "box", "none") else "convex_hull"
+        key = content_hash(src, f"glb2mjcf2:{mode}")
         out_dir = root / "mujoco" / key
         out_xml = out_dir / "model.xml"
         if out_xml.exists():
             return {"kind": "mjcf", "path": str(out_xml), "cached": True, "converted": True}
         try:
+            import scipy  # noqa: F401
+            import trimesh  # noqa: F401
+
+            from ..authoring import solids
             from ..authoring.export import write_mjcf
-            from ..authoring.mesh import Y_TO_Z, Mesh, load
+            from ..authoring.mesh import Y_TO_Z, joined
+            from ..authoring.model import read
         except ImportError as e:
             raise RuntimeError(
-                f"MuJoCo cannot load {suffix} directly without 'trimesh' installed "
-                f"(pip install trimesh), or provide a .obj/.stl/.xml model: {src_path}"
+                f"MuJoCo cannot load {suffix} directly without 'trimesh' and 'scipy' installed "
+                f"(pip install trimesh scipy), or provide a .obj/.stl/.xml model: {src_path}"
             ) from e
-        mesh, _ = load(src)
-        mesh = Mesh(mesh.verts @ Y_TO_Z.T, mesh.faces, mesh.face_rgb)  # glTF is Y up; its own origin is kept
-        write_mjcf(out_dir, mesh, name=src.stem, collision=mode)
+        upright = np.eye(4)
+        upright[:3, :3] = Y_TO_Z.T  # glTF is Y up; its own origin is kept
+        meshes = [piece.mesh.moved(upright) for piece in read(src).pieces]
+        write_mjcf(out_dir, joined(meshes), name=src.stem, solids=solids.of_meshes(meshes, mode))
         return {"kind": "mjcf", "path": str(out_xml), "cached": False, "converted": True}
 
     # USD -> cached MJCF via optional usd2mjcf CLI

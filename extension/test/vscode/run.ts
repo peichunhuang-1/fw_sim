@@ -72,14 +72,14 @@ async function main() {
     extArgs = ["--extensions-dir", extDir];
     Object.assign(env, { FW_SIM_TEST_API: "1", FW_SIM_EXPECT_INSTALLED: extDir });
   }
-  try {
-    await runTests({
+  const open = (folder: string, extra: Record<string, string> = {}) =>
+    runTests({
       extensionDevelopmentPath: dev,
       extensionTestsPath: path.join(ext, "dist/test/vscode/index.js"),
       cachePath,
-      extensionTestsEnv: env,
+      extensionTestsEnv: { ...env, ...extra },
       launchArgs: [
-        workspace,
+        folder,
         ...(process.getuid?.() === 0 ? ["--no-sandbox"] : []),
         ...extArgs,
         "--user-data-dir",
@@ -90,9 +90,51 @@ async function main() {
         "--disable-features=CalculateNativeWinOcclusion",
       ],
     });
+  try {
+    const windows = env.FW_TEST_GREP === "windows"; // only these
+    if (!windows) await open(workspace);
+    if (windows) env.FW_TEST_GREP = "";
+    if (!env.FW_TEST_GREP) await afterTheWindow(open, path.dirname(workspace));
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+/** What becomes of the world once its window has closed: one VS Code after another (windows.test.ts), and docker. */
+async function afterTheWindow(open: (folder: string, env: Record<string, string>) => Promise<number>, dir: string) {
+  const [yard, field] = ["yard", "field"].map((name) => {
+    const folder = path.join(dir, name);
+    fs.mkdirSync(folder, { mode: 0o755 });
+    fs.writeFileSync(path.join(folder, "world.yaml"), `fw_world: 1\nname: ${name}\n`, { mode: 0o644 });
+    return folder;
+  });
+  const container = () =>
+    execFileSync(
+      "docker",
+      ["inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.ExitCode}}", SETTINGS["fwSim.containerName"]],
+      { encoding: "utf8" },
+    )
+      .trim()
+      .split(" ");
+  const later = (s: number) => new Promise((r) => setTimeout(r, s * 1000));
+  const check = (ok: boolean, what: string) => {
+    if (!ok) throw new Error(`not so: ${what}; the container: ${container().join(" ")}`);
+    console.log(`    ok: ${what}`);
+  };
+
+  await open(yard, { FW_SIM_WINDOW: "starts" });
+  const [id] = container();
+  check(container()[1] === "running", "the window has just closed: the world still runs");
+  await open(yard, { FW_SIM_WINDOW: "comes back" });
+  await later(45);
+  check(container().join(" ") === `${id} running 0`, "a window came back in time, set to keep running: it runs on");
+  await open(field, { FW_SIM_WINDOW: "of another world" });
+  check(
+    container()[0] !== id && container()[1] === "running",
+    "another folder's window put its own world in its place",
+  );
+  await later(45);
+  check(container().slice(1).join(" ") === "exited 0", "no window for 30 s: the world has ended, and well");
 }
 
 main().catch((e) => {

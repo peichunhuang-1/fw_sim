@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -13,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world import omniperception_store as store
 from fw_world import protocol
-from fw_world.core import sensor_math
+from fw_world.core import ros_msgs, sensor_math
+from fw_world.ros_io import NullRosIO
 
 EYES = """\
   left:  { kind: camera, frame: cam_link,   rate: 20, width: 64, height: 48 }
@@ -54,10 +56,13 @@ class Pipeline(unittest.TestCase):
     backend = harness.MockBackend
 
     def setUp(self):
+        self.start()
+
+    def start(self, ros=None):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         robots = {"r1": {"robot_yaml": harness.robot(folder.name, self.sensors)}}
-        self.srv, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots), backend=self.backend())
+        self.srv, self.ros = harness.start(harness.world(physics_dt=DT, robots=robots), ros, self.backend())
         self.addCleanup(self.srv.close)
         self.sampler = self.srv.sampler
 
@@ -110,15 +115,15 @@ class Eyes(Pipeline):
         self.srv.close()
         self.assertEqual((self.ros.publishers, self.ros.subscriptions), ({}, {}))
 
-    def test_without_ros_only_what_a_view_shows_is_sampled(self):
-        self.srv.ros.robots = False
+    @mock.patch.object(ros_msgs, "_ros_time_cls", side_effect=ImportError("no ROS 2 here"))
+    def test_without_ros_only_what_a_view_shows_is_sampled(self, _time):
+        self.start(NullRosIO())
         self.run_for(0.5)
         self.assertEqual(self.srv.cost.renders, 0)
         self.srv.views.open_view("r1/left")
         renders = self.srv.cost.renders
         self.run_for(1.0)
         self.assertEqual(self.srv.cost.renders - renders, 20)
-        self.assertEqual(self.ros.msgs("/r1/left"), [])
 
 
 class Livox(Pipeline):

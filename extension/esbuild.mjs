@@ -20,6 +20,7 @@ for (const [name, entry] of Object.entries(webviewEntries)) {
     format: "iife",
     target: "es2022",
     entryPoints: [entry],
+    minifyWhitespace: true, // three.js is large, and the page goes to the user's computer whole; names stay to be read
     write: false,
     metafile: true,
   });
@@ -69,7 +70,12 @@ await esbuild.build({
 // the tests in a real VS Code (tests/test_vscode.sh): the runner, and the suite VS Code loads
 await esbuild.build({
   ...node,
-  entryPoints: ["test/vscode/run.ts", "test/vscode/index.ts", "test/vscode/world.test.ts"],
+  entryPoints: [
+    "test/vscode/run.ts",
+    "test/vscode/index.ts",
+    "test/vscode/world.test.ts",
+    "test/vscode/windows.test.ts",
+  ],
   outdir: "dist/test/vscode",
 });
 // the pages in a real browser: Playwright's tests, and Bombadil's random use of one (test/ui)
@@ -89,7 +95,8 @@ const worldc = await esbuild.build({
   outfile: "../world/fw_world/authoring/worldc.cjs",
 });
 shipped.push(worldc.metafile);
-writeNotices(shipped, "dist/THIRD_PARTY_NOTICES.txt");
+// three.js has a copy of fflate for its loader of USD
+writeNotices(shipped, "dist/THIRD_PARTY_NOTICES.txt", ["node_modules/fflate"]);
 rmSync("dist/world", { recursive: true, force: true });
 cpSync("../world", "dist/world", { recursive: true, filter: (p) => !p.includes("__pycache__") });
 // the rules the fw-sim CLI / MCP server serves (fw-sim spec): spec/ next to the authoring tools

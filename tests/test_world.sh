@@ -48,7 +48,7 @@ start)
             -e ACCEPT_EULA=Y -e PRIVACY_CONSENT=Y -e PYTHONPATH=/fw_sim/world -e ROS_DISTRO=humble \
             -e RMW_IMPLEMENTATION=$RMW -e ROS_DOMAIN_ID=$DOMAIN \
             -e LD_LIBRARY_PATH=/isaac-sim/exts/isaacsim.ros2.core/humble/lib \
-            "${FASTDDS[@]}" -e OMNICLIENT_HUB_MODE=disabled \
+            "${FASTDDS[@]}" -e OMNICLIENT_HUB_MODE=disabled -e __GL_4718a5=0 \
             -e FW_SIM_WORLD="$(cat "$WORLD")" \
             --entrypoint /isaac-sim/python.sh $IMAGE -m fw_world --backend isaac --port $PORT --view-port 47830 "$@" >/dev/null
         for _ in $(seq 300); do

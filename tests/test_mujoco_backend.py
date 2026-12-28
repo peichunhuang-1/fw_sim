@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness
 from fw_world.backends.base import configure_headless_gl
 from fw_world.backends.mujoco.backend import GPU_RAYS, MuJoCoBackend
+from fw_world.core.interfaces import CannotDraw
 from fw_world.lidar import Lidar
 
 DT = 0.002
@@ -183,6 +184,16 @@ class Pictures(MuJoCo):
         self.assertEqual(m.cam_resolution[i].tolist(), [64, 48])
         pixels = m.cam_intrinsic[i].reshape(2, 2) / m.cam_sensorsize[i] * [64, 48]
         np.testing.assert_allclose(pixels, [[40, 40], [22, 0]], atol=1e-3)  # focal lengths; from the image's middle
+
+    def test_without_opengl_it_says_so_and_does_not_try_again(self):
+        """MuJoCo's own error is another with each of its OpenGLs, and with GLFW a second try ends the process."""
+        b = self.start()
+        look = {"position": [3, 0, 2], "look_at": [0, 0, 0], "fov": 60.0}
+        with mock.patch.object(b._mj, "Renderer", side_effect=ImportError("Cannot initialize a EGL device")) as gl:
+            for size in ((64, 48), (32, 24)):
+                with self.assertRaisesRegex(CannotDraw, "MuJoCo cannot draw here .*Cannot initialize a EGL device"):
+                    b.render_view(look, *size, 0)
+            self.assertEqual(gl.call_count, 1)
 
 
 class HeadlessGL(unittest.TestCase):

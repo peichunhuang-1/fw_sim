@@ -2,6 +2,7 @@
 
 > 狀態：**第一輪完成**（2026-12-24，branch `perf/leaner-worlds`）。第 5 節是下一輪可以做的，還沒開始。
 > 之後在 `perf/smoother-views` 改善了視角：滑鼠移動到看見畫面 116 → 51 ms（realtime）、154 → 44 ms（lockstep），Isaac 的 lockstep 可以用 `fwSim.smoothViews` 讓視角到每秒約 40 次。接下來的視角工作在[輕量視角的計畫](2026-12-24-plan-light-views-and-moving-objects.md)。
+> 2026-12-25，同一個 branch：Isaac 的物理步快一倍（第 3 節最後一列）。第 1 節的 Isaac 數字是在這之前量的。
 > 目標：記憶體 ÷5、速度 ×10、抖動 ÷10。第 1 節是每一項實際到哪裡。
 > 測試環境：32 核、60 GB RAM、NVIDIA RTX 5070 Ti（16 GB）、Linux 7.0；Isaac Sim 6.1.0、MuJoCo 3.17、Genesis 1.4.5、ROS 2 Humble、Cyclone DDS。
 
@@ -78,6 +79,7 @@
 | Isaac 每次渲染都替沒人看的編輯器視窗多畫一張 1280×720 | 關掉它，也不載入用不到的 51 個擴充 | 記憶體 6.38 → 5.72 GiB，啟動 9.9 → 7.8 秒 |
 | 小的雷射掃描也要排 GPU 的隊 | Genesis 和 Isaac 的小掃描改在 CPU 上算（[backends/base.py](../../world/fw_world/backends/base.py) 的 `CPU_WORK`） | Genesis 的一台 rover 不再需要 CUDA，顯示記憶體 1150 → 276 MB |
 | 擴充功能每次看資產庫都重新解析所有 asset.yaml | 檔案沒變就用上次的結果 | 300 個資產 32 → 1.6 ms |
+| Isaac 的一步約有一半不是物理：Isaac 包在外面的 Python，還有把每個姿態寫進 Fabric（RTX 從那裡畫圖） | 直接叫 PhysX 的 `update_simulation`，畫圖前才寫 Fabric（[physics.py](../../world/fw_world/backends/isaac/physics.py) 的 `render`）。什麼時候不能用，見第 6 節 | 一步（[bench_physics.sh](../../tests/bench_physics.sh)）：一台 rover 0.27 → 0.13 ms，16 台 1.34 → 1.00 ms；用 GPU 算物理時 1.69 → 1.55、2.37 → 2.02 ms。一台 rover 的世界跑 realtime，處理器從一顆核心的約 42 % 降到 34 % |
 
 ## 4. 量過之後不做的
 
@@ -88,9 +90,8 @@
 | 提早把下一步算好，時間到再發 | fw 的命令會晚一步生效，換來的抖動只有幾十 µs |
 | MuJoCo 的雷射全部交給 warp | 每次掃描快 0.2～1.1 ms，但它已經不在走步的執行緒上，快了也沒人感覺到，卻要多 340 MB |
 | 只含 CPU 的 Genesis 映像（18 GB → 約 5 GB） | 粒子、軟體和之後的批次訓練都要 CUDA |
-| 繞過 Isaac 的 `SimulationManager.step`，直接叫 PhysX | 一步 0.54 ms 裡大約省 0.06 ms，之後每個 Isaac 版本卻都要重新確認順序 |
 | 讓 Kit 在自己的執行緒渲染（`app.asyncRendering = true`） | 渲染其實還在主執行緒，只是多了一條空轉的執行緒，佔滿一顆核心。看起來快了兩成，是因為 CPU 不再降頻：旁邊放一個和 Isaac 無關的空轉程式，效果一樣（見第 5 節第 3 項） |
-| Isaac 的姿態只在渲染前寫進 Fabric，不要每步都寫（每步約 0.1 ms） | `physics.fabricUpdateTransformations` 只在啟動時讀取。關掉之後，連 `force_update` 也寫不出姿態，影像會停在起點 |
+| 用設定關掉 Isaac 每步寫 Fabric（`physics.fabricUpdateTransformations`、`physics.fabricEnabled`） | 關掉前者，連 `force_update` 也寫不出姿態，影像會停在起點；關掉後者，暫停和繼續會失效。所以改用不寫 Fabric 的 `update_simulation`（第 3 節） |
 
 ### 4.2 Isaac 剩下的 5.7 GiB 是什麼
 
@@ -118,6 +119,7 @@
 
 - `/clock` 之前不要加會等 GPU 的東西。GPU 閒著時會降頻，讀一次結果要 1.4 ms。
 - Isaac 的相機照 [2026-12-11 的計畫](2026-12-11-plan-isaac-camera-rendering.md)：先送出全部 kernel，再送出全部複製，最後同步一次。[tests/check_render_latency.sh](../../tests/check_render_latency.sh) 要維持 +0.00 ms。
+- Isaac 的 `update_simulation` 照場景自己的步長走，那是「每秒整數步」。步長對不上時，它會走長一點、短一點，或這次不走：`physics_dt` 不是整數分之一秒、某些頻率的浮點誤差（例如 82 Hz）、機器人的模型帶了自己的 `PhysicsScene`。[usd.py](../../world/fw_world/backends/isaac/usd.py) 的 `scene_steps` 說可以才用它，否則用照給定長度走的 `simulate`。升級 Isaac 後，[契約測試](../../tests/backend_contract.py)的 `test_a_step_is_as_long_as_the_world_says` 和 `test_isaac_draws_a_robot_where_it_is` 一定要過。
 - lockstep 每個 epoch 的第 1 步一定要通知 fw。ROS 2 的時間 0 等於沒有時間，fw 每個框的週期從第一個不是 0 的時刻算起；少了它，框的時間會隨感測的頻率平移。[tests/check_fw_sim.sh](../../tests/check_fw_sim.sh) 的 `quiet` 用真的 fw 檢查這件事。
 - 誰算參與、模式、重置、epoch 這些規則要改時，先改 [Launches.tla](../../tests/model/Launches.tla) 再改程式。之前有四個「兩邊永遠互等」的情況是它找到的，手寫的測試都沒想到。
 - 後端要能在別的執行緒畫圖，才可以宣告 `draws_beside`。畫的是凍結的狀態，不是正在走的那一份。

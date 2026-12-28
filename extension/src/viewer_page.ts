@@ -46,6 +46,11 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   #hint.on { opacity: 1; }
+  #save {
+    position: absolute; right: 12px; top: 12px; background: rgba(14, 16, 20, 0.88);
+    border-color: rgba(255, 255, 255, 0.24); color: #e2e8f0;
+  }
+  #save:hover { background: rgba(44, 50, 60, 0.92); }
   body.free canvas { cursor: grab; }
   body.free.dragging canvas { cursor: grabbing; }
 </style></head>
@@ -54,6 +59,7 @@ export function viewerPage(nonce: string, cspSource: string, title: string): str
   <div id="status" class="visible">Waiting for the world…</div>
   <div id="stats" title="Click to toggle pipeline breakdown (world → received → shown)"></div>
   <div id="hint"></div>
+  <button id="save" class="btn" hidden title="Writes where the view is now to world.yaml: a double-click goes back to here then">Save view</button>
   <script nonce="${nonce}">${safeInlineScript(viewerScript)}</script>
 </body></html>`;
 }

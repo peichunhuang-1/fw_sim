@@ -5,7 +5,13 @@ import { EventEmitter } from "node:events";
 import type * as net from "node:net";
 import { errorMessage } from "./shared/format";
 import { connectTcp } from "./shared/net";
-import { type BackendCapabilities, type StreamTransportKind, type Vec3, type WorldObject } from "./shared/types";
+import {
+  type BackendCapabilities,
+  type GeoOrigin,
+  type StreamTransportKind,
+  type Vec3,
+  type WorldObject,
+} from "./shared/types";
 
 export interface InstanceSummary {
   ns: string;
@@ -60,6 +66,9 @@ export interface WorldStatus extends Participants {
   epoch: number;
   resetting?: boolean;
   physics_dt: number;
+  geo_origin?: GeoOrigin; // this and the next two: world.yaml's, as the world was built with them
+  ground?: boolean;
+  light?: number;
   render_dt: number;
   rtf_target: number;
   rtf: number;

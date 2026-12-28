@@ -3,16 +3,18 @@
 // open in the world only while its panel is visible: the world renders it only while it is open, so a hidden or
 // closed panel closes it, and showing the panel again opens it again. The panel waits while the world is not running
 // and opens the view once it is. A free view (world.yaml's free: true) is moved by the mouse on the panel: the page
-// sends where to, this passes it on (move_view), one request at a time, the latest only.
+// sends where to, this passes it on (move_view), one request at a time, the latest only; world.yaml has it there once
+// the page is told to save it.
 
 import { EventEmitter } from "node:events";
 import * as vscode from "vscode";
 import { H264HttpClient, type ImageFrame, MjpegClient } from "./http_stream";
 import { type AccessUnit, RtspClient } from "./rtsp";
 import { errorMessage } from "./shared/format";
-import { type StreamTransportKind } from "./shared/types";
+import { type StreamTransportKind, type Vec3 } from "./shared/types";
 import { createNonce } from "./shared/webview_html";
 import type { HostToViewerMessage, ViewCamera, ViewerStats, ViewerToHostMessage } from "./shared/webview_protocol";
+import { ui } from "./ui/dialogs";
 import { viewerPage } from "./viewer_page";
 import { isCamera, sizeFor, VIEW_SIZES } from "./view_size";
 import { waitingText, type ViewFrameStats } from "./world_client";
@@ -25,8 +27,10 @@ interface OpenView {
   height: number;
   camera?: ViewCamera;
 }
-type MoveRequest = { position: number[]; look_at: number[] } | { reset: true };
+type MoveRequest = { position: Vec3; look_at: Vec3 } | { reset: true };
 type StreamClient = RtspClient | H264HttpClient | MjpegClient;
+/** Puts a view of world.yaml's where the running world has it. */
+export type SaveView = (name: string, eye: Vec3, target: Vec3) => Promise<void>;
 
 const RETRY_MS = 3000;
 const RESIZE_MS = 1000;
@@ -54,6 +58,7 @@ export class ViewerPanel {
     readonly name: string,
     private readonly ctl: WorldController,
     private readonly log: (s: string) => void,
+    private readonly saveView: SaveView,
     private readonly gone: (p: ViewerPanel) => void,
   ) {
     this.panel = vscode.window.createWebviewPanel(
@@ -126,6 +131,16 @@ export class ViewerPanel {
       });
   }
 
+  private async save(eye: Vec3, target: Vec3): Promise<void> {
+    try {
+      await this.saveView(this.name, eye, target);
+      this.move({ reset: true }); // to what world.yaml says now
+    } catch (e) {
+      this.log(`view ${this.name}: saving it: ${errorMessage(e)}`);
+      void ui.error(`fw sim: ${errorMessage(e)}`);
+    }
+  }
+
   private message(m: ViewerToHostMessage) {
     if (m.type === "ready") {
       this.ready = true;
@@ -150,8 +165,9 @@ export class ViewerPanel {
     } else if (m.type === "error") {
       this.log(`view ${this.name}: the decoder: ${m.text}`);
     } else if (m.type === "move") {
-      if ("reset" in m && m.reset) this.move({ reset: true });
-      else if ("position" in m && "look_at" in m) this.move({ position: m.position, look_at: m.look_at });
+      this.move("reset" in m ? { reset: true } : { position: m.position, look_at: m.look_at });
+    } else if (m.type === "save") {
+      void this.save(m.position, m.look_at);
     }
   }
 
@@ -335,6 +351,7 @@ export class Viewers extends EventEmitter {
   constructor(
     private readonly ctl: WorldController,
     private readonly log: (s: string) => void,
+    private readonly saveView: SaveView,
   ) {
     super();
     this.onCtlChange = () => {
@@ -363,7 +380,7 @@ export class Viewers extends EventEmitter {
       have.panel.reveal(undefined, true);
       return have;
     }
-    const p = new ViewerPanel(name, this.ctl, this.log, (gone) => {
+    const p = new ViewerPanel(name, this.ctl, this.log, this.saveView, (gone) => {
       if (this.panels.get(name) === gone) this.panels.delete(name);
       this.emit("change");
     });

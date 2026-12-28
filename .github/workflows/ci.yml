@@ -74,8 +74,12 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: extension/package-lock.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -q numpy pyyaml # what the mock world needs, which runs along
       - run: cd extension && npm ci && npx playwright install --with-deps --only-shell chromium
-      - run: cd extension && npm run test:explore 180
+      - run: cd extension && FW_SIM_TEST_PYTHON="$(command -v python)" npm run test:explore 180
       - name: what it did (npx bombadil trace explored.trace)
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

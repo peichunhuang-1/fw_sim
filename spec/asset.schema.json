@@ -2,10 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://fw-sim.local/spec/asset.schema.json",
   "title": "fw_sim asset.yaml (fw_asset: 2)",
-  "description": "An asset in a library (<library>/assets/<id>/asset.yaml). An imported asset's models are Z up, in metres, its base at z = 0, centred in x/y, its front facing -Y (spec/conventions.md). fw_asset 1 (no fw_asset, model: one file) still reads: that file serves every backend.",
+  "description": "An asset in a library (<library>/assets/<id>/asset.yaml). It is a model, or made of others (object). An imported asset's models are Z up, in metres, its base at z = 0, centred in x/y, its front facing -Y (spec/conventions.md). fw_asset 1 (no fw_asset, model: one file) still reads: that file serves every backend.",
   "type": "object",
-  "required": [
-    "model"
+  "anyOf": [
+    {
+      "required": [
+        "model"
+      ]
+    },
+    {
+      "required": [
+        "object"
+      ]
+    }
   ],
   "properties": {
     "fw_asset": {
@@ -56,6 +65,23 @@
         }
       ]
     },
+    "object": {
+      "type": "object",
+      "description": "what it is made of, for one that is no model: an object as world.yaml writes one (fw-sim spec world), most often a group whose parts have joints. A part's model is an asset in this one's own folder: asset: ./parts/door is parts/door/asset.yaml. Where all of it is, the world says",
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "position",
+            "yaw",
+            "rotation",
+            "on",
+            "parent",
+            "locked",
+            "file"
+          ]
+        }
+      }
+    },
     "bbox": {
       "type": "array",
       "items": {
@@ -64,7 +90,7 @@
       },
       "minItems": 3,
       "maxItems": 3,
-      "description": "[x, y, z] m"
+      "description": "[x, y, z] m; of what is made of others it is worked out"
     },
     "up_axis": {
       "enum": [
@@ -141,13 +167,27 @@
         },
         {
           "enum": [
+            "pieces",
             "coacd",
             "convex_hull",
             "box",
             "none"
           ]
         }
-      ]
+      ],
+      "description": "what it collides as: convex pieces (its file's own colliders, else one around each piece of its geometry that hangs together), convex pieces that CoACD cuts it into, its hull, its box, nothing"
+    },
+    "collision_boxes": {
+      "type": "array",
+      "description": "the boxes around the pieces that it collides as, m, in its own frame: the lowest x, y and z of each and the highest; without it, all of it is one. The checks of a world go by them",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "number"
+        },
+        "minItems": 6,
+        "maxItems": 6
+      }
     },
     "license": {
       "type": "string"
@@ -193,6 +233,40 @@
         },
         "factor": {
           "type": "number"
+        },
+        "joints": {
+          "type": "boolean",
+          "description": "false: what moves in the file is not to move; true without it"
+        },
+        "collision": {
+          "enum": [
+            "pieces",
+            "coacd",
+            "convex_hull",
+            "box",
+            "none"
+          ],
+          "description": "what was asked for; without it, what is usual. Of a file with joints that of all its parts, as mass, surface_height and layer: these are said in the asset.yaml of a part"
+        },
+        "mass": {
+          "type": "number"
+        },
+        "surface_height": {
+          "oneOf": [
+            {
+              "type": "number"
+            },
+            {
+              "const": "auto"
+            }
+          ]
+        },
+        "layer": {
+          "type": "integer"
+        },
+        "made": {
+          "type": "string",
+          "description": "tells whether a hand has changed what the import made of the parts: then it is not made anew"
         }
       }
     }

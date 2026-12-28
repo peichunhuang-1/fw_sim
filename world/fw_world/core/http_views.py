@@ -60,6 +60,8 @@ class HttpViews(Views):
         """With its first frame: the stream's size and codec are known from it."""
         try:
             self._render(v, time.monotonic(), first=True)
+            if self.world.renderer.unable:
+                raise ValueError(f"view {v.name}: {self.world.renderer.unable}")
         except Exception:
             v.close()
             raise

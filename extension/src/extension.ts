@@ -10,23 +10,27 @@ import { registerRobotCommands } from "./commands/robot_commands";
 import { registerViewCommands } from "./commands/view_commands";
 import { createWorldActions, registerWorldCommands } from "./commands/world_commands";
 import { SECTION } from "./config";
+import { DEFAULTS } from "./settings";
 import { WorldEditor } from "./editor/world_editor";
 import { Robots } from "./robots";
 import { createCommandRunner, notifyAutoPaused, ui } from "./ui/dialogs";
 import { createStatusBar } from "./ui/status_bar";
 import { Viewers } from "./viewer";
 import { AssetsView } from "./views/assets_view";
+import { FrameDrag } from "./views/frame_drag";
 import { InstancesView } from "./views/instances_view";
 import { LaunchesView } from "./views/launches_view";
 import { ObjectsView } from "./views/objects_view";
 import { SidebarView } from "./views/sidebar_view";
 import { ReposView } from "./views/repos_view";
 import { ViewsView } from "./views/views_view";
-import { WorldView } from "./views/world_view";
+import { KEEP_RUNNING, WorldView } from "./views/world_view";
 import { setupWorldWatcher } from "./world/world_watcher";
 import { WorldProblems } from "./world/world_problems";
 import { WorldController } from "./world_controller";
 import { registerRepoCommands, START_ON_OPEN } from "./commands/repo_commands";
+
+const SIDEBAR = "fwSim.sidebar";
 
 export function activate(ctx: vscode.ExtensionContext) {
   const out = vscode.window.createOutputChannel("fw sim");
@@ -34,8 +38,9 @@ export function activate(ctx: vscode.ExtensionContext) {
   ctx.subscriptions.push(out, { dispose: () => ctl.dispose() });
 
   const robots = new Robots(ctl, notifyAutoPaused);
-  const viewers = new Viewers(ctl, (s) => out.appendLine(s));
-  const editor = new WorldEditor(ctl, robots, out);
+  const editor = new WorldEditor(ctl, robots, out, ctx.workspaceState);
+  const log = (line: string) => out.appendLine(line);
+  const viewers = new Viewers(ctl, log, (...where) => editor.saveView(...where));
   const views = {
     world: new WorldView(ctl),
     objects: new ObjectsView(ctl),
@@ -47,22 +52,25 @@ export function activate(ctx: vscode.ExtensionContext) {
   };
   // one tree for all seven: one scrollbar, and a section opens in place (sidebar_view.ts)
   const sidebar = new SidebarView(ctl, views);
-  const sidebarTree = vscode.window.createTreeView("fwSim.sidebar", {
+  const sidebarTree = vscode.window.createTreeView(SIDEBAR, {
     treeDataProvider: sidebar,
+    dragAndDropController: new FrameDrag(SIDEBAR, (things, to) =>
+      run("change what it goes with", () => editor.setParent(things, to))(),
+    ),
     showCollapseAll: true,
   });
   const problems = new WorldProblems();
-  const refreshWorldUi = () => {
+  const refreshLists = () => {
     problems.update(ctl.state.worldFile, ctl.state.backend);
     views.objects.reload();
     views.assets.reload();
+    views.views.reload();
+  };
+  const refreshWorldUi = () => {
+    refreshLists();
     editor.reload();
   };
-  editor.setChangeHook(() => {
-    problems.update(ctl.state.worldFile, ctl.state.backend);
-    views.objects.reload();
-    views.assets.reload();
-  });
+  editor.setChangeHook(refreshLists);
   ctx.subscriptions.push(
     sidebarTree,
     sidebar,
@@ -92,7 +100,7 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   });
 
-  // world.yaml's problems (overlaps, walls, missing assets...) in the Problems panel, kept in step with the file
+  // world.yaml's problems (overlaps, missing assets...) in the Problems panel, kept in step with the file
   let checked: string | undefined; // the world file and the backend last checked (its models are checked for it)
   ctl.on("change", () => {
     const key = `${ctl.state.worldFile}|${ctl.state.backend}`;
@@ -122,7 +130,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     ctx,
     ctl,
     robots,
-    viewsView: views.views,
     onWorldChanged: refreshWorldUi,
     out,
     run,
@@ -130,17 +137,31 @@ export function activate(ctx: vscode.ExtensionContext) {
 
   registerWorldCommands(ctx, ctl, out, worldActions, run);
   registerRobotCommands(ctx, ctl, robots, run);
-  registerViewCommands(ctx, ctl, views.views, viewers, out, run);
-  registerAssetCommands(ctx, ctl, robots, refreshWorldUi, editor, out, run);
+  registerViewCommands(ctx, ctl, views.views, viewers, editor, out, run);
+  registerAssetCommands(ctx, ctl, refreshWorldUi, editor, out, run);
   registerAuthoringCommands(ctx, ctl, problems, out, run, refreshWorldUi);
   registerRepoCommands(ctx, ctl, robots, views.repos, run);
+
+  ctx.subscriptions.push(
+    sidebarTree.onDidChangeCheckboxState(({ items }) => {
+      const row = items.find(([i]) => i.contextValue === KEEP_RUNNING);
+      if (!row) return;
+      const on = row[1] === vscode.TreeItemCheckboxState.Checked;
+      void run("keep running", async () =>
+        vscode.workspace.getConfiguration(SECTION).update("keepRunning", on, vscode.ConfigurationTarget.Global),
+      )();
+    }),
+  );
 
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration(SECTION)) return;
       void ctl.refresh().catch(() => {});
       views.assets.reload(); // the global libraries' folder may have moved
-      if (ctl.state.phase === "running" && !e.affectsConfiguration(`${SECTION}.backend`)) {
+      const changed = (key: string) => e.affectsConfiguration(`${SECTION}.${key}`);
+      if (changed("keepRunning")) void run("keep running", () => ctl.tellKeepRunning())();
+      const atRestart = Object.keys(DEFAULTS).some((k) => k !== "keepRunning" && changed(k));
+      if (ctl.state.phase === "running" && atRestart && !changed("backend")) {
         void ui.info("fw sim: the new settings apply when the world restarts.", "Restart").then(
           (p) => p && vscode.commands.executeCommand("fwSim.restart"),
           () => {},
@@ -166,4 +187,5 @@ export function activate(ctx: vscode.ExtensionContext) {
   return undefined;
 }
 
+/** Nothing to do for the world: it sees that this window's connection is gone (world server, --alone-limit). */
 export function deactivate() {}

@@ -58,7 +58,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   const initialPayload = escapeHtml(JSON.stringify({ info: r, image: imageData(r.views) }));
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${webviewCsp(nonce, cspSource, { allowDataImg: true })}">
+<meta http-equiv="Content-Security-Policy" content="${webviewCsp(nonce, cspSource, { ownFiles: true })}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Import ${escapeHtml(path.basename(r.file))}</title>
 <style>
@@ -86,6 +86,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   input[type="number"] { width: 88px; }
   .size-readout { font-size: 14px; font-weight: 600; color: var(--fg); }
   .warn { color: var(--warn); font-size: 12px; }
+  .warn ul { margin: 0; padding-left: 16px; }
   .actions {
     display: flex; align-items: center; gap: 8px; padding-top: 8px;
     border-top: 1px solid var(--hairline);
@@ -95,6 +96,7 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
   <div class="head">
     <h2>${escapeHtml(path.basename(r.file))}</h2>
     <div class="muted num" id="facts"></div>
+    <div class="warn" role="status"><ul id="warnings"></ul></div>
   </div>
   <div class="preview-frame"><img id="views" alt="Four orthographic sides of the model"></div>
   <section class="card">
@@ -138,9 +140,14 @@ export function importPage(nonce: string, cspSource: string, r: InspectResult): 
         <option value="wall">wall: hangs on a wall</option>
         <option value="ceiling">ceiling</option></select></label>
       <label class="field-inline">Collision <select id="collision">
-        <option value="box">box</option><option value="convex_hull">convex hull</option>
-        <option value="coacd">exact parts (CoACD)</option><option value="none">none</option></select></label>
+        <option value="box">box around it</option><option value="convex_hull">convex hull</option>
+        <option value="pieces">its pieces: a shelf stays open</option>
+        <option value="coacd">cut into pieces (CoACD)</option><option value="none">none</option></select></label>
       <label class="field-inline">Category <input id="category" type="text" value="general"></label>
+    </div>
+    <div class="row" id="moving" hidden>
+      <label class="field-inline"><input type="checkbox" id="joints" checked> Keep its joints:</label>
+      <span class="muted" id="moves"></span>
     </div>
     <div class="row">
       <label class="field-inline"><input type="checkbox" id="surface"> Detect top support surface (table, shelf)</label>

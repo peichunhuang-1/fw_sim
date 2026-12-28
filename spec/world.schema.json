@@ -103,19 +103,138 @@
           "yaw": {
             "type": "number",
             "default": 0
+          },
+          "parent": {
+            "$ref": "#/$defs/parent"
+          },
+          "locked": {
+            "$ref": "#/$defs/locked"
           }
         }
       }
     },
     "views": {
       "type": "object",
+      "description": "spectator cameras: no part of the simulation, they change at once, running or not",
       "additionalProperties": {
-        "type": "object"
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "where it is put, in the frame of its parent",
+            "required": [
+              "position"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "position": {
+                "$ref": "#/$defs/vec3"
+              },
+              "look_at": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 170,
+                "default": 70,
+                "description": "degrees, horizontally"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3",
+                "description": "what is up in its picture, in the same frame, not [0, 0, 0]; left out: z, or x where it looks straight up or down"
+              },
+              "free": {
+                "type": "boolean",
+                "default": false,
+                "description": "its panel moves it with the mouse; world.yaml keeps where it starts"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "follows a robot",
+            "required": [
+              "follow"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "follow": {
+                "type": "string",
+                "pattern": "^[a-z0-9_]+$",
+                "description": "the robot's name in the world"
+              },
+              "offset": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  -3,
+                  0,
+                  1.5
+                ],
+                "description": "where it is, in the robot's frame"
+              },
+              "look_at": {
+                "$ref": "#/$defs/vec3",
+                "default": [
+                  0,
+                  0,
+                  0
+                ],
+                "description": "in the robot's frame"
+              },
+              "fov": {
+                "type": "number",
+                "minimum": 1,
+                "maximum": 170,
+                "default": 70,
+                "description": "degrees, horizontally"
+              },
+              "up": {
+                "$ref": "#/$defs/vec3",
+                "description": "what is up in its picture, in the same frame, not [0, 0, 0]; left out: z, or x where it looks straight up or down"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "full",
+                  "yaw",
+                  "world"
+                ],
+                "default": "yaw",
+                "description": "full: it turns as the robot does; yaw: with its heading, level; world: not at all"
+              },
+              "smooth": {
+                "type": "number",
+                "minimum": 0,
+                "default": 0,
+                "description": "seconds it comes after the robot by"
+              },
+              "link": {
+                "type": "string",
+                "minLength": 1,
+                "description": "a link of the robot's to follow; else its base"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
+              }
+            }
+          }
+        ]
       }
     },
     "layout": {
       "type": "object",
-      "description": "entries that expand into many objects (spec/layout.md); each becomes a group named after it",
+      "description": "entries that expand into many objects (spec/layout.md); each becomes a group named after it, which position, yaw, rotation and parent place as a whole",
       "additionalProperties": {
         "oneOf": [
           {
@@ -142,19 +261,38 @@
                   },
                   "tile": {
                     "type": "string",
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$",
                     "description": "an asset whose length runs along its x"
                   },
                   "length": {
                     "type": "number",
-                    "exclusiveMinimum": 0
+                    "minimum": 0.01,
+                    "description": "m a tile covers; default: the length of its model"
                   },
                   "skip": {
                     "$ref": "#/$defs/ranges"
                   },
                   "yaw": {
-                    "type": "number"
+                    "type": "number",
+                    "default": 0,
+                    "description": "added to the road's heading"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -168,8 +306,7 @@
               "along": {
                 "type": "object",
                 "required": [
-                  "path",
-                  "every"
+                  "path"
                 ],
                 "additionalProperties": false,
                 "properties": {
@@ -180,42 +317,97 @@
                     },
                     "minItems": 2
                   },
+                  "closed": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "it goes on from its last point to its first"
+                  },
+                  "stretch": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "each item is made as long as the way it fills, from one point of the path to the next (or about every, if that is given), and the corners are closed: walls, kerbs, fences"
+                  },
                   "every": {
                     "type": "number",
-                    "exclusiveMinimum": 0
+                    "minimum": 0.01,
+                    "description": "m from one item to the next; it can be left out of what is stretched"
                   },
                   "start": {
                     "type": "number",
-                    "minimum": 0
+                    "minimum": 0,
+                    "description": "m along the path of the first; default: half of every"
                   },
                   "count": {
                     "type": "integer",
-                    "minimum": 1
+                    "minimum": 1,
+                    "description": "at most so many"
                   },
                   "offset": {
                     "type": "number",
+                    "default": 0,
                     "description": "m to the left of the path"
                   },
                   "yaw": {
                     "type": "number",
+                    "default": 0,
                     "description": "added to the path's heading"
                   },
                   "both": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "default": false,
+                    "description": "also on the other side of the path, turned round"
                   },
                   "spin": {
-                    "type": "number"
+                    "type": "number",
+                    "default": 0,
+                    "description": "degrees each is turned further than the one before"
                   },
                   "skip": {
                     "$ref": "#/$defs/ranges"
                   },
+                  "openings": {
+                    "$ref": "#/$defs/openings"
+                  },
                   "asset": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
                   },
                   "object": {
                     "$ref": "#/$defs/worldObject"
                   }
-                }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "every"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "stretch"
+                    ],
+                    "properties": {
+                      "stretch": {
+                        "const": true
+                      }
+                    }
+                  }
+                ]
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -235,7 +427,11 @@
                 "additionalProperties": false,
                 "properties": {
                   "origin": {
-                    "$ref": "#/$defs/vec2"
+                    "$ref": "#/$defs/vec2",
+                    "default": [
+                      0,
+                      0
+                    ]
                   },
                   "count": {
                     "type": "array",
@@ -250,15 +446,32 @@
                     "$ref": "#/$defs/vec2"
                   },
                   "yaw": {
-                    "type": "number"
+                    "type": "number",
+                    "default": 0
                   },
                   "asset": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
                   },
                   "object": {
                     "$ref": "#/$defs/worldObject"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           },
@@ -277,27 +490,43 @@
                 "additionalProperties": false,
                 "properties": {
                   "size": {
-                    "$ref": "#/$defs/vec2",
+                    "type": "array",
+                    "items": {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    "minItems": 2,
+                    "maxItems": 2,
                     "description": "inside [x, y] m"
                   },
                   "height": {
                     "type": "number",
+                    "minimum": 0.1,
                     "default": 2.5
                   },
                   "wall": {
                     "type": "number",
-                    "default": 0.1
+                    "minimum": 0.01,
+                    "default": 0.1,
+                    "description": "m: how thick its walls are"
                   },
                   "at": {
-                    "$ref": "#/$defs/vec2"
+                    "$ref": "#/$defs/vec2",
+                    "default": [
+                      0,
+                      0
+                    ]
                   },
                   "yaw": {
-                    "type": "number"
+                    "type": "number",
+                    "default": 0
                   },
                   "color": {
                     "type": "array",
                     "items": {
-                      "type": "number"
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
                     },
                     "minItems": 3,
                     "maxItems": 3
@@ -310,7 +539,9 @@
                       {
                         "type": "array",
                         "items": {
-                          "type": "number"
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1
                         },
                         "minItems": 3,
                         "maxItems": 3
@@ -327,6 +558,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "wall": {
+                          "type": "string",
                           "enum": [
                             "n",
                             "s",
@@ -336,20 +568,39 @@
                         },
                         "at": {
                           "type": "number",
+                          "default": 0,
                           "description": "m along the wall from the room's centre"
                         },
                         "width": {
                           "type": "number",
+                          "minimum": 0.1,
                           "default": 0.9
                         },
                         "height": {
                           "type": "number",
+                          "minimum": 0.1,
                           "default": 2.1
                         }
                       }
-                    }
+                    },
+                    "description": "each is a frame that others can have as their parent, as a part of a group is (room/door_s_1: the first in the south wall)"
                   }
                 }
+              },
+              "position": {
+                "$ref": "#/$defs/position"
+              },
+              "yaw": {
+                "type": "number"
+              },
+              "rotation": {
+                "$ref": "#/$defs/vec3"
+              },
+              "parent": {
+                "$ref": "#/$defs/parent"
+              },
+              "locked": {
+                "$ref": "#/$defs/locked"
               }
             }
           }
@@ -367,10 +618,63 @@
       "maxItems": 3
     },
     "worldObject": {
+      "description": "a shape, a model or a group; or an asset, beside which stands what is different of this one",
       "type": "object",
+      "if": {
+        "required": [
+          "asset"
+        ]
+      },
+      "then": {
+        "$ref": "#/$defs/assetObject"
+      },
+      "else": {
+        "$ref": "#/$defs/wholeObject"
+      }
+    },
+    "wholeObject": {
+      "type": "object",
+      "oneOf": [
+        {
+          "required": [
+            "box"
+          ]
+        },
+        {
+          "required": [
+            "cylinder"
+          ]
+        },
+        {
+          "required": [
+            "sphere"
+          ]
+        },
+        {
+          "required": [
+            "plane"
+          ]
+        },
+        {
+          "required": [
+            "file"
+          ]
+        },
+        {
+          "required": [
+            "group"
+          ]
+        }
+      ],
       "properties": {
         "box": {
-          "$ref": "#/$defs/vec3",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3,
           "description": "[x, y, z] size in m; position is its centre"
         },
         "cylinder": {
@@ -400,7 +704,8 @@
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
-              }
+              },
+              "additionalProperties": false
             }
           ]
         },
@@ -420,7 +725,8 @@
                   "type": "number",
                   "exclusiveMinimum": 0
                 }
-              }
+              },
+              "additionalProperties": false
             }
           ]
         },
@@ -433,11 +739,6 @@
           "minItems": 2,
           "maxItems": 2
         },
-        "asset": {
-          "type": "string",
-          "pattern": "^[a-z0-9_-]+/[a-z0-9_-]+$",
-          "description": "<library>/<asset_id> (fw-sim asset list)"
-        },
         "file": {
           "type": "string",
           "minLength": 1
@@ -446,20 +747,37 @@
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/worldObject"
-          }
+          },
+          "description": "its parts, each by its name; what the group says of color and collision holds for all in it that say none of their own"
+        },
+        "openings": {
+          "$ref": "#/$defs/openings"
         },
         "position": {
           "$ref": "#/$defs/position"
         },
         "yaw": {
           "type": "number",
-          "description": "degrees about +Z, counter-clockwise from +x; an asset faces -y at 0, +x at 90"
+          "description": "degrees about +Z, counter-clockwise from +x; an asset faces -y at 0, +x at 90",
+          "default": 0
         },
         "rotation": {
           "$ref": "#/$defs/vec3"
         },
         "scale": {
-          "$ref": "#/$defs/vec3"
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "what its size, or that of all in a group, is multiplied by",
+          "default": [
+            1,
+            1,
+            1
+          ]
         },
         "color": {
           "type": "array",
@@ -469,16 +787,17 @@
             "maximum": 1
           },
           "minItems": 3,
-          "maxItems": 4
+          "maxItems": 4,
+          "description": "[r, g, b] or [r, g, b, a], each from 0 to 1: of a shape, and of what a model's file gives no colour"
         },
         "static": {
           "type": "boolean",
-          "default": true,
-          "description": "false: it can be pushed and falls; a group then moves in one piece"
+          "description": "false: it can be pushed and falls; a group then moves in one piece. Default: what its asset says, else true"
         },
         "mass": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "description": "kg; of a group: of all in it"
         },
         "collision": {
           "oneOf": [
@@ -488,6 +807,7 @@
             {
               "type": "string",
               "enum": [
+                "pieces",
                 "coacd",
                 "convex_hull",
                 "box",
@@ -512,11 +832,21 @@
             },
             "axis": {
               "$ref": "#/$defs/vec3",
-              "description": "what it turns about or slides along; default [0, 0, 1]"
+              "default": [
+                0,
+                0,
+                1
+              ],
+              "description": "what it turns about or slides along"
             },
             "at": {
               "$ref": "#/$defs/vec3",
-              "description": "m: a point of the hinge's line; default [0, 0, 0], the object's origin"
+              "default": [
+                0,
+                0,
+                0
+              ],
+              "description": "m: a point of the hinge's line; the object's origin by default"
             },
             "range": {
               "$ref": "#/$defs/vec2",
@@ -531,20 +861,267 @@
               "minimum": 0,
               "default": 1,
               "description": "N m s/rad or N s/m"
+            },
+            "friction": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "description": "N m or N: less than this does not move it"
+            },
+            "stiffness": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "description": "N m/rad or N/m: a spring that pulls it to rest"
+            },
+            "rest": {
+              "type": "number",
+              "description": "degrees or m: where the spring pulls it, also beyond its range; default 0, or the end of its range next to it"
             }
           },
           "additionalProperties": false
         },
         "on": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)?$",
-          "description": "stand on this object (listed before it): z = its base + its surface_height (or top)"
+          "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$",
+          "description": "only its height is from this object: on its surface_height, or its top. Not with parent, which also takes it along"
+        },
+        "parent": {
+          "$ref": "#/$defs/parent"
+        },
+        "locked": {
+          "$ref": "#/$defs/locked"
         }
       },
       "additionalProperties": false
     },
+    "assetObject": {
+      "description": "what the asset says, a model or what it is made of, with what is said here laid over it",
+      "$ref": "#/$defs/different",
+      "required": [
+        "asset"
+      ],
+      "properties": {
+        "asset": {
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$",
+          "description": "<library>/<asset_id> (fw-sim asset list)"
+        },
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "on": {
+          "$ref": "#/$defs/wholeObject/properties/on"
+        },
+        "parent": {
+          "$ref": "#/$defs/parent"
+        },
+        "locked": {
+          "$ref": "#/$defs/locked"
+        },
+        "parts": {
+          "type": "object",
+          "description": "what is different of the parts of an asset that is made of some (fw-sim asset list), each by its path: door, or door/handle; null: without that part",
+          "propertyNames": {
+            "pattern": "^[a-z0-9_]+(/[a-z0-9_]+)*$"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/$defs/different",
+                "properties": {
+                  "group": {
+                    "type": "null",
+                    "description": "another asset or a shape takes its place"
+                  }
+                },
+                "unevaluatedProperties": false
+              }
+            ]
+          }
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "different": {
+      "description": "what is different from what an asset says: each key in the place of that (a joint, openings, a cylinder or a sphere key by key); null takes away",
+      "type": "object",
+      "properties": {
+        "box": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/box"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cylinder": {
+          "type": [
+            "object",
+            "array",
+            "null"
+          ],
+          "description": "some of { radius, height }, or [radius, height]"
+        },
+        "sphere": {
+          "type": [
+            "object",
+            "number",
+            "null"
+          ],
+          "description": "{ radius }, or the radius"
+        },
+        "plane": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/plane"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "asset": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]+(/[a-z0-9_-]+)+$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "another one in its place"
+        },
+        "file": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/file"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "openings": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "description": "those that are different, each by some of its keys, or more; null for one that is not there"
+        },
+        "position": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/position"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "yaw": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/yaw"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/rotation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scale": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/scale"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/color"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "static": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/static"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mass": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/mass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "collision": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/wholeObject/properties/collision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "joint": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "propertyNames": {
+            "enum": [
+              "type",
+              "at",
+              "axis",
+              "range",
+              "start",
+              "damping",
+              "friction",
+              "stiffness",
+              "rest"
+            ]
+          },
+          "description": "those keys of its joint that are different; null: it has none, and stays where it is"
+        }
+      }
+    },
     "position": {
-      "description": "[x, y, z] m; or [x, y]: z worked out (an asset by its placement, a primitive standing on the floor)",
+      "description": "[x, y, z] m; or [x, y]: z worked out, so that it stands on what its parent has there (without a parent: on the floor), an asset by its placement",
       "type": "array",
       "items": {
         "type": "number"
@@ -566,6 +1143,59 @@
         "$ref": "#/$defs/vec2"
       },
       "description": "[[from, to], ...] m along the path"
+    },
+    "parent": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(/[a-z][a-z0-9_]*)*$",
+      "description": "in the frame of this object or layout entry, or of a part of one (door/leaf): position, yaw and rotation are given in it, and it goes where that goes (spec/conventions.md); not for a part of a group"
+    },
+    "locked": {
+      "type": "boolean",
+      "default": false,
+      "description": "the World Editor leaves it where it is; not for a part of a group"
+    },
+    "openings": {
+      "type": "object",
+      "description": "rectangles cut out of a box, right through it, each by its name: doors, windows, a stairwell in a floor. The middle of each is a frame that others can have as their parent, as a part of a group is (wall/door)",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "size"
+        ],
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/vec2",
+            "default": [
+              0,
+              0
+            ],
+            "description": "m: its middle, from the middle of the box, along the other two of the box's axes, in their order (of a wall: along it, and up); of a stretched path: m along that, and up"
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "m, along the same two"
+          },
+          "through": {
+            "type": "string",
+            "enum": [
+              "x",
+              "y",
+              "z"
+            ],
+            "description": "the axis it goes through along; default: that along which the box is the thinnest"
+          }
+        },
+        "additionalProperties": false
+      }
     }
   },
   "description": "fw_sim world.yaml. Conventions (spec/conventions.md): Z up, metres, yaw in degrees counter-clockwise from +x; an asset's front faces -y at yaw 0 and its position is its base centre; a primitive's position is its centre."

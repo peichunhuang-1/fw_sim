@@ -16,7 +16,7 @@ import {
   promoteToGlobal,
   uninstallLibrary,
 } from "../src/assets/installer";
-import { collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } from "../src/assets/store";
+import { assetInfos, collectAssetRefs, findMissingLibraries, listLibraries, resolveAsset } from "../src/assets/store";
 import { DockerIsaacRuntime } from "../src/runtime/docker_runtime";
 import { LocalProcessRuntime } from "../src/runtime/local_runtime";
 import { type World } from "../src/shared/types";
@@ -78,11 +78,16 @@ test("checkWorld reads joints, and says what is no joint", () => {
     checkWorld({ fw_world: 2, objects: { door: { box: [1, 0.04, 2], joint, ...rest } } }, "world.yaml").objects.door;
   const hinge = { type: "hinge", at: [-0.5, 0, 0], range: [0, 110], start: 20, damping: 2 };
   assert.deepEqual(door(hinge).joint, hinge);
+  const closer = { ...hinge, friction: 0.5, stiffness: 20, rest: -10 };
+  assert.deepEqual(door(closer).joint, closer);
   for (const [joint, why] of [
-    ["hinge", /type: hinge or slide/],
+    ["hinge", /joint must be \{ type, /],
+    [{ type: "ball" }, /type must be one of hinge, slide/],
     [{ type: "hinge", limits: [0, 1] }, /unknown key limits/],
     [{ type: "hinge", range: [0, 270] }, /within -180 and 180/],
     [{ type: "slide", range: [0, 0.4], start: 0.5 }, /within its range/],
+    [{ type: "slide", friction: -1 }, /friction must be a number of at least 0/],
+    [{ type: "slide", rest: 0.1 }, /it needs stiffness/],
   ] as const) {
     assert.throws(() => door(joint), why);
   }
@@ -228,6 +233,39 @@ test("an asset.yaml is read again when it has changed, and only then", () => {
     }
     fs.rmSync(manifest);
     assert.equal(mass(), undefined, "it is gone");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a library installed under another name than its library.yaml has answers to both", async () => {
+  const root = mkTempDir("fw-sim-alias-");
+  try {
+    const [worldDir, globalRoot, src] = ["world", "global", "src"].map((d) => path.join(root, d));
+    const model = (dir: string, asset: string) => {
+      fs.mkdirSync(path.join(dir, "assets", asset), { recursive: true });
+      fs.writeFileSync(path.join(dir, "assets", asset, "m.obj"), "v 0 0 0\n");
+      fs.writeFileSync(path.join(dir, "assets", asset, "asset.yaml"), "bbox: [1, 2, 3]\n");
+    };
+    fs.mkdirSync(worldDir);
+    model(src, "stove");
+    fs.writeFileSync(path.join(src, "library.yaml"), "fw_asset_lib: 1\nname: kitchen_v2\n");
+    const decl = { source: src, scope: "project" as const };
+    await installDeclared("kitchen", decl, worldDir, globalRoot);
+
+    const libs = listLibraries(worldDir, globalRoot);
+    assert.deepEqual([libs[0].name, libs[0].alias, libs[0].assets[0].ref], ["kitchen", "kitchen_v2", "kitchen/stove"]);
+    const world = (ref: string) =>
+      ({ libraries: { kitchen: decl }, objects: { s: { asset: ref, position: [0, 0, 0] } } }) as unknown as World;
+    for (const ref of ["kitchen/stove", "kitchen_v2/stove"]) {
+      assert.deepEqual(findMissingLibraries(world(ref), worldDir, globalRoot), [], ref);
+      assert.equal(resolveAsset(ref, worldDir, globalRoot).libraryDir, path.join(worldDir, "libraries", "kitchen"));
+      assert.deepEqual(assetInfos(worldDir, globalRoot).get(ref)?.bbox, [1, 2, 3]);
+    }
+
+    model(path.join(worldDir, "libraries", "kitchen_v2"), "stove"); // a folder's own name comes first
+    const dir = (ref: string) => path.basename(resolveAsset(ref, worldDir, globalRoot).libraryDir);
+    assert.deepEqual([dir("kitchen/stove"), dir("kitchen_v2/stove")], ["kitchen", "kitchen_v2"]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -398,7 +436,8 @@ test("syncWorldToRunning uses upsert_object / remove_object for v2 objects", asy
     robots: {},
     views: {},
   };
-  const lines = await syncWorldToRunning(ctl, world, async () => {});
+  const ir = wire(world, (r) => r);
+  const lines = await syncWorldToRunning(ctl, { world, ir }, async () => {});
   assert.deepEqual(
     calls.map((c) => c.cmd),
     ["status", "remove_object", "upsert_object"],

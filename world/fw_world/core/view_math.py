@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .. import kinematics as km
+from .bodies import HERE
 
 VIEW_PORTS = 8  # open views at once: a port each
 MIN_SIDE = 256  # of a robot camera's image as a view shows it
@@ -24,26 +25,19 @@ SIZES = ((640, 360), (960, 540), (1280, 720))  # a spectator's sizes; the extens
 
 
 def view_pose(
-    spec: dict[str, Any],
-    frame: tuple[Any, Any] | None = None,
+    spec: dict[str, Any], frame: tuple[Any, Any] = HERE
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """(eye, target, up, forward) in the world for a view (world_schema.view_spec). frame: (p, q) of the followed frame.
-    A follow view rides on the frame (mode full), on its position and heading (yaw: level), or on its position only
-    (world); offset and look_at are in that frame. forward is the up a view looking straight along its up uses."""
-    if spec.get("follow") is None:
-        return (
-            np.asarray(spec["position"], float),
-            np.asarray(spec["look_at"], float),
-            np.array([0.0, 0.0, 1.0]),
-            np.array([1.0, 0.0, 0.0]),
-        )
-    if frame is None:
-        raise ValueError("follow view requires a frame pose (p, q)")
+    """(eye, target, up, forward) in the world for a view (world_schema.view_spec), the frame it is given in being at
+    `frame` (Scene.frame_of). A fixed view is fixed in that. A view that follows rides on it (mode full), on its position
+    and heading (yaw: level), or on its position only (world); offset, look_at and up are in that frame. forward is the
+    up a view looking straight along its up uses."""
     p, q = np.asarray(frame[0], float), np.asarray(frame[1], float)
-    mode = spec["mode"]
-    r = q if mode == "full" else km.yaw_quat(km.yaw_of(q)) if mode == "yaw" else np.array([0.0, 0.0, 0.0, 1.0])
-    up = km.rotate(r, [0.0, 0.0, 1.0]) if mode == "full" else np.array([0.0, 0.0, 1.0])
-    return p + km.rotate(r, spec["offset"]), p + km.rotate(r, spec["look_at"]), up, km.rotate(r, [1.0, 0.0, 0.0])
+    follows = spec.get("follow") is not None
+    if follows and spec["mode"] != "full":
+        q = km.yaw_quat(km.yaw_of(q)) if spec["mode"] == "yaw" else HERE[1]
+    eye = spec["offset"] if follows else spec["position"]
+    up, forward = km.rotate(q, spec.get("up", [0.0, 0.0, 1.0])), km.rotate(q, [1.0, 0.0, 0.0])
+    return p + km.rotate(q, eye), p + km.rotate(q, spec["look_at"]), up, forward
 
 
 def safe_look(eye: Any, target: Any, up: Any, forward: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -209,13 +203,12 @@ class SimRate:
         return rate
 
 
-def port_free(port: int) -> bool:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        s.bind(("0.0.0.0", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        s.close()
+def free_port(port: int = 0) -> int | None:
+    """`port` if nobody holds it, else None; 0: one that nobody holds."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("0.0.0.0", port))
+        except OSError:
+            return None
+        return s.getsockname()[1]

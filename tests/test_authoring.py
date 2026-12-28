@@ -12,6 +12,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -40,26 +41,43 @@ if HAS_MUJOCO:
 if HAS_AUTHORING:
     import numpy as np
     import trimesh
+    from PIL import Image
 
-    from fw_world.authoring import cli, export, importer, manifest, packs, polyhaven, templates
+    from fw_world.authoring import (
+        cli,
+        export,
+        importer,
+        manifest,
+        packs,
+        polyhaven,
+        preview,
+        solids,
+        templates,
+        world_tools,
+    )
     from fw_world.authoring.mesh import (
         Mesh,
         ground_surface,
-        load,
         normalise,
         parse_scale_to,
         quantise_colors,
+        srgb_to_linear,
         top_surface,
     )
+    from fw_world.authoring.model import load
 
 
 def door_glb(path: Path) -> None:
     """A Y-up glTF "door": 1 wide (x), 2 tall (y), 0.1 deep (z), a red knob on its +z side (glTF's front)."""
+
+    def linear(*rgb: int) -> np.ndarray:  # as a glTF has its colours; trimesh writes what it is given
+        return np.append(srgb_to_linear(np.array(rgb) / 255) * 255, 255).round().astype(np.uint8)
+
     door = trimesh.creation.box(extents=[1, 2, 0.1])
-    door.visual.face_colors = [120, 80, 40, 255]
+    door.visual.face_colors = linear(120, 80, 40)
     knob = trimesh.creation.box(extents=[0.1, 0.1, 0.1])
     knob.apply_translation([0.35, 0, 0.1])
-    knob.visual.face_colors = [220, 20, 20, 255]
+    knob.visual.face_colors = linear(220, 20, 20)
     trimesh.Scene([door, knob]).export(str(path))
 
 
@@ -129,6 +147,23 @@ class NormaliseTest(unittest.TestCase):
         self.assertAlmostEqual(float(n.lo[2]), 0.0)  # base at z = 0
         np.testing.assert_allclose((n.lo[:2] + n.hi[:2]) / 2, [0, 0], atol=1e-9)  # centred
         self.assertLess(knob_dir(n)[1], -0.05)  # glTF's +z front is now -y
+
+    def test_colours_of_a_glb_are_linear_but_for_its_pictures(self):
+        from PIL import Image
+        from trimesh.visual.material import PBRMaterial
+        from trimesh.visual.texture import TextureVisuals
+
+        box, uv = trimesh.creation.box(), np.full((8, 2), 0.5)
+        picture = Image.new("RGB", (2, 2), (200, 100, 50))
+        half = [55, 55, 55, 255]  # a linear 0.216, which is sRGB 0.5
+        for material, expected in (
+            (PBRMaterial(baseColorFactor=half), [0.5, 0.5, 0.5]),
+            (PBRMaterial(baseColorTexture=picture), [200 / 255, 100 / 255, 50 / 255]),
+            (PBRMaterial(baseColorTexture=picture, baseColorFactor=half), [100 / 255, 50 / 255, 25 / 255]),
+        ):
+            box.visual = TextureVisuals(uv=uv, material=material)
+            box.export(str(self.glb))
+            np.testing.assert_allclose(load(self.glb)[0].face_rgb, [expected] * 12, atol=0.01)
 
     def test_scale_to_height_and_front(self):
         m, _ = load(self.glb)
@@ -213,6 +248,10 @@ class ImportTest(unittest.TestCase):
         g, ginfo = load(d / "model.glb")
         self.assertEqual(ginfo.up, "Y")
         np.testing.assert_allclose(g.size, [1.05, 2.1, 0.21], atol=1e-4)
+        # and so are its colours, which are linear there: any viewer shows it as the USD is shown
+        np.testing.assert_allclose(g.face_rgb, m.face_rgb, atol=0.02)  # the USD has them in steps
+        raw = trimesh.load_scene(str(d / "model.glb")).to_geometry().visual.face_colors[:, :3] / 255
+        np.testing.assert_allclose(raw, srgb_to_linear(g.face_rgb), atol=1e-6)
 
     def test_reimport_changes_front_from_the_source(self):
         r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
@@ -237,6 +276,9 @@ class ImportTest(unittest.TestCase):
         }
         r = importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, scale_to="height=1", **said))
         yaml = Path(r["dir"]) / "asset.yaml"
+        by_hand = {"clearance": {"front": 0.6}, "note": "from the old barn"}  # an import knows nothing of these
+        manifest.write_asset(yaml.parent, {**manifest.read_yaml(yaml), **by_hand})
+        said |= by_hand
         before = manifest.read_yaml(yaml)
         self.assertEqual({k: before[k] for k in said}, said)
         importer.reimport(r["dir"])
@@ -257,6 +299,31 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(raw["layer"], 1)
         self.assertIn("surface_height", raw)
 
+    def test_one_that_fails_or_is_broken_off_leaves_what_there_was(self):
+        made = Path(importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))["dir"])
+
+        def there() -> dict[str, bytes]:
+            return {str(it.relative_to(made)): it.read_bytes() if it.is_file() else b"" for it in made.rglob("*")}
+
+        before = there()
+        full = OSError("no space left on device")
+        ends = (
+            (importer.copies, "copy", full),
+            (export, "write_mjcf", full),
+            (preview, "side_views", KeyboardInterrupt()),
+        )
+        for module, name, error in ends:
+            with self.subTest(name), unittest.mock.patch.object(module, name, side_effect=error):
+                with self.assertRaises(type(error)):
+                    importer.reimport(made, front="+X")
+                self.assertEqual(there(), before)
+                with self.assertRaises(type(error)):
+                    importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, asset_id="another"))
+                self.assertEqual([it.name for it in made.parent.iterdir()], [made.name], "one that is new is not there")
+        (made / ".new-1" / "src").mkdir(parents=True)  # as one that was killed leaves it
+        importer.reimport(made)
+        self.assertEqual(set(there()), set(before))
+
     def test_refuses_to_overwrite(self):
         importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib))
         with self.assertRaises(FileExistsError):
@@ -273,15 +340,20 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(m.ngeom, 3)  # and its collision box
 
     @unittest.skipUnless(HAS_MUJOCO, "needs mujoco")
-    def test_mjcf_merges_a_colour_on_a_lone_triangle(self):
+    def test_mjcf_has_every_colour_that_is_to_be_seen(self):
+        """On a lone triangle too, of which MuJoCo makes no mesh as it is, but not one on what has no area."""
         import mujoco
 
-        box = trimesh.creation.box(extents=[1, 1, 1])
-        rgb = np.tile([0.5, 0.5, 0.5], (len(box.faces), 1))
-        rgb[0] = [1, 0, 0]  # one triangle of its own colour: 3 vertices, which MuJoCo refuses
-        out = self.tmp / "m"
-        export.write_mjcf(out, Mesh(np.asarray(box.vertices), np.asarray(box.faces), rgb), name="b", collision="box")
-        mujoco.MjModel.from_xml_path(str(out / "model.xml"))
+        box, n = trimesh.creation.box(extents=[1, 1, 1]), 8
+        line, speck = [[0, 0, 0], [1, 1, 1], [2, 2, 2]], [[90, 0, 0], [90.000001, 0, 0], [90, 0.000001, 0]]
+        verts = np.vstack([box.vertices, line, speck])  # the speck: as large as a file's numbers for it are exact
+        faces = np.vstack([box.faces, [[n, n + 1, n + 2], [n + 3, n + 4, n + 5], [0, 0, 1]]])
+        white, red, green, blue, black = [1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]
+        rgb = np.array([red, *[white] * (len(box.faces) - 1), green, blue, black], dtype=float)
+        out, mesh = self.tmp / "m", Mesh(verts, faces, rgb)
+        export.write_mjcf(out, mesh, name="b", solids=solids.of_meshes([mesh], "box"))
+        m = mujoco.MjModel.from_xml_path(str(out / "model.xml"))
+        self.assertEqual(sorted(m.geom_rgba[m.geom_contype == 0, :3].tolist()), [red, white])
 
     def test_upgrade_rebuilds_a_v1_asset(self):
         lib = self.tmp / "old"
@@ -291,6 +363,32 @@ class ImportTest(unittest.TestCase):
         self.assertIn("old/crate", refs)  # the v1 one
         self.assertEqual(manifest.read_yaml(lib / "assets" / "crate" / "asset.yaml")["fw_asset"], 2)
         self.assertEqual({s["asset"] for s in res["skipped"]}, {"desk", "road"})  # v2 already
+
+    def test_upgrade_rebuilds_all_that_can_be_when_told_to(self):
+        for name in ("a", "b", "c"):
+            importer.import_asset(self.glb, importer.ImportOptions(library_dir=self.lib, asset_id=name))
+        assets = self.lib / "assets"
+        shutil.rmtree(assets / "a" / "src")  # it cannot be: the ones after it are, for all that
+        for name in ("a", "b", "c"):
+            (assets / name / "thumbnail.png").write_bytes(b"old")
+        self.assertEqual(len(importer.upgrade(self.lib)["skipped"]), 3)
+        res = importer.upgrade(self.lib, overwrite=True)
+        self.assertEqual([r["ref"].split("/")[1] for r in res["upgraded"]], ["b", "c"])
+        self.assertEqual((res["skipped"], [one["asset"] for one in res["failed"]]), ([], ["a"]))
+        self.assertRegex(res["failed"][0]["why"], "is not there: src/door.glb")
+        rebuilt = [(assets / name / "thumbnail.png").read_bytes() != b"old" for name in ("a", "b", "c")]
+        self.assertEqual(rebuilt, [False, True, True])
+
+    def test_upgrade_leaves_alone_models_that_no_import_made(self):
+        lib = self.tmp / "own"
+        shutil.copytree(FIXTURES / "libraries" / "fixlib", lib)
+        before = {
+            f: f.read_bytes() for name in ("desk", "road") for f in (lib / "assets" / name).rglob("*") if f.is_file()
+        }
+        res = importer.upgrade(lib, overwrite=True)
+        self.assertEqual(([r["ref"] for r in res["upgraded"]], res["failed"]), (["own/crate"], []))
+        self.assertEqual({one["asset"] for one in res["skipped"]}, {"desk", "road"})
+        self.assertEqual({f: f.read_bytes() for f in before}, before)
 
     def test_upgrade_with_a_presets_rules(self):
         """They say what an asset is for; where its front is, and what it says of itself, is the asset's own."""
@@ -308,6 +406,184 @@ class ImportTest(unittest.TestCase):
         self.assertEqual(after["import"]["front"], before.get("front", "-Y"))
 
 
+@unittest.skipUnless(HAS_AUTHORING and HAS_WORLDC, "needs the authoring extra, node, and worldc.cjs (npm run build)")
+class MadeOfPartsTest(unittest.TestCase):
+    """Assets that are made of others (object in asset.yaml): their pictures, and those that they are made of."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.root = self.tmp / "global"
+        shutil.copytree(FIXTURES / "libraries", self.root)
+        self.world = self.tmp / "w" / "world.yaml"
+        self.own = self.tmp / "w" / "libraries" / "mine"
+        self.own.mkdir(parents=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def red(self, picture: str) -> int:
+        """How many points of a picture are red, as the door of the cabinet is that nothing else says a colour for."""
+        rgb = np.asarray(Image.open(picture).convert("RGB")).astype(int)
+        return int(((rgb[..., 0] > 100) & (rgb[..., 1] < 90) & (rgb[..., 2] < 90)).sum())
+
+    def test_its_pictures_show_it_as_a_world_has_it(self):
+        cabinet = self.root / "madelib" / "assets" / "cabinet"
+        self.assertFalse((cabinet / "thumbnail.png").exists())
+        drawn = world_tools.draw_asset(cabinet)
+        self.assertEqual((drawn["ref"], drawn["bbox"], drawn["warnings"]), ("madelib/cabinet", [0.6, 0.44, 0.8], []))
+        self.assertEqual(Path(drawn["thumbnail"]), cabinet / "thumbnail.png")
+        self.assertGreater(self.red(drawn["thumbnail"]), 5000)  # its door, whose model has no colour of its own
+        with self.assertRaisesRegex(RuntimeError, "madelib/nothing.* not found"):
+            world_tools.draw_asset(cabinet.parent / "nothing")
+
+    def test_things_of_a_world_are_saved_with_their_pictures_and_rebuilt_where_they_stand(self):
+        chair = self.tmp / "chair.glb"
+        chair_glb(chair)
+        importer.import_asset(chair, importer.ImportOptions(library_dir=self.root / "kit", front="+X"))
+        self.world.write_text(
+            "fw_world: 1\nobjects:\n  cab: { asset: madelib/cabinet, position: [1, 0] }\n"
+            "  chair: { asset: kit/chair, position: [0, -1], parent: cab }\n"
+            "views:\n  eye: { parent: cab, position: [0, -3, 1], look_at: [0, 0, 1] }\n"
+        )
+        before = self.world.read_text()
+        saved = world_tools.save_asset(
+            self.world, ["cab"], self.own, "corner", assets_root=str(self.root), category="furniture", name=None
+        )
+        self.assertEqual((saved["ref"], self.world.read_text()), ("mine/corner", before))
+        self.assertEqual(saved["warnings"], ["eye is not in it: a view can be no part of an asset"])
+        d = self.own / "assets" / "corner"
+        raw = manifest.read_yaml(d / "asset.yaml")
+        self.assertEqual((raw["name"], raw["category"], manifest.check_asset(raw, "")), ("Corner", "furniture", []))
+        self.assertGreater(self.red(saved["thumbnail"]), 300)
+        size = saved["bbox"]
+        with self.assertRaisesRegex(RuntimeError, "there is an asset mine/corner already"):
+            world_tools.save_asset(self.world, ["cab"], self.own, "corner", assets_root=str(self.root))
+
+        # its chair was imported, and is again; its door is a model of somebody's own, which stays as it is
+        old = d / "parts" / "chair" / "model.usdc"
+        for f in (old, d / "thumbnail.png", d / "parts" / "chair" / "thumbnail.png"):
+            f.write_bytes(b"old")
+        res = importer.upgrade(self.own, overwrite=True)
+        self.assertEqual([r["ref"] for r in res["upgraded"]], ["mine/corner/parts/chair", "mine/corner"])
+        self.assertEqual([r["asset"] for r in res["skipped"]], ["corner/parts/door", "corner/parts/frame"])
+        self.assertEqual((res["failed"], res["upgraded"][1]["bbox"]), ([], size))
+        self.assertNotIn(b"old", [f.read_bytes() for f in (old, d / "thumbnail.png")])
+        self.assertEqual(sorted(f.name for f in (self.own / "assets").iterdir()), ["corner"])
+
+
+def nearest_one_by_one(faces: np.ndarray, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """What preview.nearest finds, each face looked at by itself; and where that is certain: at no edge of any."""
+    y, x = np.mgrid[0:height, 0:width] + 0.5
+    seen, near = np.full((height, width), -1), np.full((height, width), -np.inf)
+    certain = np.ones((height, width), bool)
+    for i, ((ax, ay, az), (bx, by, bz), (cx, cy, cz)) in enumerate(faces):
+        area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / area
+        v = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / area
+        inside = np.minimum(np.minimum(u, v), 1 - u - v)
+        z = az + u * (bz - az) + v * (cz - az)
+        certain &= np.abs(inside) > 1e-7
+        front = (inside >= 0) & (z >= near)
+        seen[front], near[front] = i, z[front]
+    return seen, certain
+
+
+@unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
+class PictureTest(unittest.TestCase):
+    RED, BLUE = [0.9, 0.1, 0.1], [0.1, 0.1, 0.9]
+
+    def scene(self, *boxes: tuple[list[float], list[float], list[float]]) -> preview.Scene:
+        """Boxes, each its size, its middle and its colour."""
+        scene = preview.Scene()
+        for size, middle, color in boxes:
+            box = trimesh.creation.box(extents=size)
+            mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(color, (len(box.faces), 1)))
+            scene.add(mesh, np.eye(3), np.array(middle))
+        return scene
+
+    def share(self, picture: Path, color: list[float]) -> float:
+        """How much of a picture is of a colour, in whatever light."""
+        rgb = np.asarray(Image.open(picture).convert("RGB")) / 255.0
+        main, *others = np.argsort(color)[::-1]
+        return float((rgb[..., main] > 2 * rgb[..., others].max(axis=-1)).mean())
+
+    def test_at_each_point_the_nearest_face_is_seen(self):
+        rng = np.random.default_rng(0)
+        points = 0
+        for at_once in (1, 100, 1 << 20) * 100:  # face by face, a few together, all of them
+            width, height, count = rng.integers(1, 40), rng.integers(1, 40), rng.integers(0, 12)
+            faces = rng.uniform(-0.3, 1.3, (count, 3, 3)) * [width, height, 1]
+            expected, certain = nearest_one_by_one(faces, width, height)
+            with unittest.mock.patch.object(preview, "_AT_ONCE", at_once):
+                np.testing.assert_array_equal(
+                    np.where(certain, preview.nearest(faces, width, height), expected), expected
+                )
+            points += int((certain & (expected >= 0)).sum())
+        self.assertGreater(points, 10_000)
+
+    def test_faces_that_share_an_edge_leave_no_gap(self):
+        points = np.array([[5.0, 5.0, 0.0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [0, 0, 0]])
+        fan = points[[[0, 1, 2], [0, 3, 2], [4, 0, 3], [1, 0, 4]]]
+        self.assertTrue((preview.nearest(fan, 10, 10) >= 0).all())
+
+    def test_what_is_behind_is_hidden_however_large_it_or_what_hides_it_is(self):
+        """A large face's middle says nothing of how near the rest of it is."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "world.png"
+            floor = ([8.0, 6.0, 0.02], [0.0, 0.0, 0.0], self.BLUE)
+            preview.draw(self.scene(floor, ([1, 1, 1], [-3, 2, 0.5], self.RED)), out, azimuth=-60, elevation=35)
+            self.assertGreater(self.share(out, self.RED), 0.01)  # it stands on the far side of the floor
+            wall = ([10.0, 0.1, 3.0], [0.0, 0.0, 1.5], self.BLUE)
+            for y, seen in ((0.6, False), (-0.6, True)):
+                preview.draw(self.scene(wall, ([1, 1, 1], [3, y, 0.5], self.RED)), out, azimuth=-60, elevation=0)
+                self.assertEqual(self.share(out, self.RED) > 0, seen)
+            preview.draw(self.scene(floor), out, extent=(1.0, 2.0, 1.0, 2.0), grid=False)
+            self.assertGreater(self.share(out, self.BLUE), 0.7)  # a part of it fills the picture
+
+    def test_what_is_small_fills_a_picture_as_well(self):
+        """Such as a screw, or a chair whose file says the wrong unit: its front is to be seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            shares = []
+            for size in (0.02, 1.0, 50.0):
+                box = trimesh.creation.box(extents=[size] * 3)
+                mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(self.RED, (len(box.faces), 1)))
+                preview.side_views(Path(tmp) / "views.png", mesh)
+                shares.append(self.share(Path(tmp) / "views.png", self.RED))
+            self.assertGreater(min(shares), 0.3)
+            self.assertLess(max(shares) - min(shares), 0.05, "but for the numbers beside it")
+
+    def test_a_worlds_colour_is_for_what_a_models_file_gives_none(self):
+        """As in the simulators."""
+        with tempfile.TemporaryDirectory() as tmp:
+            red, plain = (trimesh.creation.box(extents=[1, 1, 1]) for _ in range(2))
+            red.visual.face_colors = [255, 0, 0, 255]
+            scene = trimesh.Scene([red, plain.apply_translation([2, 0, 0])])
+            scene.export(str(Path(tmp) / "both.glb"))
+            for name, colors in (("both.glb", {(1, 0, 0), (0, 0, 1)}), ("plain.stl", {(0, 0, 1)})):
+                if name == "plain.stl":
+                    plain.export(str(Path(tmp) / name))
+                model = {"file": str(Path(tmp) / name), "position": [0, 0, 0], "color": [0, 0, 1, 0.5]}
+                drawn, problems = preview.world_scene(
+                    {"objects": {"it": {"group": {"part": model}, "position": [1, 0, 0]}}}
+                )
+                self.assertEqual(problems, [])
+                self.assertEqual({tuple(rgb) for rgb in drawn.mesh().face_rgb.round(3).tolist()}, colors)
+
+    def test_a_thumbnail_is_see_through_around_the_model_and_shows_it_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for size in (0.01, 30.0):
+                box = trimesh.creation.box(extents=[size, size, 3 * size])
+                mesh = Mesh(np.asarray(box.vertices), np.asarray(box.faces), np.tile(self.RED, (len(box.faces), 1)))
+                preview.thumbnail(Path(tmp) / "thumbnail.png", mesh)
+                alpha = np.asarray(Image.open(Path(tmp) / "thumbnail.png"))[..., 3]
+                self.assertEqual(alpha.shape, (256, 256))
+                rows, columns = np.nonzero(alpha)
+                top, bottom, left, right = rows.min(), 255 - rows.max(), columns.min(), 255 - columns.max()
+                self.assertTrue(5 <= top <= 15 and 5 <= bottom <= 15, (top, bottom))
+                self.assertTrue(abs(left - right) <= 1 and left > 40, (left, right))
+                self.assertEqual(alpha[128, 128], 255)
+
+
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
 class ManifestTest(unittest.TestCase):
     def test_shared_fixtures(self):
@@ -323,9 +599,49 @@ class ManifestTest(unittest.TestCase):
             self.assertEqual(manifest.model_for(models, "mujoco"), exp["mujoco"], ref)
             self.assertEqual(raw.get("placement", "floor"), exp["placement"], ref)
 
+    def test_the_json_schema_takes_every_asset_there_is(self):
+        """What `fw-sim spec asset` tells a model."""
+        import jsonschema
+        import yaml
+
+        def checker(name: str) -> jsonschema.Draft202012Validator:
+            schema = json.loads((ROOT / "spec" / name).read_text())
+            jsonschema.Draft202012Validator.check_schema(schema)
+            return jsonschema.Draft202012Validator(schema)
+
+        check, world = checker("asset.schema.json"), checker("world.schema.json")
+        files = [f for d in (FIXTURES / "libraries", templates.TEMPLATES) for f in d.rglob("asset.yaml")]
+        self.assertGreater(len(files), 20)
+        text = (ROOT / "spec" / "asset-library.md").read_text()
+        blocks = [yaml.safe_load(it) for it in re.findall(r"^```yaml\n(.*?)^```", text, re.DOTALL | re.MULTILINE)]
+        examples = [d for d in blocks if "fw_asset_lib" not in d]
+        self.assertEqual(
+            [[key for key in ("model", "object") if key in d] for d in examples], [["model"], ["object"], ["model"]]
+        )
+        for f, asset in [*((f, manifest.read_yaml(f)) for f in files), *(("asset-library.md", d) for d in examples)]:
+            self.assertEqual([e.message for e in check.iter_errors(asset)], [], f)
+            if "object" in asset:  # as an object of a world, where references are complete
+                whole = json.loads(re.sub(r'"\.+/', '"lib/it/', json.dumps(asset["object"])))
+                found = world.iter_errors({"fw_world": 1, "objects": {"it": whole}})
+                self.assertEqual([e.message for e in found], [], f)
+        for wrong in ({"name": "a"}, {"object": {"group": {}, "position": [0, 0]}}, {"object": {"file": "x.obj"}}):
+            self.assertFalse(check.is_valid(wrong), wrong)
+
     def test_check_asset_names_the_problem(self):
         errs = manifest.check_asset({"model": {"unreal": "x"}, "front": "up", "layer": 12}, "a")
         self.assertEqual(len(errs), 3)
+        for f in (FIXTURES / "libraries" / "madelib").rglob("asset.yaml"):  # a model, or made of others
+            self.assertEqual(manifest.check_asset(manifest.read_yaml(f), f.parent.name), [])
+
+    def test_a_library_is_called_by_its_folder_where_a_reference_can_begin_with_that(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            by_hand = Path(tmp) / "My Kit (old)"
+            by_hand.mkdir()
+            self.assertEqual(
+                [manifest.library_name(Path(tmp) / n) for n in ("Kit-2", by_hand.name)], ["Kit-2", "my_kit_old"]
+            )
+            (by_hand / "library.yaml").write_text("name: kit\n")
+            self.assertEqual(manifest.library_name(by_hand), "kit")
 
 
 @unittest.skipUnless(HAS_AUTHORING, "needs trimesh, usd-core, pillow, matplotlib")
@@ -468,13 +784,18 @@ class WorldToolsTest(unittest.TestCase):
         )
         self.assertEqual(
             self.cli(
-                "world", "set", str(w / "world.yaml"), "objects", "box1", '{"box": [1, 1, 1], "position": [2.6, 0]}'
+                "world",
+                "set",
+                str(w / "world.yaml"),
+                "objects",
+                "box1",
+                '{"box": [1, 1, 1], "position": [2.6, 0], "static": false}',
             )[0],
             0,
         )
         code, res = self.cli("world", "check", str(w / "world.yaml"))
         self.assertEqual(code, 1)
-        self.assertEqual([e["code"] for e in res["errors"]], ["in_wall"])
+        self.assertEqual([(e["code"], e["objects"]) for e in res["errors"]], [("inside", ["box1", "lab/wall_e"])])
         code, r = self.cli("world", "render", str(w / "world.yaml"), "--out", str(self.tmp / "top.png"))
         self.assertEqual(code, 0)
         self.assertTrue((self.tmp / "top.png").stat().st_size > 1000)
@@ -552,6 +873,49 @@ class CliTest(unittest.TestCase):
         )
         self.assertEqual((r["up"], r["up_from"], r["unit_from"]), ("Z", "given", "given"))
         self.assertEqual([round(v, 3) for v in r["size_m"]], [0.2, 0.5, 0.3])  # as it lies, half size
+
+    def test_a_usd_with_joints_keeps_them_and_says_which_it_cannot(self):
+        from pxr import Usd, UsdGeom, UsdPhysics
+
+        usd = self.tmp / "chest.usda"
+        stage = Usd.Stage.CreateNew(str(usd))
+        UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+        UsdGeom.SetStageUpAxis(stage, "Z")
+        for name, z in (("chest", 0.5), ("lid", 1.5), ("tag", 2.5)):
+            body = UsdGeom.Cube.Define(stage, f"/{name}")
+            body.CreateSizeAttr(1)
+            body.AddTranslateOp().Set((0, 0, z))
+            UsdPhysics.RigidBodyAPI.Apply(body.GetPrim())
+
+        def join(schema, name, first, second):
+            joint = schema.Define(stage, f"/{name}")
+            joint.CreateBody0Rel().SetTargets([f"/{first}"])
+            joint.CreateBody1Rel().SetTargets([f"/{second}"])
+            return joint
+
+        hinge = join(UsdPhysics.RevoluteJoint, "lid_hinge", "chest", "lid")
+        hinge.CreateAxisAttr("X")
+        hinge.CreateLocalPos0Attr((0, 0.5, 0.5))
+        hinge.CreateLocalPos1Attr((0, 0.5, -0.5))
+        hinge.CreateLowerLimitAttr(-100)
+        hinge.CreateUpperLimitAttr(0)
+        join(UsdPhysics.SphericalJoint, "string", "lid", "tag")
+        stage.Save()
+        lid, lost = (
+            {"name": "lid", "type": "hinge", "range": [-100, 0]},
+            "string is of a kind that does not move here: a ball joint",
+        )
+        code, r = self.cli("asset", "inspect", str(usd), "--views", str(self.tmp / "v.png"))
+        self.assertEqual((code, r["moves"], r["warnings"]), (0, [lid], [lost]))
+        to = ("--world", str(self.tmp / "w"))
+        code, r = self.cli("asset", "import", str(usd), *to)
+        self.assertEqual((code, r["moves"], r["warnings"]), (0, [lid], [lost]), r)
+        code, r = self.cli("asset", "list", *to)
+        self.assertEqual([a["ref"] for a in r], ["local_assets/chest"], "its parts are no assets of their own")
+        code, r = self.cli("asset", "reimport", "local_assets/chest", *to, "--no-joints")
+        self.assertEqual((code, r["moves"], r["bbox"]), (0, [], [1, 1, 3]), r)
+        code, r = self.cli("asset", "reimport", "local_assets/chest", *to, "--joints")
+        self.assertEqual((code, r["moves"]), (0, [lid]), r)
 
     def test_import_then_reimport_and_views_through_the_cli(self):
         w = self.tmp / "w"
@@ -637,6 +1001,10 @@ class CliTest(unittest.TestCase):
         kit.mkdir()
         door_glb(kit / "doorway.glb")
         self.assertIn("local_assets/doorway", says("asset", "import-pack", str(kit), "--preset", "kenney-furniture"))
+        shutil.copytree(FIXTURES / "libraries" / "madelib", self.tmp / "global" / "madelib")
+        self.assertRegex(says("asset", "list"), r"madelib/cabinet .*\n +moves: door \(hinge\)")
+        self.assertIn("(fw-sim asset draw madelib/cabinet)", says("asset", "views", "madelib/cabinet"))
+        self.assertIn("thumbnail.png", says("asset", "draw", "madelib/cabinet"))
         self.assertIn("kenney-furniture", says("asset", "presets"))
         self.assertRegex(says("sensor", "list", "--dir", str(self.tmp)), r"mid360 .* not cached")
         self.assertIn("fw-sim: fetch takes polyhaven:<id>", says("asset", "fetch", "chair", code=2))
@@ -690,10 +1058,15 @@ class McpTest(unittest.TestCase):
         self.assertEqual([round(v, 3) for v in json.loads(res)["bbox"]], [0.36, 0.54, 0.9])
         self.assertTrue(json.loads(m.asset_views("local_assets/chair", world=str(w))[0])["views"])
         yaml_ = str(w / "world.yaml")
+        json.loads(m.world_set(yaml_, "objects", "lid", '{"box": [1, 1, 0.1], "joint": {"type": "hinge"}}'))
+        res, img = m.asset_save(yaml_, ["lid"], lib="mine", category="lids")
+        self.assertEqual((json.loads(res)["ref"], json.loads(res)["bbox"]), ("mine/lid", [1.0, 1.0, 0.1]))
+        self.assertTrue(Path(img.path).stat().st_size > 1000)
+        json.loads(m.world_set(yaml_, "objects", "lid", "null"))
         json.loads(m.world_set(yaml_, "objects", "chair", '{"asset": "local_assets/chair", "position": [1, 0]}'))
         json.loads(m.world_set(yaml_, "objects", "crate", '{"box": [1, 1, 1], "position": [1, 0.2]}'))
         check = json.loads(m.world_check(yaml_))
-        self.assertEqual([e["code"] for e in check["warnings"]], ["overlap"])
+        self.assertEqual([(e["code"], e["objects"]) for e in check["errors"]], [("inside", ["chair", "crate"])])
         out, img = m.world_render(yaml_, view="iso")
         self.assertIn("chair", json.loads(out)["flagged"])
         self.assertTrue(Path(img.path).stat().st_size > 1000)
@@ -725,6 +1098,7 @@ class McpTest(unittest.TestCase):
                 "asset_inspect",
                 "asset_list",
                 "asset_reimport",
+                "asset_save",
                 "asset_views",
                 "guide",
                 "spec",
@@ -861,6 +1235,54 @@ class LoadTestAndDocsTest(unittest.TestCase):
             backends.markdown().strip(),
             "regenerate: python -m fw_world.authoring.backends > spec/backends.md",
         )
+
+    @unittest.skipUnless(HAS_MCP, "jsonschema comes with mcp")
+    def test_the_json_schema_takes_every_world_of_the_documents_and_the_templates(self):
+        """What `fw-sim spec world` tells a model. (extension/test/layout.test.ts has the loader read the same.)"""
+        import jsonschema
+        import yaml
+
+        schema = json.loads((ROOT / "spec" / "world.schema.json").read_text())
+        jsonschema.Draft202012Validator.check_schema(schema)
+        check = jsonschema.Draft202012Validator(schema)
+        worlds = [(f, f.read_text()) for f in templates.TEMPLATES.glob("*/world.yaml")]
+        for f in [*ROOT.glob("spec/*.md"), *ROOT.glob("docs/[!p]*/*.md")]:  # not the plans
+            worlds += [
+                (f, text) for text in re.findall(r"^```yaml\n(.*?)^```", f.read_text(), re.DOTALL | re.MULTILINE)
+            ]
+        checked = 0
+        for f, text in worlds:
+            world = {k: v for k, v in yaml.safe_load(text).items() if v is not None}
+            if {"fw_world", "objects", "layout", "views"} & set(world):
+                checked += 1
+                self.assertEqual([e.message for e in check.iter_errors({"fw_world": 1, **world})], [], f"{f}:\n{text}")
+        self.assertGreater(checked, 12)
+        asset = {"asset": "lib/cabinet", "position": [1, 2]}
+        for right in (
+            {**asset, "parts": {"door": {"joint": {"start": 45}}, "left/door": {"joint": None}, "shelf": None}},
+            {**asset, "box": [6, 0.1, 2.5], "openings": {"door": {"at": [1, 0]}, "window": None}, "static": None},
+            {**asset, "parts": {"door": {"asset": "lib/other/parts/door", "color": None, "position": [0, 1]}}},
+            {"group": {"left": {**asset, "joint": {"range": None}}, "top": {"box": [1, 1, 1]}}},
+        ):
+            self.assertEqual(
+                [e.message for e in check.iter_errors({"fw_world": 1, "objects": {"a": right}})], [], right
+            )
+        for wrong in (
+            {"objects": {"a": {**asset, "parts": {"door": {"on": "b"}}}}},
+            {"objects": {"a": {**asset, "parts": {"door": {"group": {}}}}}},
+            {"objects": {"a": {**asset, "parts": {"door/": None}}}},
+            {"objects": {"a": {**asset, "group": {}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "parts": {}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "joint": {"start": 45}}}},
+            {"objects": {"a": {"box": [1, 1, 1], "sphere": 1}}},
+            {"objects": {"a": {"box": [1, 1, 1], "parent": 3}}},
+            {"objects": {"a": {"box": [1, 1, 1], "locked": "yes"}}},
+            {"layout": {"a": {"room": {"size": [1, 1]}, "parent": ["b"]}}},
+            {"layout": {"a": {"room": {"size": [1, 1]}, "under": "b"}}},
+            {"robots": {"a": {"robot": "rover", "parent": 3}}},
+            {"views": {"a": {"position": [1, 1, 1], "parent": 3}}},
+        ):
+            self.assertFalse(check.is_valid({"fw_world": 1, **wrong}), wrong)
 
     def test_every_template_is_described(self):
         for t in templates.names():

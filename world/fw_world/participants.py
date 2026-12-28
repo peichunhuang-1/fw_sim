@@ -56,10 +56,10 @@ class Participants:
             return None
         if m.get("op") != "hello":
             return None
-        problems = protocol.hello_problems(m, mode, namespaces)
-        others = self.others(launch)
-        if others and m.get("mode") != mode:  # why it did not switch the world
-            problems = [p + f" for launch {', '.join(others)}" if p.startswith("mode ") else p for p in problems]
+        problems, others = protocol.hello_problems(m, namespaces), self.others(launch)
+        if m.get("mode") != mode and (others or not problems):  # were it right, the world would run in its mode
+            why = f" for launch {', '.join(others)}" if others else ""
+            problems.append(f"mode {m.get('mode')!r}, the world runs {mode}{why}")
         if problems:
             self.refused[key] = {"node": m.get("node"), "ns": m.get("ns"), "problems": problems}
             self.drop(key)
@@ -135,12 +135,11 @@ class Participants:
                 del self.refused[key]
         return out
 
-    def recheck(self, mode: str, namespaces: set[str]) -> list[str]:
-        """An instance went away or the mode changed: boxes that no longer fit are refused."""
+    def recheck(self, namespaces: set[str]) -> list[str]:
+        """The robots are others now: the boxes of one that went away are refused."""
         out: list[str] = []
         for launch, info in list(self.launches.items()):
-            m = {"ros_distro": protocol.ROS_DISTRO, "mode": mode, "ns": info.ns}
-            problems = protocol.hello_problems(m, mode, namespaces)
+            problems = protocol.hello_problems({"ros_distro": protocol.ROS_DISTRO, "ns": info.ns}, namespaces)
             if problems:
                 for box in list(info.joined):
                     node, _ = self.nodes.get((launch, box), (None, 0.0))

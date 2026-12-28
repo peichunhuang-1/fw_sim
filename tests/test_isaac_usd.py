@@ -12,7 +12,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "world")]
-from backend_contract import write_cube
+from backend_contract import FLAP_USD, write_cube
 from fw_world import kinematics as km
 from fw_world import rayscene as rs
 from fw_world.core.bodies import HERE, assemble, flatten_objects, joints, placed_parts, poses
@@ -22,8 +22,11 @@ try:
     from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
     from fw_world.backends.isaac import usd as stage_of
+    from fw_world.core.usd_shapes import triangles
 except ImportError:
     Usd = None
+
+RATE = "physxScene:timeStepsPerSecond"
 
 # A lamp as an exporter that thinks in centimetres and Y up writes it: 20 x 100 x 40 cm, the shade in its own colour
 LAMP = """#usda 1.0
@@ -46,6 +49,71 @@ def Xform "lamp"
         point3f[] points = [(-5, 90, 0), (5, 90, 0), (0, 100, 0)]
         int[] faceVertexCounts = [3]
         int[] faceVertexIndices = [0, 1, 2]
+    }
+}
+"""
+
+TWO_LAMPS = """#usda 1.0
+(
+    defaultPrim = "lamps"
+    metersPerUnit = 0.01
+    upAxis = "Y"
+)
+def Xform "lamps"
+{
+    def Xform "a" (
+        instanceable = true
+        prepend references = @./lamp.usda@
+    )
+    {
+    }
+    def Xform "b" (
+        instanceable = true
+        prepend references = @./lamp.usda@
+    )
+    {
+    }
+}
+"""
+# With a box to collide as, and a hull in an instance, which is only there for that
+BENCH = """#usda 1.0
+(
+    defaultPrim = "bench"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+def Xform "bench"
+{
+    def Mesh "look"
+    {
+        point3f[] points = [(-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+    def Cube "seat" (
+        prepend apiSchemas = ["PhysicsCollisionAPI"]
+    )
+    {
+        uniform token purpose = "guide"
+    }
+    def Xform "legs" (
+        instanceable = true
+        prepend references = </bench/parts>
+    )
+    {
+    }
+    over "parts"
+    {
+        def Mesh "leg" (
+            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]
+        )
+        {
+            uniform token physics:approximation = "convexHull"
+            uniform token purpose = "guide"
+            point3f[] points = [(0, 0, 0), (0.1, 0, 0), (0, 0.1, 0), (0, 0, 1)]
+            int[] faceVertexCounts = [3, 3, 3, 3]
+            int[] faceVertexIndices = [0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]
+        }
     }
 }
 """
@@ -157,6 +225,36 @@ class Objects(Stage):
                 np.testing.assert_allclose(p, poses(roots, {**others, name: value})[body.name][0], atol=1e-5)
                 self.assertAlmostEqual(frames.position(parent, (p, q)), value, places=5, msg=name)
 
+    def test_what_is_fixed_on_a_body_is_a_part_of_it_and_weighs_what_it_does(self):
+        box = {"box": [1, 1, 1]}
+        cart = {"static": False, "mass": 12, "position": [0, 0, 1], "group": {"bed": box, "rail": {"box": [1, 1, 2]}}}
+        arm = {"box": [0.1, 0.1, 1], "position": [0, 0, 1], "joint": {"type": "hinge", "axis": [1, 0, 0], "start": 30}}
+        lamp = {"parent": "cart", "position": [1, 0, 0], "yaw": 90, "mass": 2, "group": {"foot": box, "arm": arm}}
+        bell = {"parent": "lamp/arm", "sphere": 0.1, "position": [0, 0, 0.5], "mass": 0.25}
+        objects = {"cart": cart, "lamp": lamp, "bell": bell}
+        roots = assemble({name: object_spec(name, spec) for name, spec in objects.items()})
+        moving = stage_of.build_bodies(self.stage, "/cart", roots)
+        stage_of.adopt_models(self.stage, moving)
+        cache = UsdGeom.XformCache()
+        bodies = stage_of.with_api(self.stage.GetPrimAtPath("/cart"), UsdPhysics.RigidBodyAPI)
+        self.assertEqual(
+            [path.rsplit("/", 1)[-1] for path in bodies], ["cart_0", "arm_2"], "the lamp is part of the cart"
+        )
+        for name, (p, q) in placed_parts(roots).items():
+            path, on_body = moving.parts[name]
+            got = km.compose(*stage_of.world_pose(cache, self.stage.GetPrimAtPath(path)), *on_body)
+            np.testing.assert_allclose(got[0], p, atol=1e-6, err_msg=name)
+            self.assertAlmostEqual(abs(float(np.dot(got[1], q))), 1.0, places=6, msg=name)
+        weigh = {
+            str(prim.GetPath()).rsplit("/", 1)[-1]: round(UsdPhysics.MassAPI(prim).GetMassAttr().Get(), 6)
+            for prim in Usd.PrimRange(self.stage.GetPrimAtPath("/cart"))
+            if prim.HasAPI(UsdPhysics.MassAPI)
+        }
+        self.assertEqual(
+            weigh, {"bed_0": 4, "rail_1": 8, "foot_0": 2, "bell_0": 0.25}, "a group by what its parts hold"
+        )
+        self.assertEqual((moving.joints["lamp/arm"].parent, moving.joints["lamp/arm"].child), tuple(bodies))
+
     def test_a_prim_is_moved_in_the_world_whatever_it_is_under(self):
         self.build("shelf", position=[1, 0, 0], yaw=90, scale=[2, 2, 2], group={"box": {"box": [1, 2, 3], "yaw": 30}})
         prim = self.stage.GetPrimAtPath("/shelf/box")
@@ -197,8 +295,9 @@ class Objects(Stage):
 
 class Physics(Stage):
     def apis(self, prim):
-        there = {"collides": UsdPhysics.CollisionAPI, "moves": UsdPhysics.RigidBodyAPI, "mass": UsdPhysics.MassAPI}
-        return {name for name, api in there.items() if prim.HasAPI(api)}
+        there = {"moves": UsdPhysics.RigidBodyAPI, "mass": UsdPhysics.MassAPI}
+        said = {name for name, api in there.items() if prim.HasAPI(api)}
+        return said | ({"collides"} if stage_of.collides(prim) else set())
 
     def test_what_collides_moves_and_weighs(self):
         box = {"box": [1, 1, 1]}
@@ -222,6 +321,104 @@ class Physics(Stage):
             self.assertEqual(UsdPhysics.MeshCollisionAPI(foot).GetApproximationAttr().Get(), physx)
         self.build("ghost", file=self.lamp(), collision="none")
         self.assertEqual(self.apis(self.stage.GetPrimAtPath("/ghost/model/foot")), set())
+
+    def test_a_model_with_colliders_of_its_own_keeps_them(self):
+        """Those that an import wrote, of whatever kind, beside the meshes that are only to be seen."""
+        file = self.folder / "bench.usda"
+        file.write_text(BENCH)
+        for name, collision, there in (("bench", "box", {"seat", "leg"}), ("ghost", "none", set())):
+            self.build(name, file=str(file), collision=collision, static=False)
+            got = {str(prim.GetPath()).rsplit("/", 1)[-1] for prim, _ in stage_of.colliders(self.stage)}
+            self.assertEqual(got, there)
+            leg = self.stage.GetPrimAtPath(f"/{name}/model/legs/leg")
+            self.assertEqual(UsdPhysics.MeshCollisionAPI(leg).GetApproximationAttr().Get(), "convexHull", "as it was")
+            self.stage.RemovePrim(f"/{name}")
+
+    def test_the_meshes_in_an_instance_collide_too(self):
+        lamp = self.lamp()
+        file = self.folder / "lamps.usda"
+        file.write_text(TWO_LAMPS)
+        self.build("lamps", file=str(file))
+        got = sorted(str(prim.GetPath()) for prim, _ in stage_of.colliders(self.stage))
+        self.assertEqual(got, [f"/lamps/model/{name}/{part}" for name in "ab" for part in ("foot", "shade")], lamp)
+
+    def test_what_moves_and_collides_as_nothing_has_a_mass(self):
+        """PhysX takes that of a body from its colliders. In MuJoCo it is the same (tests/test_mjcf.py)."""
+        hinge = {"type": "hinge", "at": [-0.5, 0, 0]}
+        panel = {"box": [1, 0.1, 1], "position": [0, 0, 1], "yaw": 30, "collision": "none"}
+        door = {"joint": hinge, "position": [1, 2, 0], "yaw": 50, "group": {"panel": {**panel, "yaw": 0}}}
+        for spec, mass, inertia, middle in (
+            ({**panel, "joint": hinge}, 100, (8.416667, 16.666667, 8.416667), (0, 0, 0)),
+            ({**panel, "joint": hinge, "mass": 3}, 3, (0.2525, 0.5, 0.2525), (0, 0, 0)),
+            ({**door, "mass": 6}, 6, (0.505, 1.0, 0.505), (0, 0, 1)),
+            ({"joint": hinge, "group": {"sign": {**panel, "joint": hinge}}}, 1, (1 / 600,) * 3, (0, 0, 0)),
+        ):
+            with self.subTest(spec):
+                moving = stage_of.build_bodies(self.stage, "/o", assemble({"o": object_spec("o", spec)}))
+                stage_of.adopt_models(self.stage, moving)
+                body = UsdPhysics.MassAPI(self.stage.GetPrimAtPath(moving.bodies["o"]))
+                self.assertAlmostEqual(body.GetMassAttr().Get(), mass, places=4)
+                np.testing.assert_allclose(body.GetDiagonalInertiaAttr().Get(), inertia, rtol=1e-5)
+                np.testing.assert_allclose(body.GetCenterOfMassAttr().Get(), middle, atol=1e-6)
+                self.stage.RemovePrim("/o")
+
+    def test_what_is_on_a_joint_of_what_stands_still_has_play(self):
+        """PhysX is told how deep all else may be in it. In MuJoCo it is smaller by that (tests/test_mjcf.py)."""
+
+        def play(spec):
+            """Of the colliders that have some, by their object or link."""
+            moving = stage_of.build_bodies(self.stage, "/o", assemble({"o": object_spec("o", spec)}))
+            stage_of.adopt_models(self.stage, moving)
+            told = {}
+            for prim in Usd.PrimRange(self.stage.GetPrimAtPath("/o")):
+                if rest := prim.GetAttribute("physxCollision:restOffset"):
+                    self.assertTrue(stage_of.collides(prim), prim)
+                    self.assertIn("PhysxCollisionAPI", prim.GetPrimTypeInfo().GetAppliedAPISchemas())
+                    self.assertGreater(
+                        prim.GetAttribute("physxCollision:contactOffset").Get(), 0, "else it is not heeded"
+                    )
+                    path = [part for part in str(prim.GetPath()).split("/") if part not in ("shape", "drawn")]
+                    told[path[-1].rstrip("_0123456789")] = round(rest.Get(), 6)
+            self.stage.RemovePrim("/o")
+            return told
+
+        def file(name, *changes):
+            text = FLAP_USD
+            for old, new in changes:
+                self.assertEqual(text.count(old), 1, old)
+                text = text.replace(old, new)
+            (self.folder / f"{name}.usda").write_text(text)
+            return str(self.folder / f"{name}.usda")
+
+        shape = FLAP_USD[
+            FLAP_USD.rindex('        def Cube "shape"') : FLAP_USD.index('    def PhysicsFixedJoint "to_world"')
+        ]
+        shape = shape[: shape.rindex("    }")]
+        drawn = '        def Xform "drawn" (\n instanceable = true\n prepend references = </flap/parts>\n)\n{\n}\n'
+        anchor = '    def PhysicsFixedJoint "to_world"\n    {\n        rel physics:body1 = </flap/post>\n    }\n'
+        cap = 'def Xform "cap" (prepend apiSchemas = ["PhysicsRigidBodyAPI"]) {}\ndef PhysicsFixedJoint "on_post"\n{\n'
+        cap += "rel physics:body0 = </flap/post>\nrel physics:body1 = </flap/cap>\n}\n"
+        flap = file("flap")
+        for name, path in {
+            "fixed to the world by its file": flap,
+            "by us": file("loose", (anchor, "")),
+            "on what is fixed to that": file(
+                "cap", ("body0 = </flap/post>", "body0 = </flap/cap>"), (anchor, anchor + cap)
+            ),
+            "in an instance": file("instance", (shape, drawn), (anchor, anchor + f'over "parts"\n{{\n{shape}}}\n')),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(play({"file": path}), {"lid": -0.001})
+                self.assertEqual(play({"file": path, "static": False}), {})
+
+        sheet = {"box": [1, 0.002, 1], "yaw": 30}  # 2 mm thin
+        leaf = {"joint": {"type": "hinge"}, "group": {"panel": {"box": [1, 0.1, 1]}, "sheet": sheet}}
+        parts = {"frame": {"box": [1, 1, 1]}, "leaf": leaf, "flap": {"file": flap}}
+        on_joints = {"panel": -0.001, "sheet": -0.0001, "lid": -0.001}
+        self.assertEqual(play({"group": parts}), on_joints)
+        whole = {**on_joints, "frame": -0.001, "post": -0.001}
+        self.assertEqual(play({"group": parts, "joint": {"type": "slide"}}), whole)
+        self.assertEqual(play({"group": parts, "static": False}), {}, "it gives way as a whole")
 
     def test_colliders_come_with_the_body_they_are_part_of(self):
         self.build("crate", box=[1, 1, 1], static=False)
@@ -248,11 +445,30 @@ class Physics(Stage):
         """Its pose, which is all PhysX tells of it later, puts them where the stage has them."""
         crate = self.build(box=[0.4, 0.6, 0.8], position=[1, 2, 3], yaw=30, static=False)
         cache = UsdGeom.XformCache()
-        in_world = rs.transform(stage_of.triangles(crate)[0], stage_of.world_matrix(cache, crate))
+        in_world = rs.transform(triangles(crate)[0], stage_of.world_matrix(cache, crate))
         on_body = rs.transform(in_world, np.linalg.inv(stage_of.body_matrix(cache, crate)))
         np.testing.assert_allclose(np.abs(on_body).max(0), (0.2, 0.3, 0.4), atol=1e-6)
         p, q = stage_of.world_pose(cache, crate)
         np.testing.assert_allclose(p + [km.rotate(q, v) for v in on_body], in_world, atol=1e-6)
+
+    def test_a_step_is_left_to_the_scene_only_if_it_takes_just_that(self):
+        f = np.float32
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "there is none")
+        rate = self.stage.DefinePrim("/scene", "PhysicsScene").CreateAttribute(RATE, Sdf.ValueTypeNames.UInt)
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "it does not say")
+        for dt in [1 / hz for hz in range(1, 2001)] + [0.003, 0.007, 0.0015, 0.016667]:
+            rate.Set(int(1 / dt))  # as Isaac's set_physics_dt does
+            step, left, took = f(1) / f(int(1 / dt)), f(0), []
+            for _ in range(3):  # as PhysXScene::computeSubstepping of omni.physx counts them
+                steps = int((f(dt) + left) * (f(1) / step))
+                left = (f(dt) + left) - step * f(steps)
+                took.append(steps * step)
+            self.assertEqual(stage_of.scene_steps(self.stage, dt), took == [f(dt)] * 3, dt)
+        rate.Set(500)
+        self.assertTrue(stage_of.scene_steps(self.stage, 0.002))
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.001))
+        self.stage.DefinePrim("/robot/scene", "PhysicsScene").CreateAttribute(RATE, Sdf.ValueTypeNames.UInt).Set(60)
+        self.assertFalse(stage_of.scene_steps(self.stage, 0.002), "a robot brought one of its own")
 
     def test_where_a_joint_starts(self):
         for name, attribute, value, want in (
@@ -282,7 +498,7 @@ class Triangles(Stage):
                 for name, value in fields.items():
                     getattr(gprim, f"Create{name}Attr")(value)
                 extent = gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default())
-                v, t = stage_of.triangles(gprim.GetPrim())
+                v, t = triangles(gprim.GetPrim())
                 self.assertEqual(t.max(), len(v) - 1)
                 np.testing.assert_allclose((v.min(0), v.max(0)), np.array(extent), atol=0.01)
                 self.stage.RemovePrim("/shape")
@@ -291,16 +507,16 @@ class Triangles(Stage):
         for schema in (UsdGeom.Cube, UsdGeom.Sphere, UsdGeom.Cylinder, UsdGeom.Capsule, UsdGeom.Cone):
             gprim = schema.Define(self.stage, "/shape")
             extent = np.array(gprim.ComputeExtentFromPlugins(gprim, Usd.TimeCode.Default()))
-            v, _ = stage_of.triangles(gprim.GetPrim())
+            v, _ = triangles(gprim.GetPrim())
             np.testing.assert_allclose((v.min(0), v.max(0)), extent, atol=0.05, err_msg=schema.__name__)
             self.stage.RemovePrim("/shape")
 
     def test_a_mesh_and_what_has_no_triangles(self):
         self.build("lamp", file=self.lamp())
-        v, t = stage_of.triangles(self.stage.GetPrimAtPath("/lamp/model/foot"))
+        v, t = triangles(self.stage.GetPrimAtPath("/lamp/model/foot"))
         self.assertEqual((len(v), len(t)), (5, 6), "a square is two triangles")
-        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/empty", "Mesh")))
-        self.assertIsNone(stage_of.triangles(self.stage.DefinePrim("/cloud", "Points")))
+        self.assertIsNone(triangles(self.stage.DefinePrim("/empty", "Mesh")))
+        self.assertIsNone(triangles(self.stage.DefinePrim("/cloud", "Points")))
 
 
 if __name__ == "__main__":

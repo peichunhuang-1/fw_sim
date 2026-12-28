@@ -137,13 +137,11 @@ def parse(text: str) -> tuple[dict[str, Any] | None, str | None]:
     return m, None
 
 
-def hello_problems(m: dict[str, Any], mode: str, namespaces: set[str]) -> list[str]:
-    """Why a hello does not fit this world; an empty list when it does."""
+def hello_problems(m: dict[str, Any], namespaces: set[str]) -> list[str]:
+    """Why a hello does not fit this world, whichever mode it runs in; an empty list when it does."""
     out: list[str] = []
     if m.get("ros_distro") != ROS_DISTRO:
         out.append(f"ros_distro {m.get('ros_distro')!r}, the world uses {ROS_DISTRO}")
-    if m.get("mode") != mode:
-        out.append(f"mode {m.get('mode')!r}, the world runs {mode}")
     if m.get("ns") not in namespaces:
         there = ", ".join(sorted(namespaces)) or "none"
         out.append(f"instance {m.get('ns')!r} does not exist (there are: {there})")

@@ -433,7 +433,7 @@ S4 的 lidar 是 CPU 上的 PhysX raycast，Python 每條光線呼叫一次：�
 - **新增的待辦**：
   - [x] 主迴圈的 `spin_once` 原本每次只處理一個 callback，現在會一直處理到沒有待處理的為止（最多 64 個）。
   - [ ] 兩個 Isaac 世界同時跑（各約 6 GB）在 16 GB 的機器上還沒試過；目前測試都是一個一個跑。
-  - [ ] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。
+  - [x] 接觸很多的場景，要確認是否需要打開 PhysX 的 enhanced determinism（`physxScene:enableEnhancedDeterminism`），lockstep 才會是決定性的。（不需要。2026-12-25：機器人撞進 48 個物件的堆，reset 後重跑，MuJoCo、Genesis、Isaac 的 CPU 與 GPU 都逐位元相同。已加進契約測試。）
   - [x] 跑 s7（lockstep）時，status 顯示每步 physics 2.5 ms，realtime 時是 0.45 ms。原因還沒查，可能和 lockstep 迴路一直在等（`spin(0.0005)`）、Kit 的 worker 搶 CPU 有關。結果是正確的，只是比較慢（RTF 0.39）。（已查清：和 lockstep 無關，是 rover 在動時 articulation 醒著，見「機器人在動時每步的成本」；2026-11-28 的 s7 是 2.06 ms。）
 
 ## 在真的 VS Code 裡測 extension（2026-11-27）

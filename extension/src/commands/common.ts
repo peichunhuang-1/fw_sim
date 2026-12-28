@@ -2,8 +2,11 @@
 
 import * as vscode from "vscode";
 import { effectiveAssetsRoot } from "../assets/store";
+import { type InstalledLibrary } from "../assets/types";
 import { type AssetScope, type Vec3 } from "../shared/types";
+import { type ThingRef } from "../shared/webview_protocol";
 import { type CommandHandler, type CommandRunner, ui } from "../ui/dialogs";
+import { type AssetTreeItem } from "../views/assets_view";
 
 export type CommandRegistrar = (id: string, what: string, f: CommandHandler) => void;
 
@@ -12,6 +15,16 @@ export function makeCommandRegistrar(ctx: vscode.ExtensionContext, run: CommandR
   return (id, what, f) => {
     ctx.subscriptions.push(vscode.commands.registerCommand(id, run(what, f)));
   };
+}
+
+/** The library that a command was given by its row in the sidebar; undefined: it came from elsewhere. */
+export const libraryFromArg = (arg: unknown): InstalledLibrary | undefined =>
+  (arg as AssetTreeItem | undefined)?.library;
+
+/** The thing of the world that a command was given: by its row in the Objects list, or the name of an object. */
+export function thingFromArg(arg: unknown): ThingRef | undefined {
+  if (typeof arg === "string") return { kind: "object", name: arg };
+  return (arg as { ref?: ThingRef } | undefined)?.ref;
 }
 
 /** Parses three finite numbers separated by whitespace or commas (e.g. "1, 2, 3" or "1 2 3"). */

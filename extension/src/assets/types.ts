@@ -1,7 +1,7 @@
 // Types for the fw_sim Asset Library system (spec/asset-library.md).
 // Zero vscode dependencies so all library operations are unit-testable in plain Node.
 
-import { type AssetScope, type CollisionMode, type Vec3 } from "../shared/types";
+import { type AssetScope, type CollisionMode, type Vec3, type WrittenObject } from "../shared/types";
 
 export interface LibraryManifest {
   fw_asset_lib: number;
@@ -27,8 +27,10 @@ export interface AssetManifest {
   name: string;
   category: string;
   tags: string[];
-  model: string; // relative path inside assetDir: the default model (models.default, else the first)
-  models: Partial<Record<AssetModelKey, string>>; // per backend
+  model?: string; // relative path inside assetDir: the default model (models.default, else the first)
+  models: Partial<Record<AssetModelKey, string>>; // per backend; none: it is made of parts
+  object?: WrittenObject; // what it is made of then, as a world writes an object, its references those of a world
+  flaw?: string; // what is wrong with that
   bbox?: Vec3; // [x, y, z] m; an imported (v2) asset is centred in x/y with its base at z = 0
   up_axis: "Z" | "Y";
   front: AssetFront; // where its front faces at yaw 0 (imports turn it to -Y)
@@ -39,6 +41,7 @@ export interface AssetManifest {
   static: boolean;
   mass?: number;
   collision?: CollisionMode;
+  collision_boxes?: [Vec3, Vec3][]; // around the pieces that it collides as: the lowest and the highest corner of each
   license?: string;
   source?: Record<string, unknown>;
   thumbnail?: string; // absolute path if thumbnail.png exists
@@ -50,12 +53,14 @@ export interface InstalledAsset {
   library: string;
   scope: AssetScope;
   assetDir: string;
-  modelPath: string; // absolute host path
+  modelPath?: string; // absolute host path
   manifest: AssetManifest;
+  parts: InstalledAsset[]; // the assets in its own folder that it is made of: "<library>/<asset_id>/parts/door"
 }
 
 export interface InstalledLibrary {
-  name: string;
+  name: string; // its folder's, by which world.yaml declares it and asset references begin
+  alias?: string; // the name in its library.yaml, when that is another: references by it are understood too
   scope: AssetScope;
   dir: string;
   isSymlink: boolean;

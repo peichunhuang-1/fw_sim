@@ -185,6 +185,30 @@
         "icon": "$(trash)"
       },
       {
+        "command": "fwSim.detachObject",
+        "title": "Detach from Its Parent",
+        "category": "fw sim",
+        "icon": "$(debug-disconnect)"
+      },
+      {
+        "command": "fwSim.lockObject",
+        "title": "Lock in the World Editor",
+        "category": "fw sim",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "fwSim.unlockObject",
+        "title": "Unlock in the World Editor",
+        "category": "fw sim",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "fwSim.saveAsAsset",
+        "title": "Save as Asset (with its joints, to place more of it)…",
+        "category": "fw sim",
+        "icon": "$(save-as)"
+      },
+      {
         "command": "fwSim.installMissingLibraries",
         "title": "Install Missing Asset Libraries",
         "category": "fw sim",
@@ -198,7 +222,7 @@
       },
       {
         "command": "fwSim.focusObjectInEditor",
-        "title": "Focus Object in World Editor",
+        "title": "Focus in World Editor",
         "category": "fw sim",
         "icon": "$(target)"
       },
@@ -240,7 +264,7 @@
       },
       {
         "command": "fwSim.editView",
-        "title": "Edit the view…",
+        "title": "Edit the view in the World Editor",
         "category": "fw sim",
         "icon": "$(edit)"
       },
@@ -270,7 +294,7 @@
       },
       {
         "command": "fwSim.upgradeLibrary",
-        "title": "Upgrade Asset Library for Every Backend…",
+        "title": "Upgrade Asset Library (rebuild its models and pictures)…",
         "category": "fw sim",
         "icon": "$(arrow-up)"
       },
@@ -398,7 +422,7 @@
       "view/title": [
         {
           "command": "fwSim.start",
-          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(stopped|failed|no-image)$/",
+          "when": "view == fwSim.sidebar && fwSim.phase =~ /^(stopped|failed|no-image|elsewhere)$/",
           "group": "navigation@1"
         },
         {
@@ -532,6 +556,11 @@
           "group": "2_assets@3"
         },
         {
+          "command": "fwSim.saveAsAsset",
+          "when": "view == fwSim.sidebar && fwSim.world == found",
+          "group": "2_assets@4"
+        },
+        {
           "command": "fwSim.upgradeLibrary",
           "when": "view == fwSim.sidebar",
           "group": "2_assets@6"
@@ -562,6 +591,22 @@
         {
           "command": "fwSim.keepInstance",
           "when": "false"
+        },
+        {
+          "command": "fwSim.detachObject",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.lockObject",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.unlockObject",
+          "when": "false"
+        },
+        {
+          "command": "fwSim.saveAsAsset",
+          "when": "fwSim.world == found"
         },
         {
           "command": "fwSim.checkWorld",
@@ -651,13 +696,38 @@
         },
         {
           "command": "fwSim.focusObjectInEditor",
-          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\./",
           "group": "inline@1"
         },
         {
-          "command": "fwSim.removeObject",
-          "when": "view == fwSim.sidebar && viewItem == fwSim.object.root",
+          "command": "fwSim.unlockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.locked$/",
           "group": "inline@2"
+        },
+        {
+          "command": "fwSim.removeObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout)\\./",
+          "group": "inline@3"
+        },
+        {
+          "command": "fwSim.detachObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.attached\\./",
+          "group": "1_frame@1"
+        },
+        {
+          "command": "fwSim.lockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.unlocked$/",
+          "group": "1_frame@2"
+        },
+        {
+          "command": "fwSim.unlockObject",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\..*\\.locked$/",
+          "group": "1_frame@2"
+        },
+        {
+          "command": "fwSim.saveAsAsset",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim\\.thing\\.(object|layout)\\./",
+          "group": "2_asset@1"
         },
         {
           "command": "fwSim.copyLibraryToProject",
@@ -668,6 +738,11 @@
           "command": "fwSim.promoteLibraryToGlobal",
           "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library.project/",
           "group": "1_scope@1"
+        },
+        {
+          "command": "fwSim.upgradeLibrary",
+          "when": "view == fwSim.sidebar && viewItem =~ /^fwSim.library./",
+          "group": "2_assets@1"
         },
         {
           "command": "fwSim.updateLibrary",
@@ -903,7 +978,7 @@
         "fwSim.viewPort": {
           "type": "integer",
           "default": 47820,
-          "description": "The first of the local ports the world streams its views on (RTSP, H.264), one per open view panel: this one and the 7 after it. A view streams only while its panel shows it."
+          "description": "The first of the local ports the world streams its views on (RTSP, H.264), one per open view panel: this one and the 7 after it (any other free one where programs hold them all). A view streams only while its panel shows it."
         },
         "fwSim.renderDt": {
           "type": "number",
@@ -932,6 +1007,12 @@
           "type": "boolean",
           "default": false,
           "description": "Open the world paused."
+        },
+        "fwSim.keepRunning": {
+          "type": "boolean",
+          "default": false,
+          "scope": "machine",
+          "description": "The world runs on without a VS Code window, until you stop it. Off: it ends by itself 30 s after its window closes; a remote connection that drops does not close the window, as VS Code waits for it (3 hours by default). Isaac Sim, MuJoCo and Genesis; takes effect at once."
         },
         "fwSim.rosDomainId": {
           "type": [
@@ -998,6 +1079,7 @@
     "@playwright/test": "^1.66.1",
     "@types/mocha": "^10.0.10",
     "@types/node": "^22.10.0",
+    "@types/three": "^0.188.0",
     "@types/vscode": "^1.90.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
@@ -1012,6 +1094,8 @@
     "typescript-eslint": "^8.19.0"
   },
   "dependencies": {
+    "konva": "^10.14.0",
+    "three": "^0.188.0",
     "yaml": "^2.9.1"
   }
 }

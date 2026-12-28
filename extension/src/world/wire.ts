@@ -1,6 +1,16 @@
 // WorldIR compilation, object wire resolution, change-key fingerprinting, and robot spot allocation.
 
-import { type CollisionMode, type Vec3, type World, type WorldIR, type WorldObject } from "../shared/types";
+import { forAllIn } from "../shared/assembly";
+import { piecesOf } from "../shared/openings";
+import {
+  type CollisionMode,
+  type Opening,
+  type Placed,
+  type Vec3,
+  type World,
+  type WorldIR,
+  type WorldObject,
+} from "../shared/types";
 
 /** Resolves an object tree for WorldIR wire serialization (translating `asset:` and relative `file:` paths). */
 export function resolveObjectForWire(
@@ -9,12 +19,14 @@ export function resolveObjectForWire(
   resolveFile?: (relOrAbs: string) => string,
 ): WorldObject {
   if (obj.group) {
+    const { gaps: _gaps, ...rest } = obj;
     const group: Record<string, WorldObject> = {};
     for (const [k, child] of Object.entries(obj.group)) {
       group[k] = resolveObjectForWire(child, resolveAsset, resolveFile);
     }
-    return { ...obj, group };
+    return { ...rest, group };
   }
+  if (obj.box && obj.openings) return inPieces(obj.box, obj.openings, obj);
   if (obj.asset && resolveAsset) {
     const resolved = resolveAsset(obj.asset);
     const out: WorldObject = {
@@ -33,7 +45,27 @@ export function resolveObjectForWire(
   return obj;
 }
 
-/** What the world server builds (its FW_SIM_WORLD, JSON): robot.yaml and asset/file paths resolved for the runtime. */
+/** A box with openings as the group of what is left of it, which weighs as much together. */
+function inPieces(whole: Vec3, openings: Record<string, Opening>, o: WorldObject): WorldObject {
+  const { box: _box, openings: _openings, color: _color, collision: _collision, mass, ...rest } = o;
+  const pieces = piecesOf(whole, openings);
+  const volume = ([x, y, z]: Vec3): number => x * y * z;
+  const all = pieces.reduce((sum, { size }) => sum + volume(size), 0);
+  const group = pieces.map(({ at, size }, i): [string, WorldObject] => {
+    const own = mass === undefined ? {} : { mass: (mass * volume(size)) / all };
+    return [`p${i + 1}`, { box: size, position: at, ...forAllIn(o), ...own }];
+  });
+  return { ...rest, group: Object.fromEntries(group) };
+}
+
+/** A world as the simulators have it (expandWorld), and what the world server is told of it. */
+export interface Compiled {
+  world: World;
+  ir: WorldIR;
+}
+
+/** What the world server builds (its FW_SIM_WORLD, JSON) of an expanded world (expandWorld): robot.yaml and asset/file
+ * paths resolved for the runtime. */
 export function wire(
   w: World,
   robotYaml: (robot: string) => string,
@@ -61,8 +93,11 @@ export function wire(
   };
 }
 
-/** What of a world a running world has to be told of at a pause (or a restart): all but its views. */
+/** What of a world a running world has to be told of at a pause (or a restart): all but its views, and what the World
+ * Editor keeps there for itself. */
 export function worldKey(w: World): string {
+  const told = (all: Record<string, Placed> = {}) =>
+    Object.entries(all).map(([name, { locked: _locked, ...rest }]) => [name, rest]);
   return JSON.stringify([
     w.version,
     w.name,
@@ -70,9 +105,7 @@ export function worldKey(w: World): string {
     w.geoOrigin,
     w.ground,
     w.light,
-    w.objects,
-    w.robots,
-    w.layout ?? {},
+    ...[w.objects, w.robots, w.layout].map(told),
   ]);
 }
 

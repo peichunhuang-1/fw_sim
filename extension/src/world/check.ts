@@ -1,16 +1,17 @@
 // The whole world check that needs no simulator: world.yaml's own rules, layout, assets and files that must exist,
-// robots that must exist, then lint (overlaps, walls, spawns, heights). worldc (fw-sim world check) and the
-// extension's Problems panel both run it.
+// robots that must exist, then lint (overlaps, spawns, heights). worldc (fw-sim world check) and the extension's
+// Problems panel both run it.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { listLibraries, resolveAsset } from "../assets/store";
+import { assetInfos, listLibraries, resolveAsset } from "../assets/store";
 import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import { type World, type WorldObject } from "../shared/types";
 import { loadWorld } from "./io";
-import { assetInfos, expandWorld } from "./layout_expand";
-import { type Diagnostic, lintWorld } from "./lint";
+import { expandWorld } from "./layout_expand";
+import { type Diagnostic, lintOpenings, lintWorld } from "./lint";
+import { wholesOf } from "./made_of";
 
 /** Every object, group children as parent/child. */
 export function walkObjects(
@@ -70,7 +71,9 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
   const infos = assetInfos(w.folder, root);
   let ew: World;
   try {
-    ew = expandWorld(w, infos);
+    ew = expandWorld(w, infos, (name, message) => {
+      errors.push({ severity: "error", code: "asset", message, objects: [name] });
+    });
   } catch (e) {
     return {
       ok: false,
@@ -79,7 +82,8 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
     };
   }
   walkObjects(ew.objects, "", (name, o) => {
-    if (o.asset) {
+    const { flaw, object } = infos.get(o.asset ?? "") ?? {}; // of one that cannot be used that has been said
+    if (o.asset && !flaw && !object) {
       try {
         const r = resolveAsset(o.asset, w.folder, root, opts.backend, libs);
         const why = unloadable(r.modelPath, opts.backend);
@@ -128,8 +132,10 @@ export function checkWorldFile(file: string, opts: CheckOptions): CheckResult {
       }
     }
   }
-  const diagnostics = lintWorld(ew, infos, { rows: new Set(Object.keys(w.layout ?? {})) });
-  const all = [...errors, ...diagnostics];
+  // a room is one thing with its walls; what the others lay out is many
+  const rows = Object.entries(w.layout ?? {}).flatMap(([name, entry]) => ("room" in entry ? [] : [name]));
+  const diagnostics = lintWorld(ew, infos, { rows: new Set(rows), wholes: wholesOf(w, ew, infos) });
+  const all = [...errors, ...diagnostics, ...lintOpenings(w)];
   return {
     ok: !all.some((d) => d.severity === "error"),
     file: w.file,

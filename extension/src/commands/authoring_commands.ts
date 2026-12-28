@@ -6,15 +6,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { ensureAuthoringPython, mcpServerEntry, runAuthoring } from "../authoring/cli_bridge";
+import { type ImportedAsset, tellOfMany, tellOfOne } from "../authoring/tell_imported";
 import { listLibraries } from "../assets/store";
+import { type InstalledLibrary } from "../assets/types";
 import { readConfig } from "../config";
 import { NAME, NAME_RULE } from "../shared/constants";
-import { errorMessage } from "../shared/format";
+import { count, errorMessage } from "../shared/format";
 import { type CommandRunner, ui } from "../ui/dialogs";
 import { type CheckResult } from "../world/check";
 import { type WorldProblems } from "../world/world_problems";
 import { type WorldController } from "../world_controller";
-import { makeCommandRegistrar, pickLibraryScope, pickWorkspaceFolder } from "./common";
+import { libraryFromArg, makeCommandRegistrar, pickLibraryScope, pickWorkspaceFolder } from "./common";
 
 interface Preset {
   title?: string;
@@ -149,7 +151,7 @@ async function cmdImportAssetPack(a: AuthoringCtx): Promise<void> {
   const where = await a.whereArgs(lib);
   if (!where) return;
   const res = await a.busy(`importing the ${preset.label} kit (every model, every backend: minutes)…`, () =>
-    runAuthoring<{ imported: unknown[]; skipped: unknown[] }>(
+    runAuthoring<{ imported: ImportedAsset[]; skipped: Array<{ file: string; why: string }> }>(
       py,
       a.worldDir,
       ["asset", "import-pack", picked, "--preset", preset.label, ...where],
@@ -157,38 +159,55 @@ async function cmdImportAssetPack(a: AuthoringCtx): Promise<void> {
     ),
   );
   a.refreshAssets();
-  void ui.info(
-    `fw sim: imported ${res.imported.length} model(s) into ${lib}${res.skipped.length ? `, skipped ${res.skipped.length} (see the log)` : ""}`,
-  );
+  const not = res.skipped.map(({ file, why }) => ({ name: file, why }));
+  await tellOfMany(a.out, `fw sim: imported ${count(res.imported.length, "model")} into ${lib}`, res.imported, not);
 }
 
-async function cmdUpgradeLibrary(a: AuthoringCtx): Promise<void> {
+/** Any installed library that has assets; undefined: none, after all. */
+async function pickLibrary(a: AuthoringCtx, title: string): Promise<InstalledLibrary | undefined> {
   const world = a.ctl.state.worldFile ?? a.ctl.locate();
-  const libs = listLibraries(world ? path.dirname(world) : undefined, readConfig().assetsRoot);
-  const pick = await ui.pickItem(
-    libs.map((l) => ({
-      label: l.name,
-      description: `${l.scope}, ${l.assets.length} assets`,
-      detail: l.dir,
-      dir: l.dir,
-    })),
-    { title: "Rebuild a library's assets for every backend, with sizes, views and placement (asset.yaml v2)" },
+  const all = listLibraries(world ? path.dirname(world) : undefined, readConfig().assetsRoot);
+  const libs = all.filter((lib) => lib.assets.length);
+  if (!libs.length) throw new Error("no asset library is installed");
+  if (libs.length === 1) return libs[0];
+  const rows = libs.map((lib) => ({
+    label: lib.name,
+    description: `${lib.scope}, ${count(lib.assets.length, "asset")}`,
+    detail: lib.dir,
+    lib,
+  }));
+  return (await ui.pickItem(rows, { title }))?.lib;
+}
+
+async function cmdUpgradeLibrary(a: AuthoringCtx, given?: InstalledLibrary): Promise<void> {
+  const lib = given ?? (await pickLibrary(a, "Whose assets to rebuild"));
+  if (!lib) return;
+  const all = lib.assets.length;
+  const old = lib.assets.filter((asset) => asset.manifest.version === 1).length;
+  const [every, some] = [`Rebuild all ${all}`, `Only the ${old} in the old format`];
+  const git = lib.isGit ? " It is a Git repository: a later update can fail over files that are changed here." : "";
+  const how = await ui.confirmChoice(
+    `Rebuild the assets of ${lib.name}? Each one's models, size and pictures are made anew from the file it was ` +
+      `imported from, so what was changed in them by hand is lost. The rest of its asset.yaml stays.${git}\n\n` +
+      fs.realpathSync(lib.dir),
+    every,
+    ...(old && old < all ? [some] : []),
   );
-  if (!pick) return;
+  if (!how) return;
   const py = await a.python();
-  const res = await a.busy(`upgrading ${pick.label}…`, () =>
-    runAuthoring<{ upgraded: unknown[]; skipped: Array<{ asset: string; why: string }> }>(
+  const res = await a.busy(`rebuilding the assets of ${lib.name}…`, () =>
+    runAuthoring<{ upgraded: ImportedAsset[] } & Record<"skipped" | "failed", Array<{ asset: string; why: string }>>>(
       py,
       a.worldDir,
-      ["asset", "upgrade", pick.dir],
+      ["asset", "upgrade", lib.dir, ...(how === every ? ["--overwrite"] : [])],
       { out: a.out },
     ),
   );
-  for (const s of res.skipped) a.out.appendLine(`skipped ${s.asset}: ${s.why}`);
   a.refreshAssets();
-  void ui.info(
-    `fw sim: upgraded ${res.upgraded.length} asset(s) of ${pick.label}${res.skipped.length ? `, skipped ${res.skipped.length} (see the log)` : ""}`,
-  );
+  const done = `fw sim: rebuilt ${count(res.upgraded.length, "asset")} of ${lib.name}`;
+  // of those in the new format nothing was asked, unless all were to be rebuilt
+  const not = [...(how === every ? res.skipped : []), ...res.failed].map(({ asset, why }) => ({ name: asset, why }));
+  await tellOfMany(a.out, done, res.upgraded, not, res.failed.length > 0);
 }
 
 async function cmdFetchPolyHaven(a: AuthoringCtx): Promise<void> {
@@ -220,19 +239,14 @@ async function cmdFetchPolyHaven(a: AuthoringCtx): Promise<void> {
   const where = await a.whereArgs("polyhaven");
   if (!where) return;
   const res = await a.busy(`downloading and importing ${pick.label}…`, () =>
-    runAuthoring<{ ref: string; bbox: number[]; views?: string }>(
-      py,
-      a.worldDir,
-      ["asset", "fetch", pick.ref, ...where, "--placement", placement],
-      { out: a.out },
-    ),
+    runAuthoring<ImportedAsset>(py, a.worldDir, ["asset", "fetch", pick.ref, ...where, "--placement", placement], {
+      out: a.out,
+    }),
   );
   a.refreshAssets();
-  const act = await ui.info(
-    `fw sim: imported ${res.ref} (${res.bbox.map((v) => v.toFixed(2)).join(" × ")} m)`,
-    "Show its sides",
-    ...(a.ctl.state.worldFile ? ["Place in world"] : []),
-  );
+  const text = `fw sim: imported ${res.ref} (${res.bbox.map((v) => v.toFixed(2)).join(" × ")} m)`;
+  const next = ["Show its sides", ...(a.ctl.state.worldFile ? ["Place in world"] : [])];
+  const act = await tellOfOne(a.out, text, res, next);
   if (act === "Show its sides" && res.views) await a.openImage(res.views);
   if (act === "Place in world") await vscode.commands.executeCommand("fwSim.placeObject", { asset: res.ref });
 }
@@ -308,7 +322,7 @@ export function registerAuthoringCommands(
   cmd("fwSim.renderWorld", "draw world", () => cmdRenderWorld(a));
   cmd("fwSim.testWorld", "load-test world", () => cmdTestWorld(a));
   cmd("fwSim.importAssetPack", "import asset kit", () => cmdImportAssetPack(a));
-  cmd("fwSim.upgradeLibrary", "upgrade asset library", () => cmdUpgradeLibrary(a));
+  cmd("fwSim.upgradeLibrary", "upgrade asset library", (row) => cmdUpgradeLibrary(a, libraryFromArg(row)));
   cmd("fwSim.fetchPolyHaven", "get a Poly Haven model", () => cmdFetchPolyHaven(a));
   cmd("fwSim.setupMcp", "set up MCP", () => cmdSetupMcp(a));
 }

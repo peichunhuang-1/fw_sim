@@ -8,7 +8,9 @@ import {
   isCollection,
   isMap,
   isNode,
+  isScalar,
   type Node,
+  type Pair,
   parse,
   parseDocument,
   visit,
@@ -20,7 +22,6 @@ import { WorldError } from "../shared/errors";
 import { errorMessage } from "../shared/format";
 import {
   type LayoutEntry,
-  type Vec3,
   type World,
   type WorldLibraryDecl,
   type WorldObject,
@@ -28,6 +29,7 @@ import {
   type WorldView,
 } from "../shared/types";
 import { checkWorld } from "./schema";
+import { forYaml, layoutForYaml } from "./written";
 
 export function loadWorld(file: string): World {
   let text: string;
@@ -87,36 +89,20 @@ light: 1000                 # the dome light's intensity
 objects:                    # primitives (box/cylinder/sphere/plane), asset: "<lib>/<id>", file: "./...", or group:
 robots:                     # <instance>: { robot: <robot.yaml's name>, position: [x, y, z], yaw: <degrees> }
 views:                      # spectator cameras (the Views panel); they change at once, running or not:
-                            #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world
+                            #   <name>: { position: [x, y, z], look_at: [x, y, z] }  fixed, in the world, or on parent: <object>
                             #     free: true too: the view's panel moves it with the mouse (drag: orbit, right or
-                            #     Shift drag: pan, wheel: zoom, double-click: back here); not written back here
+                            #     Shift drag: pan, wheel: zoom, double-click: back here, Save view: written here)
                             #   <name>: { follow: <instance>, mode: yaw, offset: [-3, 0, 1.5], look_at: [0, 0, 0], smooth: 0.3 }
                             #     following a robot (mode: yaw level, full rides along, world position only; offset and
-                            #     look_at in its frame; smooth in s); fov: <horizontal degrees> on either (70)
+                            #     look_at in its frame; smooth in s)
+                            #   on either: fov: <horizontal degrees> (70), up: [x, y, z] (what is up in its picture: z)
   overview: { position: [-4, -4, 3], look_at: [0, 0, 0.5] }
 `;
 }
 
-/** WorldObject shape as serialized to world.yaml (allows 2D [x, y] position when height is automatic). */
-export type YamlWorldObject = Omit<WorldObject, "position" | "autoZ" | "group"> & {
-  position: Vec3 | [number, number];
-  group?: Record<string, YamlWorldObject>;
-};
-
-/** An object as world.yaml writes it: an automatic height back to [x, y] (and nested groups the same). */
-export function forYaml(o: WorldObject): YamlWorldObject {
-  const { autoZ, group, ...rest } = o;
-  const out: YamlWorldObject = {
-    ...rest,
-    position: autoZ || o.on ? [o.position[0], o.position[1]] : o.position, // its height is worked out
-  };
-  if (group) out.group = Object.fromEntries(Object.entries(group).map(([k, c]) => [k, forYaml(c)]));
-  return out;
-}
-
 /** The document with { a: 1 } and [1, 2, 3], as world.yaml is written by hand, and an entry on one line, however long.
  * (The yaml package pads both or neither, so that one edit would change every list of the file.) */
-function handwritten(doc: Document): string {
+export function handwritten(doc: Document): string {
   const pad = (flowCollectionPadding: string) => (_key: unknown, node: YAMLMap | YAMLSeq) => {
     const { toString } = node;
     node.toString = (ctx, ...rest) => toString.call(node, ctx && { ...ctx, flowCollectionPadding }, ...rest);
@@ -150,9 +136,9 @@ export function writeWorldFile(file: string, text: string): void {
   fs.writeFileSync(real, text);
 }
 
-/** Edits world.yaml, keeping its comments and all that the edit leaves alone; one that changes nothing writes
- * nothing. */
-export function editWorldFile(file: string, edit: (doc: Document) => void): World {
+/** Edits world.yaml, keeping its comments and all that the edit leaves alone; one that changes nothing writes nothing.
+ * `check` is asked about what it is then, besides checkWorld: where it throws nothing is written. */
+export function editWorldFile(file: string, edit: (doc: Document) => void, check?: (world: World) => void): World {
   const text = fs.readFileSync(file, "utf8");
   const doc = parseDocument(text);
   if (doc.errors.length) throw new WorldError(`${file}: ${doc.errors[0].message}`);
@@ -160,6 +146,7 @@ export function editWorldFile(file: string, edit: (doc: Document) => void): Worl
   edit(doc);
   const after = doc.toJS() as unknown;
   const world = checkWorld(after, file); // never writes a world it would refuse
+  check?.(world);
   if (!isDeepStrictEqual(after, before)) writeWorldFile(file, handwritten(doc));
   return world;
 }
@@ -177,17 +164,30 @@ type Entries = Record<string, unknown>;
 const isEntries = (v: unknown): v is Entries => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** Writes to a section what differs between `before` and `after`: an entry that is the same stays as it is written, and
- * so does every key of one that is not. */
+ * so does every key of one that is not. What is only called otherwise stays in its place, and what is new gets the one
+ * that it has in `after`. */
 export function changeSection(
   doc: Document,
-  key: "robots" | "objects" | "layout",
+  key: "robots" | "objects" | "layout" | "views",
   before: Entries,
   after: Entries,
 ): void {
-  const put = (map: YAMLMap, was: Entries, next: Entries) => {
-    for (const k of Object.keys(was)) if (next[k] === undefined) map.delete(k);
-    for (const [k, value] of Object.entries(next)) {
-      if (value === undefined || isDeepStrictEqual(was[k], value)) continue;
+  const named = (all: Entries) => Object.keys(all).filter((k) => all[k] !== undefined);
+  const nameOf = ({ key }: Pair) => (isScalar(key) ? key.value : key) as string;
+  const put = (map: YAMLMap, before: Entries, next: Entries) => {
+    const [names, now] = [named(before), named(next)];
+    const was = { ...before };
+    names.forEach((k, i) => {
+      if (next[k] !== undefined) return;
+      const other = names.length === now.length && !names.includes(now[i]) ? now[i] : undefined;
+      const pair = map.items.find((it) => nameOf(it) === k);
+      if (!pair || !other) return void map.delete(k);
+      pair.key = doc.createNode(other);
+      was[other] = was[k];
+    });
+    for (const [i, k] of now.entries()) {
+      const value = next[k];
+      if (isDeepStrictEqual(was[k], value)) continue;
       const written = map.get(k, true);
       if (isMap(written) && isEntries(was[k]) && isEntries(value)) {
         put(written, was[k], value);
@@ -196,7 +196,9 @@ export function changeSection(
       const node = doc.createNode(value) as Node;
       if (isCollection(node)) node.flow = true;
       if (isNode(written)) node.comment = written.comment;
-      map.set(k, node);
+      const after = map.items.findIndex((it) => now.indexOf(nameOf(it)) > i);
+      if (map.has(k) || after < 0) map.set(k, node);
+      else map.items.splice(after, 0, doc.createPair(k, node));
     }
   };
   if (Object.keys(before).length || Object.keys(after).length) put(section(doc, key), before, after);
@@ -209,15 +211,23 @@ export function setEntry(
   key: "robots" | "objects" | "views" | "libraries" | "layout",
   name: string,
   entry: WorldRobot | WorldObject | WorldView | WorldLibraryDecl | LayoutEntry | undefined,
+  check?: (world: World) => void,
 ): void {
-  editWorldFile(file, (doc) => {
+  const edit = (doc: Document): void => {
     const m = section(doc, key);
     if (entry === undefined) {
       m.delete(name);
       return;
     }
-    const node = doc.createNode(key === "objects" ? forYaml(entry as WorldObject) : entry);
+    const written =
+      key === "objects"
+        ? forYaml(entry as WorldObject)
+        : key === "layout"
+          ? layoutForYaml(entry as LayoutEntry)
+          : entry;
+    const node = doc.createNode(written);
     node.flow = true;
     m.set(name, node);
-  });
+  };
+  editWorldFile(file, edit, check);
 }

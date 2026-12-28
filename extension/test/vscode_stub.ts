@@ -1,6 +1,14 @@
 // A stand-in for the "vscode" module, so the extension's controller and robot list run in plain node
 // (test/e2e.ts). Settings come from FW_SIM_E2E_SETTINGS (JSON); dialogs answer nothing.
-export const settings: Record<string, unknown> = JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}");
+
+/** Never the extension's defaults for these: that container and those ports are of the world the developer has running,
+ * and the start of another one takes its place. */
+export const settings: Record<string, unknown> = {
+  containerName: "fw_sim_test",
+  controlPort: 28900,
+  viewPort: 28901,
+  ...JSON.parse(process.env.FW_SIM_E2E_SETTINGS || "{}"),
+};
 
 /** The files the extension watches: a test says by these what became of one. */
 export const watchers: Record<"change" | "create" | "delete", (uri: { fsPath: string }) => void>[] = [];
@@ -105,7 +113,16 @@ export const window = {
   showOpenDialog: async (..._a: unknown[]) => undefined,
 };
 
-export const commands = { executeCommand: async (..._a: unknown[]) => undefined };
+type Command = (...args: unknown[]) => unknown;
+/** The commands that the extension has, by their ids. */
+export const registered = new Map<string, Command>();
+export const commands = {
+  registerCommand: (id: string, run: Command) => {
+    registered.set(id, run);
+    return { dispose: () => undefined };
+  },
+  executeCommand: async (..._a: unknown[]) => undefined,
+};
 
 export class CancellationError extends Error {}
 
@@ -113,3 +130,58 @@ export interface OutputChannel {
   appendLine(s: string): void;
   show(b?: boolean): void;
 }
+
+// ------------------------------------------------------------------------------------------------- trees and drags
+
+export enum TreeItemCollapsibleState {
+  None = 0,
+  Collapsed = 1,
+  Expanded = 2,
+}
+
+export class ThemeIcon {
+  constructor(readonly id: string) {}
+}
+
+export class ThemeColor {
+  constructor(readonly id: string) {}
+}
+
+export class MarkdownString {
+  constructor(readonly value: string) {}
+}
+
+export class FileDecoration {
+  constructor(
+    readonly badge: string,
+    readonly tooltip: string,
+    readonly color: ThemeColor,
+  ) {}
+}
+
+export class TreeItem {
+  constructor(
+    readonly label: string,
+    readonly collapsibleState = TreeItemCollapsibleState.None,
+  ) {}
+}
+
+export class EventEmitter<T> {
+  private readonly hear: ((e: T) => void)[] = [];
+  readonly event = (f: (e: T) => void) => {
+    this.hear.push(f);
+    return { dispose: () => undefined };
+  };
+  fire(e: T): void {
+    for (const f of this.hear) f(e);
+  }
+  dispose(): void {}
+}
+
+export const Uri = { from: (parts: { path: string }) => parts };
+
+export class DataTransferItem {
+  constructor(readonly value: unknown) {}
+}
+
+export class DataTransfer extends Map<string, DataTransferItem> {}

@@ -11,6 +11,7 @@ import math
 import os
 import re
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -27,6 +28,7 @@ from fw_world.core import server
 from ros_stubs import message, serializer
 
 WALL = {"wall": {"box": [0.2, 2, 1], "position": [2, 0, 0.5]}}
+WORLD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "world")
 
 
 class ServerCase(unittest.TestCase):
@@ -145,6 +147,23 @@ class Modes(ServerCase):
         self.ros.hello("lockstep", op="bye")
         self.ros.hello("realtime", box="other", launch="M")
         self.assertEqual(s.mode, "realtime")
+
+    def test_a_hello_that_is_refused_whatever_the_mode_changes_nothing(self):
+        for opened, other in (protocol.MODES, reversed(protocol.MODES)):
+            for wrong in ({"ns": "nobody"}, {"ros_distro": "jazzy"}):
+                with self.subTest(opened=opened, **wrong):
+                    s, ros = harness.start(harness.world(), mode=opened)
+                    self.addCleanup(s.close)
+                    ros.nodes = {"/fw/ctl"}
+                    if opened == "realtime":  # lockstep stands at step 0 until a launch is there
+                        s.step()
+                    k = s.k
+                    ros.hello(other, **wrong)
+                    s.follow_launches()
+                    self.assertEqual((s.mode, s.epoch, s.k, s._held), (opened, 0, k, []))
+                    self.assertEqual(list(s.participants.refused), [("L", "ctl")])
+                    ros.hello(other)
+                    self.assertEqual((s.mode, list(s.participants.launches)), (other, ["L"]), "run again, right")
 
     def test_a_hello_whose_node_comes_into_the_graph_later_still_switches_it(self):
         s = self.srv
@@ -295,6 +314,79 @@ class Modes(ServerCase):
         s.control.poll = lambda _h: setattr(s, "quit", s.k >= 5 or time.monotonic() > end)  # type: ignore
         s.run()
         self.assertGreaterEqual(s.k, 5)
+
+
+class Ending(unittest.TestCase):
+    """A SIGTERM (docker stop) ends the process as `quit` does: well, and without a word."""
+
+    def world(self, *args: str) -> subprocess.Popen[str]:
+        spec = {"fw_world": 1, "robots": {"r1": {"robot_yaml": harness.ROVER}}}
+        env = {**os.environ, "PYTHONPATH": WORLD_DIR, server.WORLD_ENV: json.dumps(spec)}
+        p = subprocess.Popen(
+            [sys.executable, "-u", *args], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        )
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        return p
+
+    def test_a_world_that_runs(self):
+        p = self.world("-m", "fw_world", "--backend", "mock", "--no-ros", "--port", "0")
+        assert p.stdout is not None
+        self.assertTrue(any(" up: " in line for line in p.stdout))
+        p.terminate()
+        self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
+
+    def test_a_world_nobody_is_connected_to(self):
+        """It ends well by itself, but not while somebody is connected, however silent."""
+        p = self.world("-m", "fw_world", "--backend", "mock", "--no-ros", "--port", "0", "--alone-limit", "2")
+        assert p.stdout is not None
+        self.assertTrue(any(" up: " in line for line in p.stdout))
+        out = p.communicate(timeout=15)[0]
+        self.assertIn("nobody has been connected for 2 s: the world ends", out)
+        self.assertEqual(p.returncode, 0)
+
+    def test_a_world_that_is_being_made(self):
+        p = self.world(
+            "-c",
+            "import os, signal, time; from fw_world import __main__; from fw_world.backends import mock\n"
+            "mock.run = lambda *_: (os.kill(os.getpid(), signal.SIGTERM), time.sleep(10))\n"
+            "__main__.main(['--backend', 'mock'])",
+        )
+        self.assertEqual((p.communicate(timeout=10)[0], p.returncode), ("", 0))
+
+
+class Alone(ServerCase):
+    """--alone-limit: the world ends once no window has been connected for so long."""
+
+    config = {"alone_limit": 30.0}
+
+    def look(self, alone: bool, at: float) -> bool:
+        with mock.patch.object(ControlServer, "alone", alone):
+            self.srv._end_alone(at)
+        return self.srv.quit
+
+    def test_ends_after_the_limit_from_when_the_last_one_left(self):
+        self.assertFalse(self.look(True, 0.0), "just opened: a window has as long to connect")
+        self.assertFalse(self.look(False, 25.0))
+        self.assertFalse(self.look(False, 9000.0), "a window whose link is down for hours is still connected")
+        self.assertFalse(self.look(True, 9001.0))
+        self.assertFalse(self.look(True, 9030.0))
+        self.assertTrue(self.look(True, 9031.0))
+
+    def test_a_window_that_reloads_is_back_in_time(self):
+        self.look(True, 0.0)
+        self.look(False, 20.0)
+        self.assertFalse(self.look(True, 40.0))
+        self.assertFalse(self.look(True, 69.0))
+
+    def test_told_to_run_on_it_never_ends(self):
+        self.assertEqual(self.srv.handle({"cmd": "set_alone_limit", "seconds": 0}), {"alone_limit": 0.0})
+        self.look(True, 0.0)
+        self.assertFalse(self.look(True, 1e9))
+        for bad in (-1, "30", None, True, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                self.srv.handle({"cmd": "set_alone_limit", "seconds": bad})
+        self.assertEqual(self.srv.cmd_status({})["alone_limit"], 0.0)
 
 
 class OpenedInLockstep(ServerCase):
