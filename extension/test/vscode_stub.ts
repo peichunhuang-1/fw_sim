@@ -58,7 +58,7 @@ export class FakePanel {
   readonly posted: Record<string, unknown>[] = [];
   /** How the page takes a message (a slow link: a promise that waits). */
   take: () => Promise<boolean> = async () => true;
-  private onMessage: (m: unknown) => void = () => {};
+  private onMessage: (m: unknown) => unknown = () => undefined;
   private onViewState: () => void = () => {};
   private onDispose: () => void = () => {};
   readonly webview = {
@@ -68,7 +68,7 @@ export class FakePanel {
       this.posted.push(m);
       return this.take();
     },
-    onDidReceiveMessage: (f: (m: unknown) => void) => void (this.onMessage = f),
+    onDidReceiveMessage: (f: (m: unknown) => unknown) => void (this.onMessage = f),
   };
   onDidChangeViewState(f: () => void) {
     this.onViewState = f;
@@ -80,8 +80,9 @@ export class FakePanel {
   dispose() {
     this.onDispose();
   }
-  say(m: unknown) {
-    this.onMessage(m);
+  /** What the panel does with it: once the promise its listener gave back is done, so is that. */
+  say(m: unknown): Promise<unknown> {
+    return Promise.resolve(this.onMessage(m));
   }
   show(visible: boolean) {
     this.visible = visible;

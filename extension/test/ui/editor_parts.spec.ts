@@ -175,6 +175,21 @@ test("another asset takes the place of a part, and of the whole", async ({ page 
   await expect(part(page, "cab/right/door")).toHaveCount(1);
 });
 
+test("a part is offered no asset that it is in, nor one made of that: it would be made of itself", async ({ page }) => {
+  const kitchen: ThingRef = { kind: "object", name: "kitchen" };
+  const offered = () => field(page, "Asset").locator("option").allTextContents();
+  editor.open(kitchen, "kitchen/left/frame"); // the frame of a cabinet in a kitchen
+  await expect(inspector(page)).toContainText("Object · kitchen");
+  await expect(field(page, "Asset")).toHaveValue(/frame/);
+  const forFrame = await offered();
+  expect(forFrame).not.toContain("madelib/kitchen");
+  expect(forFrame).not.toContain("madelib/cabinet");
+  expect(forFrame).toContain("madelib/wall");
+  editor.open(kitchen); // the whole can be any of them
+  await expect(field(page, "Asset")).toHaveValue("madelib/kitchen");
+  expect(await offered()).toEqual(expect.arrayContaining(["madelib/kitchen", "madelib/cabinet", "madelib/wall"]));
+});
+
 test("an asset that is made of others has their parts too, however deep", async ({ page }) => {
   await select(page, -3, -1); // its desk
   await expect(inspector(page)).toContainText("Object · kitchen");

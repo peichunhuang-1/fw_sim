@@ -9,17 +9,12 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { chromium } from "@playwright/test";
-import { assetInfos } from "../../src/assets/store";
-import { sceneOf } from "../../src/editor/editor_model";
-import { SceneTree } from "../../src/editor/scene_tree";
-import { compose, HERE, type Pose } from "../../src/shared/pose";
-import type { WorldView } from "../../src/shared/types";
-import { holderOf, pointsOf } from "../../src/shared/views";
-import { asHolder, type EditorToHostMessage, type Staying, type ThingRef } from "../../src/shared/webview_protocol";
+import { pageFiles } from "../../src/editor/page_files";
+import { type EditorToHostMessage, type Staying, type ThingRef } from "../../src/shared/webview_protocol";
 import type { WorldStatus } from "../../src/world_client";
-import { parseWorld } from "../../src/world/io";
 import { inStep, objectKey } from "../../src/world/world_sync";
-import { type Block, glb, png } from "../model_files";
+import { type Block, glb, isNoneOfItsKind, png } from "../model_files";
+import { movedBy, nameOf, placesOf } from "../places";
 import { freePort, mockProblem, PageServer, TestWorld } from "./host";
 
 const WORLD = `fw_world: 1
@@ -120,10 +115,6 @@ const FORM_REASONS = new RegExp(
   ].join("|"),
 );
 const ARRAY_REASONS = /needs 2 or more|give the step|stands on/;
-/** Only known fixture asset whose model is intentionally unreadable in tests/fixtures. */
-const KNOWN_UNREADABLE = new Set(["fixlib/desk"]);
-
-const nameOf = ({ kind, name }: ThingRef): string => `${kind} ${name}`;
 
 /** What an edit is about, and what of all that stands in the frames of that it leaves alone; of the others (a new one, a
  * copy, another parent, a lock, one less, a row of what was one) nothing goes elsewhere. */
@@ -152,6 +143,8 @@ class Explored {
   readonly server = new PageServer(
     () => this.editor.open(),
     (said) => this.heard(said as unknown as EditorToHostMessage),
+    (said) => this.handled(said as unknown as EditorToHostMessage),
+    true, // what changed world.yaml, and what was refused, is each edit's own
   );
 
   /** `runs`: its world does, paused. */
@@ -163,8 +156,6 @@ class Explored {
     if (this.runs) await this.world.start(freePort(10));
     return (await this.server.listen()).url;
   }
-
-  private checkChain = Promise.resolve();
 
   private publishTestState(): void {
     const { broken, edits, world, server } = this;
@@ -187,26 +178,26 @@ class Explored {
       return;
     }
     if (m.type === "unread") {
-      if (!KNOWN_UNREADABLE.has(m.ref)) {
+      const file = pageFiles(this.world.now, path.join(this.world.folder, "no-global-libraries"))[m.kind].get(m.ref);
+      if (!file || !isNoneOfItsKind(file.file)) {
         this.broken.push(`unexpected unread ${m.kind} for ${m.ref}: ${m.why}`);
       }
       return;
     }
     if (ASIDE.includes(m.type)) return;
     this.edits++;
-    // Serialize checks and wait for async live-world operations (`pauseFor` / `bringInLine`) so `this.check()`
-    // runs in BOTH offline and live-world modes instead of being skipped when `this.runs` is true.
-    this.checkChain = this.checkChain.then(async () => {
-      if (this.over) return;
-      await new Promise((r) => setImmediate(r));
-      if (this.runs) await this.world.idle();
-      try {
-        this.check(m, this.world.yaml);
-      } catch (e) {
-        this.broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
-      }
-      this.publishTestState();
-    });
+  }
+
+  /** An edit, once the panel is done with it, the world it runs brought in line too: world.yaml is as that edit left
+   * it. Edits are done one after the other, so none after it has changed world.yaml yet. */
+  private handled(m: EditorToHostMessage): void {
+    if (this.over || m.type === "ready" || m.type === "unread" || ASIDE.includes(m.type)) return;
+    try {
+      this.check(m, this.world.yaml);
+    } catch (e) {
+      this.broken.push(`after ${JSON.stringify(m)}: world.yaml: ${String(e)}`);
+    }
+    this.publishTestState();
   }
 
   private check(m: EditorToHostMessage, now: string): void {
@@ -238,7 +229,7 @@ class Explored {
   /** All that an edit is not about is where it was, to 2 mm: what is written has 0.1 mm, in its own frame. */
   private othersStay(m: EditorToHostMessage, before: string, now: string): void {
     const about = aboutWhat(m);
-    const [was, is] = [before, now].map((text) => this.placesOf(text));
+    const [was, is] = [before, now].map((text) => placesOf(text, this.world.file));
     const all = (ref: ThingRef): string[] => [nameOf(ref), ...(was.get(nameOf(ref))?.children ?? []).flatMap(all)];
     /** What goes with it: all that is in its frame, or only what is in the frame of a part of it. */
     const along = (ref: ThingRef): ThingRef[] =>
@@ -249,36 +240,14 @@ class Explored {
     for (const [name, { at }] of is) {
       const there = was.get(name)?.at ?? [];
       if (may.has(name)) continue;
-      for (let i = 0; i < there.length; i++) {
-        const off = Math.hypot(...there[i].p.map((v, axis) => v - (at[i]?.p[axis] ?? NaN)));
-        const dot = Math.abs(there[i].q.reduce((sum, v, axis) => sum + v * (at[i]?.q[axis] ?? NaN), 0));
-        if (!(off <= 2e-3) || !(dot >= 1 - 1e-3)) {
-          this.broken.push(`${JSON.stringify(m)} moved ${name} (${off} m, dot=${dot})\n${before}\n${now}`);
-        }
-      }
+      const by = movedBy(there, at);
+      if (by) this.broken.push(`${JSON.stringify(m)} moved ${name} (${by.off} m, dot=${by.dot})\n${before}\n${now}`);
     }
     if (m.type !== "delete" && m.type !== "arrayObject") {
       for (const name of was.keys()) {
         if (!is.has(name)) this.broken.push(`${JSON.stringify(m)} unexpectedly deleted ${name}`);
       }
     }
-  }
-
-  /** Where the things of a world are, and what a view looks at, and what goes with each; one that follows a robot that is
-   * not there is nowhere. */
-  private placesOf(text: string): Map<string, { at: Pose[]; children: (ThingRef & { inPart: boolean })[] }> {
-    const w = parseWorld(text, this.world.file);
-    const tree = new SceneTree(sceneOf(w), assetInfos(w.folder, path.join(w.folder, "no-global-libraries")));
-    const frames = tree.frames();
-    const placeOf = (ref: ThingRef): Pose[] => {
-      const frame = tree.frameOf(ref, frames);
-      if (!frame) return [];
-      if (ref.kind !== "view") return [tree.pose(ref, frames)!];
-      return pointsOf(tree.entry(ref) as WorldView).map((p) => compose(frame, { p, q: HERE.q }));
-    };
-    const childrenOf = (ref: ThingRef) =>
-      tree.children(ref).map((it) => ({ ...it, inPart: !isDeepStrictEqual(holderOf(tree.entry(it)), asHolder(ref)) }));
-    return new Map(tree.all().map((ref) => [nameOf(ref), { at: placeOf(ref), children: childrenOf(ref) }]));
   }
 
   /** Whether the world that ran along has come to be what world.yaml says. */
@@ -310,7 +279,6 @@ class Explored {
   async close(): Promise<void> {
     this.over = true; // the browser is gone: what is still on its way from it counts no more
     this.server.close();
-    await this.checkChain;
     if (this.runs) await this.checkWorld();
     await this.world.close();
   }

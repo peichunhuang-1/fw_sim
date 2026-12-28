@@ -10,9 +10,9 @@ import { assetInfos } from "../assets/store";
 import { readConfig } from "../config";
 import { bytes } from "../http_stream";
 import { type Robots } from "../robots";
-import { type AssemblyPart } from "../shared/assembly";
+import { type AssemblyPart, objectAt } from "../shared/assembly";
 import { errorMessage } from "../shared/format";
-import { type Vec3, type World } from "../shared/types";
+import { type Vec3, type World, type WorldObject } from "../shared/types";
 import { type Holder, holderName } from "../shared/views";
 import { createNonce } from "../shared/webview_html";
 import {
@@ -55,6 +55,9 @@ export class WorldEditor {
   private showing = false;
   /** What it was shown of drags, by object, since it was last brought in line with world.yaml. */
   private readonly shown = new Set<string>();
+  /** The objects of the world, by what this editor last brought it in line with: where it was not built since, its status
+   * says what it has. */
+  private built: { key: string; objects: Record<string, WorldObject> } | undefined;
   private options: EditorOptions;
   /** What the page can ask for since it was last sent the world. */
   private files: PageFiles | undefined;
@@ -115,7 +118,7 @@ export class WorldEditor {
     });
     this.panel = panel;
     panel.webview.html = worldEditorPage(createNonce(), panel.webview.cspSource, "fw sim World Editor");
-    panel.webview.onDidReceiveMessage((m: EditorToHostMessage) => void this.handleMessage(m));
+    panel.webview.onDidReceiveMessage((m: EditorToHostMessage) => this.handleMessage(m)); // done with it: for tests
     panel.onDidDispose(() => {
       this.panel = undefined;
       this.ready = false;
@@ -257,6 +260,7 @@ export class WorldEditor {
       for (const line of await this.robots.apply()) this.out.appendLine(`world editor: ${line}`);
     }
     this.ctl.noteApplied(written);
+    this.built = { key: worldKey(written), objects: is.objects };
   }
 
   private isPausedWorld(): boolean {
@@ -269,10 +273,20 @@ export class WorldEditor {
     await this.ctl.inTurn(show).catch(() => undefined);
   }
 
+  /** The objects that the world has, as it was told of them; undefined: it is not known. What the page asks it to be
+   * shown, it may ask from before an edit that it was not yet told of: of what is no more, or is elsewhere now. */
+  private inWorld(): Record<string, WorldObject> | undefined {
+    const { built } = this;
+    return built && built.key === this.ctl.state.applied ? built.objects : this.ctl.state.status?.objects;
+  }
+
   /** Shows a drag in a paused world, as fast as it takes that. */
   private async showMove(places: Placement[]): Promise<void> {
     if (!this.isPausedWorld() || !this.ctl.capabilities.hot_edit_pose) return;
-    for (const place of places) this.toShow.set(place.name, place);
+    const has = this.inWorld();
+    // only an object that it has, and holds in no other's frame (control-protocol-v2.md)
+    const canShow = ({ name }: Placement) => !has || (has[name] !== undefined && has[name].parent === undefined);
+    for (const place of places.filter(canShow)) this.toShow.set(place.name, place);
     if (this.showing) return;
     this.showing = true;
     for (let [next] = this.toShow.values(); next; [next] = this.toShow.values()) {
@@ -366,9 +380,12 @@ export class WorldEditor {
         case "setLocked":
           await this.setLocked(m.things, m.locked);
           return;
-        case "previewJoint":
-          await this.preview("set_object_joint", { name: m.joint, position: m.position });
+        case "previewJoint": {
+          const has = this.inWorld(); // only a joint that it has
+          if (!has || objectAt(has, m.joint)?.joint)
+            await this.preview("set_object_joint", { name: m.joint, position: m.position });
           return;
+        }
         case "duplicate":
           await this.commit(`duplicate ${namesOf(m.things)}`, (tree) => tree.duplicate(m.things));
           return;

@@ -72,10 +72,17 @@ export class PageServer {
   private delivered = 0;
   private readonly server = http.createServer((req, res) => void this.answer(req, res));
 
-  /** `heard`: called for each message of the page's, before the panel gets it. */
+  /** The panel's turn: what it is yet to deal with, in the page's order, where it gets one at a time. */
+  private turn = Promise.resolve();
+
+  /** `heard`: called for each message of the page's, before the panel gets it; `handled`: once the panel has dealt with
+   * it, all that it does of it done. `oneAtATime`: the panel gets each one when it has dealt with those before, so that
+   * what it did of one, and told of it, is known by `handled`; as VS Code gives them, they come as they are said. */
   constructor(
     private readonly open: () => void,
     private readonly heard: (m: Said) => void = () => {},
+    private readonly handled: (m: Said) => void = () => {},
+    private readonly oneAtATime = false,
   ) {}
 
   async listen(port = 0): Promise<this> {
@@ -111,7 +118,13 @@ export class PageServer {
       const m = JSON.parse(Buffer.concat(body).toString()) as Said;
       this.said.push(m);
       this.heard(m);
-      this.panel?.say(m);
+      const say = () =>
+        (this.panel?.say(m) ?? Promise.resolve()).then(
+          () => this.handled(m),
+          () => this.handled(m),
+        );
+      if (this.oneAtATime) this.turn = this.turn.then(say);
+      else void say();
       res.writeHead(204).end();
     } else {
       res.writeHead(404).end();

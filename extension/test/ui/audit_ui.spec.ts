@@ -4,8 +4,9 @@
 
 import * as path from "node:path";
 import type { InspectResult } from "../../src/shared/webview_protocol";
+import type { WorldStatus } from "../../src/world_client";
 import { expect, test } from "./fixtures";
-import { freePort, importPage, mockProblem, PageServer, REPO } from "./host";
+import { freePort, importPage, mockProblem, PageServer, REPO, type Said } from "./host";
 import { select, slide } from "./on_plan";
 import { drag } from "./fixtures";
 import { at, inspector } from "./on_plan";
@@ -165,4 +166,156 @@ views:
   await select(page, 4, 0);
   await expect(inspector(page)).toContainText("Robot · r1");
   await expect(inspector(page).locator(".problem-list")).toHaveCount(0);
+});
+
+test("an edit is handled once the editor is done with it, before the next one changes world.yaml", async ({
+  makeWorld,
+  show,
+}, info) => {
+  test.skip(mockProblem !== undefined, mockProblem);
+  const world = makeWorld(`fw_world: 1
+name: two
+objects:
+  a: { box: [0.2, 0.2, 0.2], position: [0, 0, 0.1] }
+  b: { box: [0.2, 0.2, 0.2], position: [2, 0, 0.1] }
+`);
+  await world.start(freePort(info.parallelIndex)); // so that each edit asks the world, and takes a while
+  const own = world.editor();
+  const seen: Record<string, number[]> = {}; // what world.yaml had of a and b's x, once each move was handled
+  const xs = () => ["a", "b"].map((name) => world.now.objects[name].position?.[0] ?? NaN);
+  const handled = (m: Said) => {
+    if (m.type === "move") seen[(m.places as { name: string }[])[0].name] = xs();
+  };
+  const server = await show(new PageServer(() => own.open(), undefined, handled));
+  const move = (name: string, x: number) => ({
+    type: "move",
+    places: [{ kind: "object", name, position: [x, 0, 0.1] }],
+    alone: false,
+  });
+  const post = (m: object) => fetch(`${server.url}said`, { method: "POST", body: JSON.stringify(m) });
+  await Promise.all([post(move("a", 1)), post(move("b", 3))]); // the second on its way while the first is done
+  await expect.poll(() => Object.keys(seen).sort()).toEqual(["a", "b"]);
+  expect(seen.a).toEqual([1, 2]); // a moved, and b not yet
+  expect(seen.b).toEqual([1, 3]);
+});
+
+test("one at a time, the panel gets each message once it is done with those before, in the order they were said", async ({
+  makeWorld,
+  show,
+}, info) => {
+  test.skip(mockProblem !== undefined, mockProblem);
+  const world = makeWorld(`fw_world: 1
+name: two
+objects:
+  a: { box: [0.2, 0.2, 0.2], position: [0, 0, 0.1] }
+`);
+  await world.start(freePort(info.parallelIndex)); // so that the move asks the world, and takes a while
+  const own = world.editor();
+  // each one as it was handled: what world.yaml had of a's x then, and how many refusals the user had been told of
+  const seen: [string, number, number][] = [];
+  const handled = (m: Said) =>
+    void (
+      m.type !== "ready" &&
+      seen.push([
+        m.type,
+        world.now.objects.a.position?.[0] ?? NaN,
+        world.told.filter((it) => it.startsWith("error:")).length,
+      ])
+    );
+  const server = await show(new PageServer(() => own.open(), undefined, handled, true));
+  const move = { type: "move", places: [{ kind: "object", name: "a", position: [1, 0, 0.1] }], alone: false };
+  // refused before anything is paused for it: done at once, were it not for the move before it
+  const wrong = { type: "update", ref: { kind: "object", name: "a" }, entry: { box: "wide" }, stays: "all" };
+  const post = (m: object) => fetch(`${server.url}said`, { method: "POST", body: JSON.stringify(m) });
+  await Promise.all([post(move), post(wrong)]);
+  await expect.poll(() => seen.length).toBe(2);
+  expect(seen).toEqual([
+    ["move", 1, 0],
+    ["update", 1, 1],
+  ]);
+  expect(world.told.splice(0)).toEqual([expect.stringMatching(/objects\.a\.box must be/)]);
+});
+
+test("a paused world is shown a drag only of what it has, and holds in nothing else's frame", async ({
+  makeWorld,
+  show,
+}, info) => {
+  test.skip(mockProblem !== undefined, mockProblem);
+  const world = makeWorld(`fw_world: 1
+name: held
+objects:
+  cart: { box: [0.8, 0.6, 0.4], position: [3, 3, 0.2], static: false }
+  ball: { sphere: 0.1, position: [0, 0, 0.3], parent: cart }
+`);
+  await world.start(freePort(info.parallelIndex));
+  const own = world.editor();
+  const handled: string[] = [];
+  const server = await show(
+    new PageServer(
+      () => own.open(),
+      undefined,
+      (m) => void handled.push(m.type),
+      true,
+    ),
+  );
+  // as a page shows it that is yet to be told that the ball is on the cart, and that there is no crate any more
+  const place = (name: string, position: number[]) => ({ kind: "object", name, position, yaw: 0 });
+  const preview = {
+    type: "previewMove",
+    places: [place("cart", [4, 3, 0.2]), place("ball", [4, 3, 0.5]), place("crate", [0, 0, 1])],
+  };
+  await fetch(`${server.url}said`, { method: "POST", body: JSON.stringify(preview) });
+  await expect.poll(() => handled).toContain("previewMove");
+  const { objects = {} } = await world.ctl.request<WorldStatus>("status");
+  expect(objects.cart.position).toEqual([4, 3, 0.2]); // what it can be shown, it was
+  expect(objects.ball.position).toEqual([0, 0, 0.3]);
+  // and the world refused nothing: the fixture sees to that
+});
+
+test("a paused world is shown a joint only that it has: of a group, of an asset made of parts, but none that is no more", async ({
+  makeWorld,
+  show,
+}, info) => {
+  test.skip(mockProblem !== undefined, mockProblem);
+  const world = makeWorld(
+    `fw_world: 1
+name: joints
+objects:
+  door:
+    group:
+      leaf: { box: [1, 0.05, 2], position: [0.5, 0, 1], joint: { type: hinge, at: [-0.5, 0, 0], range: [0, 110] } }
+  cab: { asset: madelib/cabinet, position: [2, 0] }
+`,
+    true,
+  );
+  await world.start(freePort(info.parallelIndex));
+  const own = world.editor();
+  const handled: string[] = [];
+  const server = await show(
+    new PageServer(
+      () => own.open(),
+      undefined,
+      (m) => void handled.push(m.type),
+      true,
+    ),
+  );
+  const joints = async () =>
+    (await world.ctl.request<{ joints: Record<string, { position: number }> }>("object_joints")).joints;
+  expect(Object.keys(await joints()).sort()).toEqual(["cab/door", "door/leaf"]);
+  // as a page asks it that is yet to be told that there is no gate any more
+  for (const [joint, position] of [
+    ["door/leaf", 40],
+    ["cab/door", -30],
+    ["gate/leaf", 10],
+  ] as const) {
+    await fetch(`${server.url}said`, {
+      method: "POST",
+      body: JSON.stringify({ type: "previewJoint", joint, position }),
+    });
+  }
+  await expect.poll(() => handled.filter((it) => it === "previewJoint").length).toBe(3);
+  const now = await joints();
+  expect(now["door/leaf"].position).toBeCloseTo(40, 2);
+  expect(now["cab/door"].position).toBeCloseTo(-30, 2);
+  // and the world refused nothing: the fixture sees to that
 });

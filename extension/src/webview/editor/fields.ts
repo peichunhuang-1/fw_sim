@@ -29,7 +29,7 @@ import type { AlongSpec, AssetInfo, LayoutEntry, Vec3, WorldObject, WorldRobot, 
 import { quatOf } from "../../shared/pose";
 import { aimOf, pointsOf, posed, withPoints } from "../../shared/views";
 import { roundNum } from "../../shared/format";
-import { assetAt, byAssets, entryFor, repeating, withAsset, writtenOut } from "../../world/made_of";
+import { assetAt, byAssets, entryFor, isMadeOfItself, repeating, withAsset, writtenOut } from "../../world/made_of";
 import { hexToRgb, rgbToHex } from "./state";
 
 /** What fields need to know of the page they are on. */
@@ -581,7 +581,9 @@ export function objectFields(
 
   // which one it is says the entry of the object, not what that comes to
   const ref = assetAt(object, path, assets);
-  const name = ref && nameField(asset.label, ref, { id: `${id}-asset`, of: () => ({}) }, installed);
+  // only those it can be: not one that the part is in, nor one made of that, which is refused as made of itself
+  const can = installed.filter((it) => it === ref || !isMadeOfItself(withAsset(object, path, it, assets), assets));
+  const name = ref && nameField(asset.label, ref, { id: `${id}-asset`, of: () => ({}) }, can);
   const own = withPlace(turned, () => read() as unknown as WorldObject, ...(name ? [name.el] : []), el);
   const next = (): WorldObject => {
     const said = entryFor(object, withObjectAt(whole, path, own.read()), assets);

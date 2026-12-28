@@ -1,5 +1,7 @@
 // Model files for the tests, made of boxes, and pictures to go on them.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { BoxGeometry } from "three";
 import type { Vec3 } from "../src/shared/types";
@@ -119,4 +121,29 @@ export function obj(blocks: Block[]): string {
       return [...points.map((p) => `v ${p}`), ...faces.map((f) => `f ${f}`)].join("\n");
     })
     .join("\n");
+}
+
+/** What a file begins with to be one of its kind, where its format says so: one that does not is none, and the page
+ * cannot but show it as a box (fixlib/desk's and fixlib/road's models are such, on purpose). */
+const SIGNATURES: Record<string, string> = {
+  ".glb": "glTF",
+  ".usdc": "PXR-USDC",
+  ".usda": "#usda",
+  ".usdz": "PK\u0003\u0004",
+  ".ply": "ply",
+  ".png": "\u0089PNG",
+};
+
+/** Whether a file is none of the kind its name says, by what it begins with; one of a kind without a mark is taken to
+ * be what it says. */
+export function isNoneOfItsKind(file: string): boolean {
+  const sign = SIGNATURES[path.extname(file).toLowerCase()];
+  if (!sign) return false;
+  const head = Buffer.alloc(sign.length);
+  const fd = fs.openSync(file, "r");
+  try {
+    return fs.readSync(fd, head, 0, sign.length, 0) < sign.length || head.toString("latin1") !== sign;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
